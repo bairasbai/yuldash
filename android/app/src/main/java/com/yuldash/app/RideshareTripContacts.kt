@@ -151,13 +151,18 @@ internal fun meetingContactLabel(landmark: String, note: String, fallback: Strin
     listOf(landmark, note).filter { it.isNotBlank() }.joinToString(" · ")
         .ifBlank { if (hasPin) "" else fallback }
 
-internal fun TripPass.contacts(): TripContacts = TripContacts(
-    driverPhone, driverCar, driverPlate,
-    meetingContactLabel(meetLandmarkRu, meetNote, pickup, meetLat != null),
-    meetLat ?: pickupLat, meetLng ?: pickupLng,
-    pickupBa = meetingContactLabel(meetLandmarkBa.ifBlank { meetLandmarkRu }, meetNote, pickup, meetLat != null),
-    exactMeeting = meetLat != null || meetNote.isNotBlank() || meetLandmarkRu.isNotBlank(),
-)
+internal fun TripPass.contacts(): TripContacts {
+    val custom = meetLat != null || meetLng != null || meetNote.isNotBlank() ||
+        meetLandmarkRu.isNotBlank() || meetLandmarkBa.isNotBlank()
+    // No saved passport can verify that a custom road is still open.
+    return TripContacts(
+        driverPhone, driverCar, driverPlate,
+        meetingContactLabel(meetLandmarkRu, meetNote, pickup, custom),
+        pickupLat.takeUnless { custom }, pickupLng.takeUnless { custom },
+        pickupBa = meetingContactLabel(meetLandmarkBa.ifBlank { meetLandmarkRu }, meetNote, pickup, custom),
+        exactMeeting = custom,
+    )
+}
 
 /** «белая Lada Vesta · А123ВС 102» — машину у подъезда сверяют по номеру, а не по цвету. */
 internal fun tripCarSummary(contacts: TripContacts?, rideCar: String?): String =

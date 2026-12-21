@@ -902,11 +902,6 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
         raise herr(409, "Просьба о помощи при посадке пока недоступна.",
                    "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.", code="booking_boarding_assistance_unavailable")
     booking_time = utcnow()
-    detour_seasonal.require_available(
-        session, ride, {"pickup": detour_seasonal.choice(effective_pickup, meet),
-                        "dropoff": detour_seasonal.choice(dropoff_stop, alight)},
-        config=settings, now=booking_time,
-    )
     passenger_needs_review = _needs_review(body)
     if (body.expected_booking_mode is not None and
             body.expected_booking_mode != ride_booking_policy.booking_mode(
@@ -1040,6 +1035,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
             ):
                 raise ride_booking_policy.mode_changed(ride, mode_checked_at, passenger_needs_review=passenger_needs_review)
         require_driver_method(session, ride, pay_method)
+        detour_seasonal.require_available(session, ride, detour_seasonal.stored_choices(booking),
+                                          config=settings, now=utcnow())
         no_other_booking = ~select(Booking.id).where(
             Booking.ride_id == body.ride_id, Booking.passenger_id == user.id,
             Booking.status.in_([BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard]),
@@ -1575,7 +1572,7 @@ def booking_role(booking_id: int, response: Response, user: User = Depends(curre
         "onboard_at": booking.onboard_at,
         # Сколько ещё пассажиру показывать «Сообщить о проблеме» после завершения (водителю 0).
         "problem_report_sec": 0 if is_driver else problem_report_left(booking, ride),
-        **(_no_show_fields(ride, booking) if is_driver and booking.status == BookingStatus.confirmed
+        **(_no_show_fields(ride, booking) if is_driver and booking.status == BookingStatus.confirmed and not pickup_paused
            and ride_control_call.applies(ride, booking) else {}),
         # Отменена, когда пассажир был в машине (23.10.2026): экран остаётся и ведёт к SOS.
         "cancelled_in_transit": in_transit,
@@ -2300,8 +2297,6 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         raise herr(*ride_booking_policy.RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
     require_existing_codriver_clearance(session, ride, booking.passenger_id)
     now = utcnow()
-    detour_seasonal.require_available(session, ride, detour_seasonal.stored_choices(booking),
-                                      config=settings, now=now)
     manual_until = booking.manual_request_expires_at
     predicates = [
         Booking.id == booking.id,
@@ -2333,9 +2328,15 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
             extra_where=(Ride.status == RideStatus.active, Ride.actual_departed_at.is_(None)),
         ):
             raise herr(*ride_booking_policy.SEATS_TAKEN, code="manual_booking_seats_taken")
-        predicates.append(Booking.manual_request_expires_at > now)
     elif baggage_version is not None:
         raise baggage_fare.changed()
+    detour_seasonal.require_available(session, ride, detour_seasonal.stored_choices(booking),
+                                      config=settings, now=utcnow())
+    now = utcnow()
+    if manual_until is not None:
+        if now >= manual_until:
+            raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
+        predicates.append(Booking.manual_request_expires_at > now)
     # Условный UPDATE (приёмка #189): статус читался без замка, и отмена пассажира в ту же секунду
     # «воскресала» подтверждением — бронь confirmed, а её места уже вернулись в продажу.
     moved = session.execute(update(Booking).where(*predicates)
@@ -2827,6 +2828,8 @@ def confirm_control_call(booking_id: int, body: ControlCallIn, user: User = Depe
         raise herr(409, "Звонок можно подтвердить с планового времени посадки.",
                    "Шылтыратыуҙы планлаштырылған ултырыу ваҡытынан раҫлап була.",
                    code="control_call_too_early", **_no_show_fields(ride, booking, now))
+    detour_seasonal.require_stored_side(session, ride, booking, "pickup", config=settings, now=now)
+    now = utcnow()
     booking.control_call_at = now
     session.add(booking)
     note = stage_notification(

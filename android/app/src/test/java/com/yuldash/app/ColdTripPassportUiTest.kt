@@ -124,6 +124,8 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         show("Паспорт поездки")
         show("QA-plate")
         show("QA RU · current-pin")
+        show("Проверь место встречи, когда появится связь.")
+        compose.onNodeWithText("Открыть точку на карте").assertDoesNotExist()
         show("4821")
         show("200 ₽ · Наличными")
     }

@@ -311,6 +311,26 @@ def resolve_shared_visit_plan(
     return SharedAddressVisitPlan(order.reverse if reverse else order.forward, order.minimum_travelers, candidate)
 
 
+def _slot_and_edge(
+    slots: dict[tuple[_PlaceKey, DetourKind], tuple[int, AddressSlot]], place: _PlaceKey, kind: DetourKind,
+) -> tuple[int, AddressSlot, tuple[AddressSlot, ...]]:
+    selection = slots.get((place, kind))
+    if selection is None:
+        raise _unavailable()
+    split, slot = selection
+    return split, slot, tuple(other for edge, other in slots.values() if edge == split)
+
+
+def address_slots_at_stop(
+    ride: Ride, catalog: dict, axes: tuple[AddressAxis, ...], stop: str, kind: DetourKind,
+) -> tuple[AddressSlot, tuple[AddressSlot, ...]]:
+    """The selected stop/side and the other curated slots on that same physical edge."""
+    axis = select_address_axis(ride, catalog, axes)
+    _, _, _, slots = _validated_axis(ride, catalog, axis)
+    _, slot, edge_slots = _slot_and_edge(slots, _place_key(stop, catalog), kind)
+    return slot, edge_slots
+
+
 def resolve_address_slot(
     ride: Ride, booking: Booking, kind: DetourKind, catalog: dict, axis: AddressAxis | None = None,
     *, landmark_id: int | None = None,
@@ -326,11 +346,7 @@ def resolve_address_slot(
     if pickup >= dropoff or target in (0, len(route) - 1):
         raise _unavailable()
 
-    selection = slots.get((route[target], kind))
-    if selection is None:
-        raise _unavailable()
-    split, slot = selection
-    edge_slots = tuple(other for edge, other in slots.values() if edge == split)
+    split, slot, edge_slots = _slot_and_edge(slots, route[target], kind)
     shared_branch = _shared_branch(slot, edge_slots, landmark_id)
     if reverse:
         points = points[::-1]

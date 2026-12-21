@@ -128,9 +128,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Notifications
@@ -2049,7 +2047,9 @@ internal fun ActiveTripContent(
                 TripBookingParticipants(authorityRevision.let { currentTripPrivateDetails(bookingId) }, role)
             }
             passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
-            if (bookingStatus == "confirmed" && liveTripAccess) activeControlCallItem(bookingId, controlNoShow, driverDecisions, ::isTripChatActive) { acceptBookingStatus("cancelled") }
+            if (bookingStatus == "confirmed" && liveTripAccess && !driverPickupPaused) {
+                activeControlCallItem(bookingId, controlNoShow, driverDecisions, ::isTripChatActive) { acceptBookingStatus("cancelled") }
+            }
             val guardianContact = authorityRevision.let {
                 if (role == "driver" && isTripChatActive()) {
                     driverGuardianContact(currentTripPrivateDetails(bookingId), bookingStatus)
@@ -3062,22 +3062,7 @@ internal fun TripPassCard(pass: com.yuldash.app.data.TripPass, modifier: Modifie
                 }
             }
             BookingSegmentNote(pass.pickupStop, pass.dropoffStop, pass.rideHasStops, pass.fromCity, pass.toCity)
-            val meeting = pass.contacts()
-            val meetingLabel = (if (LocalAppLanguage.current == AppLanguage.Ba) meeting.pickupBa else meeting.pickup)
-                .ifBlank { if (meeting.exactMeeting) appText("Точка на карте", "Карталағы нөктә") else "" }
-            if (meetingLabel.isNotBlank()) TripPassRow(Icons.Default.LocationOn, appText("Точка сбора", "Йыйылыу урыны"), meetingLabel)
-            val meetingLat = meeting.pickupLat
-            val meetingLng = meeting.pickupLng
-            if (meetingLat != null && meetingLng != null) {
-                val label = appText("Место встречи", "Осрашыу урыны")
-                AppButton(text = appText("Открыть точку на карте", "Нөктәне картала асыу"),
-                    style = AppButtonStyle.Secondary, icon = Icons.Default.Map,
-                    onClick = {
-                        if (!current()) return@AppButton
-                        val uri = Uri.parse("geo:$meetingLat,$meetingLng?q=$meetingLat,$meetingLng(" + Uri.encode(label) + ")")
-                        runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)) }
-                    })
-            }
+            OfflineTripMeetingPoint(pass, ::current)
             if (pass.boardingCode.isNotBlank()) TripPassRow(Icons.Default.Pin, appText("Код посадки", "Ултырыу коды"), pass.boardingCode)
             if (pass.payAmount != null || pass.price > 0 || pass.payMethod != null) {
                 val method = pass.payMethod?.takeIf { it in payMethodKeys }?.let { payMethodLabel(it) }

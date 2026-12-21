@@ -50,6 +50,7 @@ import RideShareNote from "../components/RideShareNote";
 import CodriverInvitations from "../components/CodriverInvitations";
 import RideCodriverAction from "../components/RideCodriverAction";
 import DeclineBookingButton from "../components/DeclineBookingButton";
+import { SeasonalDetourNotice } from "../components/SeasonalDetourNotice";
 import { BookingCompositionSummary } from "../components/BookingComposition";
 import { BaggageFareAgreement } from "../components/BaggageFareAgreement";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
@@ -675,14 +676,16 @@ export default function DriverCabinetScreen() {
                   {b.baggage_surcharge_requested === true && <BaggageFareAgreement
                     key={JSON.stringify([decisionOwner?.generation, b.booking_id, passengersReload])} bookingId={b.booking_id}
                     owner={decisionOwner} role="driver" phase="pending"
-                    blocked={decisions.busy || decisions.pending.some(decision => decision.bookingId === b.booking_id)}
+                    blocked={Boolean(b.paused_points?.length) || decisions.busy ||
+                      decisions.pending.some(decision => decision.bookingId === b.booking_id)}
                     onConfirmCapacity={version => decisions.answer(b.booking_id, "confirm_baggage_surcharge", version)} />}
                   {b.route_detour && <p className="act-card__text">{appText("Нужен заезд с маршрута", "Юлдан ситкә инеү кәрәк")}</p>}
                   {b.boarding_assistance && (
                     <p className="act-card__text">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</p>
                   )}
                   {/* RS-03 А: точное место есть — до подтверждения виден только этот факт. */}
-                  {b.meeting_point_set && (
+                  {b.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
+                  {b.meeting_point_set && !b.paused_points?.length && (
                     <p className="act-card__text" style={{ margin: "0 0 10px" }}>
                       <span className="badge badge--mint">
                         {appText("Место указано — откроется после подтверждения", "Урын күрһәтелгән — раҫлағандан һуң асыла")}
@@ -697,7 +700,7 @@ export default function DriverCabinetScreen() {
                     </p>
                   )}
                   <div className="act-card__actions">
-                    {b.baggage_surcharge_requested !== true && <button
+                    {b.baggage_surcharge_requested !== true && !b.paused_points?.length && <button
                       type="button"
                       className="btn-primary"
                       disabled={decisions.busy || decisions.pending.some(decision => decision.bookingId === b.booking_id)}

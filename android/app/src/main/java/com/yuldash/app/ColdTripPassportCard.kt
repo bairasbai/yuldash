@@ -29,6 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import com.yuldash.app.data.ColdTripPassport
 import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.TripPass
 import kotlinx.coroutines.isActive
 
 @Composable
@@ -61,22 +62,7 @@ internal fun ColdTripPassportCard(value: ColdTripPassport, isCurrent: () -> Bool
                 }, style = AppButtonStyle.Secondary, icon = Icons.Default.Phone)
             }
             BookingSegmentNote(pass.pickupStop, pass.dropoffStop, pass.rideHasStops, pass.fromCity, pass.toCity)
-            val meeting = pass.contacts()
-            val meetingLabel = (if (LocalAppLanguage.current == AppLanguage.Ba) meeting.pickupBa else meeting.pickup)
-                .ifBlank { if (meeting.exactMeeting) appText("Точка на карте", "Карталағы нөктә") else "" }
-            if (meetingLabel.isNotBlank()) {
-                TripPassRow(Icons.Default.LocationOn, appText("Точка сбора", "Йыйылыу урыны"), meetingLabel)
-            }
-            val lat = meeting.pickupLat
-            val lng = meeting.pickupLng
-            if (lat != null && lng != null) {
-                val label = appText("Место встречи", "Осрашыу урыны")
-                AppButton(appText("Открыть точку на карте", "Нөктәне картала асыу"), onClick = {
-                    if (!current()) return@AppButton
-                    val uri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(" + Uri.encode(label) + ")")
-                    runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)) }
-                }, style = AppButtonStyle.Secondary, icon = Icons.Default.Map)
-            }
+            OfflineTripMeetingPoint(pass, ::current)
             if (pass.boardingCode.isNotBlank()) {
                 TripPassRow(Icons.Default.Pin, appText("Код посадки", "Ултырыу коды"), pass.boardingCode)
             }
@@ -91,5 +77,33 @@ internal fun ColdTripPassportCard(value: ColdTripPassport, isCurrent: () -> Bool
             AppButton(appText("Скрыть личные данные", "Шәхси мәғлүмәтте йәшереү"),
                 onClick = { if (current()) onHide() }, style = AppButtonStyle.Danger, icon = Icons.Default.Lock)
         }
+    }
+}
+
+@Composable
+internal fun OfflineTripMeetingPoint(pass: TripPass, isCurrent: () -> Boolean) {
+    val meeting = pass.contacts()
+    val label = if (LocalAppLanguage.current == AppLanguage.Ba) meeting.pickupBa else meeting.pickup
+    if (label.isNotBlank()) {
+        val title = if (meeting.exactMeeting) appText("Сохранённое место", "Һаҡланған урын")
+            else appText("Точка сбора", "Йыйылыу урыны")
+        TripPassRow(Icons.Default.LocationOn, title, label)
+    }
+    if (meeting.exactMeeting) {
+        Text(
+            appText("Проверь место встречи, когда появится связь.", "Бәйләнеш булғас, осрашыу урынын тикшер."),
+            style = CanonCaption, color = CanonMutedStrong,
+        )
+    }
+    val lat = meeting.pickupLat
+    val lng = meeting.pickupLng
+    if (lat != null && lng != null) {
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val destination = appText("Место встречи", "Осрашыу урыны")
+        AppButton(appText("Открыть точку на карте", "Нөктәне картала асыу"), onClick = {
+            if (!isCurrent()) return@AppButton
+            val uri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(" + Uri.encode(destination) + ")")
+            runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)) }
+        }, style = AppButtonStyle.Secondary, icon = Icons.Default.Map)
     }
 }

@@ -8,12 +8,20 @@ from sqlmodel import Session, select
 
 from .config import Settings
 from .errors import herr
-from .geo import fold
+from .geo import fold, settlements_snapshot
 from .models import Booking, DriverProfile, PickupPoint, Ride, RideCategory
 from .ride_stops import stop_point
 from .rideshare_detour_measurement import _axes, _object, _reject_constant, _shared_branch_id, _unique_object
 from .rideshare_detour_osrm import DetourMeasurementUnavailable
-from .rideshare_detour_route import AddressSlot, _point_is_valid, _unavailable
+from .rideshare_detour_route import (
+    AddressAxis, AddressSlot, _point_is_valid, _shared_branch, _unavailable, address_slots_at_stop,
+)
+from .timeutil import utcnow
+
+
+PAUSED_CODE = "detour_branch_paused"
+PAUSED = (409, "Заезд на эту ветвь приостановлен. Выбери другую точку или уточни место встречи.",
+          "Был юл тармағына өҫтәмә инеү туҡтатылды. Башҡа нөктә һайла йәки осрашыу урынын асыҡла.")
 
 
 @dataclass(frozen=True, repr=False)
@@ -32,9 +40,7 @@ class ConfirmedPassage:
 
 
 def paused_error():
-    error = herr(409, "Заезд на эту ветвь приостановлен. Выбери другую точку или уточни место встречи.",
-                 "Был юл тармағына өҫтәмә инеү туҡтатылды. Башҡа нөктә һайла йәки осрашыу урынын асыҡла.",
-                 code="detour_branch_paused")
+    error = herr(*PAUSED, code=PAUSED_CODE)
     error.headers = {"Cache-Control": "no-store"}
     return error
 
@@ -85,7 +91,9 @@ def _passage(raw: object) -> ConfirmedPassage:
     return ConfirmedPassage(driver_id, _car(*car_fields), confirmed, expires)
 
 
-def _policy(config: Settings) -> tuple[dict[str, tuple[ConfirmedPassage, ...]], tuple[AddressSlot, ...]]:
+def _policy(
+    config: Settings,
+) -> tuple[dict[str, tuple[ConfirmedPassage, ...]], tuple[AddressAxis, ...], tuple[AddressSlot, ...]]:
     raw = json.loads(config.rideshare_detour_seasonal_branches,
                      object_pairs_hook=_unique_object, parse_constant=_reject_constant)
     if not isinstance(raw, dict):
@@ -96,11 +104,12 @@ def _policy(config: Settings) -> tuple[dict[str, tuple[ConfirmedPassage, ...]], 
             raise _unavailable()
         confirmations[_shared_branch_id(branch)] = tuple(_passage(item) for item in passages)
     if not confirmations:
-        return {}, ()
+        return {}, (), ()
 
+    axes = _axes(config.rideshare_detour_address_axes)
     edges: dict[tuple, list[AddressSlot]] = {}
     controlled_edges: dict[str, tuple] = {}
-    for axis in _axes(config.rideshare_detour_address_axes):
+    for axis in axes:
         anchors = {fold(anchor.place): anchor.point for anchor in axis.anchors}
         for slot in axis.slots:
             edge = tuple(sorted((fold(place), anchors.get(fold(place))) for place in slot.edge))
@@ -113,33 +122,31 @@ def _policy(config: Settings) -> tuple[dict[str, tuple[ConfirmedPassage, ...]], 
                     raise _unavailable()
     if controlled_edges.keys() != confirmations.keys():
         raise _unavailable()
-    return confirmations, tuple(slot for edge in set(controlled_edges.values()) for slot in edges[edge])
+    return confirmations, axes, tuple(slot for edge in set(controlled_edges.values()) for slot in edges[edge])
 
 
 def _branch_at(
-    session: Session, pin: tuple, landmark_id: int | None, slots: tuple[AddressSlot, ...], *, lock: bool,
+    session: Session, item: AddressChoice, slot: AddressSlot, edge_slots: tuple[AddressSlot, ...], *, lock: bool,
 ) -> str | None:
-    # A curated landmark must still name this pin. Conflicting branch labels at the
-    # same point cannot establish that a vehicle will take the open road.
-    members = {}
-    for slot in slots:
-        if slot.area is not None and slot.area.contains(pin):
-            for branch in slot.shared_branches:
-                for identifier in branch.landmark_ids:
-                    members.setdefault(identifier, set()).add(branch.branch_id)
-    if type(landmark_id) is not int or landmark_id not in members:
+    pin, landmark_id = item.pin, item.landmark_id
+    branch = _shared_branch(slot, edge_slots, landmark_id)
+    if branch is None or slot.area is None or not slot.area.contains(pin):
         return None
+    # Only qualified landmarks on the selected edge can identify the branch.
+    members = {}
+    for on_edge in edge_slots:
+        for configured in on_edge.shared_branches:
+            for identifier in configured.landmark_ids:
+                members.setdefault(identifier, set()).add(configured.branch_id)
     query = select(PickupPoint.id).where(
         PickupPoint.is_seed.is_(True),
-        PickupPoint.lat == pin[0], PickupPoint.lng == pin[1],
-    )
-    if lock and session.exec(query.where(PickupPoint.id == landmark_id).with_for_update(read=True)).one_or_none() is None:
-        return None
-    matching = session.exec(query.where(PickupPoint.id.in_(members))).all()
+        PickupPoint.lat == pin[0], PickupPoint.lng == pin[1], PickupPoint.id.in_(members),
+    ).order_by(PickupPoint.id)
+    matching = session.exec(query.with_for_update(read=True) if lock else query).all()
     if landmark_id not in matching:
         return None
     branch_ids = {branch for identifier in matching for branch in members[identifier]}
-    return next(iter(branch_ids)) if len(branch_ids) == 1 else None
+    return branch.branch_id if branch_ids == {branch.branch_id} else None
 
 
 def paused_sides(
@@ -152,7 +159,7 @@ def paused_sides(
     if not custom:
         return set()
     try:
-        confirmations, slots = _policy(config)
+        confirmations, axes, slots = _policy(config)
     except (DetourMeasurementUnavailable, ValueError, RecursionError):
         return set(custom)
 
@@ -161,7 +168,8 @@ def paused_sides(
         if branch.branch_id in confirmations for item in branch.landmark_ids
     }
     paused = set()
-    confirmed_car = None
+    candidates = {}
+    catalog = None
     for kind, item in custom.items():
         on_managed_id = type(item.landmark_id) is int and item.landmark_id in controlled_landmarks
         if not on_managed_id and not any(slot.area is not None and slot.area.contains(item.pin) for slot in slots):
@@ -169,27 +177,37 @@ def paused_sides(
         fallback = stop_point(ride, item.stop or (ride.from_city if kind == "pickup" else ride.to_city))
         if not on_managed_id and fallback is not None and item.pin == (fallback.lat, fallback.lng):
             continue
-        branch = _branch_at(session, item.pin, item.landmark_id, slots, lock=lock)
+        if catalog is None:
+            catalog = settlements_snapshot(session)
+        try:
+            slot, edge_slots = address_slots_at_stop(ride, catalog, axes, item.stop, kind)
+        except DetourMeasurementUnavailable:
+            paused.add(kind)
+            continue
+        branch = _branch_at(session, item, slot, edge_slots, lock=lock)
         if branch is None:
             paused.add(kind)
-            continue
-        if branch not in confirmations:
-            continue
-        eligible = [
-            evidence for evidence in confirmations[branch]
-            if evidence.driver_id == ride.driver_id and evidence.confirmed_at <= now
-            and max(now, ride.depart_at) < evidence.valid_until
-        ]
-        if not eligible:
-            paused.add(kind)
-            continue
-        if confirmed_car is None:
-            query = select(DriverProfile.car_plate, DriverProfile.car_make, DriverProfile.car_model).where(
-                DriverProfile.user_id == ride.driver_id,
-            )
-            current = session.exec(query.with_for_update(read=True) if lock else query).one_or_none()
-            confirmed_car = _car(*current) if current is not None else ("", "", "")
-        if not any(evidence.car == confirmed_car for evidence in eligible):
+        elif branch in confirmations:
+            proofs = tuple(proof for proof in confirmations[branch] if proof.driver_id == ride.driver_id)
+            if proofs:
+                candidates[kind] = proofs
+            else:
+                paused.add(kind)
+    if not candidates:
+        return paused
+
+    query = select(DriverProfile.car_plate, DriverProfile.car_make, DriverProfile.car_model).where(
+        DriverProfile.user_id == ride.driver_id,
+    )
+    current = session.exec(query.with_for_update(read=True) if lock else query).one_or_none()
+    confirmed_car = _car(*current) if current is not None else None
+    # PostgreSQL may have waited for the current car or a curated point. A write
+    # must compare against the time after those locks, even for the same car.
+    checked_at = max(now, utcnow()) if lock else now
+    required_until = max(checked_at, ride.depart_at)
+    for kind, proofs in candidates.items():
+        if not any(proof.car == confirmed_car and proof.confirmed_at <= checked_at
+                   and required_until < proof.valid_until for proof in proofs):
             paused.add(kind)
     return paused
 

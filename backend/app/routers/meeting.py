@@ -611,8 +611,7 @@ def answer(body: AnswerIn, booking_id: int,
         if body.confirm_detour != (fallback is not None):
             raise herr(409, "Проверь условия и отдельно подтверди заезд",
                        "Шарттарҙы тикшер һәм өҫтәмә инеүҙе айырым раҫла", code="detour_consent_required")
-        seasonal.require_available(session, ride, seasonal.proposal_choices(booking, proposal),
-                                   config=settings, now=utcnow())
+        choices = seasonal.proposal_choices(booking, proposal)
         if fallback is not None:
             rideshare_detour.require_new_passenger_detour(booking.traveler_name)
             point = proposal["point"]
@@ -620,6 +619,9 @@ def answer(body: AnswerIn, booking_id: int,
             shared_branch = None
             road_measurement = None
             if requires_measurement or settings.rideshare_detour_address_measurement_enabled:
+                if measurement is None:
+                    # The preflight deliberately skips routing to a paused proposal.
+                    seasonal.require_available(session, ride, choices, config=settings, now=utcnow())
                 road_measurement, shared_branch = _verify_address_measurement(session, ride, booking, measurement)
             values["detour_agreements_json"] = rideshare_detour.approved_terms(
                 booking, kind, proposal, body.base_version, shared_branch=shared_branch, road_measurement=road_measurement,
@@ -627,6 +629,7 @@ def answer(body: AnswerIn, booking_id: int,
         else:
             rideshare_detour.protect_agreed_point(booking, kind)
         values.update(_apply_values_from_proposal(kind, proposal))
+        seasonal.require_available(session, ride, choices, config=settings, now=utcnow())
     _update_answer_values(session, booking, body.base_version, values)
     session.commit()
     if body.accept:
