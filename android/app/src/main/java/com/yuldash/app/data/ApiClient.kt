@@ -1735,18 +1735,10 @@ object ApiClient {
         call("GET", path, null, auth = true, expectedGeneration = read.generation, snapshotRead = read)
 
     /** Водитель отмечает «выехал»/«подъезжаю»/«Пассажир сел» → push пассажиру. status: "departed"|"arriving"|"boarded"|"done". */
-    suspend fun driverStatus(bookingId: Int, status: String): Result<Unit> =
-        sendDriverPhase(bookingId, status, queueSessionGeneration(), null, null)
-
-    internal suspend fun driverStatus(action: OutboxAction, owner: Long): Result<Unit> =
-        sendDriverPhase(action.bookingId, action.payload, owner, action.meetingVersion, action.requestKey.ifBlank { null })
-
-    private suspend fun sendDriverPhase(
-        bookingId: Int, status: String, owner: Long, meetingVersion: Int?, key: String?,
-    ): Result<Unit> = OfflineTripSnapshotHooks.driverStatus(bookingId, status, owner) { generation ->
-        call("POST", "/bookings/$bookingId/driver-status", JSONObject().put("status", status).put("meeting_version", meetingVersion),
-            auth = true, expectedGeneration = generation, idempotencyKey = key)
-    }
+    suspend fun driverStatus(bookingId: Int, status: String): Result<Unit> = BoardingApi.driverStatus(bookingId, status)
+    internal suspend fun driverStatus(action: OutboxAction, owner: Long): Result<Unit> = BoardingApi.driverStatus(
+        action.bookingId, action.payload, owner, action.meetingVersion, action.requestKey.ifBlank { null },
+    )
 
     /** Мой реферал: код, сколько привёл, бонусы, вводил ли чей-то код. */
     suspend fun getReferral(): Result<ReferralDto> = cachedGet("referral", TTL_PERSONAL) {

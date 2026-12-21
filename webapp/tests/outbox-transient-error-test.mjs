@@ -3,7 +3,7 @@ import { build } from 'esbuild';
 import { IDBFactory } from 'fake-indexeddb';
 import { fileURLToPath } from 'node:url';
 import { storedActions } from './outbox-helpers.mjs';
-const {outputFiles}=await build({stdin:{contents:"export * from './src/api/client';export * from './src/utils/outbox';",resolveDir:fileURLToPath(new URL('../',import.meta.url)),loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',define:{'import.meta.env':'{}'}});
+const {outputFiles}=await build({stdin:{contents:"export * from './src/api/client';export * from './src/utils/outbox';export {setDriverStatus} from './src/api/driver';",resolveDir:fileURLToPath(new URL('../',import.meta.url)),loader:'ts'},bundle:true,write:false,format:'esm',platform:'node',define:{'import.meta.env':'{}'}});
 let serial=0,passed=0,failed=0;
 async function check(name,fn){
  globalThis.indexedDB=new IDBFactory();const storage=new Map();globalThis.localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>storage.set(k,String(v)),removeItem:k=>storage.delete(k)};
@@ -22,6 +22,45 @@ await check('malformed 200 response retains action and retry identity',async api
  globalThis.fetch=async(u,i)=>{keys.push(i.headers['Idempotency-Key']);return new Response('{broken');};
  assert.equal(await api.flushOutbox(),false);assert.equal((await storedActions()).length,1);
  globalThis.fetch=async(u,i)=>{keys.push(i.headers['Idempotency-Key']);return new Response('{}');};await api.flushOutbox();assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);assert.equal((await storedActions()).length,0);
+});
+
+await check('«Подъезжаю»: обрыв тела HTTP 200 даёт очереди повторить исходный ключ и версию', async api => {
+  const path = '/bookings/42/driver-status';
+  const arrival = { version: 2, key: api.createOutboxId() };
+  const sends = [];
+  globalThis.fetch = async (url, init) => {
+    assert.equal(new URL(url).pathname, path);
+    sends.push({ key: new Headers(init.headers).get('Idempotency-Key'), body: init.body });
+    if (sends.length > 1) return new Response('{"ok":true,"driver_phase":""}');
+    const partial = new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('{"ok":true,"driver_phase":')); },
+      pull(controller) { controller.error(new TypeError('Connection closed during response')); },
+    });
+    return new Response(partial, { status: 200 });
+  };
+  await assert.rejects(api.setDriverStatus(42, 'arriving', arrival),
+    error => error instanceof api.ApiError && error.status === 0);
+  await api.enqueue(42, 'driver_status', 'arriving', arrival.key, arrival.version);
+  assert.equal((await storedActions()).length, 1);
+  assert.equal(await api.flushOutbox(), true);
+  const expected = { key: arrival.key, body: JSON.stringify({ status: 'arriving', meeting_version: 2 }) };
+  assert.deepEqual(sends, [expected, expected]);
+  assert.equal((await storedActions()).length, 0);
+});
+
+await check('запасной ключ «Подъезжаю» соответствует серверному формату', async api => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: {} });
+  try {
+    const first = api.createOutboxId();
+    const second = api.createOutboxId();
+    assert.match(first, /^[A-Za-z0-9_-]{16,128}$/);
+    assert.match(second, /^[A-Za-z0-9_-]{16,128}$/);
+    assert.notEqual(first, second);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'crypto', original);
+    else delete globalThis.crypto;
+  }
 });
 for(const status of [400,403,404,409,410,422])await check('confirmed permanent HTTP '+status+' does not block following action',async api=>{
  await api.enqueue(42,'message','rejected');await api.enqueue(42,'message','valid');let calls=0;

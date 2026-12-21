@@ -109,8 +109,8 @@ export function subscribeOutbox(fn: () => void): () => void {
 let seq = Date.now();
 export function createOutboxId(): string {
   seq += 1;
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID() : `${Date.now()}-${Math.random()}-${seq}`;
+  return typeof globalThis.crypto?.randomUUID === "function"
+    ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}-${seq}`;
 }
 
 /** Promise завершается только после commit, ошибки записи не маскируются под успех. */

@@ -1386,14 +1386,14 @@ internal fun DriverCabinetScreen(
 ) {
     val features = rememberFeatures()
     val taxiOn = features.isOn(Feature.Taxi)   // запуск волнами: такси выключено → без линии, панели и поездок такси
+    val meetingSession by ApiClient.sessionChanges.collectAsState()
     // Реальные опубликованные поездки водителя с сервера (раньше фильтровали демо-список по имени → всегда пусто).
-    var driverRides by remember { mutableStateOf<List<Ride>>(emptyList()) }
+    var driverRides by remember(meetingSession) { mutableStateOf<List<Ride>>(emptyList()) }
     // Отличаем «маршрутов нет» от «сеть упала»: иначе при обрыве водитель видит ложное «нет маршрутов».
-    var ridesError by remember { mutableStateOf(false) }
-    var ridesLoading by remember { mutableStateOf(true) }   // первая загрузка → скелетон вместо ложного «пусто»
+    var ridesError by remember(meetingSession) { mutableStateOf(false) }
+    var ridesLoading by remember(meetingSession) { mutableStateOf(true) }   // первая загрузка → скелетон вместо ложного «пусто»
     val ctx = LocalContext.current
     val rateScope = rememberCoroutineScope()
-    val meetingSession by ApiClient.sessionChanges.collectAsState()
     val departureOwner = meetingSession
     val returnRide = if (onReturnRide != null) rememberRideReturnActions(onReturnRide) else null
     val meetingAnswers = remember(meetingSession) { DriverMeetingAnswerState { meetingSession == ApiClient.queueSessionGeneration() } }
@@ -1469,7 +1469,7 @@ internal fun DriverCabinetScreen(
         }
     }
     val bookingsLifecycle = LocalLifecycleOwner.current.lifecycle
-    val needsBookingRefresh = driverBookings.any {
+    val needsBookingRefresh = driverRides.isNotEmpty() || driverBookings.any {
         it.status == "pending" || it.traveler != null ||
             ((it.routeDetour || it.meetingPointSet || it.meetingProposal != null) && it.status in CONTACT_STATUSES)
     }
@@ -1484,7 +1484,9 @@ internal fun DriverCabinetScreen(
     }
     LaunchedEffect(bookingsReload, ridesReload, meetingSession) {
         if (ApiClient.isLoggedIn()) ApiClient.getMyRestrictions().onSuccess { restrictions = it }
-        ApiClient.getDriverRides()
+        val loadedRides = ApiClient.getDriverRides()
+        if (meetingSession != ApiClient.queueSessionGeneration()) return@LaunchedEffect
+        loadedRides
             .onSuccess { driverRides = it.map { dto -> dto.toUiRide() }; ridesError = false }
             // 401 (не вошёл) → это не сеть, показываем обычное «пусто». Иначе — ошибка сети + «Повторить».
             .onFailure { e -> ridesError = ApiClient.isLoggedIn() && (e as? com.yuldash.app.data.ApiException)?.status != 401 }

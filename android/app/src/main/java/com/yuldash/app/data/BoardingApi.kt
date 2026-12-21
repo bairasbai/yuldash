@@ -119,6 +119,20 @@ internal fun NoShowTerms.afterRefusal(code: String, detail: JSONObject?, nowMs: 
  */
 internal object BoardingApi {
 
+    private suspend fun postDriverStatus(
+        bookingId: Int, status: String, owner: Long, meetingVersion: Int? = null, key: String? = null,
+    ): Result<JSONObject> = ApiClient.authorized(
+        "POST", "/bookings/$bookingId/driver-status",
+        JSONObject().put("status", status).put("meeting_version", meetingVersion), owner, idempotencyKey = key,
+    )
+
+    suspend fun driverStatus(
+        bookingId: Int, status: String, owner: Long = ApiClient.queueSessionGeneration(),
+        meetingVersion: Int? = null, key: String? = null,
+    ): Result<Unit> = OfflineTripSnapshotHooks.driverStatus(bookingId, status, owner) { generation ->
+        postDriverStatus(bookingId, status, generation, meetingVersion, key)
+    }
+
     suspend fun confirmControlCall(bookingId: Int, epoch: Int, owner: Long): Result<NoShowTerms> =
         ApiClient.authorized("POST", "/bookings/$bookingId/control-call", JSONObject().put("epoch", epoch), owner, oneShot = true)
             .map { parseNoShowTerms(it) }
@@ -126,7 +140,8 @@ internal object BoardingApi {
     /** «Сел»: подтверждённая бронь → «в пути». Не раньше чем за 30 минут до выезда; повтор — тот же ответ. */
     suspend fun markBoarded(bookingId: Int, owner: Long = ApiClient.queueSessionGeneration()): Result<BoardingResult> =
         OfflineTripSnapshotHooks.boarding(bookingId, "driver", owner) {
-            ApiClient.authorized("POST", "/bookings/$bookingId/driver-status", JSONObject().put("status", "boarded"), owner) }
+            postDriverStatus(bookingId, "boarded", owner)
+        }
 
     /** «Отменить» свою отметку — промахнулся карточкой. Только в первые 5 минут, позже сервер ответит 409. */
     suspend fun undoBoarded(bookingId: Int, owner: Long = ApiClient.queueSessionGeneration()): Result<BoardingResult> =
@@ -148,6 +163,6 @@ internal object BoardingApi {
         bookingId: Int, owner: Long = ApiClient.queueSessionGeneration(), meetingVersion: Int? = null,
     ): Result<NoShowTerms> =
         OfflineTripSnapshotHooks.arriving(bookingId, owner) {
-            ApiClient.authorized("POST", "/bookings/$bookingId/driver-status",
-                JSONObject().put("status", "arriving").put("meeting_version", meetingVersion), owner) }
+            postDriverStatus(bookingId, "arriving", owner, meetingVersion)
+        }
 }

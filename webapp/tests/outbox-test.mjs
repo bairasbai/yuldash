@@ -85,10 +85,11 @@ check(
 check(sent[1].url.includes("/driver-status"), "статус ушёл на свою ручку", sent[1].url);
 
 sent.length = 0;
+const arrivalKey = "qa-arriving-version-2";
 await ob.enqueue(7, "driver_status", "arriving");
-await ob.enqueue(7, "driver_status", "arriving", "qa-arriving-7", 2);
+await ob.enqueue(7, "driver_status", "arriving", arrivalKey, 2);
 await ob.flushOutbox();
-check(sent.length === 1 && sent[0].body?.meeting_version === 2 && sent[0].key === "qa-arriving-7",
+check(sent.length === 1 && sent[0].body?.meeting_version === 2 && sent[0].key === arrivalKey,
   "после восстановления «Подъезжаю» сохраняет версию и ключ; старая запись без версии не отправляется");
 
 // --- 4. Сервер отказал: очередь не застревает навсегда ---

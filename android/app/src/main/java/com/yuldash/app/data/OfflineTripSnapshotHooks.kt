@@ -161,7 +161,7 @@ internal object OfflineTripSnapshotHooks {
             when {
                 body.optString("status") in setOf("done", "cancelled") -> OfflineTripSnapshots.terminal(ticket?.ticket, bookingId, body.optString("status"), "driver")
                 status == "boarded" -> OfflineTripSnapshots.acknowledge(ticket, "driver", parseBoardingResult(body))
-                status in setOf("departed", "arriving") -> OfflineTripSnapshots.acknowledgePhase(ticket, status, body.optString("status"))
+                status in setOf("departed", "arriving") -> acknowledgeDriverPhase(ticket, status, body)
                 else -> if (ticket != null && OfflineTripSnapshots.current(ticket.ticket.owner)) {
                     OfflineTripSnapshots.privateChanged(ticket.ticket.owner, bookingId)
                 }
@@ -170,7 +170,15 @@ internal object OfflineTripSnapshotHooks {
     }
     suspend fun arriving(bookingId: Int, generation: Long, request: suspend () -> Result<JSONObject>): Result<NoShowTerms> {
         val ticket = OfflineTripSnapshots.gate.beginMutation(bookingId)?.takeIf { it.ticket.owner.generation == generation }
-        return request().map { OfflineTripSnapshots.acknowledgePhase(ticket, "arriving", it.optString("status")); parseNoShowTerms(it) }
+        return request().map { body ->
+            acknowledgeDriverPhase(ticket, "arriving", body)
+            parseNoShowTerms(body)
+        }
+    }
+    private suspend fun acknowledgeDriverPhase(ticket: SnapshotMutationTicket?, requested: String, body: JSONObject) {
+        // Точный повтор может вернуть уже сброшенную фазу после смены места.
+        val phase = body.opt("driver_phase") as? String ?: requested
+        OfflineTripSnapshots.acknowledgePhase(ticket, phase, body.optString("status"))
     }
     suspend fun rideTerminal(rideId: Int, request: suspend (Long) -> Result<JSONObject>): Result<Unit> {
         val generation = ApiClient.queueSessionGeneration()
