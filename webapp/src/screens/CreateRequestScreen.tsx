@@ -21,6 +21,7 @@ import { rideStopPickText } from "../components/StopSuggestField";
 import type { Settlement } from "../api/geo";
 import { minDateTimeNow } from "../utils/dateInput";
 import { parseWholeRubles } from "../utils/format";
+import { useRepeatRequestRoute, type RepeatedRequest } from "../utils/useRepeatRequestRoute";
 
 const MAX_PRICE_RUBLES = 1_000_000;
 
@@ -36,8 +37,27 @@ export default function CreateRequestScreen() {
   const { appText, lang } = useLang();
   const navigate = useNavigate();
 
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const repeated = useRepeatRequestRoute();
+  const [enteredFrom, setEnteredFrom] = useState("");
+  const [enteredTo, setEnteredTo] = useState("");
+  const [routeEdits, setRouteEdits] = useState<{ route: RepeatedRequest; from?: string; to?: string }>();
+  const edits = routeEdits?.route === repeated ? routeEdits : undefined;
+  const from = repeated ? edits?.from ?? repeated.from : enteredFrom;
+  const to = repeated ? edits?.to ?? repeated.to : enteredTo;
+
+  function changePlace(side: "from" | "to", value: string) {
+    if (repeated) {
+      setRouteEdits(previous => ({
+        ...(previous?.route === repeated ? previous : { route: repeated }),
+        [side]: value,
+      }));
+    } else if (side === "from") {
+      setEnteredFrom(value);
+    } else {
+      setEnteredTo(value);
+    }
+  }
+
   const [when, setWhen] = useState(""); // datetime-local
   const [seats, setSeats] = useState(1);
   const [maxPrice, setMaxPrice] = useState("");
@@ -89,6 +109,7 @@ export default function CreateRequestScreen() {
     : lang === "ba" ? town.name_ba || town.name_ru : town.name_ru;
 
   async function submit() {
+    if (repeated && !repeated.isCurrent()) return;
     if (!canSubmit || !isRideCategoryOpen(category, getFeatures())) return;
     const badInput = maxPriceInput.current?.validity.badInput || lastPriceBadInput.current;
     const submittedMaxPrice = !badInput && maxPrice !== "" ? parseWholeRubles(maxPrice, MAX_PRICE_RUBLES) : null;
@@ -182,16 +203,18 @@ export default function CreateRequestScreen() {
         <CityField
           label={appText("Откуда", "Ҡайҙан")}
           value={from}
-          onChange={setFrom}
-          onPick={(town) => setFrom(settlementText(town))}
+          suggestionsEnabled={!repeated || edits?.from !== undefined}
+          onChange={(value) => changePlace("from", value)}
+          onPick={(town) => changePlace("from", settlementText(town))}
           placeholder={appText("Город или село", "Ҡала йәки ауыл")}
         />
 
         <CityField
           label={appText("Куда", "Ҡайҙа")}
           value={to}
-          onChange={setTo}
-          onPick={(town) => setTo(settlementText(town))}
+          suggestionsEnabled={!repeated || edits?.to !== undefined}
+          onChange={(value) => changePlace("to", value)}
+          onPick={(town) => changePlace("to", settlementText(town))}
           placeholder={appText("Город или село", "Ҡала йәки ауыл")}
         />
 

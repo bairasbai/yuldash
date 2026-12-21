@@ -233,7 +233,11 @@ for (const lang of ["ru", "ba"]) {
       "/i18n/lang": langMock(lang),
       "react-router-dom": `export const useNavigate=()=>path=>globalThis.__tripChatPageNavigation.routes.push(path);`,
       "/api/bookings": `export const fetchMyBookings=async()=>globalThis.__tripChatPageNavigation.rows;`,
-      "/auth/AuthProvider": `export const useAuth=()=>({status:'authed'});`,
+      "/auth/AuthProvider": 'export const useAuth=()=>({status:"authed",user:{id:70}});',
+      "/api/client": 'export class ApiError extends Error {};' +
+        'export const getSessionGeneration=()=>"passenger-history-fixture";' +
+        'export const getAccountSession=()=>({generation:getSessionGeneration(),userId:70});' +
+        'export const isAccountSession=(owner)=>owner.generation===getSessionGeneration()&&owner.userId===70;',
       "/components/PartnerAd": `export default 'PartnerAdCard';export const usePartnerAds=()=>[];`,
     },
   });

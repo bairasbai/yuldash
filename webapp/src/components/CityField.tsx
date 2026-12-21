@@ -25,6 +25,7 @@ export default function CityField({
   placeholder,
   required,
   keepVillageDistrict = false,
+  suggestionsEnabled = true,
 }: {
   label: string;
   value: string;
@@ -34,6 +35,7 @@ export default function CityField({
   placeholder?: string;
   required?: boolean;
   keepVillageDistrict?: boolean;
+  suggestionsEnabled?: boolean;
 }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
@@ -45,6 +47,11 @@ export default function CityField({
   const justPicked = useRef(false);
 
   useEffect(() => {
+    if (!suggestionsEnabled) {
+      setItems([]);
+      setOpen(false);
+      return;
+    }
     if (justPicked.current) {
       justPicked.current = false;
       return;
@@ -58,16 +65,19 @@ export default function CityField({
     const timer = window.setTimeout(() => {
       searchSettlements(q, 8, ac.signal)
         .then((list) => {
+          if (ac.signal.aborted) return;
           setItems(list);
           setOpen(list.length > 0);
         })
-        .catch(() => setItems([])); // нет сети / нет ручки → обычное поле ввода
+        .catch(() => {
+          if (!ac.signal.aborted) setItems([]); // нет сети → обычное поле ввода
+        });
     }, TYPING_PAUSE_MS);
     return () => {
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [value]);
+  }, [value, suggestionsEnabled]);
 
   // Клик мимо — закрыть список.
   useEffect(() => {
@@ -97,13 +107,13 @@ export default function CityField({
           value={value}
           required={required}
           onChange={(e) => onChange(e.target.value)}
-          onFocus={() => items.length > 0 && setOpen(true)}
+          onFocus={() => suggestionsEnabled && items.length > 0 && setOpen(true)}
           placeholder={placeholder ?? appText("Начни вводить название", "Атамаһын яҙа башла")}
           autoComplete="off"
         />
       </label>
 
-      {open && items.length > 0 && (
+      {suggestionsEnabled && open && items.length > 0 && (
         <ul className="city-field__list" role="listbox">
           {items.map((s) => {
             const name = ru ? s.name_ru : s.name_ba || s.name_ru;

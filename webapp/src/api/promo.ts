@@ -6,7 +6,7 @@
 //  Бонус kind="boost" → бесплатные поднятия поездки; "welcome" — атрибуция.
 //  Появится на проде после мержа release → мягкая деградация.
 // ================================================================
-import { apiGet, apiPost } from "./client";
+import { apiCommand, apiGet } from "./client";
 
 export interface PromoApplyResult {
   ok: boolean;
@@ -38,12 +38,35 @@ export interface PromoMine {
   discount_used_order_id?: number | null;
 }
 
-export function applyPromo(code: string): Promise<PromoApplyResult> {
-  return apiPost<PromoApplyResult>("/promo/apply", { code });
+type PromoRequestOwner = Parameters<typeof apiCommand>[1];
+type PromoRequest = { signal: AbortSignal; allowAttempt: () => Promise<boolean> };
+
+export function applyPromo(owner: PromoRequestOwner, code: string, request: PromoRequest): Promise<PromoApplyResult> {
+  return apiCommand<PromoApplyResult>("/promo/apply", owner, {
+    ...request,
+    method: "POST",
+    body: JSON.stringify({ code }),
+    oneShot: true,
+  });
 }
 
-export function fetchPromoMine(signal?: AbortSignal): Promise<PromoMine> {
-  return apiGet<PromoMine>("/promo/mine", { signal });
+function isPromoMine(value: unknown): value is PromoMine {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { promo, redeemed_at, discount_kop, discount_available, discount_used_order_id } = value as Partial<PromoMine>;
+  if (promo !== null && (!promo || typeof promo.code !== "string" || !promo.code.trim() ||
+      typeof promo.title !== "string" || typeof promo.kind !== "string" || !Number.isSafeInteger(promo.perk_value))) {
+    return false;
+  }
+  return (redeemed_at == null || typeof redeemed_at === "string") &&
+    (discount_kop === undefined || Number.isSafeInteger(discount_kop)) &&
+    (discount_available === undefined || typeof discount_available === "boolean") &&
+    (discount_used_order_id == null || Number.isSafeInteger(discount_used_order_id));
+}
+
+export async function fetchPromoMine(owner: PromoRequestOwner, request: PromoRequest): Promise<PromoMine> {
+  const summary = await apiCommand<unknown>("/promo/mine", owner, { ...request, method: "GET" });
+  if (!isPromoMine(summary)) throw new TypeError("Invalid promo summary");
+  return summary;
 }
 
 /**
