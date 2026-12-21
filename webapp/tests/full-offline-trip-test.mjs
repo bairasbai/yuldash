@@ -377,6 +377,25 @@ await test("пауза до первой записи защищает пасп�
   assert.deepEqual(pass.pausedMeetingPoints, ["dropoff"]);
 });
 
+await test("ответ о повторной паузе убирает точку, даже когда другой запрос успел открыть ветвь", async () => {
+  const value = { ...snapshot, savedMeeting: { ru: "Ворота", ba: "Ҡапҡа" } };
+  const confirmed = { role: "passenger", status: "confirmed" };
+  const paused = { ...confirmed, paused_points: ["pickup"] };
+  await save(value);
+  await api.observeTripPass(owner, id, paused, await api.readTripPassRevision(owner, id));
+
+  const concurrentRevision = await api.readTripPassRevision(owner, id);
+  await api.observeTripPass(owner, id, confirmed, concurrentRevision, value);
+  assert.equal((await read()).savedMeeting?.ru, "Ворота");
+  await api.observeTripPass(owner, id, paused, concurrentRevision, value);
+  api = h.api = await import(bundle + "#" + ++instance);
+  await api.initializeSessionStorage();
+  const pass = await read();
+  assert.deepEqual(pass.pausedMeetingPoints, ["pickup"]);
+  assert.equal(pass.savedMeeting, undefined);
+  assert.equal(pass.pickup, "");
+});
+
 await test("F07 hide unmounts private fields while the disk write is running and keeps the receipt", async () => {
   await save();
   const pass = await read();

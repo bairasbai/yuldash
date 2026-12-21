@@ -2056,7 +2056,12 @@ internal fun ActiveTripContent(
                 )
             }
             // Пассажир до посадки: номер водителя и точка встречи. Без сети они в паспорте ниже.
-            pickupDetails?.takeIf { it.role in setOf("passenger", "driver") && it.status in setOf("pending", "confirmed", "onboard") }?.let { d -> item(key = "trip-pickup-stop") { BookingSegmentNote(d.pickupStop, d.dropoffStop, d.rideHasStops, d.fromCity, d.toCity) } }
+            pickupDetails?.takeIf { it.role in setOf("passenger", "driver") && it.status in setOf("pending", "confirmed", "onboard") }?.let { d ->
+                item(key = "trip-pickup-stop") {
+                    BookingSegmentNote(d.pickupStop, d.dropoffStop, d.rideHasStops, d.fromCity, d.toCity,
+                        pausedMeetingPoints = d.pausedMeetingPoints)
+                }
+            }
             item(key = "trip-traveler") {
                 TripBookingParticipants(authorityRevision.let { currentTripPrivateDetails(bookingId) }, role)
             }

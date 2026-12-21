@@ -664,7 +664,8 @@ export default function DriverCabinetScreen() {
                     {b.passenger_rating != null && `${b.traveler_name ? "" : " · "}★ ${b.passenger_rating.toFixed(1)}`}
                   </p>}
                   {/* Просьба о переднем месте — до решения: водитель знает, кого куда посадит. */}
-                  <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops} from={b.from_city} to={b.to_city} />
+                   <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops}
+                     from={b.from_city} to={b.to_city} pausedMeetingPoints={b.paused_points} />
                   <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
                   {b.manual_request_expires_at && (
                     <p className="act-card__text">

@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.parseBookingDetailsDto
 import kotlinx.coroutines.launch
 
@@ -51,10 +52,17 @@ internal fun MeetingMapButton(
             failed = false
             scope.launch {
                 try {
+                    val passportOwner = OfflineTripSnapshots.currentOwner()
                     val fresh = ApiClient.authorized(
                         "GET", "/bookings/$bookingId/details", null, owner, freshRead = true,
                     ).mapCatching { parseBookingDetailsDto(it) }.getOrNull()
                     if (!canOpen()) return@launch
+                    if (passportOwner != null && fresh != null && fresh.bookingId == bookingId && fresh.role == role &&
+                        fresh.pausedMeetingPoints.isNotEmpty()) {
+                        // The follow-up details and boarding-code requests may never arrive.
+                        OfflineTripSnapshots.revokeColdDurably(passportOwner, bookingId)
+                        if (!canOpen()) return@launch
+                    }
                     val proposal = fresh?.meetingProposal
                     val samePoint = when {
                         proposalId != null -> proposal != null && proposal.proposalId == proposalId && proposal.kind == kind &&

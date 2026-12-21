@@ -3299,7 +3299,8 @@ internal fun DriverCabinetContent(
                         if (b.minorPassenger && !bookingDecisionBlocked(b.bookingId)) {
                             PendingGuardianContactAction(b, boardingOwner)
                         }
-                        BookingSegmentNote(b.pickupStop, b.dropoffStop, b.rideHasStops, b.fromCity, b.toCity)
+                        BookingSegmentNote(b.pickupStop, b.dropoffStop, b.rideHasStops, b.fromCity, b.toCity,
+                            pausedMeetingPoints = b.pausedMeetingPoints)
                         ManualBookingDriverDetails(b)
                         PassengerMeetingPoint(b)   // RS-03 А: «место указано» — водитель знает до подтверждения
                         if (b.seats > 0) {

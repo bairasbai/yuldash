@@ -925,7 +925,8 @@ export default function ActiveTripScreen() {
     <>
       {header}
 
-      {!driverSegmentHidden && <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop} rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} />}
+      {!driverSegmentHidden && <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop}
+        rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} pausedMeetingPoints={details.paused_points} />}
       {details.role === "passenger" && <BookingCompositionSummary seats={details.seats}
         travelerCount={details.traveler_count} baggageSeats={details.baggage_seats} />}
       {details.role === "passenger" && details.schedule_offer && <PassengerScheduleOffer
@@ -1097,7 +1098,8 @@ export default function ActiveTripScreen() {
           </a>
         )}
 
-        {details.role === "driver" && st !== "cancelled" && contactUnlocked && details.pickup && (
+        {details.role === "driver" && st !== "cancelled" && contactUnlocked && details.pickup &&
+          !details.paused_points?.includes("pickup") && (
           <div className="info-row">
             <span className="info-row__k">{appText("Точка", "Нөктә")}</span>
             <span className="info-row__v">{details.pickup}</span>

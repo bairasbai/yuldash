@@ -154,7 +154,7 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
 
     @Test fun coldPassportIsReadOnlyInBashkirLight() = journey(AppLanguage.Ba, false)
 
-    @Test fun coldPassportKeepsPausedPickupOnlyInTheRouteSegment() {
+    private fun usePausedPickupResponse() {
         handler = { request ->
             if (request.path == "/bookings/11/details") {
                 val paused = detailsJson().put("paused_points", org.json.JSONArray(listOf("pickup")))
@@ -165,6 +165,10 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
                 MockResponse().setBody(paused.toString())
             } else defaultResponse(request)
         }
+    }
+
+    @Test fun coldPassportKeepsPausedPickupOnlyInTheRouteSegment() {
+        usePausedPickupResponse()
         val saved = runBlocking { saveCold() }
         server.shutdown()
         val lifecycleOwner = TestOwner()
@@ -175,6 +179,28 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         show("Ултырыу · Өҫтәмә инеү туҡтатылды. Бәйләнеш булғас, осрашыу урынын тикшер.")
         show("4821")
         compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.DESTROYED }
+    }
+
+    @Test fun readingThePauseFromTheMapInvalidatesTheOlderColdPassportWithoutAnotherGet() {
+        runBlocking { saveCold() }
+        usePausedPickupResponse()
+        val before = requests.count { it.path == "/bookings/11/details" }
+        compose.setContent {
+            YuldashTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    MeetingMapButton(11, "passenger", 2, "pickup", 55.1, 55.2,
+                        label = "Проверить карту", title = "Посадка")
+                }
+            }
+        }
+        compose.onNodeWithText("Проверить карту").performClick()
+        show("Не получилось проверить место встречи. Повтори попытку.")
+        assertEquals(before + 1, requests.count { it.path == "/bookings/11/details" })
+        server.shutdown()
+        reopenAuthority()
+        OfflineTripSnapshots.init(context)
+        assertNull("The paused map cannot be restored from the previous grant",
+            runBlocking { OfflineTripSnapshots.loadColdPassport(owner(), 11) })
     }
 
     @Test fun backgroundHidesColdPrivatePixelsAndAccessibility() {

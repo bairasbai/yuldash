@@ -356,7 +356,8 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
         </div>
       )}
       {(b.status !== "done" || completedContactsVisible(b.completedContactDeadline)) &&
-        <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops} from={b.from_city} to={b.to_city} />}
+        <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops}
+          from={b.from_city} to={b.to_city} pausedMeetingPoints={b.paused_points} />}
       <MeetingPointNote b={b} onChanged={reload} />
       <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
       <DriverProposalAnswer key={`${session}:${b.booking_id}`} b={b} onDone={reload} />
