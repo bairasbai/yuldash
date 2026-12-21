@@ -166,7 +166,11 @@ for (const [lang, caption, status] of [
     "/i18n/lang": langMock(lang),
     "react-router-dom": "export const useNavigate = () => () => {};",
     "/api/instant": "export const fetchMyOrders = async () => globalThis.__cancelHistoryFixture.rows;",
-    "/api/client": "export class ApiError extends Error {}",
+    "/api/client": `export const getAccountSession = () => ({ generation: "cancel-history", userId: 71 });
+      export const getSessionGeneration = () => "cancel-history";
+      export const isAccountSession = owner => owner?.generation === "cancel-history" && owner?.userId === 71;
+    `,
+    "/utils/sessionCredentials": "export const subscribeSessionChanges = () => () => {};",
   } });
   const openHistory = async (order) => {
     globalThis.__cancelHistoryFixture.rows = [{...historyBase, id: 71, ...order}];

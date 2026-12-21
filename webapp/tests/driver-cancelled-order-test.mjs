@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { all, bundleComponent, langMock, mount, text } from "./shallow-harness.mjs";
 import {
   canRestoreDriverOrder,
   driverOrderState,
@@ -95,6 +96,53 @@ check(
   clearStoredDriverOrder(storage, "active", 18) && !values.has("active"),
   "завершившийся текущий заказ удаляется из localStorage"
 );
+
+for (const [lang, finishName] of [["ru", "Завершить поездку"], ["ba", "Сәфәрҙе тамамлау"]]) {
+  const Navigator = await bundleComponent("src/screens/TaxiDriverNavigationScreen.tsx", {
+    mocks: {
+      "../i18n/lang": langMock(lang),
+      "../utils/format": "export const hhmm = () => ''; export const kopExactLabel = () => 'Учебная подпись';",
+    },
+  });
+  let submitted = 0;
+  const onFinish = () => { submitted++; };
+  const props = {
+    order: { eta_min: 0, passenger_name: "Учебный пассажир", from_text: "Начало", to_text: "Конец" },
+    pos: null,
+    busy: false,
+    actionError: "",
+    onFinish,
+  };
+  const view = mount(Navigator, props);
+  try {
+    const idle = view.render().props;
+    const footer = idle.footer;
+    check(footer.type === "button" && footer.props.type === "button" && !footer.props.disabled &&
+      text(footer) === finishName && (footer.props["aria-label"] ?? text(footer)) === finishName,
+      "кнопка завершения доступна, видима и подписана до ожидания: " + lang);
+    footer.props.onClick();
+    check(submitted === 1 && !all(idle.body).some(node => node.props?.role === "alert"),
+      "штатное нажатие вызывает переданный обработчик один раз без предупреждения: " + lang);
+
+    view.props = { ...props, busy: true };
+    const pending = view.render().props.footer;
+    check(pending.type === "button" && pending.props.disabled && pending.props.onClick === onFinish &&
+      pending.props.children?.props?.["aria-hidden"] === true &&
+      pending.props.children.props.className.includes("spinner") && text(pending) === "",
+      "при ожидании остаётся заблокированная кнопка с прежним индикатором: " + lang);
+    check(pending.props["aria-label"] === finishName,
+      "кнопка сохраняет доступное имя при ожидании: " + lang);
+
+    const actionError = "Учебный ответ об ошибке";
+    view.props = { ...props, actionError };
+    const failed = view.render().props;
+    const notice = all(failed.body).find(node => node.props?.className === "tdn-err");
+    check(notice?.type === "p" && text(notice) === actionError && notice.props.role === "alert",
+      "текущая ошибка сохраняет текст и объявляется как alert: " + lang);
+  } finally {
+    view.unmount();
+  }
+}
 
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);
