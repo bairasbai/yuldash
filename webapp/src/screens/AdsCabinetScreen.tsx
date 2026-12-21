@@ -7,10 +7,12 @@
 //  доверии», подтверждает админ), продлить истёкшее (снова через редактор).
 //  Появится на проде после мержа release → мягкая деградация 404/405.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration, isAccountSession } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchAdPackages,
   fetchAdsMine,
@@ -24,10 +26,13 @@ import {
 } from "../api/ads";
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
+import PaymentInfoScreen from "./PaymentInfoScreen";
 import { CabinetMetric } from "../components/cabinetUi";
 import { IconReceipt, IconMegaphone, IconWarn } from "../components/Icons";
 
 type Status = "loading" | "error" | "soon" | "ready";
+type PaymentConfirmation = { amount: number };
+type HelpEntry = { key: string; confirmation: PaymentConfirmation };
 
 /** Двуязычная подпись статуса объявления + тон бейджа (AdStatusBadge в приложении). */
 function statusMeta(s: string, ru: boolean): { label: string; cls: string } {
@@ -48,9 +53,24 @@ function statusMeta(s: string, ru: boolean): { label: string; cls: string } {
 }
 
 export default function AdsCabinetScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const { status, user } = useAuth();
+  const userId = status === "authed" ? user?.id ?? null : null;
+  return <CabinetForSession key={JSON.stringify([generation, userId])} generation={generation} userId={userId} />;
+}
+
+function CabinetForSession({ generation, userId }: { generation: string; userId: number | null }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const helpRequested = location.state?.adPaymentHelp === true;
+  const lifetime = useRef<AbortController | null>(null);
+  const currentLocationKey = useRef(location.key);
+  const currentConfirmation = useRef<PaymentConfirmation | null>(null);
+  const pendingHelp = useRef<{ sourceKey: string; confirmation: PaymentConfirmation } | null>(null);
+  const [helpEntry, setHelpEntry] = useState<HelpEntry | null>(null);
 
   const [status, setStatus] = useState<Status>("loading");
   const [ads, setAds] = useState<AdMine[]>([]);
@@ -58,7 +78,7 @@ export default function AdsCabinetScreen() {
 
   const [payBusy, setPayBusy] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
-  const [paid, setPaid] = useState<{ amount: number } | null>(null);
+  const [paid, setPaid] = useState<PaymentConfirmation | null>(null);
   // Тарифы — для витрины, пока объявлений нет. Их сбой витрину не ломает: список просто пуст.
   const [packages, setPackages] = useState<AdPackage[] | null>(null);
   const [submitBusy, setSubmitBusy] = useState<string | null>(null);
@@ -89,9 +109,60 @@ export default function AdsCabinetScreen() {
 
   useEffect(() => {
     const ac = new AbortController();
+    lifetime.current = ac;
     load(ac.signal);
-    return () => ac.abort();
+    return () => {
+      lifetime.current = null;
+      ac.abort();
+    };
   }, [load]);
+
+  const ownsScreen = useCallback((scope: AbortController | null) => (
+    scope !== null && scope === lifetime.current && !scope.signal.aborted &&
+    userId !== null && isAccountSession({ generation, userId })
+  ), [generation, userId]);
+
+  useLayoutEffect(() => {
+    currentLocationKey.current = location.key;
+    const opening = pendingHelp.current;
+    if (!opening || opening.sourceKey === location.key) return;
+
+    pendingHelp.current = null;
+    // Новая запись истории привязана к заявке, из которой открыли справку.
+    if (navigationType === "PUSH" && helpRequested && opening.confirmation === currentConfirmation.current &&
+        ownsScreen(lifetime.current)) {
+      setHelpEntry({ key: location.key, confirmation: opening.confirmation });
+    }
+  }, [helpRequested, location.key, navigationType, ownsScreen]);
+
+  function showConfirmation(amountKop: number) {
+    const confirmation = { amount: Math.round(amountKop / 100) };
+    currentConfirmation.current = confirmation;
+    pendingHelp.current = null;
+    setHelpEntry(null);
+    setPaid(confirmation);
+  }
+
+  function canUseConfirmation(confirmation: PaymentConfirmation) {
+    return confirmation === currentConfirmation.current && currentLocationKey.current === location.key &&
+      pendingHelp.current === null && ownsScreen(lifetime.current);
+  }
+
+  function openPaymentHelp(confirmation: PaymentConfirmation) {
+    if (!canUseConfirmation(confirmation)) return;
+    pendingHelp.current = { sourceKey: location.key, confirmation };
+    navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, {
+      state: { adPaymentHelp: true },
+    });
+  }
+
+  function dismissConfirmation(confirmation: PaymentConfirmation) {
+    if (!canUseConfirmation(confirmation)) return;
+    currentConfirmation.current = null;
+    setHelpEntry(null);
+    setPaid(null);
+    load(lifetime.current?.signal);
+  }
 
   /**
    * Продлить показ. Заявку создаёт СЕРВЕР, и только после этого показываем реквизиты.
@@ -101,19 +172,22 @@ export default function AdsCabinetScreen() {
    * переводил деньги, а заявки не появлялось — и через несколько дней реклама гасла.
    */
   async function onRenew(ad: AdMine) {
+    const scope = lifetime.current;
+    if (!ownsScreen(scope)) return;
     setPayBusy(ad.id);
     setPayError(null);
     try {
       const res = await renewAd(ad.id);
-      setPaid({ amount: Math.round(res.amount_kop / 100) });
+      if (ownsScreen(scope)) showConfirmation(res.amount_kop);
     } catch (e) {
+      if (!ownsScreen(scope)) return;
       setPayError(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось продлить. Попробуй снова.", "Оҙайтып булманы. Ҡабат ҡара.")
       );
     } finally {
-      setPayBusy(null);
+      if (ownsScreen(scope)) setPayBusy(null);
     }
   }
 
@@ -134,27 +208,34 @@ export default function AdsCabinetScreen() {
   }
 
   async function onPay(ad: AdMine) {
+    const scope = lifetime.current;
+    if (!ownsScreen(scope)) return;
     setPayBusy(ad.id);
     setPayError(null);
     try {
       const res = await payAd(ad.id);
-      setPaid({ amount: Math.round(res.amount_kop / 100) });
+      if (ownsScreen(scope)) showConfirmation(res.amount_kop);
     } catch (e) {
+      if (!ownsScreen(scope)) return;
       setPayError(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось создать оплату. Попробуй снова.", "Түләү булдырырға булманы. Ҡабат ҡара.")
       );
     } finally {
-      setPayBusy(null);
+      if (ownsScreen(scope)) setPayBusy(null);
     }
+  }
+
+  if (paid && helpRequested && helpEntry?.confirmation === paid && helpEntry.key === location.key) {
+    return <PaymentInfoScreen />;
   }
 
   // ---- Заявка на оплату создана (СБП «на доверии») ----
   if (paid) {
     return (
       <>
-        <SubHeader title={appText("Оплата размещения", "Урынлаштырыу түләүе")} onBack={() => { setPaid(null); load(); }} />
+        <SubHeader title={appText("Оплата размещения", "Урынлаштырыу түләүе")} onBack={() => dismissConfirmation(paid)} />
         <div className="state" style={{ paddingTop: 20 }}>
           <div className="state__icon"><IconReceipt size={34} /></div>
           <h2>{appText("Заявка на оплату создана", "Түләү заявкаһы булдырылды")}</h2>
@@ -164,10 +245,10 @@ export default function AdsCabinetScreen() {
               `${paid.amount.toLocaleString("ru-RU")} ₽ СБП аша «ышаныс менән» күсер. Алғас — иғлан күрһәтелә башлай. Был күршеләрсә, ҡулдан.`
             )}
           </p>
-          <button type="button" className="btn-soft" style={{ minHeight: 48 }} onClick={() => navigate("/payment-info")}>
+          <button type="button" className="btn-soft" style={{ minHeight: 48 }} onClick={() => openPaymentHelp(paid)}>
             {appText("Как оплатить", "Нисек түләргә")}
           </button>
-          <button type="button" className="btn-primary" style={{ marginTop: 10 }} onClick={() => { setPaid(null); load(); }}>
+          <button type="button" className="btn-primary" style={{ marginTop: 10 }} onClick={() => dismissConfirmation(paid)}>
             {appText("Готово", "Әҙер")}
           </button>
         </div>

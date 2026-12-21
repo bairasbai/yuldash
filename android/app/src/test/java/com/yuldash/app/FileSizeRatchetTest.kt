@@ -34,7 +34,7 @@ class FileSizeRatchetTest {
         "ParcelsScreen.kt" to 3044,
         "YuldashApp.kt" to 2718,   // 13.11.2026: нижнее меню и оболочка вкладок перенесены в HomeShell.kt. 01.11.2026 (RS-03 А): +9 — состояние точек встречи брони (сейвер — data/MeetingPointDto.kt, UI — MeetingPointPicker.kt) и их передача в bookWithStatus
         "CourierScreen.kt" to 2553,
-        "SecondaryScreens.kt" to 2345,   // 23.10.2026: −229 — «Мои подписки» уехали в RouteWatchesScreen.kt, сетевая часть — в data/RouteWatchApi.kt; потолок опущен
+        "SecondaryScreens.kt" to 2119,   // 21.12.2026 — очередь заявок на оплату вынесена в AdminPaymentRequestsScreen.kt
         "MapScreen.kt" to 2224,   // 16.10.2026: ряд из 12 чипов → 4 вопроса, условия — в NearbyFiltersPanel.kt; −9 мёртвых импортов
         "AccessibilityScreens.kt" to 2150,   // 13.10.2026: +1 — импорт withResumed для того же фикса микрофона
         "TaxiTripScreen.kt" to 1629,
