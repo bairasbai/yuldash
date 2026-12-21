@@ -4,7 +4,7 @@
 //  (POST) с живой доставкой через WebSocket /ws/bookings/{id}.
 //  WS-авторизация: первым кадром {"type":"auth","token":"<jwt>"}.
 // ================================================================
-import { API_BASE, apiGet, apiPost, apiDelete, apiUpload, getToken, getSessionGeneration, ApiError, isOwnApiUrl, refreshRejectedToken } from "./client";
+import { API_BASE, apiCommand, apiGet, apiPost, apiDelete, apiUpload, getToken, getSessionGeneration, isAccountSession, ApiError, isOwnApiUrl, refreshRejectedToken } from "./client";
 import { listenDriverLocation } from "../utils/tripLocationListen";
 import { tripLocationUrl, type SocketLike } from "../utils/tripLocationShare";
 
@@ -265,11 +265,15 @@ export function openBookingChat(
 // ---- Чат такси-заказа (зеркало chat.py: /instant/orders/{id}/messages + /ws/instant/{id}/chat) ----
 // Писать можно только в активном заказе (accepted..onboard); читать — плюс done/cancelled.
 
+type TaxiChatOwner = { generation: string; userId: number };
+
 export function fetchOrderMessages(
   orderId: number,
-  signal?: AbortSignal
+  signal: AbortSignal,
+  owner: TaxiChatOwner,
 ): Promise<ChatMessage[]> {
-  return apiGet<ChatMessage[]>(`/instant/orders/${orderId}/messages?limit=500`, {
+  return apiCommand<ChatMessage[]>(`/instant/orders/${orderId}/messages?limit=500`, owner, {
+    method: "GET",
     signal,
   });
 }
@@ -277,11 +281,19 @@ export function fetchOrderMessages(
 export function sendOrderMessageRest(
   orderId: number,
   text: string,
-  voiceUrl?: string
+  voiceUrl: string | undefined,
+  scope: { owner: TaxiChatOwner; signal: AbortSignal; beforePost: () => void },
 ): Promise<ChatMessage> {
-  return apiPost<ChatMessage>(`/instant/orders/${orderId}/messages`, {
-    text,
-    voice_url: voiceUrl,
+  return apiPost<ChatMessage>(`/instant/orders/${orderId}/messages`, { text, voice_url: voiceUrl }, {
+    signal: scope.signal,
+    _generation: scope.owner.generation,
+    oneShot: true,
+    beforePost: () => {
+      if (scope.signal.aborted || !isAccountSession(scope.owner)) {
+        throw new Error("Taxi chat scope changed");
+      }
+      scope.beforePost();
+    },
   });
 }
 
@@ -293,16 +305,22 @@ export function openOrderChat(
     onOpen?: () => void;
     onClose?: () => void;
     onError?: () => void;
-  }
+  },
+  scope: { owner: TaxiChatOwner; signal: AbortSignal },
 ): { send: (text: string) => boolean; close: () => void } {
+  let closed = false;
+  const current = () => !closed && !scope.signal.aborted && isAccountSession(scope.owner);
   const token = getToken();
+  if (!token || !current()) return { send: () => false, close: () => {} };
   const ws = new WebSocket(`${wsBase()}/ws/instant/${orderId}/chat`);
 
   ws.onopen = () => {
-    if (token) ws.send(JSON.stringify({ type: "auth", token }));
+    if (!current()) return;
+    ws.send(JSON.stringify({ type: "auth", token }));
     handlers.onOpen?.();
   };
   ws.onmessage = (ev) => {
+    if (!current()) return;
     try {
       const data = JSON.parse(ev.data);
       if (data?.type === "message") handlers.onMessage(data as ChatMessage);
@@ -310,16 +328,22 @@ export function openOrderChat(
       /* не-JSON кадр — игнор */
     }
   };
-  ws.onclose = () => handlers.onClose?.();
-  ws.onerror = () => handlers.onError?.();
+  ws.onclose = () => { if (current()) handlers.onClose?.(); };
+  ws.onerror = () => { if (current()) handlers.onError?.(); };
 
   return {
     send: (text: string) => {
-      if (ws.readyState !== WebSocket.OPEN) return false;
+      if (!current() || ws.readyState !== WebSocket.OPEN) return false;
       ws.send(JSON.stringify({ type: "message", text }));
       return true;
     },
     close: () => {
+      if (closed) return;
+      closed = true;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
       try {
         ws.close();
       } catch {
