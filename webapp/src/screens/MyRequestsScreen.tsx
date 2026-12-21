@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
-import { cancelRequest, fetchMatchRides, fetchMyRequests, type RideRequestRow } from "../api/requests";
+import { getSessionGeneration } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import { cancelRequest, fetchMatchRides, fetchMyRequests, type PartialFeed, type RideRequestRow } from "../api/requests";
 import type { Ride } from "../api/rides";
 import { useLang } from "../i18n/lang";
 import { IconCalendar, IconChat, IconChevron, IconPencil, IconProfile, IconRequest, IconTrash, IconWallet } from "../components/Icons";
@@ -14,6 +16,65 @@ import PartialFeedNotice from "../components/PartialFeedNotice";
 
 type ViewState = "loading" | "error" | "ready";
 
+type ReadView = { state: ViewState };
+type RequestReadScope = {
+  generation: string;
+  controller: AbortController | null;
+  view: ReadView | null;
+};
+
+function useRequestRead<T>(read: (signal: AbortSignal) => Promise<T>, accept: (data: T) => void) {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const scopeRef = useRef<RequestReadScope | null>(null);
+  const [view, setView] = useState<ReadView>({ state: "loading" });
+
+  const load = useCallback(async (scope: RequestReadScope) => {
+    if (scopeRef.current !== scope || scope.generation !== getSessionGeneration()) return;
+    scope.controller?.abort();
+    const controller = new AbortController();
+    scope.controller = controller;
+
+    const current = () => scopeRef.current === scope && scope.controller === controller
+      && !controller.signal.aborted && scope.generation === getSessionGeneration();
+    const publish = (state: ViewState) => {
+      const next = { state };
+      scope.view = next;
+      setView(next);
+    };
+
+    publish("loading");
+    try {
+      const result = await read(controller.signal);
+      if (!current()) return;
+      accept(result);
+      publish("ready");
+    } catch {
+      if (current()) publish("error");
+    } finally {
+      if (scope.controller === controller) scope.controller = null;
+    }
+  }, [accept, read]);
+
+  useLayoutEffect(() => {
+    const scope: RequestReadScope = { generation, controller: null, view: null };
+    scopeRef.current = scope;
+    void load(scope);
+    return () => {
+      if (scopeRef.current === scope) scopeRef.current = null;
+      scope.controller?.abort();
+    };
+  }, [generation, load]);
+
+  function retry() {
+    const scope = scopeRef.current;
+    if (scope?.view === view && view.state !== "loading" && scope.generation === getSessionGeneration()) {
+      void load(scope);
+    }
+  }
+
+  return { state: view.state, retry };
+}
+
 const STATUS: Record<string, [string, string, string]> = {
   // В Android пилюля статуса всегда мятная (RequestSummaryCard: Surface(CanonMint)).
   active: ["Активна", "Әүҙем", "badge--mint"],
@@ -24,32 +85,17 @@ const STATUS: Record<string, [string, string, string]> = {
 /** Автоподбор поездок под заявку: те же состояния и открытие карточки, что в Android. */
 function MatchingRidesSection({ requestId }: { requestId: number }) {
   const { appText } = useLang();
-  const [state, setState] = useState<ViewState>("loading");
   const [rides, setRides] = useState<Ride[]>([]);
   const [partial, setPartial] = useState(false);
   const [openedRide, setOpenedRide] = useState<Ride | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setState("loading");
-    setPartial(false);
-    fetchMatchRides(requestId, signal)
-      .then((rows) => {
-        if (signal?.aborted) return;
-        setRides(rows.items);
-        setPartial(rows.partial);
-        setState("ready");
-      })
-      .catch((error) => {
-        if (signal?.aborted || error?.name === "AbortError") return;
-        setState("error");
-      });
-  }, [requestId]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+  const read = useCallback((signal: AbortSignal) => fetchMatchRides(requestId, signal), [requestId]);
+  const accept = useCallback((rows: PartialFeed<Ride>) => {
+    if (!Array.isArray(rows?.items) || typeof rows.partial !== "boolean") throw new Error("Invalid matching rides");
+    setRides(rows.items);
+    setPartial(rows.partial);
+  }, []);
+  const { state, retry } = useRequestRead(read, accept);
 
   return (
     <section className="my-request-matches" aria-label={appText("Подходящие поездки", "Тап килгән сәфәрҙәр")}>
@@ -63,7 +109,7 @@ function MatchingRidesSection({ requestId }: { requestId: number }) {
       {state === "error" && (
         <div className="my-request-matches__status" role="alert">
           <span>{appText("Не удалось загрузить.", "Йөкләп булманы.")}</span>
-          <button type="button" className="my-request-matches__retry" onClick={() => load()}>
+          <button type="button" className="my-request-matches__retry" onClick={retry}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>
@@ -90,7 +136,14 @@ function MatchingRidesSection({ requestId }: { requestId: number }) {
           ))}
         </div>
       )}
-      {state === "ready" && partial && <PartialFeedNotice empty={rides.length === 0} />}
+      {state === "ready" && partial && (
+        <>
+          <PartialFeedNotice empty={rides.length === 0} />
+          <button type="button" className="my-request-matches__retry" onClick={retry}>
+            {appText("Повторить поиск", "Эҙләүҙе ҡабатлау")}
+          </button>
+        </>
+      )}
       {openedRide && <RideSheet ride={openedRide} onClose={() => setOpenedRide(null)} />}
     </section>
   );
@@ -101,29 +154,15 @@ export default function MyRequestsScreen() {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
-  const [state, setState] = useState<ViewState>("loading");
   const [requests, setRequests] = useState<RideRequestRow[]>([]);
   const [cancelTarget, setCancelTarget] = useState<RideRequestRow | null>(null);
   const returnFocusRef = useRef<{ trigger: HTMLButtonElement; fallback: HTMLButtonElement | null } | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setState("loading");
-    fetchMyRequests(signal)
-      .then((rows) => {
-        setRequests(rows);
-        setState("ready");
-      })
-      .catch((error) => {
-        if (signal?.aborted || error?.name === "AbortError") return;
-        setState("error");
-      });
+  const accept = useCallback((rows: RideRequestRow[]) => {
+    if (!Array.isArray(rows)) throw new Error("Invalid request list");
+    setRequests(rows);
   }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+  const { state, retry } = useRequestRead(fetchMyRequests, accept);
 
   useEffect(() => {
     if (cancelTarget || !returnFocusRef.current) return;
@@ -142,7 +181,7 @@ export default function MyRequestsScreen() {
       {state === "error" && (
         <ErrorState
           title={appText("Не удалось загрузить заявки", "Заявкаларҙы йөкләп булманы")}
-          onRetry={() => load()}
+          onRetry={retry}
         />
       )}
 

@@ -139,18 +139,16 @@ export default function ScheduledOrdersScreen() {
       setStatus("ready");
     } catch (e) {
       if (request.current !== ac) return;
-      // 404: старый сервер. 401 и смена сессии: не оставляем карточки прошлого аккаунта.
+      // Ошибка чтения не подтверждает пустой список. После 401, 404 или смены сеанса
+      // прежние карточки и действия недоступны, пока список не загрузится снова.
       if (generation !== getSessionGeneration() || (e instanceof ApiError && (e.status === 404 || e.status === 401))) {
         setRows([]);
         setActivated([]);
         setCancelTarget(null);
         setActionNote(null);
-        setStale(false);
-        setStatus("ready");
-      } else {
-        setStale(true);
-        setStatus("ready");
       }
+      setStale(true);
+      setStatus("ready");
     } finally {
       window.clearTimeout(deadlineId);
       if (request.current === ac) request.current = null;
