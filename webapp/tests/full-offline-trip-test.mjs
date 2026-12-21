@@ -300,7 +300,41 @@ for (const lang of ["ru", "ba"]) await test("F07 offline card renders original c
   const view = await viewOf(PassCard, { pass });
   assert(text(view.tree).includes("QA001"));
   assert(text(view.tree).includes("4931"));
+  assert(text(view.tree).includes(snapshot.pickup));
 });
+
+for (const lang of ["ru", "ba"]) await test("офлайн-паспорт показывает сохранённый ориентир и убирает его после чтения паузы: " + lang, async () => {
+  h.lang = lang;
+  const details = {
+    booking_id: id, ride_id: 4, status: "confirmed", role: "passenger", contact_unlocked: true,
+    from_city: snapshot.fromCity, to_city: snapshot.toCity, depart_at: snapshot.departAt,
+    driver_name: snapshot.driverName, driver_car: snapshot.driverCar, driver_phone: snapshot.driverPhone,
+    pickup: "Ургаза", pickup_stop: "Ургаза", price: 300, seats: 1,
+  };
+  const landmark = {
+    meet_landmark_ru: "Тестовые ворота", meet_landmark_ba: "Һынау ҡапҡаһы", meet_lat: 52.4, meet_lng: 58.2,
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify({ ...details, ...landmark }));
+  await api.fetchBookingDetails(id, undefined, true);
+  globalThis.fetch = async () => { throw new Error("offline passport must not fetch"); };
+  api = h.api = await import(bundle + "#" + ++instance);
+  await api.initializeSessionStorage();
+  const pass = childPass(await viewOf(Fallback));
+  const card = await viewOf(PassCard, { pass });
+  const label = lang === "ba" ? landmark.meet_landmark_ba : landmark.meet_landmark_ru;
+  assert.ok(text(card.tree).includes(label));
+  assert.ok(text(card.tree).includes(lang === "ba" ? "Һаҡланған урын" : "Сохранённое место"));
+  assert.ok(text(card.tree).includes(lang === "ba" ? "Бәйләнеш булғас" : "когда появится связь"));
+  assert.ok(!text(card.tree).includes("Точка встречи"));
+  assert.ok(!JSON.stringify(pass).includes("52.4"), "паспорт PWA хранит название, не точные координаты");
+
+  globalThis.fetch = async () => new Response(JSON.stringify({ ...details, paused_points: ["pickup"] }));
+  await api.fetchBookingDetails(id);
+  const fresh = await viewOf(PassCard, { pass: await read() });
+  assert.ok(!text(fresh.tree).includes(label));
+  assert.ok(text(fresh.tree).includes("Ургаза"));
+});
+
 await test("F07 hide unmounts private fields while the disk write is running and keeps the receipt", async () => {
   await save();
   const pass = await read();

@@ -1776,17 +1776,20 @@ internal fun ActiveTripContent(
     val gpsAction = rememberDriverGpsAction(bookingId)
     val displayedPickup = pickupDetails
     val driverPickupPaused = role == "driver" && "pickup" in displayedPickup?.pausedMeetingPoints.orEmpty()
+    fun verifiedPickupForArrival() = displayedPickup?.takeIf { shown ->
+        val fresh = currentTripPrivateDetails(bookingId)
+        shown.role == "driver" && fresh != null && fresh.meetingVersion == shown.meetingVersion &&
+            "pickup" !in fresh.pausedMeetingPoints
+    }
+    val arrivalReady = authorityRevision.let { verifiedPickupForArrival() != null }
     fun updateTripStatus(st: String) {
         val bid = bookingId
         if (!isTripChatActive() || stageBlocked) return
         val point = if (st == "arriving" && role == "driver" && bid != null) {
-            val fresh = currentTripPrivateDetails(bid)
-            if (displayedPickup == null || displayedPickup.role != "driver" || fresh == null ||
-                fresh.meetingVersion != displayedPickup.meetingVersion || "pickup" in fresh.pausedMeetingPoints) {
-                tripDetails.retry()
+            verifiedPickupForArrival() ?: run {
+                tripDetails.refresh()
                 return
             }
-            displayedPickup
         } else null
         val queueSession = tripSession
         val gpsTicket = if (role == "driver" && bid != null) gpsAction.begin(bid) else null
@@ -1815,7 +1818,7 @@ internal fun ActiveTripContent(
                                 arrivalVerified = s.arrivalVerified
                                 aloneWithDriver = s.aloneWithDriver; peerId = s.peerId; boardingUndoSec = s.boardingUndoSec
                                 inTransit.accept(s)
-                                if (isTripDetailsCurrent()) tripDetails.serverReached(tripDetails.failure, role, bookingStatus)
+                                if (isTripDetailsCurrent()) tripDetails.refresh()
                             }
                         }
                     }
@@ -1826,7 +1829,7 @@ internal fun ActiveTripContent(
                             if (!isTripSessionCurrent()) return@onFailure
                             Toast.makeText(context, if (saved) queuedMsg else queueSaveFailMsg, Toast.LENGTH_SHORT).show()
                         } else if (e is ApiException) {
-                             if (e.detailCode in setOf("detour_branch_paused", "meeting_point_stale")) tripDetails.retry()
+                             if (e.detailCode in setOf("detour_branch_paused", "meeting_point_stale")) tripDetails.refresh()
                             Toast.makeText(context, serverSaid(e, statusErrMsg), Toast.LENGTH_LONG).show()
                         }
                     }
@@ -1949,6 +1952,8 @@ internal fun ActiveTripContent(
                         (bookingId != null && role == "passenger") || (driverPickupPaused && nextTripStatus == "arriving")
                     },
                     statusBlocked = stageBlocked,
+                    primaryBlocked = stageBlocked ||
+                        (bookingId != null && role == "driver" && nextTripStatus == "arriving" && !arrivalReady),
                     onMessage = { showChatView(true) },   // переписка — отдельным экраном, как в мессенджерах
                     unread = chat.unread,
                     onPrimary = {

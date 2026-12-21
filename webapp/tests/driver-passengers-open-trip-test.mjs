@@ -225,6 +225,37 @@ for (const [outcome, label] of [["accepted", "успех"], ["conflict", "кон
   }
 }
 
+await t.test("«Подъезжаю» из кабинета после обрыва хранит исходный ключ и версию точки", async () => {
+  const calls = globalThis.__cabinetArrival = { sent: [], queued: [] };
+  const key = "qa-cabinet-arriving-1";
+  const row = { ...ROWS[0], meeting_version: 7, no_show_needs_arriving: true };
+  const { h, tree } = await open("ru", [row], {
+    "/api/bookings": `
+      import { ApiError } from "/api/client";
+      export const fetchDriverBookings = async () => globalThis.__dpRows;
+      export const rateBooking = async () => ({});
+      export const markArriving = async (...args) => {
+        globalThis.__cabinetArrival.sent.push(args);
+        throw new ApiError(0, "response lost");
+      };
+    `,
+    "/utils/outbox": `
+      export const createOutboxId = () => "${key}";
+      export const enqueue = async (...args) => globalThis.__cabinetArrival.queued.push(args);
+    `,
+  });
+  try {
+    ofType(rowOf(tree, 1), "DriverNoShow")[0].props.onArriving();
+    await h.settle();
+    assert.deepEqual(calls.sent, [[1, 7, key]]);
+    assert.deepEqual(calls.queued, [[1, "driver_status", "arriving", key, 7]]);
+    assert.ok(text(h.tree).includes("Нет сети — отправим позже"));
+  } finally {
+    h.unmount();
+    delete globalThis.__cabinetArrival;
+  }
+});
+
 // После выхода из завершённой поездки пассажир возвращается к своему чеку из истории.
 // Исполняется настоящий MyRidesScreen; карточка остаётся поверхностным узлом с его обработчиками.
 const passengerRows = ["done", "cancelled", "pending", "confirmed", "onboard"].map((status, index) => ({

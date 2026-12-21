@@ -24,6 +24,7 @@ export interface TripPass {
   driverPhone: string;
   boardingCode: string;
   pickup: string;
+  savedMeeting?: { ru: string; ba: string };
   pickupStop?: string | null;
   dropoffStop?: string | null;
   rideHasStops?: boolean;
@@ -39,6 +40,7 @@ export type TripPassState = BoardingUndoTerms & {
   role?: "driver" | "passenger";
   cancelled_in_transit?: boolean;
   cancelled_in_transit_at?: string | null;
+  paused_points?: readonly string[];
 };
 export type TripPassRecord =
   | { status: "terminal"; cancelledInTransitAt?: number }
@@ -73,6 +75,8 @@ export function validTripPass(pass: TripPass, owner: TripPassOwner, bookingId: n
     Number.isFinite(pass.price) && pass.price >= 0 && positiveTripId(pass.seats) && positiveTripId(pass.rideId) &&
     [pass.fromCity, pass.toCity, pass.departAt, pass.driverName, pass.driverCar, pass.driverPlate,
       pass.driverPhone, pass.boardingCode, pass.pickup].every(value => typeof value === "string") &&
+    (pass.savedMeeting === undefined ||
+      (typeof pass.savedMeeting?.ru === "string" && typeof pass.savedMeeting?.ba === "string")) &&
     (pass.payMethod === undefined || ["cash", "sbp", "negotiate"].includes(pass.payMethod)) &&
     [pass.pickupStop, pass.dropoffStop].every(value => value == null || typeof value === "string") &&
     (pass.rideHasStops === undefined || typeof pass.rideHasStops === "boolean");

@@ -137,6 +137,10 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         mount(saved, language, dark, lifecycleOwner)
         val calls = requests.size
         show(if (language == AppLanguage.Ba) "Сәфәр паспорты" else "Паспорт поездки")
+        show(if (language == AppLanguage.Ba) "QA BA · current-pin" else "QA RU · current-pin")
+        show(if (language == AppLanguage.Ba) "Бәйләнеш булғас, осрашыу урынын тикшер."
+            else "Проверь место встречи, когда появится связь.")
+        compose.onNodeWithText("QA public stop").assertDoesNotExist()
         assertTrue(OfflineTripSnapshots.canDrawCold(saved))
         assertFalse(OfflineTripSnapshots.allowsLive(11))
         assertNull(OfflineTripSnapshots.privatePass(11))

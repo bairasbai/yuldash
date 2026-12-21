@@ -348,6 +348,10 @@ export async function fetchBookingDetails(
   setCompletedContactDeadline(details, started);
   setTravelerNameDeadline(details, started.monotonic);
   if (details.booking_id === id && (details.role === "driver" || details.role === "passenger")) {
+    const customPickup = !details.paused_points?.includes("pickup") && (
+      details.meet_lat != null || details.meet_lng != null || details.meet_note ||
+      details.meet_landmark_ru || details.meet_landmark_ba
+    );
     const snapshot = saveOffline && details.contact_unlocked &&
       (details.status === "confirmed" || details.status === "onboard")
       ? {
@@ -361,6 +365,10 @@ export async function fetchBookingDetails(
           driverPlate: details.driver_plate ?? "",
           driverPhone: details.driver_phone,
           pickup: details.pickup,
+          savedMeeting: customPickup ? {
+            ru: [details.meet_landmark_ru, details.meet_note].filter(Boolean).join(" · "),
+            ba: [details.meet_landmark_ba || details.meet_landmark_ru, details.meet_note].filter(Boolean).join(" · "),
+          } : undefined,
           pickupStop: details.pickup_stop,
           dropoffStop: details.dropoff_stop,
           rideHasStops: details.ride_has_stops,
@@ -671,8 +679,12 @@ export interface ArrivingResult {
  * ручка, что «Выехал/Подъезжаю» на экране поездки; повтор срок не сдвигает (сервер). Раньше чем за
  * 30 минут до выезда — 409 `arriving_too_early` (приёмка PR184): пассажиру ничего не уходит.
  */
-export function markArriving(id: number, version?: number): Promise<ArrivingResult> {
-  return apiPost<ArrivingResult>(`/bookings/${id}/driver-status`, { status: "arriving", meeting_version: version })
+export function markArriving(id: number, version: number, key: string): Promise<ArrivingResult> {
+  const owner = getAccountSession();
+  return apiPost<ArrivingResult>(
+    `/bookings/${id}/driver-status`, { status: "arriving", meeting_version: version },
+    { _generation: owner?.generation, idempotencyKey: key },
+  )
     .then((result) => { emitDriverAction(id, false); return result; });
 }
 

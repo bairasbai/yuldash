@@ -123,6 +123,7 @@ internal fun rememberDriverActivePassengerBookings(
                                 stageDecisions = driverStageDecisions,
                                 boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
                                 meetingVersion = b.meetingVersion,
+                                onArrivalChanged = onRefusalChanged,
                                 onBoardingResult = onBoardingResult?.let { apply -> { result -> apply(b.bookingId, result) } },
                             )
                         }

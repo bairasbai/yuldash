@@ -54,6 +54,9 @@ export async function observeTripPass(
     await change(owner, bookingId, (previous, closedRides) => {
       if (snapshot && closedRides.has(snapshot.rideId)) return { result: true, record: closeTripPass(previous) };
       let record = acceptTripPassState(previous, state, revision);
+      if (record?.status !== "terminal" && record?.pass?.savedMeeting && state.paused_points?.includes("pickup")) {
+        record = { ...record, pass: { ...record.pass, savedMeeting: undefined } };
+      }
       if (record && record.status !== "terminal" && !record.hidden && !record.cancellationKey && snapshot &&
           snapshot.bookingId === bookingId && revision !== undefined && revision ===
           (previous && previous.status !== "terminal" ? previous.revision : null) && record.status === state.status) {

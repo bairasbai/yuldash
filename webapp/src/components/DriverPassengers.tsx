@@ -56,6 +56,7 @@ import { useDriverStages } from "../utils/useDriverStages";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { SeasonalDetourNotice } from "./SeasonalDetourNotice";
 import { MeetingMapButton } from "./MeetingMapButton";
+import { createOutboxId, enqueue } from "../utils/outbox";
 
 /** RS-03 А: точное место встречи/высадки пассажира для водителя.
  *  До подтверждения — только факт «место указано»; при confirmed/onboard — ориентир/пояснение
@@ -224,6 +225,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
     id: number, fn: () => Promise<T>, fail: { ru: string; ba: string },
     done?: { ru: string; ba: string }, gps?: { rideId: number; closing: boolean },
     accepted: (result: T) => boolean = () => true,
+    saveOffline?: () => Promise<void>,
   ) {
     if (pendingAction.current || busyId || session !== getSessionGeneration()) return;
     const action = { ticket: gps ? beginDriverClick(id, gps.rideId, gps.closing) : null };
@@ -244,6 +246,15 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
       if (succeeded && done) setNote(appText(done.ru, done.ba));
       load();
     } catch (e) {
+      if (saveOffline && e instanceof ApiError && e.status === 0 && session === getSessionGeneration()) {
+        try {
+          await saveOffline();
+          if (isCurrent()) setNote(appText("Нет сети — отправим позже", "Селтәр юҡ — һуңыраҡ ебәрербеҙ"));
+        } catch {
+          if (isCurrent()) setNote(appText(fail.ru, fail.ba));
+        }
+        return;
+      }
       if (!isCurrent()) return;
       finish(false);
       setNote(e instanceof ApiError && e.message ? e.message : appText(fail.ru, fail.ba));
@@ -257,6 +268,18 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
         setBusyId(null);
       }
     }
+  }
+
+  function arrive(b: DriverBookingRow) {
+    const version = b.meeting_version ?? 0;
+    const key = createOutboxId();
+    void act(
+      b.booking_id, () => markArriving(b.booking_id, version, key),
+      { ru: "Не удалось сохранить статус. Проверь сеть.", ba: "Хәлде һаҡлап булманы. Селтәрҙе тикшер." },
+      { ru: "Пассажир уведомлён", ba: "Пассажир хәбәрҙар ителде" },
+      { rideId: b.ride_id ?? 0, closing: false }, undefined,
+      () => enqueue(b.booking_id, "driver_status", "arriving", key, version),
+    );
   }
 
   async function sendRating(b: DriverBookingRow, n: number) {
@@ -414,15 +437,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                           outcome => outcome?.state === "applied" && outcome.trip?.status === "cancelled",
                         );
                       }}
-                      onArriving={() =>
-                        void act(
-                          b.booking_id,
-                          () => markArriving(b.booking_id, b.meeting_version ?? 0),
-                          { ru: "Не удалось сохранить статус. Проверь сеть.", ba: "Хәлде һаҡлап булманы. Селтәрҙе тикшер." },
-                          { ru: "Пассажир уведомлён", ba: "Пассажир хәбәрҙар ителде" },
-                          { rideId: b.ride_id ?? 0, closing: false }
-                        )
-                      }
+                      onArriving={() => { if (!stageBlocked) arrive(b); }}
                     />
                   )}
 
