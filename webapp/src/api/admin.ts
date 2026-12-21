@@ -383,8 +383,12 @@ export function setAdStatus(id: string, status: string): Promise<unknown> {
 }
 
 /** DELETE /admin/ads/{id} — мягкое удаление (в архив). */
-export function archiveAd(id: string): Promise<{ ok: boolean }> {
-  return apiDelete<{ ok: boolean }>(`/admin/ads/${id}`);
+export function archiveAd(
+  id: string,
+  owner: { generation: string; userId: number },
+  allowAttempt: () => Promise<boolean>,
+): Promise<{ ok: boolean }> {
+  return apiCommand(`/admin/ads/${id}`, owner, { method: "DELETE", oneShot: true, allowAttempt });
 }
 
 // ----------------------------- 9. Заявки таксистов + города -----------------------------
