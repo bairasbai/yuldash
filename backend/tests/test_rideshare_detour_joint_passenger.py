@@ -130,6 +130,28 @@ def test_exact_quote_and_consent_replays_keep_timestamps_and_do_not_accept_for_d
 
 
 @postgres
+def test_pause_keeps_joint_passenger_consent_readable_and_refuses_new_consent(joint_offer):
+    case = joint_offer
+    offer = _show_and_commit(case, _measured(case))
+    pickup = json.loads(_original_terms(case)[2])["pickup"]
+    paused = json.dumps({pickup["shared_branch"]["branch_id"]: []})
+    case.config.rideshare_detour_seasonal_branches = paused
+    with Session(engine) as session, pytest.raises(HTTPException) as denied:
+        _accept(session, case, offer.offer_id, offer.maximum_rubles)
+    assert denied.value.detail["code"] == "detour_branch_paused"
+
+    case.config.rideshare_detour_seasonal_branches = ""
+    with Session(engine) as session:
+        saved = _accept(session, case, offer.offer_id, offer.maximum_rubles)
+        assert saved is not None and saved.passenger_confirmed_at is not None
+        session.commit()
+    case.config.rideshare_detour_seasonal_branches = paused
+    with Session(engine) as session:
+        assert _read(session, case, actor="driver", offer_id=offer.offer_id) == saved
+        assert _accept(session, case, offer.offer_id, offer.maximum_rubles) == saved
+
+
+@postgres
 def test_only_the_booking_passenger_can_show_and_consent_and_outsiders_cannot_read(joint_offer):
     case = joint_offer
     driver_measurement = _measured(case, actor="driver")

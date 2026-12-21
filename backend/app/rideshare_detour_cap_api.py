@@ -52,6 +52,11 @@ class LockedDetourCapRequest:
     checked_at: datetime
     shared_route_available: bool = False
 
+    def require_passage(self, session: Session, config: Settings) -> None:
+        proposal = json.loads(self.evidence.snapshot.raw_proposal)
+        seasonal.require_available(session, self.ride, seasonal.proposal_choices(self.booking, proposal),
+                                   config=config, now=self.checked_at)
+
 
 def _configured_positive(value: int | str | None) -> int:
     if isinstance(value, str) and len(value) <= 10 and value.isascii() and value.isdecimal():
@@ -141,6 +146,7 @@ def _has_timely_shared_route(ride: Ride, snapshot: AddressDetourSnapshot, catalo
 def lock_current_detour_cap_request(
     session: Session, booking_id: int, user: User, *, proposal_id: str, base_version: int,
     role: Literal["passenger", "driver", "participant"], policy: DetourCapApiPolicy, check_shared_route: bool = False,
+    require_passage: bool = True,
 ) -> LockedDetourCapRequest | None:
     """Acquire current booking and road inputs in their normal PostgreSQL lock order."""
     connection = session.connection()
@@ -178,8 +184,9 @@ def lock_current_detour_cap_request(
     now = detour_observation_time(session)
     if now >= cutoff or (prior is not None and now < prior.observed_at):
         return None
-    seasonal.require_available(session, ride, seasonal.proposal_choices(booking, json.loads(snapshot.raw_proposal)),
-                               config=settings, now=now)
     evidence = DetourCapRequestEvidence(snapshot, active[0], revision, cutoff, _authority(policy, active[0], revision, cutoff))
     shared_route_available = check_shared_route and _has_timely_shared_route(ride, snapshot, catalog, now)
-    return LockedDetourCapRequest(ride, booking, evidence, now, shared_route_available=shared_route_available)
+    current = LockedDetourCapRequest(ride, booking, evidence, now, shared_route_available=shared_route_available)
+    if require_passage:
+        current.require_passage(session, settings)
+    return current

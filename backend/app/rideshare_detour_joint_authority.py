@@ -27,6 +27,10 @@ class LockedJointDetourCapRequest:
     evidence: JointDetourCapEvidence
     policy: DetourCapApiPolicy
 
+    def require_passage(self, session: Session, config: Settings) -> None:
+        seasonal.require_available(session, self.ride, seasonal.stored_choices(self.booking),
+                                   config=config, now=detour_observation_time(session))
+
 
 def lock_current_joint_detour_cap_request(
     session: Session,
@@ -39,6 +43,7 @@ def lock_current_joint_detour_cap_request(
     dropoff_proposal_version: int,
     role: Literal["passenger", "driver", "participant"],
     config: Settings,
+    require_passage: bool = True,
 ) -> LockedJointDetourCapRequest | None:
     """Capture both stored agreements and the current policy, leaving all locks to the caller."""
     if (
@@ -84,7 +89,6 @@ def lock_current_joint_detour_cap_request(
 
     prior = session.get(DetourGroupObservation, ride.id, populate_existing=True)
     observed_at = detour_observation_time(session)
-    seasonal.require_available(session, ride, seasonal.stored_choices(booking), config=config, now=observed_at)
     try:
         if read_detour_cap_api_policy(config.model_copy()) != policy:
             return None
@@ -97,4 +101,7 @@ def lock_current_joint_detour_cap_request(
     )
     if evidence is None:
         return None
-    return LockedJointDetourCapRequest(ride, booking, evidence, policy)
+    current = LockedJointDetourCapRequest(ride, booking, evidence, policy)
+    if require_passage:
+        current.require_passage(session, config)
+    return current

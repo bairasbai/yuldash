@@ -535,7 +535,7 @@ def _answer_with_cap(session: Session, booking_id: int, user: User, body: Answer
         snap, cap = verified.current.evidence.snapshot, verified.cap
         proposal = json.loads(snap.raw_proposal)
         rideshare_detour.require_fallback(booking, ride, cap.kind, proposal["detour_fallback"], snap.pin)
-        values = _apply_values_from_proposal(cap.kind, proposal)
+        values = _apply_values_from_proposal(booking, cap.kind, proposal)
         values.update(
             meet_version=booking.meet_version + 1, meet_proposal="",
             detour_agreements_json=rideshare_detour.approved_terms(
@@ -628,7 +628,7 @@ def answer(body: AnswerIn, booking_id: int,
             )
         else:
             rideshare_detour.protect_agreed_point(booking, kind)
-        values.update(_apply_values_from_proposal(kind, proposal))
+        values.update(_apply_values_from_proposal(booking, kind, proposal))
         seasonal.require_available(session, ride, choices, config=settings, now=utcnow())
     _update_answer_values(session, booking, body.base_version, values)
     session.commit()
@@ -689,8 +689,10 @@ def _proposal_body(kind: str, raw: Optional[MeetingIn], validated: Optional[tupl
     return {"point": {"lat": lat, "lng": lng, "note": note, "landmark_id": landmark_id, "clear": False}}
 
 
-def _apply_values_from_proposal(kind: str, proposal: dict) -> dict:
+def _apply_values_from_proposal(booking: Booking, kind: str, proposal: dict) -> dict:
     p = proposal.get("point") or {}
-    if p.get("clear"):
-        return meeting_points.meeting_point_values(kind, None)
-    return meeting_points.meeting_point_values(kind, (p.get("lat"), p.get("lng"), p.get("note") or "", p.get("landmark_id")))
+    point = None if p.get("clear") else (p.get("lat"), p.get("lng"), p.get("note") or "", p.get("landmark_id"))
+    values = meeting_points.meeting_point_values(kind, point)
+    if kind == "pickup" and (values["meet_lat"], values["meet_lng"]) != (booking.meet_lat, booking.meet_lng):
+        values.update(meeting_points.reset_pickup_arrival(booking))
+    return values

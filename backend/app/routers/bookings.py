@@ -1760,7 +1760,13 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
     # остановки из справочника сёл. Неизвестная справочнику остановка, город и бронь без места
     # (PR184) — без отказа и без «подтверждено по GPS».
     if body.status == "arriving":
-        detour_seasonal.require_stored_side(session, ride, booking, "pickup", config=settings, now=utcnow())
+        pickup = detour_seasonal.stored_choices(booking)["pickup"]
+        if detour_seasonal.paused_sides(session, ride, {"pickup": pickup}, config=settings, now=utcnow(), lock=True):
+            if booking.driver_phase != "arriving" or booking.arriving_at is None:
+                raise detour_seasonal.paused_error()
+            if keyed:
+                return idempotency.booking_applied(session, booking, ride, user.id)
+            return {"ok": True, "already": True, "driver_phase": ""}
         entry = snapshot_cached()
         # Раньше срока «Подъезжаю» не принимаем (приёмка PR184; у остановки — позже на путь до неё):
         # ни фазы, ни `arriving_at`, ни пуша — отказ раньше любых записей.

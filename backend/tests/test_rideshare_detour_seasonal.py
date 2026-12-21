@@ -302,6 +302,8 @@ def test_closure_does_not_send_the_passenger_to_a_closed_pickup_or_mark_no_show(
         booking.driver_phase = "arriving"
         booking.arriving_at = _submission_cutoff(ride_id, 180)
         booking.arrival_verified = True
+        booking.control_call_at = booking.arriving_at
+        epoch = booking.control_call_epoch
         session.add(booking)
         session.commit()
     before = _booking_state(bid)
@@ -316,8 +318,9 @@ def test_closure_does_not_send_the_passenger_to_a_closed_pickup_or_mark_no_show(
         assert response.json()["meet_lat"] is None
     outsider = user_factory("Не участник")
     assert client.get(f"/bookings/{bid}/detour", headers=outsider["auth"]).status_code in (403, 404)
+    replay = client.post(f"/bookings/{bid}/driver-status", headers=driver["auth"], json={"status": "arriving"})
+    assert replay.status_code == 200 and replay.json()["already"] is True
     for path, payload in (
-        ("driver-status", {"status": "arriving"}),
         ("driver-status", {"status": "boarded"}),
         ("no-show", None),
         ("cancel", {"reason": "no_show"}),
@@ -330,6 +333,10 @@ def test_closure_does_not_send_the_passenger_to_a_closed_pickup_or_mark_no_show(
     assert clear.status_code == 200, clear.text
     accepted = _agree(client, driver, bid, explicit=False, version=3, proposal_id="clear-winter")
     assert accepted.status_code == 200 and not accepted.json().get("paused_points")
+    with Session(engine) as session:
+        moved = session.get(Booking, bid)
+        assert moved.driver_phase == "" and moved.arriving_at is None and moved.arrival_verified is False
+        assert moved.control_call_at is None and moved.control_call_epoch == epoch + 1
 
 
 def test_main_road_departure_and_per_booking_emergency_remain_available(client, seasonal_trip, monkeypatch):

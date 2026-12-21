@@ -254,9 +254,11 @@ def test_driver_must_recheck_after_osrm_before_any_write(client, cap_answer_case
     assert answer.status_code == 409
     assert len(requests) == 2
     if change == "seasonal_pause":
-        for response in (answer, _quote(client, booking_id, passenger, scope),
-                         _accept(client, booking_id, passenger, scope, offer), _read(client, booking_id, driver, scope)):
+        for response in (answer, _quote(client, booking_id, passenger, scope)):
             assert (response.status_code, response.json()["detail"]["code"]) == (409, "detour_branch_paused")
+        for response in (_accept(client, booking_id, passenger, scope, offer), _read(client, booking_id, driver, scope)):
+            assert response.status_code == 200 and response.json()["passenger_confirmed"] is True
+            assert response.json()["offer_id"] == offer["offer_id"]
     with Session(engine) as session:
         booking = session.get(Booking, booking_id)
         assert rideshare_detour.agreements(booking) == {}

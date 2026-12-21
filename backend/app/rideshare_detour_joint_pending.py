@@ -154,10 +154,12 @@ def _open_offer(
 ) -> tuple[PendingJointDetourCap, datetime] | None:
     if not joint_detour_cap_enabled(config):
         return None
-    current = lock_joint_detour_cap_intent(session, intent, user, role=role, config=config)
+    current = lock_joint_detour_cap_intent(session, intent, user, role=role, config=config, require_passage=False)
     if current is None:
         return None
     opened = current_pending_joint_offer_under_locks(session, current, config)
+    if opened is None or opened[0].passenger_confirmed_at is None:
+        current.require_passage(session, config)
     if opened is None:
         return None
     row, now = opened

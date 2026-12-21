@@ -205,6 +205,7 @@ export default function ActiveTripScreen() {
   const pendingDriverClick = useRef<ReturnType<typeof beginDriverClick>>(null);
   useEffect(() => () => { finishDriverClick(pendingDriverClick.current, false); pendingDriverClick.current = null; }, [bookingId]);
   const [phaseNote, setPhaseNote] = useState("");
+  const [meetingMap, setMeetingMap] = useState<"checking" | "failed" | null>(null);
   // «Выехал» без сети ждал в очереди, а сервер потом отказал: «Нет сети — отправим позже» больше неправда — пишем отказ.
   useBookingRefusal(bookingId, (refusal) => { if (refusal.kind === "driver_status") setPhaseNote(refusal.message); });
   /** Окно «Завершить поездку?» — завершение нельзя вернуть, случайный тап его не делает. */
@@ -346,10 +347,26 @@ export default function ActiveTripScreen() {
     }
   }, [applyBookingDetails, bookingId, sessionGeneration]);
 
+  async function openMeetingMap(kind: "pickup" | "dropoff", lat: number, lng: number) {
+    setMeetingMap("checking");
+    const updated = await syncBookingDetails(true);
+    if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
+    setMeetingMap(updated ? null : "failed");
+    const fresh = rawDetailsRef.current;
+    if (!updated || !fresh || fresh.role !== "passenger" || fresh.status === "cancelled" ||
+        fresh.paused_points?.includes(kind)) return;
+    const latestLat = kind === "pickup" ? fresh.meet_lat : fresh.alight_lat;
+    const latestLng = kind === "pickup" ? fresh.meet_lng : fresh.alight_lng;
+    if (latestLat === lat && latestLng === lng) {
+      window.location.assign(`https://yandex.ru/maps/?rtext=~${lat},${lng}&rtt=auto`);
+    }
+  }
+
   useEffect(() => {
     const lifetime = new AbortController();
     detailsLifetime.current = lifetime;
     setDetourScope(null);
+    setMeetingMap(null);
     tripRef.current = null;
     boardingSnapshotRef.current = null;
     detailsStatusRef.current = null;
@@ -418,7 +435,10 @@ export default function ActiveTripScreen() {
           return true;
         }
         const elapsed = Date.now() - lastDetailsAtRef.current;
-        if (rawDetailsRef.current?.traveler_name || shouldRefreshBookingDetails(previousStatus, fresh.status, elapsed)) {
+        const details = rawDetailsRef.current;
+        const hasMeetingPoint = details?.meet_lat != null || details?.alight_lat != null ||
+          details?.meeting_proposal != null || Boolean(details?.paused_points?.length);
+        if (details?.traveler_name || hasMeetingPoint || shouldRefreshBookingDetails(previousStatus, fresh.status, elapsed)) {
           void syncBookingDetails();
         }
         return true;
@@ -1105,11 +1125,16 @@ export default function ActiveTripScreen() {
             <span className="info-row__k">{pickup ? appText("Место посадки", "Ултырыу урыны") : appText("Место высадки", "Төшөү урыны")}</span>
             <span className="info-row__v">
               {label}
-              {lat != null && lng != null && <a href={`https://yandex.ru/maps/?rtext=~${lat},${lng}&rtt=auto`} target="_blank" rel="noopener noreferrer"
-                style={{ minHeight: 48, display: "flex", alignItems: "center" }}>{appText("На карте →", "Картала →")}</a>}
+              {lat != null && lng != null && <button type="button" className="btn-soft trip-btn"
+                disabled={meetingMap === "checking"} onClick={() => void openMeetingMap(kind, lat, lng)}>
+                {appText("На карте →", "Картала →")}
+              </button>}
             </span>
           </div>;
         })}
+        {meetingMap === "failed" && <p className="form-error" role="alert">
+          {appText("Не получилось проверить место встречи. Повтори попытку.", "Осрашыу урынын тикшереп булманы. Ҡабатлап ҡара.")}
+        </p>}
 
       </div>
 

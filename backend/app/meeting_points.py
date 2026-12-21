@@ -36,6 +36,14 @@ def meeting_point_values(kind: str, validated: tuple | None) -> dict:
     return {prefix + "lat": lat, prefix + "lng": lng, prefix + "note": note, prefix + "landmark_id": landmark_id}
 
 
+def reset_pickup_arrival(booking: Booking) -> dict:
+    return {
+        "driver_phase": "departed" if booking.driver_phase == "departed" else "",
+        "arriving_at": None, "arrival_verified": False,
+        "control_call_at": None, "control_call_epoch": booking.control_call_epoch + 1,
+    }
+
+
 # Что возвращают эндпоинты брони (раньше — response_model=Booking, который теперь утёк бы
 # новыми полями). Явный список: только эти поля плюс политика точек встречи ниже. Никаких
 # model_dump()/__dict__ — новое поле Booking сюда само не попадёт (сторож в тестах).

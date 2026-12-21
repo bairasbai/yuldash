@@ -110,7 +110,7 @@ def read_joint_cap(
 ):
     config = _active_settings()
     intent = scope.intent(booking_id)
-    current = lock_joint_detour_cap_intent(session, intent, user, role="participant", config=config)
+    current = lock_joint_detour_cap_intent(session, intent, user, role="participant", config=config, require_passage=False)
     if current is None:
         raise _unavailable()
     receipt = current_joint_detour_receipt_under_locks(session, current)
@@ -118,6 +118,8 @@ def read_joint_cap(
         return {"state": "confirmed", "receipt": _receipt_out(receipt)}
 
     pending = current_pending_joint_offer_under_locks(session, current, config)
+    if pending is None or pending[0].passenger_confirmed_at is None:
+        current.require_passage(session, config)
     if pending is None and current_joint_offer_time_under_locks(session, current, config) is None:
         raise _unavailable()
     if user.id == current.evidence.driver_id and (pending is None or pending[0].passenger_confirmed_at is None):

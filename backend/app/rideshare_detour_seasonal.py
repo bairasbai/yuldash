@@ -126,7 +126,7 @@ def _policy(
 
 
 def _branch_at(
-    session: Session, item: AddressChoice, slot: AddressSlot, edge_slots: tuple[AddressSlot, ...], *, lock: bool,
+    session: Session, item: AddressChoice, slot: AddressSlot, edge_slots: tuple[AddressSlot, ...],
 ) -> str | None:
     pin, landmark_id = item.pin, item.landmark_id
     branch = _shared_branch(slot, edge_slots, landmark_id)
@@ -141,8 +141,8 @@ def _branch_at(
     query = select(PickupPoint.id).where(
         PickupPoint.is_seed.is_(True),
         PickupPoint.lat == pin[0], PickupPoint.lng == pin[1], PickupPoint.id.in_(members),
-    ).order_by(PickupPoint.id)
-    matching = session.exec(query.with_for_update(read=True) if lock else query).all()
+    )
+    matching = session.exec(query).all()
     if landmark_id not in matching:
         return None
     branch_ids = {branch for identifier in matching for branch in members[identifier]}
@@ -167,6 +167,12 @@ def paused_sides(
         item for slot in slots for branch in slot.shared_branches
         if branch.branch_id in confirmations for item in branch.landmark_ids
     }
+    if lock and slots:
+        # Match the shared-route lock order even when pickup has the larger ID.
+        selected = {item.landmark_id for item in custom.values() if type(item.landmark_id) is int}
+        if selected:
+            session.exec(select(PickupPoint.id).where(PickupPoint.id.in_(selected)).order_by(PickupPoint.id)
+                         .with_for_update(read=True)).all()
     paused = set()
     candidates = {}
     catalog = None
@@ -184,7 +190,7 @@ def paused_sides(
         except DetourMeasurementUnavailable:
             paused.add(kind)
             continue
-        branch = _branch_at(session, item, slot, edge_slots, lock=lock)
+        branch = _branch_at(session, item, slot, edge_slots)
         if branch is None:
             paused.add(kind)
         elif branch in confirmations:
