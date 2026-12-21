@@ -83,6 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Me | null>(null);
   // Чтобы обработчик 401 не тянул stale-замыкания.
   const mounted = useRef(true);
+  const latestProfileRefresh = useRef(0);
   const retrySessionRef = useRef<() => void>(() => {});
   const retrySession = useCallback(() => retrySessionRef.current(), []);
 
@@ -220,9 +221,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const refresh = useCallback(async () => {
     const generation = getSessionGeneration();
+    const revision = ++latestProfileRefresh.current;
     try {
       const me = await fetchMe();
-      if (!mounted.current || generation !== getSessionGeneration() || !getToken()) return;
+      if (!mounted.current || revision !== latestProfileRefresh.current ||
+          generation !== getSessionGeneration() || !getToken()) return;
       setUser(me);
       setStatus("authed");
     } catch {

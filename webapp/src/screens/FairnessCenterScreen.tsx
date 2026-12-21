@@ -6,25 +6,99 @@
 //  плохой поездки: «что теперь со мной?» (надёжность, страйки,
 //  пауза) и «что с моим спором?» (чей сейчас ход).
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchMyIncidents,
   fetchStanding,
   type Incident,
   type Standing,
 } from "../api/incidents";
-import { fetchMyRestrictions, type Restriction } from "../api/safety";
-import { LoadingList } from "../components/States";
+import { fetchMyRestrictions } from "../api/safety";
+import { ErrorState, LoadingList } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconChevron, IconShield, IconWarn } from "../components/Icons";
 import { formatWhen } from "../utils/format";
 import { LATE_DISRUPTION_TITLE, LATE_DISRUPTION_TYPE } from "../utils/lateDisruption";
 import { DETOUR_TITLE, DETOUR_TYPE, canRespondToDetour, detourKindLabel } from "../utils/detourIncident";
 
-type Status = "loading" | "error" | "soon" | "ready";
+type ReadState<T> = { status: "loading" | "error" | "needs-refresh" } | { status: "ready"; value: T };
+type FairnessOwner = NonNullable<ReturnType<typeof getAccountSession>>;
+type FairnessUser = NonNullable<ReturnType<typeof useAuth>["user"]>;
+
+function matchingOwner(userId: number): FairnessOwner | null {
+  const owner = getAccountSession();
+  return owner?.userId === userId ? owner : null;
+}
+
+function useFairnessRead<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  valid: (value: T) => boolean,
+  owner: FairnessOwner | null,
+  ownsScreen: (scope: FairnessOwner) => boolean,
+) {
+  const [snapshot, setSnapshot] = useState<{ owner: FairnessOwner | null; state: ReadState<T> }>(
+    () => ({ owner, state: { status: "loading" } }),
+  );
+  const [mountOwner] = useState(owner);
+  const lastOwner = useRef(owner);
+  const active = useRef<AbortController | null>(null);
+
+  const cancel = useCallback(() => {
+    active.current?.abort();
+    active.current = null;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (lastOwner.current === owner) return;
+    lastOwner.current = owner;
+    cancel();
+    setSnapshot({ owner, state: { status: "needs-refresh" } });
+  }, [owner, cancel]);
+
+  const load = useCallback((scope: FairnessOwner | null) => {
+    if (!scope || !ownsScreen(scope) || active.current) return;
+
+    const request = new AbortController();
+    active.current = request;
+    const current = () => ownsScreen(scope) && active.current === request && !request.signal.aborted;
+    setSnapshot({ owner: scope, state: { status: "loading" } });
+
+    async function run() {
+      try {
+        const value = await read(request.signal);
+        if (current()) {
+          setSnapshot({ owner: scope, state: valid(value) ? { status: "ready", value } : { status: "error" } });
+        }
+      } catch {
+        if (current()) setSnapshot({ owner: scope, state: { status: "error" } });
+      } finally {
+        if (active.current === request) active.current = null;
+      }
+    }
+    void run();
+  }, [ownsScreen, read, valid]);
+
+  useEffect(() => {
+    load(mountOwner);
+    return cancel;
+  }, [cancel, load, mountOwner]);
+
+  const state = snapshot.owner === owner ? snapshot.state : { status: "needs-refresh" } as const;
+  return { state, retry: () => load(owner) };
+}
+
+function validStanding(value: Standing): boolean {
+  return value != null && typeof value.can_act === "boolean" && Number.isFinite(value.reliability);
+}
+
+function validRestrictions(value: Awaited<ReturnType<typeof fetchMyRestrictions>>): boolean {
+  return Array.isArray(value?.items ?? value?.restrictions);
+}
 
 /** Подпись состояния спора — одинаковая на всех экранах. */
 export function incidentStatusLabel(
@@ -53,155 +127,184 @@ export function waitsForMe(i: Incident): boolean {
   return i.status === "awaiting_response" && i.my_role === "respondent";
 }
 
+function FairnessRefreshNotice({ message, onRefresh }: { message: string; onRefresh: () => void }) {
+  const { appText } = useLang();
+  return (
+    <div className="act-card">
+      <p className="act-card__text" role="status">{message}</p>
+      <button type="button" className="btn-soft" aria-label={message} onClick={onRefresh}>
+        {appText("Обновить", "Яңыртыу")}
+      </button>
+    </div>
+  );
+}
+
 export default function FairnessCenterScreen() {
+  const { status, user } = useAuth();
+  if (status !== "authed" || !user) return <LoadingList count={2} />;
+  return <FairnessCenterForUser key={user.id} user={user} />;
+}
+
+function FairnessCenterForUser({ user }: { user: FairnessUser }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const [confirmed, setConfirmed] = useState(() => ({ user, owner: matchingOwner(user.id) }));
+  const mounted = useRef(false);
+  const owner = confirmed.owner?.generation === generation && isAccountSession(confirmed.owner)
+    ? confirmed.owner
+    : null;
 
-  const [status, setStatus] = useState<Status>("loading");
-  const [standing, setStanding] = useState<Standing | null>(null);
-  const [incidents, setIncidents] = useState<Incident[]>([]);
-  // Активные ограничения: что именно нельзя и до когда. Автора жалобы сервер не раскрывает.
-  const [limits, setLimits] = useState<Restriction[]>([]);
-  /** «Не согласен — напиши нам»: текст приходит с сервера, клиент его не сочиняет. */
-  const [supportNote, setSupportNote] = useState("");
+  const ownsScreen = useCallback((scope: FairnessOwner) => mounted.current && isAccountSession(scope), []);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setStatus("loading");
-    Promise.all([fetchStanding(signal), fetchMyIncidents(signal)])
-      .then(([st, list]) => {
-        setStanding(st);
-        setIncidents(list);
-        setStatus("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setStatus(e instanceof ApiError && e.status === 404 ? "soon" : "error");
-      });
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
   }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  useLayoutEffect(() => {
+    // Смена сохранённых credentials не подтверждает пользователя и не запускает чтения.
+    if (confirmed.user === user) return;
+    const next = matchingOwner(user.id);
+    if (!next || next.generation !== generation) return;
 
-  // Ограничения — отдельным запросом: их отсутствие не должно ломать экран.
-  useEffect(() => {
-    const ac = new AbortController();
-    fetchMyRestrictions(ac.signal)
-      .then((r) => {
-        setLimits(r.items ?? r.restrictions ?? []);
-        setSupportNote((ru ? r.support_ru : r.support_ba) ?? "");
-      })
-      .catch(() => setLimits([]));
-    return () => ac.abort();
-  }, []);
+    setConfirmed({ user, owner: confirmed.owner?.generation === generation ? confirmed.owner : next });
+  }, [confirmed, generation, user]);
+
+  const standingRead = useFairnessRead(fetchStanding, validStanding, owner, ownsScreen);
+  const incidentsRead = useFairnessRead(fetchMyIncidents, Array.isArray, owner, ownsScreen);
+  const restrictionsRead = useFairnessRead(fetchMyRestrictions, validRestrictions, owner, ownsScreen);
+  const standing = standingRead.state.status === "ready" ? standingRead.state.value : null;
+  const incidents = incidentsRead.state.status === "ready" ? incidentsRead.state.value : [];
+  const restrictions = restrictionsRead.state.status === "ready" ? restrictionsRead.state.value : null;
+  const limits = restrictions?.items ?? restrictions?.restrictions ?? [];
+  const supportNote = ru ? restrictions?.support_ru : restrictions?.support_ba;
+  const supportLabel = typeof supportNote === "string" ? supportNote.trim() : "";
 
   const paused = standing ? !standing.can_act : false;
+  const hasLimits = limits.length > 0;
+  const standingWarning = paused || hasLimits;
+  const standingHealthy = standing != null && !standingWarning && restrictionsRead.state.status === "ready";
+  const showSupport = paused || hasLimits || restrictionsRead.state.status === "error";
   const waitingForMe = incidents.filter(waitsForMe).length;
+
+  const header = (
+    <SubHeader
+      title={appText("Центр справедливости", "Ғәҙеллек үҙәге")}
+      subtitle={appText("Твоё положение и разборы", "Хәлең һәм бәхәстәр")}
+      onBack={() => navigate(-1)}
+    />
+  );
+
+  if (!owner) return <>{header}<LoadingList count={2} /></>;
 
   return (
     <>
-      <SubHeader
-        title={appText("Центр справедливости", "Ғәҙеллек үҙәге")}
-        subtitle={appText("Твоё положение и разборы", "Хәлең һәм бәхәстәр")}
-        onBack={() => navigate(-1)}
-      />
+      {header}
 
-      {status === "loading" && <LoadingList count={2} />}
-
-      {status === "soon" && (
-        <div className="state" style={{ paddingTop: 32 }}>
-          <div className="state__icon">
-            <IconShield size={34} />
-          </div>
-          <h2>{appText("Скоро здесь", "Тиҙҙән бында")}</h2>
-          <p>
-            {appText(
-              "Раздел включится с ближайшим обновлением сервиса.",
-              "Был бүлек яҡын яңыртыуҙа тоташа."
-            )}
-          </p>
-        </div>
+      {standingRead.state.status === "needs-refresh" && (
+        <FairnessRefreshNotice
+          message={appText("Обнови состояние аккаунта", "Аккаунт хәлен яңырт")}
+          onRefresh={standingRead.retry}
+        />
       )}
-
-      {status === "error" && (
-        <div className="state" style={{ paddingTop: 32 }}>
-          <div className="state__icon state__icon--warn">
-            <IconShield size={34} />
-          </div>
-          <h2>{appText("Не получилось загрузить", "Йөкләргә булманы")}</h2>
-          <button type="button" className="btn-primary" onClick={() => load()}>
-            {appText("Повторить", "Ҡабатлау")}
-          </button>
-        </div>
+      {standingRead.state.status === "loading" && <LoadingList count={2} />}
+      {standingRead.state.status === "error" && (
+        <ErrorState
+          title={appText("Не получилось загрузить состояние аккаунта", "Аккаунт хәлен йөкләп булманы")}
+          hint=""
+          onRetry={standingRead.retry}
+        />
       )}
-
-      {status === "ready" && standing && (
+      {standing && (
         <>
           {/* Моё положение */}
-          <div className={"act-card " + (paused ? "act-card--warn" : "act-card--mint")}>
+          <div className={"act-card" + (standingWarning ? " act-card--warn" : standingHealthy ? " act-card--mint" : "")}>
             <div className="act-card__title">
-              {paused ? <IconWarn size={18} /> : <IconCheck size={18} />}
+              {standingWarning ? <IconWarn size={18} /> : standingHealthy ? <IconCheck size={18} /> : <IconShield size={18} />}
               {paused
                 ? appText("Аккаунт на паузе", "Аккаунт паузала")
-                : appText("Всё в порядке", "Бөтәһе лә тәртиптә")}
+                : hasLimits
+                  ? appText("Есть ограничения", "Сикләүҙәр бар")
+                  : standingHealthy
+                    ? appText("Всё в порядке", "Бөтәһе лә тәртиптә")
+                    : appText("Состояние аккаунта", "Аккаунт хәле")}
             </div>
-            <p className="act-card__text" style={{ marginBottom: 0 }}>
-              {paused
-                ? appText("Новые заказы пока недоступны", "Яңы заказдар әлегә юҡ")
-                : appText("С тобой спокойно ехать", "Һинең менән тыныс барырға")}
-              {paused && standing.suspended_until && (
-                <>
-                  <br />
-                  {appText("До ", "")}
-                  {formatWhen(standing.suspended_until, ru)}
-                  {appText("", " ҡәҙәр")}
-                </>
-              )}
-              {paused && standing.suspend_reason && (
-                <>
-                  <br />
-                  {standing.suspend_reason}
-                </>
-              )}
-            </p>
-          </div>
-
-          {/* Что именно ограничено и до когда — право знать причину */}
-          {limits.map((r) => (
-            <div key={r.kind + (r.until ?? "")} className="act-card act-card--warn">
-              <div className="act-card__title">
-                <IconWarn size={18} /> {ru ? r.title_ru : r.title_ba}
-              </div>
+            {(paused || standingHealthy) && (
               <p className="act-card__text" style={{ marginBottom: 0 }}>
-                {ru ? r.note_ru : r.note_ba}
-                {r.until && (
+                {paused
+                  ? appText("Новые заказы пока недоступны", "Яңы заказдар әлегә юҡ")
+                  : appText("С тобой спокойно ехать", "Һинең менән тыныс барырға")}
+                {paused && standing.suspended_until && (
                   <>
                     <br />
                     {appText("До ", "")}
-                    {formatWhen(r.until, ru)}
+                    {formatWhen(standing.suspended_until, ru)}
                     {appText("", " ҡәҙәр")}
                   </>
                 )}
+                {paused && standing.suspend_reason && (
+                  <>
+                    <br />
+                    {standing.suspend_reason}
+                  </>
+                )}
               </p>
-            </div>
-          ))}
+            )}
+          </div>
+        </>
+      )}
 
-          {/* Дверь для несогласного. Человеку, которому что-то запретили, нужен не только
-              список запретов: без этой строки «Справедливость» читается как приговор. */}
-          {limits.length > 0 && supportNote && (
-            <button
-              type="button"
-              className="btn-soft"
-              style={{ width: "100%" }}
-              onClick={() => navigate("/support")}
-            >
-              {supportNote}
-            </button>
-          )}
+      {restrictionsRead.state.status === "needs-refresh" && (
+        <FairnessRefreshNotice
+          message={appText("Обнови ограничения", "Сикләүҙәрҙе яңырт")}
+          onRefresh={restrictionsRead.retry}
+        />
+      )}
+      {restrictionsRead.state.status === "loading" && <LoadingList count={1} />}
+      {restrictionsRead.state.status === "error" && (
+        <ErrorState
+          title={appText("Не получилось загрузить ограничения", "Сикләүҙәрҙе йөкләп булманы")}
+          hint=""
+          onRetry={restrictionsRead.retry}
+        />
+      )}
+      {/* Что именно ограничено и до когда — право знать причину */}
+      {limits.map((r) => (
+        <div key={r.kind + (r.until ?? "")} className="act-card act-card--warn">
+          <div className="act-card__title">
+            <IconWarn size={18} /> {ru ? r.title_ru : r.title_ba}
+          </div>
+          <p className="act-card__text" style={{ marginBottom: 0 }}>
+            {ru ? r.note_ru : r.note_ba}
+            {r.until && (
+              <>
+                <br />
+                {appText("До ", "")}
+                {formatWhen(r.until, ru)}
+                {appText("", " ҡәҙәр")}
+              </>
+            )}
+          </p>
+        </div>
+      ))}
 
+      {/* Дверь для несогласного. Человеку, которому что-то запретили, нужен не только
+          список запретов: без этой строки «Справедливость» читается как приговор. */}
+      {showSupport && (
+        <button
+          type="button"
+          className="btn-soft"
+          style={{ width: "100%" }}
+          onClick={() => { if (ownsScreen(owner)) navigate("/support"); }}
+        >
+          {supportLabel || appText("Написать в поддержку", "Ярдамға яҙырға")}
+        </button>
+      )}
+
+      {standing && (
+        <>
           {/* Надёжность — шкала */}
           <div className="money-total">
             <div className="money-total__label">{appText("Надёжность", "Ышаныслылыҡ")}</div>
@@ -233,9 +336,27 @@ export default function FairnessCenterScreen() {
               )}
             </div>
           </div>
+        </>
+      )}
 
-          {/* Мои разборы */}
-          <h2 className="section-title">{appText("Мои разборы", "Минең бәхәстәр")}</h2>
+      {/* Мои разборы */}
+      <h2 className="section-title">{appText("Мои разборы", "Минең бәхәстәр")}</h2>
+      {incidentsRead.state.status === "needs-refresh" && (
+        <FairnessRefreshNotice
+          message={appText("Обнови разборы", "Бәхәстәрҙе яңырт")}
+          onRefresh={incidentsRead.retry}
+        />
+      )}
+      {incidentsRead.state.status === "loading" && <LoadingList count={1} />}
+      {incidentsRead.state.status === "error" && (
+        <ErrorState
+          title={appText("Не получилось загрузить разборы", "Бәхәстәрҙе йөкләп булманы")}
+          hint=""
+          onRetry={incidentsRead.retry}
+        />
+      )}
+      {incidentsRead.state.status === "ready" && (
+        <>
           {waitingForMe > 0 && (
             <span className="bargain-turn bargain-turn--mine">
               {appText(`Ждут тебя: ${waitingForMe}`, `Һине көтә: ${waitingForMe}`)}
@@ -254,7 +375,7 @@ export default function FairnessCenterScreen() {
                   "Шулай булһын. Берәй нәмә дөрөҫ бармаһа — сәфәр экранынан бәхәс ас."
                 )}
               </p>
-              <button type="button" className="btn-soft" onClick={() => load()}>
+              <button type="button" className="btn-soft" onClick={incidentsRead.retry}>
                 {appText("Обновить", "Яңыртыу")}
               </button>
             </div>
@@ -269,7 +390,7 @@ export default function FairnessCenterScreen() {
                     type="button"
                     className="money-row"
                     style={{ width: "100%", textAlign: "left" }}
-                    onClick={() => navigate(`/incidents/${i.id}`)}
+                    onClick={() => { if (ownsScreen(owner)) navigate(`/incidents/${i.id}`); }}
                   >
                     <div className="money-row__head">
                       <span className="money-row__route">
@@ -277,6 +398,9 @@ export default function FairnessCenterScreen() {
                       </span>
                       <span className={"badge " + (mine ? "badge--gold" : "badge--muted")}>
                         {incidentStatusLabel(i.status, appText)}
+                      </span>
+                      <span aria-hidden={true} style={{ display: "inline-flex", flexShrink: 0, alignSelf: "center" }}>
+                        <IconChevron size={18} />
                       </span>
                     </div>
                     <div className="money-row__date">
@@ -297,9 +421,6 @@ export default function FairnessCenterScreen() {
                             "Твоя очередь: расскажи, как было",
                             "Һинең сират: нисек булғанын һөйлә"
                           )}
-                        </span>
-                        <span style={{ marginLeft: "auto", display: "inline-flex" }}>
-                          <IconChevron size={18} />
                         </span>
                       </div>
                     )}

@@ -54,6 +54,10 @@ export default function IncomeCalculatorScreen() {
     const driverNetMonth = Math.max(0, driverGrossMonth - fuelMonth - driverCommissionMonth);
     return { couponsIncome, boostIncome, taxiIncome, gross, net, fuelMonth, driverGrossMonth, driverCommissionMonth, driverNetMonth };
   }, [ridesPerDay, partners, subPrice, boostsPerDay, routes, taxiOn, avgCheck, commissionPct, kmPerRide, fuelPer100, fuelPrice]);
+  // Сравнение до копейки не превращает точное равенство в перерасход из-за погрешности вычисления.
+  const driverRemainderKop = Math.round(
+    (calc.driverGrossMonth - calc.fuelMonth - calc.driverCommissionMonth) * 100
+  );
 
   return (
     <>
@@ -103,16 +107,19 @@ export default function IncomeCalculatorScreen() {
               <CalcSlider label={appText("Длина поездки, км", "Сәфәр оҙонлоғо, км")} value={kmPerRide} min={5} max={300} onChange={setKmPerRide} display={`${kmPerRide} км`} />
               <CalcSlider label={appText("Расход бензина, л/100 км", "Бензин сарыфы, л/100 км")} value={fuelPer100} min={4} max={15} onChange={setFuelPer100} display={`${fuelPer100} л`} />
               <CalcSlider label={appText("Цена бензина, ₽/л", "Бензин хаҡы, ₽/л")} value={fuelPrice} min={40} max={80} onChange={setFuelPrice} display={`${fuelPrice} ₽`} />
-              {/* «Чистыми после бензина» рядом с валовым — прозрачно, что именно вычли. */}
+              {/* Общая выручка и остаток после двух учтённых расходов. */}
               <div className="calc-driver">
-                <strong>{appText("Сколько остаётся водителю", "Йөрөтөүсегә күпме ҡала")}</strong>
+                <strong>{appText(
+                  "Прогноз за 30 дней по всем водителям и маршрутам",
+                  "Бөтә йөрөтөүселәр һәм маршруттар буйынса 30 көнлөк фараз"
+                )}</strong>
                 <div className="calc-driver__row">
                   <span className="calc-driver__col">
-                    <small>{appText("Валовый (что платят)", "Ялпы (нимә түләйҙәр)")}</small>
+                    <small>{appText("Общая выручка", "Дөйөм килем")}</small>
                     <b>{rub(calc.driverGrossMonth)}</b>
                   </span>
                   <span className="calc-driver__col">
-                    <small>{appText("Чистыми после бензина", "Бензиндан һуң таҙа")}</small>
+                    <small>{appText("Остаток после топлива и комиссии", "Яғыулыҡтан һәм комиссиянан һуң ҡалғаны")}</small>
                     <b className="calc-driver__net">{rub(calc.driverNetMonth)}</b>
                   </span>
                 </div>
@@ -122,6 +129,14 @@ export default function IncomeCalculatorScreen() {
                     `Ялпынан алдыҡ: бензин ${rub(calc.fuelMonth)} + комиссия ${commissionPct}% (${rub(calc.driverCommissionMonth)}).`
                   )}
                 </small>
+                {driverRemainderKop < 0 && (
+                  <small className="calc-driver__note">
+                    {appText(
+                      "По прогнозу расходы на топливо и комиссию превышают выручку.",
+                      "Фараз буйынса яғыулыҡҡа һәм комиссияға сығымдар килемдән арта."
+                    )}
+                  </small>
+                )}
               </div>
             </>
           ) : (

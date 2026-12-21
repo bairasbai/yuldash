@@ -37,6 +37,12 @@ export default function FamilyOrderScreen() {
   const [error, setError] = useState<string | null>(null);
 
   const valid = relName.trim() && fromCity.trim() && toCity.trim();
+  const sending = state === "sending";
+  const sendingText = appText("Отправляем…", "Ебәрәбеҙ…");
+
+  function updateDraft(setValue: (value: string) => void, value: string) {
+    if (current() && !submitting.current) setValue(value);
+  }
 
   async function submit() {
     if (!valid || !current() || submitting.current || !getFeatures().rides) return;
@@ -122,13 +128,15 @@ export default function FamilyOrderScreen() {
         </p>
       </div>
 
+      <span className="onb__announce" role="status" aria-live="polite">{sending ? sendingText : ""}</span>
       <div className="form">
         <label className="field">
           <span className="field__label">{appText("Имя близкого", "Яҡындың исеме")}</span>
           <input
             className="field__input"
             value={relName}
-            onChange={(e) => setRelName(e.target.value)}
+            disabled={sending}
+            onChange={(e) => updateDraft(setRelName, e.target.value)}
             placeholder={appText("Например: Мама, Фаниль", "Мәҫәлән: Әсәй, Фәниль")}
             autoComplete="off"
           />
@@ -138,7 +146,8 @@ export default function FamilyOrderScreen() {
           <input
             className="field__input"
             value={fromCity}
-            onChange={(e) => setFromCity(e.target.value)}
+            disabled={sending}
+            onChange={(e) => updateDraft(setFromCity, e.target.value)}
             placeholder={appText("Город или село", "Ҡала йәки ауыл")}
             autoComplete="off"
           />
@@ -148,7 +157,8 @@ export default function FamilyOrderScreen() {
           <input
             className="field__input"
             value={toCity}
-            onChange={(e) => setToCity(e.target.value)}
+            disabled={sending}
+            onChange={(e) => updateDraft(setToCity, e.target.value)}
             placeholder={appText("Город или село", "Ҡала йәки ауыл")}
             autoComplete="off"
           />
@@ -158,22 +168,23 @@ export default function FamilyOrderScreen() {
           <textarea
             className="field__input field__area"
             value={comment}
-            onChange={(e) => setComment(e.target.value)}
+            disabled={sending}
+            onChange={(e) => updateDraft(setComment, e.target.value)}
             rows={2}
             maxLength={2000}
             placeholder={appText("Время, вещи, помощь при посадке…", "Ваҡыт, әйберҙәр, ултырышҡа ярҙам…")}
           />
         </label>
 
-        {error && <div className="auth__error">{error}</div>}
+        {error && <div className="auth__error" role="alert">{error}</div>}
 
         <button
           type="button"
           className="btn-primary submit-btn"
           onClick={submit}
-          disabled={!valid || state === "sending"}
+          disabled={!valid || sending}
         >
-          {state === "sending" ? appText("Отправляем…", "Ебәрәбеҙ…") : (
+          {sending ? sendingText : (
             <><IconCheck size={18} /> {appText("Оставить заявку", "Заявка ҡалдырырға")}</>
           )}
         </button>

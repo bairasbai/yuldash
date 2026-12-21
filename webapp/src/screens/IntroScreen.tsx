@@ -5,6 +5,7 @@ import { useLang } from "../i18n/lang";
 import { useFontScale } from "../fontScale";
 import { createIntroTimeline, introInitialStage } from "../utils/introTimeline";
 import { cubicBezier, introMotionFrame, INTRO_EASE, MOTES, moteFrame, springValue } from "../utils/introMotion";
+import styles from "./IntroScreen.module.css";
 
 /**
  * Брендовое интро (один раз). Зеркало android/IntroScreen.kt + IntroHero.kt:
@@ -28,10 +29,12 @@ function currentDocumentZoom(): number {
 export default function IntroScreen() {
   const navigate = useNavigate();
   const { appText } = useLang();
+  const skipLabel = appText("Пропустить", "Үткәреү");
   const [fontScale] = useFontScale();
   const [documentZoom, setDocumentZoom] = useState(currentDocumentZoom);
   const reduceMotion = useRef(typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
   const [stage, setStage] = useState(() => introInitialStage(reduceMotion.current));
+  const showRussianSlogan = stage.slogan && !stage.sloganBa;
   const timeline = useRef<ReturnType<typeof createIntroTimeline> | null>(null);
   const sceneRef = useRef<HTMLImageElement | null>(null);
   const columnRef = useRef<HTMLDivElement | null>(null);
@@ -116,8 +119,7 @@ export default function IntroScreen() {
   }, []);
 
   return (
-    <button type="button" className="intro" onClick={() => timeline.current?.skip()} aria-label={appText("Пропустить", "Үткәреү")}
-      style={{ zoom: 1 / documentZoom, "--intro-font-scale": documentZoom } as React.CSSProperties}>
+    <div className="intro" style={{ zoom: 1 / documentZoom, "--intro-font-scale": documentZoom } as React.CSSProperties}>
       {/* Пейзаж: проявляется из зелёного + мягкий push-in. Поверх — вуаль 20 % и виньетка. */}
       <img ref={sceneRef} className="intro__scene" src="/intro_landscape.svg" alt="" aria-hidden />
       <span className="intro__veil" aria-hidden />
@@ -144,10 +146,11 @@ export default function IntroScreen() {
         <span className="intro__stage">
           <span className={"intro__meaning is-" + stage.meaningPhase} aria-hidden={stage.meaningPhase !== "in"}>
             {[...MEANING_WORD].map((ch, i) => (
-              <i key={i} style={{ "--i": i } as React.CSSProperties}>
+              <i key={i} style={{ "--i": i } as React.CSSProperties} aria-hidden>
                 {ch}
               </i>
             ))}
+            <span className={styles.visuallyHidden} lang="ru">{MEANING_WORD}</span>
           </span>
           <span ref={brandRef} className={"intro__brand" + (stage.brand ? " is-in" : "")} aria-hidden={!stage.brand}>
             {BRAND_WORD}
@@ -158,12 +161,17 @@ export default function IntroScreen() {
 
         {/* Слот слогана зарезервирован всегда — появление не двигает логотип. RU уходит, BA приходит. */}
         <span className="intro__slogans">
-          <span className={"intro__slogan" + (stage.slogan && !stage.sloganBa ? " is-in" : stage.sloganBa ? " is-out" : "")}>{SLOGAN_RU}</span>
-          <span className={"intro__slogan" + (stage.sloganBa ? " is-in" : "")}>{SLOGAN_BA}</span>
+          <span className={"intro__slogan" + (showRussianSlogan ? " is-in" : stage.sloganBa ? " is-out" : "")} lang="ru" aria-hidden={!showRussianSlogan}>
+            {SLOGAN_RU}
+          </span>
+          <span className={"intro__slogan" + (stage.sloganBa ? " is-in" : "")} lang="ba" aria-hidden={!stage.sloganBa}>
+            {SLOGAN_BA}
+          </span>
         </span>
       </div>
 
-      <span className={"intro__skip" + (stage.exiting ? " is-out" : stage.skip ? " is-in" : "")}>{appText("Пропустить", "Үткәреү")}</span>
-    </button>
+      <span className={"intro__skip" + (stage.exiting ? " is-out" : stage.skip ? " is-in" : "")} aria-hidden>{skipLabel}</span>
+      <button type="button" className={styles.skipTarget} onClick={() => timeline.current?.skip()} aria-label={skipLabel} />
+    </div>
   );
 }

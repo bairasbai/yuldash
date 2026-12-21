@@ -26,6 +26,7 @@ export default function RideDetailScreen() {
   const [status, setStatus] = useState<"loading" | "ready" | "error" | "gone">("loading");
   const [loadedRoute, setLoadedRoute] = useState({ owner: ownerGeneration, rideId });
   const requestVersion = useRef(0);
+  const rideRead = useRef<AbortController | null>(null);
   const restored = useRef<{ rideId: number; owner: string; nonce: unknown; selection: GuestBookingSelection | null } | null>(null);
   const [restoredSelection, setRestoredSelection] = useState<GuestBookingSelection | null>(null);
   const guestNonce = (location.state as { guestBookingNonce?: unknown } | null)?.guestBookingNonce;
@@ -42,17 +43,21 @@ export default function RideDetailScreen() {
       });
     };
   }, [guestNonce]);
-  const load = useCallback((signal?: AbortSignal) => {
-    const version = ++requestVersion.current;
+  const load = useCallback(() => {
     const owner = ownerGeneration;
     if (owner !== getSessionGeneration()) return;
+    rideRead.current?.abort();
+    const controller = new AbortController();
+    rideRead.current = controller;
+    const { signal } = controller;
+    const version = ++requestVersion.current;
     setStatus("loading");
     setRide(null);
     setRestoredSelection(null);
     setLoadedRoute({ owner, rideId });
     if (!Number.isSafeInteger(rideId) || rideId <= 0) { setStatus("error"); return; }
     fetchRide(rideId, signal).then(value => {
-      if (signal?.aborted || version !== requestVersion.current || owner !== getSessionGeneration()) return;
+      if (signal.aborted || version !== requestVersion.current || owner !== getSessionGeneration()) return;
       if (!restored.current || restored.current.rideId !== rideId || restored.current.owner !== owner || restored.current.nonce !== guestNonce) {
         restored.current = { rideId, owner, nonce: guestNonce, selection: consumeGuestBookingDraft(guestNonce, rideId, owner) };
       }
@@ -61,7 +66,7 @@ export default function RideDetailScreen() {
       setRide(guestBooking ? value : preserveRideMatch(value, location.state, owner));
       setStatus("ready");
     }).catch(err => {
-      if (signal?.aborted || version !== requestVersion.current || owner !== getSessionGeneration()) return;
+      if (signal.aborted || version !== requestVersion.current || owner !== getSessionGeneration()) return;
       // «Нет такой / нет доступа / удалена» — повтор не поможет (так сервер отвечает и про поездку
       // заблокированного водителя). Честно «недоступна», как в Android, а не «проверь связь».
       const gone = err instanceof ApiError && [403, 404, 410].includes(err.status);
@@ -69,9 +74,12 @@ export default function RideDetailScreen() {
     });
   }, [rideId, location.state, ownerGeneration, guestNonce, guestBooking]);
   useEffect(() => {
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => { controller.abort(); requestVersion.current++; };
+    load();
+    return () => {
+      rideRead.current?.abort();
+      rideRead.current = null;
+      requestVersion.current++;
+    };
   }, [load]);
   const close = () => navigate("/map");
   const currentRoute = loadedRoute.owner === ownerGeneration && Object.is(loadedRoute.rideId, rideId);
@@ -106,7 +114,7 @@ export default function RideDetailScreen() {
   return <>
     <ScreenHeader title={appText("Поездка", "Сәфәр")} />
     {(!currentRoute || status === "loading") && <LoadingList count={1} />}
-    {currentRoute && status === "error" && <ErrorState onRetry={() => load()} />}
+    {currentRoute && status === "error" && <ErrorState onRetry={load} />}
     {currentRoute && status === "gone" && <p role="status" className="sheet__note">{appText("Поездка недоступна", "Сәфәрҙе асып булмай")}</p>}
     {currentRoute && status === "ready" && ride && staleExactRideMatch(ride, location.state, ownerGeneration) &&
       <p role="status" className="notice">{appText("Маршрут после поиска изменился. Снова проверь остановки.",
