@@ -9,10 +9,11 @@
 //  Зеркало AdminAdsScreen.kt: строка «Founder N/M» + «Создать», форма-карточка CreateAdForm,
 //  карточки AdAdminCard (пилюля статуса, «Нет erid», места · до · показы · клики, кнопки в ряд).
 // ================================================================
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchAdminAds,
   fetchAdStats,
@@ -23,6 +24,7 @@ import {
   adminCreateAd,
   adminUpdateAd,
   type AdminAd,
+  type AdminAdsResponse,
   type AdStats,
   type AdminAdInput,
 } from "../api/admin";
@@ -31,7 +33,13 @@ import { AdminFilterChips, ListedError } from "../components/adminUi";
 import { IconCheck } from "../components/Icons";
 import { parseWholeRubles } from "../utils/format";
 
-type State = "loading" | "error" | "ready";
+type AdsView = { status: "loading" | "error" | "ready"; result: AdminAdsResponse | null };
+type ArchivePhase = "sending" | "unknown";
+type FormSelection = { edit: AdminAd | null };
+
+function isAccessDenied(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
 
 /** Фильтр по статусу есть только в вебе (в приложении — один список). */
 const FILTERS: { key: string; ru: string; ba: string }[] = [
@@ -59,92 +67,232 @@ function planLabel(p: string, appText: (r: string, b: string) => string): string
 }
 
 export default function AdminAdsScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const userId = getAccountSession()?.userId ?? null;
+  return <AdminAdsForSession key={JSON.stringify([generation, userId])} generation={generation} userId={userId} />;
+}
+
+function AdminAdsForSession({ generation, userId }: { generation: string; userId: number | null }) {
   const { appText } = useLang();
   const navigate = useNavigate();
+  const selected = useRef({ filter: "" });
+  const latestView = useRef<AdsView>({ status: "loading", result: null });
+  const archiveIntents = useRef(new Map<string, ArchivePhase>());
+  const openForm = useRef<FormSelection | null>(null);
+  const activeList = useRef<AbortController | null>(null);
+  const activeStats = useRef<AbortController | null>(null);
+  const mounted = useRef(false);
 
-  const [filter, setFilter] = useState<string>("");
-  const [state, setState] = useState<State>("loading");
-  const [ads, setAds] = useState<AdminAd[]>([]);
-  const [founder, setFounder] = useState<{ used: number; limit: number }>({ used: 0, limit: 10 });
+  const [selection, setSelection] = useState(selected.current);
+  const [view, setView] = useState(latestView.current);
+  const [archives, setArchives] = useState(archiveIntents.current);
   const [stats, setStats] = useState<AdStats>({});
-  const [showForm, setShowForm] = useState(false);
-  const [editing, setEditing] = useState<AdminAd | null>(null);
+  const [form, setForm] = useState<FormSelection | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setState("loading");
-    fetchAdminAds(signal)
-      .then((res) => {
-        setAds(res.items);
-        setFounder({ used: res.founder_used, limit: res.founder_limit });
-        setState("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setState("error");
-      });
-    // Статистика — не критична: ошибку глотаем.
-    fetchAdStats(signal).then(setStats).catch(() => {});
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeList.current?.abort();
+      activeStats.current?.abort();
+    };
   }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  const ownsScreen = useCallback(() => (
+    mounted.current && userId !== null && isAccountSession({ generation, userId })
+  ), [generation, userId]);
+
+  const publish = useCallback((next: AdsView) => {
+    latestView.current = next;
+    setView(next);
+  }, []);
+
+  const selectForm = useCallback((next: FormSelection | null) => {
+    openForm.current = next;
+    setForm(next);
+  }, []);
+
+  const hidePrivate = useCallback(() => {
+    if (!ownsScreen()) return;
+    activeList.current?.abort();
+    activeStats.current?.abort();
+    publish({ status: "error", result: null });
+    setStats({});
+    selectForm(null);
+  }, [ownsScreen, publish, selectForm]);
+
+  const load = useCallback(() => {
+    if (!ownsScreen()) return;
+    activeList.current?.abort();
+    activeStats.current?.abort();
+    const list = new AbortController();
+    const statistics = new AbortController();
+    activeList.current = list;
+    activeStats.current = statistics;
+    publish({ status: "loading", result: latestView.current.result });
+
+    const ownsList = () => ownsScreen() && activeList.current === list && !list.signal.aborted;
+    fetchAdminAds(list.signal)
+      .then((result) => {
+        if (!ownsList()) return;
+        if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.founder_used) ||
+          !Number.isSafeInteger(result.founder_limit) || result.founder_used < 0 || result.founder_limit < 0) {
+          publish({ status: "error", result: latestView.current.result });
+          return;
+        }
+        publish({ status: "ready", result });
+      })
+      .catch((error) => {
+        if (!ownsList() || error?.name === "AbortError") return;
+        if (isAccessDenied(error)) hidePrivate();
+        else publish({ status: "error", result: latestView.current.result });
+      });
+
+    // Ошибка статистики не заменяет результат списка.
+    const ownsStats = () => ownsScreen() && activeStats.current === statistics && !statistics.signal.aborted;
+    fetchAdStats(statistics.signal)
+      .then((result) => { if (ownsStats()) setStats(result); })
+      .catch((error) => {
+        if (ownsStats() && isAccessDenied(error)) hidePrivate();
+      });
+  }, [hidePrivate, ownsScreen, publish]);
+
+  useEffect(() => { load(); }, [load]);
+
+  function isCurrentRow(row: AdminAd) {
+    const { status, result } = latestView.current;
+    return ownsScreen() && selected.current === selection && status === "ready" &&
+      (!selection.filter || row.status === selection.filter) && result?.items.includes(row) === true;
+  }
 
   function patch(id: string, next: Partial<AdminAd>) {
-    setAds((prev) => prev.map((a) => (a.id === id ? { ...a, ...next } : a)));
-  }
-  function drop(id: string) {
-    setAds((prev) => prev.filter((a) => a.id !== id));
+    const { status, result } = latestView.current;
+    if (!ownsScreen() || !result?.items.some((ad) => ad.id === id)) return;
+
+    publish({
+      status,
+      result: { ...result, items: result.items.map((ad) => ad.id === id ? { ...ad, ...next } : ad) },
+    });
+    // Список, начатый до смены статуса, перечитываем вместе со счётчиком.
+    if (status === "loading") load();
   }
 
-  const shown = filter ? ads.filter((a) => a.status === filter) : ads;
+  function setArchivePhase(id: string, phase: ArchivePhase | null) {
+    const next = new Map(archiveIntents.current);
+    if (phase) next.set(id, phase);
+    else next.delete(id);
+    archiveIntents.current = next;
+    setArchives(next);
+  }
+
+  async function archive(row: AdminAd) {
+    if (userId === null || !isCurrentRow(row) || archiveIntents.current.has(row.id)) return;
+    setArchivePhase(row.id, "sending");
+
+    let attemptAllowed = false;
+    try {
+      const result = await archiveAd(row.id, { generation, userId }, async () => {
+        attemptAllowed = isCurrentRow(row) && archiveIntents.current.get(row.id) === "sending";
+        return attemptAllowed;
+      });
+      if (!ownsScreen()) return;
+      if (result?.ok !== true) {
+        setArchivePhase(row.id, "unknown");
+        return;
+      }
+      load();
+      setArchivePhase(row.id, null);
+    } catch (error) {
+      if (!ownsScreen()) return;
+      if (isAccessDenied(error)) {
+        hidePrivate();
+        setArchivePhase(row.id, null);
+        return;
+      }
+      if (attemptAllowed && (!(error instanceof ApiError) || error.status === 0 ||
+        error.status === 408 || error.status >= 500)) {
+        setArchivePhase(row.id, "unknown");
+        return;
+      }
+      setArchivePhase(row.id, null);
+      if (!(error instanceof ApiError && error.code === "command_scope_changed")) throw error;
+    }
+  }
+
+  function isCurrentForm(selection: FormSelection, requireReady = false) {
+    return ownsScreen() && openForm.current === selection && (!requireReady || latestView.current.status === "ready");
+  }
+
+  const result = view.status === "ready" ? view.result : null;
+  const filter = selection.filter;
+  const shown = result?.items.filter((row) => !filter || row.status === filter) ?? [];
+  const uncertain = [...archives.values()].includes("unknown");
 
   return (
     <>
       <SubHeader title={appText("Управление рекламой", "Реклама идаралау")} onBack={() => navigate(-1)} />
       <div className="alist">
-        {state === "loading" && <div className="spinner-wrap"><span className="spinner" aria-hidden /></div>}
-        {state === "error" && <ListedError onRetry={() => load()} />}
+        {view.status === "loading" && <div className="spinner-wrap"><span className="spinner" aria-hidden /></div>}
+        {view.status === "error" && <ListedError onRetry={load} />}
 
-        {state === "ready" && (
+        {result && (
+          <div className="acard__row">
+            <span className="ads-founder">Founder {result.founder_used}/{result.founder_limit}</span>
+            <span className="acard__spacer" />
+            <button
+              type="button"
+              className="ads-btn ads-btn--fill"
+              onClick={() => {
+                if (!ownsScreen() || latestView.current.status !== "ready") return;
+                selectForm(openForm.current?.edit === null ? null : { edit: null });
+              }}
+            >
+              + {appText("Создать", "Булдырыу")}
+            </button>
+          </div>
+        )}
+
+        {form && view.result && (
+          <CreateAdForm
+            key={form.edit?.id ?? "new"}
+            founderFull={view.result.founder_used >= view.result.founder_limit}
+            edit={form.edit}
+            readReady={view.status === "ready"}
+            isCurrent={(requireReady) => isCurrentForm(form, requireReady)}
+            onDenied={hidePrivate}
+            onDone={() => {
+              if (!isCurrentForm(form)) return;
+              selectForm(null);
+              load();
+            }}
+          />
+        )}
+
+        {result && (
           <>
-            {/* Счётчик founder-слотов + «Создать». */}
-            <div className="acard__row">
-              <span className="ads-founder">Founder {founder.used}/{founder.limit}</span>
-              <span className="acard__spacer" />
-              <button
-                type="button"
-                className="ads-btn ads-btn--fill"
-                onClick={() => {
-                  setEditing(null);
-                  setShowForm((v) => !v);
-                }}
-              >
-                + {appText("Создать", "Булдырыу")}
-              </button>
-            </div>
-
-            {(showForm || editing) && (
-              <CreateAdForm
-                key={editing?.id ?? "new"}
-                founderFull={founder.used >= founder.limit}
-                edit={editing}
-                onDone={() => {
-                  setShowForm(false);
-                  setEditing(null);
-                  load();
-                }}
-              />
-            )}
-
             <AdminFilterChips
               label={appText("Фильтр рекламы", "Реклама фильтры")}
               options={FILTERS.map((f) => ({ key: f.key, label: appText(f.ru, f.ba) }))}
               value={filter}
-              onChange={setFilter}
+              onChange={(filter) => {
+                if (selected.current.filter === filter) return;
+                const next = { filter };
+                selected.current = next;
+                setSelection(next);
+              }}
             />
+
+            {uncertain && (
+              <div className="listed listed--error" role="alert">
+                <strong>{appText(
+                  "Не удалось уточнить, ушло ли объявление в архив.",
+                  "Иғлан архивҡа күскәнме, асыҡлап булманы.",
+                )}</strong>
+                <button type="button" className="abtn" onClick={load}>
+                  {appText("Проверить список", "Исемлекте тикшерергә")}
+                </button>
+              </div>
+            )}
 
             {shown.length === 0 && (
               <div className="ads-empty">
@@ -160,10 +308,13 @@ export default function AdminAdsScreen() {
                 ad={a}
                 stat={stats[a.id]}
                 onPatch={patch}
-                onDrop={drop}
+                onArchive={archive}
+                archivePhase={archives.get(a.id)}
+                isCurrent={isCurrentRow}
+                onDenied={hidePrivate}
                 onEdit={() => {
-                  setEditing(a);
-                  setShowForm(false);
+                  if (!isCurrentRow(a) || openForm.current?.edit?.id === a.id) return;
+                  selectForm({ edit: a });
                 }}
               />
             ))}
@@ -179,13 +330,19 @@ function AdCard({
   ad,
   stat,
   onPatch,
-  onDrop,
+  onArchive,
+  archivePhase,
+  isCurrent,
+  onDenied,
   onEdit,
 }: {
   ad: AdminAd;
   stat?: { impressions: number; clicks: number };
   onPatch: (id: string, next: Partial<AdminAd>) => void;
-  onDrop: (id: string) => void;
+  onArchive: (ad: AdminAd) => Promise<void>;
+  archivePhase?: ArchivePhase;
+  isCurrent: (ad: AdminAd) => boolean;
+  onDenied: () => void;
   onEdit: () => void;
 }) {
   const { appText } = useLang();
@@ -227,15 +384,18 @@ function AdCard({
     );
   }
 
-  async function run(key: string, fn: () => Promise<unknown>, after: () => void) {
-    if (busy) return;
+  const working = busy !== null || archivePhase === "sending";
+
+  async function run(key: string, fn: () => Promise<unknown>, after?: () => void) {
+    if (working || !isCurrent(ad)) return;
     setBusy(key);
     setError(null);
     try {
       await fn();
-      after();
+      after?.();
     } catch (e) {
-      fail(e);
+      if (isAccessDenied(e)) onDenied();
+      else fail(e);
     } finally {
       setBusy(null);
     }
@@ -277,7 +437,7 @@ function AdCard({
               <textarea className="field__input field__area" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
             </label>
             <div className="acard__actions">
-              <button type="button" className="ads-btn" onClick={() => setRejecting(false)} disabled={busy !== null}>
+              <button type="button" className="ads-btn" onClick={() => setRejecting(false)} disabled={working}>
                 {appText("Отмена", "Кире")}
               </button>
               <button
@@ -296,11 +456,11 @@ function AdCard({
               type="button"
               className="ads-btn ads-btn--fill"
               onClick={() => run("approve", () => approveAd(ad.id, ad.erid), () => onPatch(ad.id, { status: "active" }))}
-              disabled={busy !== null}
+              disabled={working}
             >
               {busy === "approve" ? appText("…", "…") : appText("Одобрить", "Раҫларға")}
             </button>
-            <button type="button" className="ads-btn ads-btn--red" onClick={() => setRejecting(true)} disabled={busy !== null}>
+            <button type="button" className="ads-btn ads-btn--red" onClick={() => setRejecting(true)} disabled={working}>
               {appText("Отклонить", "Кире ҡағырға")}
             </button>
           </div>
@@ -312,7 +472,7 @@ function AdCard({
             type="button"
             className="ads-btn ads-btn--grow"
             onClick={() => run("paused", () => setAdStatus(ad.id, "paused"), () => onPatch(ad.id, { status: "paused" }))}
-            disabled={busy !== null}
+            disabled={working}
           >
             {busy === "paused" ? appText("…", "…") : appText("Пауза", "Туҡтатылған")}
           </button>
@@ -321,21 +481,21 @@ function AdCard({
             type="button"
             className="ads-btn ads-btn--fill ads-btn--grow"
             onClick={() => run("active", () => setAdStatus(ad.id, "active"), () => onPatch(ad.id, { status: "active" }))}
-            disabled={busy !== null}
+            disabled={working}
           >
             {busy === "active" ? appText("…", "…") : appText("Опубликовать", "Баҫтырырға")}
           </button>
         ) : null}
-        <button type="button" className="ads-btn" onClick={onEdit} disabled={busy !== null}>
+        <button type="button" className="ads-btn" onClick={onEdit} disabled={working}>
           {appText("Изменить", "Үҙгәртергә")}
         </button>
         <button
           type="button"
           className="ads-btn ads-btn--red"
-          onClick={() => run("archive", () => archiveAd(ad.id), () => onDrop(ad.id))}
-          disabled={busy !== null}
+          onClick={() => run("archive", () => onArchive(ad))}
+          disabled={working || archivePhase === "unknown"}
         >
-          {busy === "archive" ? appText("…", "…") : appText("Удалить", "Бөтөрөргә")}
+          {busy === "archive" || archivePhase === "sending" ? appText("…", "…") : appText("Удалить", "Бөтөрөргә")}
         </button>
       </div>
     </article>
@@ -343,7 +503,14 @@ function AdCard({
 }
 
 /** CreateAdForm: карточка с полями, чипами тарифа и мест показа, «Создать (черновик)» / «Сохранить». */
-function CreateAdForm({ founderFull, edit, onDone }: { founderFull: boolean; edit: AdminAd | null; onDone: () => void }) {
+function CreateAdForm({ founderFull, edit, readReady, isCurrent, onDenied, onDone }: {
+  founderFull: boolean;
+  edit: AdminAd | null;
+  readReady: boolean;
+  isCurrent: (requireReady?: boolean) => boolean;
+  onDenied: () => void;
+  onDone: () => void;
+}) {
   const { appText } = useLang();
   const [partner, setPartner] = useState(edit?.partner ?? "");
   const [contact, setContact] = useState(edit?.partner_contact ?? "");
@@ -363,11 +530,11 @@ function CreateAdForm({ founderFull, edit, onDone }: { founderFull: boolean; edi
   const [sending, setSending] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
-  const canSave = !!partner.trim() && !!title.trim() && text.trim().length >= 3 &&
+  const canSave = readReady && !!partner.trim() && !!title.trim() && text.trim().length >= 3 &&
     !!erid.trim() && priceRubles !== null && !sending;
 
   async function submit() {
-    if (!canSave || priceRubles === null) return;
+    if (!canSave || priceRubles === null || !isCurrent(true)) return;
     setSending(true);
     setErr(null);
     const body: AdminAdInput = {
@@ -385,11 +552,12 @@ function CreateAdForm({ founderFull, edit, onDone }: { founderFull: boolean; edi
     try {
       if (edit) await adminUpdateAd(edit.id, body);
       else await adminCreateAd({ ...body, price: priceRubles });
-      onDone();
+      if (isCurrent()) onDone();
     } catch (e) {
-      setErr(e instanceof ApiError && e.message ? e.message : appText("Не удалось сохранить", "Һаҡлап булманы"));
+      if (isAccessDenied(e)) onDenied();
+      else if (isCurrent()) setErr(e instanceof ApiError && e.message ? e.message : appText("Не удалось сохранить", "Һаҡлап булманы"));
     } finally {
-      setSending(false);
+      if (isCurrent()) setSending(false);
     }
   }
 

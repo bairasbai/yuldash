@@ -10,10 +10,10 @@
 //  Мягкая деградация: courier/* появятся на проде после мержа release
 //  → 404/403 ловим спокойным состоянием без краша.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import { uploadDoc } from "../api/driver";
 import {
   fetchCourierApplication,
@@ -25,7 +25,8 @@ import { SubHeader } from "./ConsentsScreen";
 import { LoadingList, ErrorState } from "../components/States";
 import { IconCheck, IconCamera, IconBox, IconCar, IconRoute } from "../components/Icons";
 import { DeliveryErrorCard, DeliveryHint, DeliverySectionTitle } from "../components/parcelForm";
-import { useDraftSync, clearDraft } from "../utils/formDraft";
+import { useDraftSync, clearDraft, readDraft } from "../utils/formDraft";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { track } from "../analytics";
 
 type Boot = "loading" | "error" | "ready";
@@ -33,7 +34,30 @@ type Boot = "loading" | "error" | "ready";
 /** Ключ черновика анкеты курьера. */
 const COURIER_DRAFT = "courier-application";
 
+type CourierDraft = {
+  transport: CourierTransport;
+  selfieUrl: string;
+  fullName: string;
+  carPlate: string;
+  rulesOk: boolean;
+};
+
+function draftSignature(draft: Partial<CourierDraft>): string {
+  return JSON.stringify([
+    draft.transport ?? "car",
+    draft.selfieUrl ?? "",
+    draft.fullName ?? "",
+    draft.carPlate ?? "",
+    draft.rulesOk ?? false,
+  ]);
+}
+
 export default function CourierOnboardingScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <CourierOnboardingSession key={generation} generation={generation} />;
+}
+
+function CourierOnboardingSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
 
@@ -55,9 +79,12 @@ export default function CourierOnboardingScreen() {
 
   // За селфи человек уходит в камеру, и вкладка на айфоне может выгрузиться.
   // Черновик держит анкету на месте, пока она не отправлена.
+  const draft: CourierDraft = { transport, selfieUrl, fullName, carPlate, rulesOk };
+  const latestDraft = useRef(draftSignature(draft));
+  latestDraft.current = draftSignature(draft);
   useDraftSync(
     COURIER_DRAFT,
-    { transport, selfieUrl, fullName, carPlate, rulesOk },
+    draft,
     (d) => {
       if (d.transport) setTransport(d.transport);
       if (d.selfieUrl) setSelfieUrl(d.selfieUrl);
@@ -67,44 +94,74 @@ export default function CourierOnboardingScreen() {
     }
   );
   const fileRef = useRef<HTMLInputElement>(null);
+  const mounted = useRef(false);
+  const currentRead = useRef<AbortController | null>(null);
+  const currentUpload = useRef<AbortController | null>(null);
+  const submitting = useRef(false);
+  const acceptedApplication = useRef<CourierApplication | null>(null);
+  const current = useCallback(
+    () => mounted.current && generation === getSessionGeneration(),
+    [generation],
+  );
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setBoot("loading");
-    fetchCourierApplication(signal)
-      .then((r) => {
-        setApp(r.application);
-        setBoot("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // Эндпоинта ещё нет на проде (404) → пускаем к форме (мягко).
-        if (e instanceof ApiError && e.status === 404) {
-          setApp(null);
-          setBoot("ready");
-        } else setBoot("error");
-      });
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      currentRead.current?.abort();
+      currentUpload.current?.abort();
+    };
   }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  const load = useCallback(async () => {
+    if (!current() || submitting.current) return;
+    currentRead.current?.abort();
+    const request = new AbortController();
+    currentRead.current = request;
+    const active = () => current() && currentRead.current === request && !request.signal.aborted;
+    setBoot("loading");
+    try {
+      const result = await fetchCourierApplication(request.signal);
+      if (!active()) return;
+      acceptedApplication.current = result.application;
+      setApp(result.application);
+      setBoot("ready");
+    } catch (e) {
+      if (!active()) return;
+      // Старый сервер мог не поддерживать чтение заявки.
+      if (e instanceof ApiError && e.status === 404) {
+        acceptedApplication.current = null;
+        setApp(null);
+        setBoot("ready");
+      } else {
+        setBoot("error");
+      }
+    } finally {
+      if (currentRead.current === request) currentRead.current = null;
+    }
+  }, [current]);
+
+  useEffect(() => { void load(); }, [load]);
 
   async function pickSelfie(f: File) {
+    if (!current() || currentRead.current || currentUpload.current || acceptedApplication.current !== app) return;
+    const request = new AbortController();
+    currentUpload.current = request;
+    const active = () => current() && currentUpload.current === request && !request.signal.aborted;
     setUploading(true);
     setError(null);
     try {
-      const { url } = await uploadDoc(f);
-      setSelfieUrl(url);
+      const { url } = await uploadDoc(f, request.signal, generation);
+      if (active()) setSelfieUrl(url);
     } catch (e) {
-      setError(
+      if (active()) setError(
         e instanceof ApiError && e.message
           ? e.message
-          : appText("Не удалось загрузить фото, попробуй ещё раз", "Фотоны йөкләргә булманы. Ҡабат ҡара.")
+          : appText("Не удалось загрузить фото, попробуй ещё раз", "Фотоны йөкләп булманы, ҡабат ҡара.")
       );
     } finally {
-      setUploading(false);
+      if (active()) setUploading(false);
+      if (currentUpload.current === request) currentUpload.current = null;
     }
   }
 
@@ -112,7 +169,10 @@ export default function CourierOnboardingScreen() {
     !!selfieUrl && fullName.trim().split(/\s+/).length >= 2 && rulesOk && !busy && !uploading;
 
   async function submit() {
-    if (!canSubmit) return;
+    const sentDraft = draftSignature(draft);
+    if (!canSubmit || !current() || submitting.current || currentRead.current
+      || currentUpload.current || latestDraft.current !== sentDraft || acceptedApplication.current !== app) return;
+    submitting.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -123,18 +183,25 @@ export default function CourierOnboardingScreen() {
         car_plate: carPlate.trim().toUpperCase(),
         rules_accepted: rulesOk,
       });
+      if (!current()) return;
+      acceptedApplication.current = a;
       track("courier_apply");
       setApp(a);
       setEditing(false);
-      clearDraft(COURIER_DRAFT); // отправлено — черновик больше не нужен
+      setBoot("ready");
+      if (latestDraft.current === sentDraft) {
+        const saved = readDraft<Partial<CourierDraft>>(COURIER_DRAFT);
+        if (saved && draftSignature(saved) === sentDraft) clearDraft(COURIER_DRAFT);
+      }
     } catch (e) {
-      setError(
+      if (current()) setError(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось отправить заявку. Попробуй снова.", "Ғаризаны ебәрергә булманы. Ҡабат ҡара.")
       );
     } finally {
-      setBusy(false);
+      submitting.current = false;
+      if (current()) setBusy(false);
     }
   }
 

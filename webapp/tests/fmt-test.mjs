@@ -51,6 +51,8 @@ for (const lang of ["ru", "ba"]) {
     mocks: {
       "/i18n/lang": langMock(lang),
       "react-router-dom": "export const useNavigate = () => () => {};",
+      "/api/client": 'export class ApiError extends Error {} export const getSessionGeneration = () => "test-admin"; export const getAccountSession = () => ({userId: 21}); export const isAccountSession = () => true;',
+      "/utils/sessionCredentials": "export const subscribeSessionChanges = () => () => {};",
       "/api/admin": `export const fetchAdminAds = async () => ({ items: globalThis.__priceInputFixture.items, founder_used: 0, founder_limit: 10 });
         export const fetchAdStats = async () => ({});
         export const approveAd = () => {}, rejectAd = () => {}, setAdStatus = () => {}, archiveAd = () => {};
@@ -58,6 +60,13 @@ for (const lang of ["ru", "ba"]) {
         export const adminCreateAd = async body => { globalThis.__priceInputFixture.ads.push(body.price); };`,
     },
   });
+
+  function mountAds() {
+    const route = mount(Ads);
+    const { type, props } = route.render();
+    route.unmount();
+    return mount(type, props);
+  }
 
   await t.test(`${lang}: отклик отклоняет неверный формат и передаёт разрешённую сумму без округления`, async () => {
     calls.replies = [];
@@ -88,47 +97,48 @@ for (const lang of ["ru", "ba"]) {
 
   await t.test(`${lang}: черновик рекламы сохраняет точную целую цену и отклоняет дробь или лишнюю цифру`, async () => {
     calls.items = [];
-    const ads = mount(Ads);
-    await ads.settle();
-    all(ads.tree).find(node => node.type === "button" && text(node).includes(ru ? "Создать" : "Булдырыу")).props.onClick();
-    await ads.settle();
-    const form = all(ads.tree).find(node => node.type?.name === "CreateAdForm");
-    assert(form);
-    ads.unmount();
-    calls.ads = [];
-    for (const [value, expected] of [
-      ["12,50", null], ["12.50", null], ["8rub", null], ["12345678", null], ["00000001", null], ["-500", null],
-      ["", 0], ["0", 0], ["0000001", 1], ["9999999", 9999999],
-    ]) {
-      const page = mount(form.type, { ...form.props, onDone() {} });
-      try {
-        await page.settle();
-        for (const [label, value] of [
-          [ru ? "Рекламодатель" : "Рекламала ҡатнашыусы", "Тест"],
-          [ru ? "Заголовок" : "Башлыҡ", "Тест"],
-          ["erid", "test-id"],
-        ]) {
-          const field = all(page.tree).find(node => node.type === "label" && text(node).includes(label));
-          type(all(field).find(node => node.type === "input"), value);
+    const ads = mountAds();
+    try {
+      await ads.settle();
+      all(ads.tree).find(node => node.type === "button" && text(node).includes(ru ? "Создать" : "Булдырыу")).props.onClick();
+      await ads.settle();
+      const form = all(ads.tree).find(node => node.type?.name === "CreateAdForm");
+      assert(form);
+      calls.ads = [];
+      for (const [value, expected] of [
+        ["12,50", null], ["12.50", null], ["8rub", null], ["12345678", null], ["00000001", null], ["-500", null],
+        ["", 0], ["0", 0], ["0000001", 1], ["9999999", 9999999],
+      ]) {
+        const page = mount(form.type, { ...form.props, onDone() {} });
+        try {
           await page.settle();
-        }
-        all(page.tree).find(node => node.type === "textarea").props.onChange({ target: { value: "Тестовый текст" } });
-        type(inputByMode(page.tree), value);
-        await page.settle();
-        assert.equal(inputByMode(page.tree).props.value, value);
-        const submit = button(page.tree, ru ? "Создать (черновик)" : "Булдырыу (ҡаралама)");
-        const before = calls.ads.length;
-        await submit.props.onClick();
-        await page.settle();
-        if (expected === null) {
-          assert.equal(submit.props.disabled, true);
-          assert.equal(calls.ads.length, before, `не отправлять значение ${value}`);
-          assertPriceError(page.tree, inputByMode(page.tree));
-        } else {
-          assert.deepEqual(calls.ads.slice(before), [expected]);
-        }
-      } finally { page.unmount(); }
-    }
+          for (const [label, value] of [
+            [ru ? "Рекламодатель" : "Рекламала ҡатнашыусы", "Тест"],
+            [ru ? "Заголовок" : "Башлыҡ", "Тест"],
+            ["erid", "test-id"],
+          ]) {
+            const field = all(page.tree).find(node => node.type === "label" && text(node).includes(label));
+            type(all(field).find(node => node.type === "input"), value);
+            await page.settle();
+          }
+          all(page.tree).find(node => node.type === "textarea").props.onChange({ target: { value: "Тестовый текст" } });
+          type(inputByMode(page.tree), value);
+          await page.settle();
+          assert.equal(inputByMode(page.tree).props.value, value);
+          const submit = button(page.tree, ru ? "Создать (черновик)" : "Булдырыу (ҡаралама)");
+          const before = calls.ads.length;
+          await submit.props.onClick();
+          await page.settle();
+          if (expected === null) {
+            assert.equal(submit.props.disabled, true);
+            assert.equal(calls.ads.length, before, `не отправлять значение ${value}`);
+            assertPriceError(page.tree, inputByMode(page.tree));
+          } else {
+            assert.deepEqual(calls.ads.slice(before), [expected]);
+          }
+        } finally { page.unmount(); }
+      }
+    } finally { ads.unmount(); }
   });
 
   await t.test(`${lang}: правка существующего объявления не отправляет цену и не создаёт черновик`, async () => {
@@ -139,19 +149,17 @@ for (const lang of ["ru", "ba"]) {
     calls.items = [ad];
     calls.ads = [];
     calls.updates = [];
-    const screen = mount(Ads);
-    let form;
+    const screen = mountAds();
+    let page;
     try {
       await screen.settle();
       const card = all(screen.tree).find(node => node.props?.ad === ad);
       assert(card);
       card.props.onEdit();
       await screen.settle();
-      form = all(screen.tree).find(node => node.type?.name === "CreateAdForm");
+      const form = all(screen.tree).find(node => node.type?.name === "CreateAdForm");
       assert.equal(form?.props.edit, ad);
-    } finally { screen.unmount(); }
-    const page = mount(form.type, { ...form.props, onDone() {} });
-    try {
+      page = mount(form.type, { ...form.props, onDone() {} });
       await page.settle();
       assert.equal(inputByMode(page.tree), undefined);
       await button(page.tree, ru ? "Сохранить" : "Һаҡлау").props.onClick();
@@ -159,7 +167,10 @@ for (const lang of ["ru", "ba"]) {
       assert.equal(calls.updates.length, 1);
       assert.equal(calls.updates[0][0], ad.id);
       assert(!Object.hasOwn(calls.updates[0][1], "price"));
-    } finally { page.unmount(); }
+    } finally {
+      page?.unmount();
+      screen.unmount();
+    }
   });
 }
 
