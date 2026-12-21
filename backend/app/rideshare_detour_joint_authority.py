@@ -5,7 +5,7 @@ from typing import Literal
 
 from sqlmodel import Session
 
-from . import geo
+from . import geo, rideshare_detour_seasonal as seasonal
 from .config import Settings
 from .errors import herr
 from .models import Booking, Ride, User
@@ -84,6 +84,7 @@ def lock_current_joint_detour_cap_request(
 
     prior = session.get(DetourGroupObservation, ride.id, populate_existing=True)
     observed_at = detour_observation_time(session)
+    seasonal.require_available(session, ride, seasonal.stored_choices(booking), config=config, now=observed_at)
     try:
         if read_detour_cap_api_policy(config.model_copy()) != policy:
             return None

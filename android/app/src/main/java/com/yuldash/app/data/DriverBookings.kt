@@ -37,6 +37,7 @@ data class DriverBookingDto(
     val meetingPointSet: Boolean = false, val meetingProposalPending: Boolean = false,
     // RS-03 Б: активное предложение смены места (водителю при confirmed/onboard) + версия для CAS.
     val meetingProposal: MeetingProposalDto? = null, val meetingVersion: Int = 0,
+    val pausedMeetingPoints: Set<String> = emptySet(),
     val boardingUndo: BoardingUndoTerms = BoardingUndoTerms(),
     val noShowWaitSec: Int = 0,
     val controlNoShowTerms: NoShowTerms? = null,
@@ -121,6 +122,7 @@ internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null
         meetingProposalPending = o.optBoolean("meeting_proposal_pending"),
         meetingProposal = parseMeetingProposal(o.optJSONObject("meeting_proposal")),
         meetingVersion = o.optInt("meeting_version", 0),
+        pausedMeetingPoints = o.readDetourSides("paused_points"),
         completedContactDeadlineElapsedMs = if (status == "done") parseCompletedContactDeadline(o, startedElapsedMs) else null,
     )
 }

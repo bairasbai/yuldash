@@ -101,7 +101,7 @@ internal fun DriverMeetingProposal(
             Text("$label · $fallback", style = CanonCaption, color = CanonMuted)
         }
         if (!proposal.clear && proposal.note.isNotBlank()) Text(proposal.note, style = CanonCaption, color = CanonMuted)
-        if (!proposal.clear && proposal.lat != null && proposal.lng != null) {
+        if (!proposal.branchPaused && !proposal.clear && proposal.lat != null && proposal.lng != null) {
             val label = appText("Новое место", "Яңы урын")
             Text(
                 appText("На карте →", "Картала →"),
@@ -119,6 +119,7 @@ internal fun DriverMeetingProposal(
                 },
             )
         }
+        if (proposal.branchPaused) SeasonalDetourNotice(proposal.kind)
         beforeDecision()
         Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Button(
@@ -149,7 +150,8 @@ internal fun PassengerMeetingPoint(b: DriverBookingDto) {
     val isBa = LocalAppLanguage.current == AppLanguage.Ba
     val open = b.status == "confirmed" || b.status == "onboard"
     Column(Modifier.fillMaxWidth().padding(top = CanonSpace.xs), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-        if (!open && b.meetingPointSet) {
+        b.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
+        if (!open && b.meetingPointSet && b.pausedMeetingPoints.isEmpty()) {
             Text(
                 if (b.status == "done" || b.status == "cancelled")
                     appText("Место было указано", "Урын күрһәтелгәйне")

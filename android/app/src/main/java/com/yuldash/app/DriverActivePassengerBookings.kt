@@ -118,7 +118,8 @@ internal fun rememberDriverActivePassengerBookings(
                             arrivingOpensAt = b.arrivingOpensAt, boardingUndo = b.boardingUndo,
                             boardingScope = boardingScope, boardingOwner = boardingOwner,
                             boardingActions = boardingActions,
-                            bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) }, stageDecisions = driverStageDecisions,
+                            bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) || "pickup" in b.pausedMeetingPoints },
+                            stageDecisions = driverStageDecisions,
                             boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
                             onBoardingResult = onBoardingResult?.let { apply -> { result -> apply(b.bookingId, result) } },
                         )

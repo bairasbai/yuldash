@@ -54,6 +54,7 @@ import { JointDetourCapActions } from "./JointDetourCapActions";
 import { DriverStageRecovery } from "./DriverStageRecovery";
 import { useDriverStages } from "../utils/useDriverStages";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
+import { SeasonalDetourNotice } from "./SeasonalDetourNotice";
 
 /** RS-03 А: точное место встречи/высадки пассажира для водителя.
  *  До подтверждения — только факт «место указано»; при confirmed/onboard — ориентир/пояснение
@@ -62,6 +63,7 @@ function MeetingPointNote({ b }: { b: DriverBookingRow }) {
   const { appText, lang } = useLang();
   const open = b.status === CONFIRMED || b.status === ONBOARD;
   if (!open) {
+    if (b.paused_points?.length) return <>{b.paused_points.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}</>;
     if (!b.meeting_point_set) return null;
     return (
       <div className="list-row__sub muted">
@@ -82,6 +84,7 @@ function MeetingPointNote({ b }: { b: DriverBookingRow }) {
   ].filter(Boolean);
   return (
     <div className="list-row__sub">
+      {b.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
       {meetParts.length > 0 && <div>{meetParts.join(" · ")}</div>}
       {b.meet_lat != null && b.meet_lng != null && (
         <a
@@ -357,6 +360,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
           <div className="list">
             {riding.map((b) => {
               const st = String(b.status);
+              const pickupPaused = b.paused_points?.includes("pickup") === true;
               const stageBlocked = !stages.ready || stages.busy || stages.pending.some(row => row.bookingId === b.booking_id);
               return (
                 <div key={b.booking_id} className="list-row list-row--stack">
@@ -377,7 +381,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                   </button>
 
                   {/* Посадку отмечает водитель: «Сел» рядом с «Не вышел» (решение 17.10.2026). */}
-                  {st === CONFIRMED && (
+                  {st === CONFIRMED && !pickupPaused && (
                     <DriverBoarding bookingId={b.booking_id} rideId={b.ride_id} status={st} onChanged={reload} onError={setNote}
                       boardingBlocked={stageBlocked}
                       onBoard={async () => {
@@ -397,7 +401,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                       Не раньше срока от сервера (`no_show_at`: выезд или «Подъезжаю» + 15 минут, решения
                       18.10.2026): до него — неактивная кнопка и подпись «можно отметить с …», после —
                       кнопка и вопрос «Точно?»; на поездке с остановками сначала «Подъезжаю». */}
-                  {st === CONFIRMED && (
+                  {st === CONFIRMED && !pickupPaused && (
                     <DriverNoShow
                       bookingId={b.booking_id} control={b} onRefresh={reload}
                       noShowAt={b.no_show_at}

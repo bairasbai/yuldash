@@ -38,6 +38,7 @@ import { JointDetourCapActions } from "../components/JointDetourCapActions";
 import { DetourFareAgreement } from "../components/DetourFareAgreement";
 import { BaggageFareAgreement } from "../components/BaggageFareAgreement";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
+import { SeasonalDetourNotice } from "../components/SeasonalDetourNotice";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
 import { DriverDetourRefusal } from "../components/DriverDetourRefusal";
 import type { RefusalDecision } from "../api/driverDetourRefusal";
@@ -1089,7 +1090,7 @@ export default function ActiveTripScreen() {
           </div>
         )}
         {details.role === "passenger" && st !== "cancelled" && (["pickup", "dropoff"] as const).map((kind) => {
-          if (kind === pendingFallbackKind) return null;
+          if (kind === pendingFallbackKind || details.paused_points?.includes(kind)) return null;
           const pickup = kind === "pickup";
           const lat = pickup ? details.meet_lat : details.alight_lat;
           const lng = pickup ? details.meet_lng : details.alight_lng;
@@ -1133,7 +1134,10 @@ export default function ActiveTripScreen() {
         {details.route_detour && st === "done" && detourKinds.map(kind =>
           <DetourOwnerAnswer key={kind} bookingId={bookingId} kind={kind} />)}
       </>}
-      {details.role === "driver" && trip?.role !== "passenger" && active && details.meeting_proposal?.detour_fallback &&
+      {details.role === "driver" && active &&
+        details.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
+      {details.role === "driver" && trip?.role !== "passenger" && active &&
+        (details.meeting_proposal?.detour_fallback || details.meeting_proposal?.branch_paused) &&
         <DriverProposalAnswer key={`driver-meeting:${sessionGeneration}:${bookingId}`}
           b={{ ...details, status: st ?? details.status }} onDone={syncBookingDetails} />}
       {details.role === "driver" && trip?.role !== "passenger" && active &&
@@ -1256,7 +1260,7 @@ export default function ActiveTripScreen() {
               type="button"
               className={"chip" + (trip?.driver_phase === "arriving" ? " chip--on" : "")}
               onClick={() => sendPhase("arriving")}
-              disabled={phaseBusy}
+              disabled={phaseBusy || details.paused_points?.includes("pickup")}
             >
               {appText("Подъезжаю", "Яҡынлашам")}
             </button>
@@ -1269,7 +1273,7 @@ export default function ActiveTripScreen() {
               variant="chip"
               onChanged={applyBoarding}
               onError={setPhaseNote}
-              boardingBlocked={driverStageBlocked}
+              boardingBlocked={driverStageBlocked || details.paused_points?.includes("pickup")}
               onBoard={async () => {
                 const result = await driverStages.advance(bookingId, "boarded");
                 if (result?.state !== "applied") return undefined;
@@ -1293,7 +1297,8 @@ export default function ActiveTripScreen() {
               {appText("Завершить поездку", "Сәфәрҙе тамамлау")}
             </button>
           </div>
-          {trip?.role === "driver" && st === "confirmed" && (trip.control_call_required || trip.control_call_started) && (
+          {trip?.role === "driver" && st === "confirmed" && !details.paused_points?.includes("pickup") &&
+            (trip.control_call_required || trip.control_call_started) && (
             <DriverNoShow bookingId={bookingId} control={trip} noShowAt={trip.no_show_at} noShowWaitSec={trip.no_show_wait_sec}
               needsArriving={trip.no_show_needs_arriving} arrivingOpensAt={trip.arriving_opens_at} arrivingWaitSec={trip.arriving_wait_sec}
               busy={phaseBusy || driverStageBlocked} onRefresh={() => void tickTrip()}

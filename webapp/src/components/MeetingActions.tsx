@@ -8,6 +8,7 @@ import {
 import { isDetourOutcomeUncertain, readMeetingSnapshot, sendDetourWrite } from "../api/bookingDetour";
 import { MeetingPointPicker } from "./MeetingPointPicker";
 import { PassengerDetourCap } from "./PassengerDetourCap";
+import { SeasonalDetourNotice } from "./SeasonalDetourNotice";
 
 /** RS-03 Б: блок «место» на экране поездки пассажира (сайт).
  *  Есть предложение — «ждём ответа» + «Отозвать»; pending — сразу меняется;
@@ -50,7 +51,7 @@ export function MeetingActions({ details, onChanged }: { details: BookingDetails
     } catch (e) {
       if (!current()) return;
       setError(e instanceof ApiError ? e.message : appText("Не получилось изменить место. Повторить?", "Урынды үҙгәртеп булманы. Ҡабатлайынмы?"));
-      if (e instanceof ApiError && e.code === "meeting_point_stale") onChanged();
+      if (e instanceof ApiError && (e.code === "meeting_point_stale" || e.code === "detour_branch_paused")) onChanged();
     } finally {
       sending.current = false;
       if (!signal.aborted && isAccountSession(owner)) setBusy(false);
@@ -87,13 +88,14 @@ export function MeetingActions({ details, onChanged }: { details: BookingDetails
   return (
     <div className="act-card">
       <div className="act-card__title">{appText("Точное место", "Теүәл урын")}</div>
+      {details.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
       {proposal ? (
         <>
-          <p className="act-card__text">
+          {proposal.branch_paused ? <SeasonalDetourNotice kind={proposal.kind} /> : !details.paused_points?.length && <p className="act-card__text">
             {appText("Ждём ответа водителя — пока действует прежнее место.", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала.")}
-          </p>
+          </p>}
           {proposal.detour_fallback && <p className="act-card__text">{appText("Запасная остановка", "Запас туҡталыш")} · {proposal.detour_fallback}</p>}
-          {proposal.detour_fallback && st === "confirmed" && version > 0 && (
+          {!proposal.branch_paused && proposal.detour_fallback && st === "confirmed" && version > 0 && (
             <PassengerDetourCap key={snapshot} bookingId={details.booking_id} proposalId={proposal.proposal_id}
               version={version} kind={proposal.kind} owner={owner} onChanged={onChanged} />
           )}
@@ -134,7 +136,7 @@ export function MeetingActions({ details, onChanged }: { details: BookingDetails
               {kind === "pickup" ? appText("Изменить место посадки", "Ултырыу урынын үҙгәртеү") : appText("Изменить место высадки", "Төшөү урынын үҙгәртеү")}
             </button>
           ))}
-          {(st === "confirmed" || st === "onboard") && (
+          {(st === "confirmed" || st === "onboard") && !details.paused_points?.length && (
             <p className="act-card__text">
               {appText("Пока водитель не ответил — действует прежнее место.", "Йөрөтөүсе яуап биргәнсе — иҫке урын ҡала.")}
             </p>

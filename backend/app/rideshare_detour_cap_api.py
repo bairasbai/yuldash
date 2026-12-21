@@ -8,8 +8,8 @@ from typing import Literal
 
 from sqlmodel import Session, select
 
-from . import geo, rideshare_detour
-from .config import Settings
+from . import geo, rideshare_detour, rideshare_detour_seasonal as seasonal
+from .config import Settings, settings
 from .errors import herr
 from .models import Booking, PickupPoint, Ride, User
 from .rideshare_detour_cap import ConfirmedDetourCap, DetourRate
@@ -178,6 +178,8 @@ def lock_current_detour_cap_request(
     now = detour_observation_time(session)
     if now >= cutoff or (prior is not None and now < prior.observed_at):
         return None
+    seasonal.require_available(session, ride, seasonal.proposal_choices(booking, json.loads(snapshot.raw_proposal)),
+                               config=settings, now=now)
     evidence = DetourCapRequestEvidence(snapshot, active[0], revision, cutoff, _authority(policy, active[0], revision, cutoff))
     shared_route_available = check_shared_route and _has_timely_shared_route(ride, snapshot, catalog, now)
     return LockedDetourCapRequest(ride, booking, evidence, now, shared_route_available=shared_route_available)

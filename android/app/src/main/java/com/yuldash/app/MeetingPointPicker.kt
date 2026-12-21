@@ -143,12 +143,14 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
                 }.onFailure { e ->
                     if (!mounted()) return@onFailure
                     error = (e as? com.yuldash.app.data.ApiException)?.message ?: failed
-                    if ((e as? com.yuldash.app.data.ApiException)?.detailCode == "meeting_point_stale") onChanged()
+                    if ((e as? com.yuldash.app.data.ApiException)?.detailCode in
+                        setOf("meeting_point_stale", "detour_branch_paused")) onChanged()
                 }
             } finally { busy = false }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+        d.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
         OwnMeetingPoints(d, ::current)
         detourActions?.invoke()
         BookingMeetingActions(d, busy = busy, error = error, isCurrent = ::current,
@@ -205,8 +207,13 @@ internal fun BookingMeetingActions(
     AppCard {
         Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             if (proposal != null) {
-                Text(appText("Ждём ответа водителя — пока действует прежнее место", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала"),
-                    style = CanonCaption, color = CanonMuted)
+                when {
+                    proposal.branchPaused -> SeasonalDetourNotice(proposal.kind)
+                    details.pausedMeetingPoints.isEmpty() -> Text(
+                        appText("Ждём ответа водителя — пока действует прежнее место.", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала."),
+                        style = CanonCaption, color = CanonMuted,
+                    )
+                }
                 AppButton(
                     text = appText("Отозвать предложение", "Тәҡдимде кире алыу"),
                     onClick = { if (current()) onWithdraw() }, enabled = !busy,
@@ -222,7 +229,7 @@ internal fun BookingMeetingActions(
                         style = AppButtonStyle.Secondary, icon = Icons.Default.Edit,
                     )
                 }
-                if (status == "confirmed" || status == "onboard") {
+                if ((status == "confirmed" || status == "onboard") && details.pausedMeetingPoints.isEmpty()) {
                     Text(
                         appText("Пока водитель не ответил — действует прежнее место.", "Йөрөтөүсе яуап биргәнсе — иҫке урын ҡала."),
                         style = CanonCaption, color = CanonMuted,
@@ -249,6 +256,13 @@ internal fun BookingMeetingActions(
     }
 }
 
+
+@Composable
+internal fun SeasonalDetourNotice(kind: String) {
+    val side = if (kind == "dropoff") appText("Высадка", "Төшөү") else appText("Посадка", "Ултырыу")
+    val notice = appText("Заезд приостановлен. Уточни место в чате.", "Өҫтәмә инеү туҡтатылды. Урынды чатта асыҡла.")
+    Text("$side · $notice", style = CanonCaption, color = CanonWarn, modifier = Modifier.appearIn(0))
+}
 
 /** RS-03 А: обе строки «уточнить место» под выбором участка + шторки выбора. Ничего не
  *  обязательно: блок раскрывается по тапу, пусто — бронь как раньше. */

@@ -211,6 +211,7 @@ export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindo
   meeting_version?: number;
   /** Активное предложение смены места (публичные поля, без автора). */
   meeting_proposal?: MeetingProposal | null;
+  paused_points?: MeetingProposal["kind"][];
 }
 
 /** RS-03 Б: предложение смены места, публичный вид. */
@@ -219,6 +220,7 @@ export interface MeetingProposal {
   kind: "pickup" | "dropoff";
   created_at: string;
   detour_fallback?: string;
+  branch_paused?: boolean;
   point: { lat?: number | null; lng?: number | null; note?: string; landmark_id?: number | null; clear?: boolean };
 }
 
@@ -578,6 +580,7 @@ export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWin
   /** Активное предложение места (водителю при confirmed/onboard) + версия для CAS. */
   meeting_proposal?: MeetingProposal | null;
   meeting_version?: number;
+  paused_points?: MeetingProposal["kind"][];
 }
 
 /** Брони на поездки текущего водителя — чтобы оценить пассажиров после поездки. */

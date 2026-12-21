@@ -20,7 +20,7 @@ from sqlalchemy import update
 from sqlmodel import Session, select
 
 from .. import geo, meeting_points, ride_reschedule, rideshare_detour, rideshare_detour_fallback
-from .. import idempotency, rideshare_detour_cases, rideshare_detour_owner_response
+from .. import idempotency, rideshare_detour_cases, rideshare_detour_owner_response, rideshare_detour_seasonal as seasonal
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -130,7 +130,17 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
     load_booking = lock_booking_and_ride_for_user if read_contributions else booking_and_ride_for_user
     booking, ride = load_booking(session, booking_id, user)
     terms = rideshare_detour.visible_agreements(booking)
-    if booking.status not in LIVE or not (terms or rideshare_detour.enabled(booking, ride)):
+    if booking.status not in (*LIVE, BookingStatus.pending):
+        raise herr(404, "Согласование заезда недоступно", "Өҫтәмә инеүҙе килешеү мөмкин түгел",
+                   code="detour_unavailable")
+    now = utcnow()
+    paused = seasonal.paused_sides(session, ride, seasonal.stored_choices(booking), config=config, now=now)
+    pending = None
+    if config.rideshare_detour_seasonal_branches and booking.meet_proposal:
+        proposal = meeting_points._safe_proposal(booking.meet_proposal)
+        if proposal and seasonal.proposal_is_paused(session, ride, booking, proposal, config=config, now=now):
+            pending = {"proposal_id": proposal["proposal_id"], "proposal_version": booking.meet_version}
+    if not (paused or pending or (booking.status in LIVE and (terms or rideshare_detour.enabled(booking, ride)))):
         raise herr(404, "Согласование заезда недоступно", "Өҫтәмә инеүҙе килешеү мөмкин түгел",
                    code="detour_unavailable")
     response.headers["Cache-Control"] = "no-store"
@@ -139,9 +149,15 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
     state = {
         "fallbacks": fallbacks,
         "agreements": terms,
-        "request_fallbacks": rideshare_detour.request_fallbacks(booking, ride, fallbacks, utcnow()) if passenger else {},
-        "fulfillable": rideshare_detour.fulfillment_options(booking, ride, terms) if passenger else [],
+        "request_fallbacks": rideshare_detour.request_fallbacks(booking, ride, fallbacks, now) if passenger else {},
+        "fulfillable": [kind for kind in rideshare_detour.fulfillment_options(booking, ride, terms) if kind not in paused]
+        if passenger else [],
     }
+    if paused:
+        state["paused_points"] = sorted(paused)
+        state["paused_agreements"] = sorted(kind for kind in paused & terms.keys() if not terms[kind].get("fulfilled_at"))
+    if pending is not None:
+        state["paused_proposal"] = pending
     if (terms and driver_refusal_enabled(session, config) and driver_refusal_enabled(session, settings)
             and driver_refusal_applicable(booking, ride) and not is_blocked(session, booking.passenger_id, ride.driver_id)):
         state["driver_refusal_enabled"] = True
@@ -167,7 +183,7 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
                         state["shortfall_junction_preview_enabled"] = True
     if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode
-    if (cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed
+    if (not paused and cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed
             and rideshare_detour.before_departure(ride) and "pickup" in terms and "dropoff" in terms):
         state["joint_cap_enabled"] = True
     if terms and booking.onboard_at is not None:
@@ -242,6 +258,8 @@ def confirm_detour_fulfillment(
     fulfilled_at = rideshare_detour.record_fulfillment(
         booking, ride, body.kind, body.proposal_id, body.proposal_version, body.boarding_at,
         contacted_traveler=body.contacted_traveler, owner_answer_path_required=owner_answer_path_required,
+        before_record=lambda: seasonal.require_stored_side(session, ride, booking, body.kind,
+                                                           config=settings, now=utcnow()),
     )
     session.commit()
     response.headers["Cache-Control"] = "no-store"
@@ -338,6 +356,8 @@ def propose(body: ProposeIn, booking_id: int,
         stored = tuple(getattr(booking, prefix + field) for field in ("lat", "lng", "note", "landmark_id"))
         if meeting_points.same_point(stored, point):
             return _dto(session, booking_id, ride, user.id, already=True)
+    seasonal.require_available(session, ride, {body.kind: seasonal.choice(stop_name, point)},
+                               config=settings, now=utcnow())
     if booking.meet_changes >= settings.meeting_point_max_changes and not (body.point and body.point.clear):
         raise herr(409, "Место уже меняли много раз — договорись в чате",
                    "Урын күп тапҡыр үҙгәртелде инде — чатта килеш", code="meeting_point_changes_limit")
@@ -417,7 +437,7 @@ def _trusted_detour_landmark(
     query = select(PickupPoint.is_seed, PickupPoint.lat, PickupPoint.lng, PickupPoint.created_at, PickupPoint.city).where(
         PickupPoint.id == snapshot.landmark_id,
     )
-    row = session.exec(query.with_for_update() if lock else query).one_or_none()
+    row = session.exec(query.with_for_update(read=True) if lock else query).one_or_none()
     if row is None:
         return None
     is_seed, lat, lng, created_at, city = row
@@ -550,7 +570,9 @@ def answer(body: AnswerIn, booking_id: int,
                             and not settings.rideshare_detour_cap_http_enabled)
     measurement = None
     if (requires_measurement and booking.traveler_name is None
-            and not _detour_answer_already_saved(booking, body)):
+            and not _detour_answer_already_saved(booking, body)
+            and not seasonal.proposal_is_paused(session, ride, booking, meeting_points._safe_proposal(booking.meet_proposal)
+                                                or {}, config=settings, now=utcnow())):
         consent = AddressDetourAnswer(viewer_id, body.proposal_id, body.base_version, body.accept, body.confirm_detour)
         measurement = _measure_pending_detour(session, ride, booking, consent)
 
@@ -589,6 +611,8 @@ def answer(body: AnswerIn, booking_id: int,
         if body.confirm_detour != (fallback is not None):
             raise herr(409, "Проверь условия и отдельно подтверди заезд",
                        "Шарттарҙы тикшер һәм өҫтәмә инеүҙе айырым раҫла", code="detour_consent_required")
+        seasonal.require_available(session, ride, seasonal.proposal_choices(booking, proposal),
+                                   config=settings, now=utcnow())
         if fallback is not None:
             rideshare_detour.require_new_passenger_detour(booking.traveler_name)
             point = proposal["point"]

@@ -21,10 +21,12 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 from . import ride_booking_policy, ride_stops
+from . import rideshare_detour_seasonal as seasonal
 from .antifraud import moderate_open_text
 from .config import settings
 from .errors import herr
 from .models import Booking, BookingStatus, PayMethod, PickupPoint, Ride
+from .timeutil import utcnow
 
 
 def meeting_point_values(kind: str, validated: tuple | None) -> dict:
@@ -212,6 +214,32 @@ def booking_party_fields(booking: Booking) -> dict[str, int | None]:
     return {"traveler_count": count, "baggage_seats": None if count is None else booking.seats - count}
 
 
+def _project_seasonal_availability(session, booking: Booking, ride: Ride | None, out: dict,
+                                   pickup_prefix: str, dropoff_prefix: str) -> None:
+    if (not settings.rideshare_detour_seasonal_branches or ride is None
+            or booking.status not in (BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard)):
+        return
+    now = utcnow()
+    proposal = out.get("meeting_proposal")
+    if proposal and seasonal.proposal_is_paused(session, ride, booking, proposal, config=settings, now=now):
+        out["meeting_proposal"] = {
+            **proposal, "branch_paused": True,
+            "point": {"clear": False, "lat": None, "lng": None, "landmark_id": None, "note": ""},
+        }
+    paused = seasonal.paused_sides(session, ride, seasonal.stored_choices(booking), config=settings, now=now)
+    if paused:
+        out["paused_points"] = sorted(paused)
+    if "pickup" in paused and out.get("driver_phase") == "arriving":
+        out.update(driver_phase="", arrival_verified=False)
+    for kind, prefix in (("pickup", pickup_prefix), ("dropoff", dropoff_prefix)):
+        if kind in paused:
+            for field, empty in (("lat", None), ("lng", None), ("landmark_id", None),
+                                 ("note", ""), ("landmark_ru", ""), ("landmark_ba", ""), ("source", "")):
+                key = f"{prefix}_{field}"
+                if key in out:
+                    out[key] = empty
+
+
 def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) -> dict:
     """Единый ответ брони (А): базовые поля + точки встречи по политике.
 
@@ -261,6 +289,8 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
         })
     out["meeting_point_set"] = bool(has_meet or has_alight)
     out["meeting_proposal_pending"] = proposal is not None
+    if is_passenger or is_driver:
+        _project_seasonal_availability(session, booking, ride, out, "pickup", "dropoff")
     if status in (BookingStatus.cancelled.value, BookingStatus.done.value):
         # Сделки больше нет: контакты взрослого не читаются повторами закрытой брони (PR150),
         # а водитель теряет и остановки, и точные точки сразу (RS-03 §3.6) — независимо от окна связи.
@@ -306,7 +336,7 @@ def details_meeting_fields(session, booking: Booking, ride: Ride, viewer_id: int
     names = _landmark_names(session, {booking.meet_landmark_id, booking.alight_landmark_id})
     m_ru, m_ba = names.get(booking.meet_landmark_id, ("", ""))
     a_ru, a_ba = names.get(booking.alight_landmark_id, ("", ""))
-    return {
+    out = {
         "meet_lat": booking.meet_lat, "meet_lng": booking.meet_lng, "meet_note": booking.meet_note,
         "meet_landmark_id": booking.meet_landmark_id, "meet_landmark_ru": m_ru, "meet_landmark_ba": m_ba,
         "alight_lat": booking.alight_lat, "alight_lng": booking.alight_lng, "alight_note": booking.alight_note,
@@ -314,6 +344,8 @@ def details_meeting_fields(session, booking: Booking, ride: Ride, viewer_id: int
         "meeting_version": booking.meet_version,
         "meeting_proposal": proposal,
     }
+    _project_seasonal_availability(session, booking, ride, out, "meet", "alight")
+    return out
 
 
 def driver_row_meeting_fields(session, booking: Booking, ride: Optional[Ride]) -> dict:
@@ -339,6 +371,7 @@ def driver_row_meeting_fields(session, booking: Booking, ride: Optional[Ride]) -
             "alight_lat": booking.alight_lat, "alight_lng": booking.alight_lng,
             "alight_note": booking.alight_note, "alight_landmark_ru": a_ru, "alight_landmark_ba": a_ba,
         })
+    _project_seasonal_availability(session, booking, ride, out, "meet", "alight")
     return out
 
 
@@ -441,5 +474,6 @@ class BookingPublicOut(BaseModel):
     dropoff_source: str = ""
     meeting_version: int = 0
     meeting_proposal: Optional[dict] = None
+    paused_points: list[str] = Field(default_factory=list)
     meeting_point_set: bool = False
     meeting_proposal_pending: bool = False

@@ -1776,9 +1776,12 @@ internal fun ActiveTripContent(
         }
     } } else null
     val gpsAction = rememberDriverGpsAction(bookingId)
+    val driverPickupPaused = role == "driver" && "pickup" in pickupDetails?.pausedMeetingPoints.orEmpty()
     fun updateTripStatus(st: String) {
         val bid = bookingId
         if (!isTripChatActive() || stageBlocked) return
+        if (st == "arriving" && role == "driver" &&
+            "pickup" in currentTripPrivateDetails(bookingId)?.pausedMeetingPoints.orEmpty()) return
         val queueSession = tripSession
         val gpsTicket = if (role == "driver" && bid != null) gpsAction.begin(bid) else null
         if (role == "driver") {
@@ -1816,6 +1819,7 @@ internal fun ActiveTripContent(
                             if (!isTripSessionCurrent()) return@onFailure
                             Toast.makeText(context, if (saved) queuedMsg else queueSaveFailMsg, Toast.LENGTH_SHORT).show()
                         } else if (e is ApiException) {
+                            if (e.detailCode == "detour_branch_paused") tripDetails.retry()
                             Toast.makeText(context, serverSaid(e, statusErrMsg), Toast.LENGTH_LONG).show()
                         }
                     }
@@ -1934,7 +1938,9 @@ internal fun ActiveTripContent(
         bottomBar = {
             if (canChangeTripStatus) {
                 ActiveTripDecisionBar(
-                    primaryText = activeTripActionLabel(nextTripStatus).takeUnless { bookingId != null && role == "passenger" },
+                    primaryText = activeTripActionLabel(nextTripStatus).takeUnless {
+                        (bookingId != null && role == "passenger") || (driverPickupPaused && nextTripStatus == "arriving")
+                    },
                     statusBlocked = stageBlocked,
                     onMessage = { showChatView(true) },   // переписка — отдельным экраном, как в мессенджерах
                     unread = chat.unread,
@@ -1948,7 +1954,8 @@ internal fun ActiveTripContent(
                         appText("Завершить поездку", "Сәфәрҙе тамамлау")
                     } else null,
                     onFinish = { if (isTripSessionCurrent()) showDriverFinishConfirmation = true },
-                    boarding = if (stageBlocked) null else activeTripBoardingSlot(role, bookingStatus, bookingId, peerId, if (role == "driver") "" else ride?.driver.orEmpty().ifBlank { tripPass?.driverName.orEmpty() },
+                    boarding = if (stageBlocked || (driverPickupPaused && bookingStatus == "confirmed")) null
+                    else activeTripBoardingSlot(role, bookingStatus, bookingId, peerId, if (role == "driver") "" else ride?.driver.orEmpty().ifBlank { tripPass?.driverName.orEmpty() },
                         boardingUndoSec, undoTerms = boardingUndo, onUndone = { r -> if (isTripSessionCurrent() && boardingGate.resultIsCurrent(bookingStatus, r) && acceptBookingStatus(r.status, r.undo, r.undoSec)) boardingGate.actionCommitted() }),
                 )
             }
@@ -2057,7 +2064,9 @@ internal fun ActiveTripContent(
                 }
             }
             tripContacts?.takeIf { !boardingDone(status, bookingStatus) && !(offline && tripPass != null) }?.let { c ->
-                item(key = "trip-contacts") { ActiveTripContactsCard(c, Modifier.appearIn(1), showMeeting = !hasOwnPickup(pickupDetails), isCurrent = { isTripChatActive() && currentTripPrivateDetails(bookingId)?.let(::passengerContacts) == c }) }
+                item(key = "trip-contacts") { ActiveTripContactsCard(c, Modifier.appearIn(1),
+                    showMeeting = !hasOwnPickup(pickupDetails) && "pickup" !in pickupDetails?.pausedMeetingPoints.orEmpty(),
+                    isCurrent = { isTripChatActive() && currentTripPrivateDetails(bookingId)?.let(::passengerContacts) == c }) }
             }
             item(key = "trip-meeting-points") {
                 fun currentFareDetails() = currentTripPrivateDetails(bookingId)?.takeIf {
@@ -2073,6 +2082,10 @@ internal fun ActiveTripContent(
                 }
                 PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
+                currentTripPrivateDetails(bookingId)?.takeIf { it.role == "driver" }?.let { details ->
+                    details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
+                    details.meetingProposal?.takeIf { it.branchPaused }?.let { SeasonalDetourNotice(it.kind) }
+                }
                 detourUi?.driverCard?.invoke()
                 driverRefusal?.content?.invoke()
             }

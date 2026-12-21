@@ -32,7 +32,7 @@ internal data class DriverDetourCapTarget(
 
 private fun DriverBookingDto.detourCapTarget(owner: Long): DriverDetourCapTarget? {
     val proposal = meetingProposal ?: return null
-    if (proposal.detourFallback == null || proposal.kind !in detourKinds || meetingVersion < 1 ||
+    if (proposal.branchPaused || proposal.detourFallback == null || proposal.kind !in detourKinds || meetingVersion < 1 ||
         proposal.proposalId.codePointCount(0, proposal.proposalId.length) !in 1..40) return null
     return DriverDetourCapTarget(bookingId, owner, DetourCapScope(proposal.proposalId, meetingVersion), proposal.kind)
 }
@@ -116,6 +116,7 @@ internal class DriverMeetingAnswerState(val isCurrent: () -> Boolean = { true })
         if (booking == null || booking.meetingVersion != version ||
             booking.status !in listOf("confirmed", "onboard")) return
         val proposal = booking.meetingProposal?.takeIf { it.proposalId == proposalId } ?: return
+        if (accept && proposal.branchPaused) return
         val detour = proposal.detourFallback != null
         val target = if (detour && accept) booking.detourCapTarget(owner) ?: return else null
         if (target != null) {
@@ -175,6 +176,8 @@ internal class DriverMeetingAnswerState(val isCurrent: () -> Boolean = { true })
                             onRefresh()
                             return@onFailure
                         }
+                    } else if (apiError?.detailCode == "detour_branch_paused") {
+                        onRefresh()
                     } else if (recover != null) {
                         recover()
                         if (!isCurrentCommand()) return@onFailure
@@ -201,7 +204,7 @@ internal fun DriverMeetingAnswerRow(
     fun current() = state?.isCurrent?.invoke() != false
     val busy = state?.isBusy(b.bookingId) == true
     val target = b.detourCapTarget(owner)
-    val cap = if (proposal.detourFallback != null) {
+    val cap = if (proposal.detourFallback != null && !proposal.branchPaused) {
         target?.let { state?.capCheck(it) } ?: DriverDetourCapCheck.Unavailable
     } else null
     val scope = rememberCoroutineScope()
@@ -210,9 +213,10 @@ internal fun DriverMeetingAnswerRow(
     }
     TripAuthorityContent(::current) {
         Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-            val retry = state?.retryFor(b.bookingId, proposal.proposalId)
+            val retry = state?.retryFor(b.bookingId, proposal.proposalId).takeUnless { proposal.branchPaused }
             val expired = rememberDetourCapExpired((cap as? DriverDetourCapCheck.Ready)?.offer)
-            val canAccept = cap == null || cap == DriverDetourCapCheck.Off || (cap is DriverDetourCapCheck.Ready && !expired)
+            val canAccept = !proposal.branchPaused &&
+                (cap == null || cap == DriverDetourCapCheck.Off || (cap is DriverDetourCapCheck.Ready && !expired))
             DriverMeetingProposal(b, busy = busy || retry != null, isCurrent = ::current, canAccept = canAccept,
                 beforeDecision = {
                     DriverDetourCapStatus(cap, expired, canRefresh = target != null && !busy && retry == null) {
@@ -225,7 +229,7 @@ internal fun DriverMeetingAnswerRow(
             if (busy) Text(appText("Отправляем…", "Ебәрәбеҙ…"), style = CanonCaption, color = CanonMuted)
             state?.errorFor(b.bookingId, proposal.proposalId)?.let { message ->
                 Text(message, style = CanonCaption, color = CanonText)
-                if (proposal.detourFallback == null || retry != null) {
+                if (!proposal.branchPaused && (proposal.detourFallback == null || retry != null)) {
                     TextButton(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
                         if (current()) {
                             if (retry != null) retry()
