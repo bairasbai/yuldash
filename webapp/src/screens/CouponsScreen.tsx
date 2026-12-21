@@ -6,11 +6,13 @@
 //  «осталось N», premium. Активировать → POST /coupons/{id}/activate →
 //  крупный моноширинный КОД + дисклеймер. Все состояния, мягкая деградация.
 // ================================================================
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { useBenefitOwner } from "../benefitOwner";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchCoupons,
   fetchMyCoupons,
@@ -41,7 +43,7 @@ import { track } from "../analytics";
 import ComingSoon from "../components/ComingSoon";
 
 type Tab = "near" | "mine";
-type Status = "loading" | "error" | "soon" | "ready";
+type Status = "loading" | "error" | "ready";
 
 /** Линиевая иконка по категории заведения (мягкий фолбэк). */
 function categoryIcon(cat: string): typeof IconStore {
@@ -56,11 +58,20 @@ function categoryIcon(cat: string): typeof IconStore {
 }
 
 const ALWAYS_CURRENT = () => true;
+type CouponsProps = { historyOnly?: boolean; isCurrent?: () => boolean };
+type ReportDraft = { couponId: number };
 
-export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_CURRENT }: { historyOnly?: boolean; isCurrent?: () => boolean } = {}) {
+export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_CURRENT }: CouponsProps = {}) {
+  const { user } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <CouponsForSession key={JSON.stringify([generation, user?.id, historyOnly])} historyOnly={historyOnly} isCurrent={isCurrent} />;
+}
+
+function CouponsForSession({ historyOnly, isCurrent }: Required<CouponsProps>) {
   const { appText } = useLang();
   const navigate = useNavigate();
   const { user, isAuthed } = useAuth();
+  const owner = useBenefitOwner();
 
   const [tab, setTab] = useState<Tab>(historyOnly ? "mine" : "near");
   const [status, setStatus] = useState<Status>("loading");
@@ -73,87 +84,76 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
   const [busyId, setBusyId] = useState<number | null>(null);
   const [activated, setActivated] = useState<CouponActivation | null>(null);
   const [copied, setCopied] = useState(false);
-  const [reportFor, setReportFor] = useState<number | null>(null);
+  const [report, setReport] = useState<ReportDraft | null>(null);
   const [reportReason, setReportReason] = useState("");
   const [reportBusy, setReportBusy] = useState(false);
   const [reportSent, setReportSent] = useState(false);
-
-  /** Жалоба на купон: ставит его перед глазами админа, но с витрины не снимает. */
-  async function sendReport(couponId: number) {
-    if (reportBusy) return;
-    setReportBusy(true);
-    try {
-      await reportCoupon(couponId, reportReason.trim());
-      setReportFor(null);
-      setReportSent(true);
-      setReportError("");
-    } catch {
-      // Человек сообщает о проблеме с купоном — он должен знать, дошло ли.
-      // Иначе решит, что пожаловался, и будет ждать ответа, которого не будет.
-      setReportError(
-        appText(
-          "Жалоба не отправилась. Проверь связь и попробуй ещё раз.",
-          "Шикәйәт китмәне. Бәйләнеште тикшереп ҡабатла."
-        )
-      );
-    } finally {
-      setReportBusy(false);
-    }
-  }
-
-  /** Жалоба не ушла — сказать: человек ждёт разбирательства. */
   const [reportError, setReportError] = useState("");
   const [actError, setActError] = useState<string | null>(null);
 
-  // ---- Витрина «рядом» ----
-  const loadNear = useCallback((signal?: AbortSignal) => {
+  const mounted = useRef(false);
+  const nearRequest = useRef<AbortController | null>(null);
+  const mineRequest = useRef<AbortController | null>(null);
+  const activationInFlight = useRef(false);
+  const currentActivation = useRef<CouponActivation | null>(null);
+  const reportDraft = useRef<ReportDraft | null>(null);
+  const reportRequests = useRef(new Set<number>());
+  const copyTimer = useRef<number | null>(null);
+  const ownsPrivate = useCallback(
+    () => mounted.current && owner.isCurrent() && isCurrent(),
+    [owner.isCurrent, isCurrent],
+  );
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      nearRequest.current?.abort();
+      mineRequest.current?.abort();
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  const loadNear = useCallback(() => {
+    if (!mounted.current) return;
+    nearRequest.current?.abort();
+    const request = new AbortController();
+    nearRequest.current = request;
+    const active = () => mounted.current && nearRequest.current === request && !request.signal.aborted;
     setStatus("loading");
-    fetchCoupons({ signal })
-      .then((list) => {
-        setCoupons(list);
-        setStatus("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setStatus(
-          e instanceof ApiError && (e.status === 404 || e.status === 405) ? "soon" : "error"
-        );
-      });
+    void fetchCoupons({ signal: request.signal }).then(list => {
+      if (!active()) return;
+      setCoupons(list);
+      setStatus("ready");
+    }).catch(error => {
+      if (active() && error?.name !== "AbortError") setStatus("error");
+    });
   }, []);
 
   useEffect(() => {
-    if (historyOnly) return;
-    const ac = new AbortController();
-    loadNear(ac.signal);
-    return () => ac.abort();
+    if (!historyOnly) loadNear();
   }, [loadNear, historyOnly]);
 
-  // ---- «Мои купоны» ----
-  const loadMine = useCallback(
-    (signal?: AbortSignal) => {
-      if (!isAuthed || (historyOnly && !isCurrent())) return;
-      setMineStatus("loading");
-      fetchMyCoupons(signal)
-        .then((list) => {
-          if (signal?.aborted || (historyOnly && !isCurrent())) return;
-          setMine(list);
-          setMineStatus("ready");
-        })
-        .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError" || (historyOnly && !isCurrent())) return;
-          setMineStatus(
-            e instanceof ApiError && (e.status === 404 || e.status === 405) ? "soon" : "error"
-          );
-        });
-    },
-    [isAuthed, historyOnly, isCurrent]
-  );
+  const loadMine = useCallback(() => {
+    if (!ownsPrivate()) return;
+    mineRequest.current?.abort();
+    const request = new AbortController();
+    mineRequest.current = request;
+    const active = () => ownsPrivate() && mineRequest.current === request && !request.signal.aborted;
+    setMineStatus("loading");
+    void fetchMyCoupons(request.signal).then(list => {
+      if (!active()) return;
+      setMine(list);
+      setMineStatus("ready");
+    }).catch(error => {
+      if (active() && error?.name !== "AbortError") setMineStatus("error");
+    });
+  }, [ownsPrivate]);
 
   useEffect(() => {
     if (tab !== "mine" || !isAuthed) return;
-    const ac = new AbortController();
-    loadMine(ac.signal);
-    return () => ac.abort();
+    loadMine();
+    return () => mineRequest.current?.abort();
   }, [tab, isAuthed, loadMine]);
 
   // Города для чипов: из выдачи + родной город пользователя.
@@ -170,43 +170,108 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
     return coupons.filter((c) => (c.city || "").trim().toLowerCase() === cl);
   }, [coupons, city]);
 
+  function ownsActivation(result: CouponActivation | null): result is CouponActivation {
+    return result !== null && ownsPrivate() && currentActivation.current === result;
+  }
+
+  function closeReport() {
+    reportDraft.current = null;
+    setReport(null);
+    setReportError("");
+    setReportBusy(false);
+  }
+
+  function openReport(couponId: number) {
+    if (reportDraft.current || !ownsActivation(activated) || activated.coupon?.id !== couponId) return;
+    const draft = { couponId };
+    reportDraft.current = draft;
+    setReport(draft);
+    setReportReason("");
+    setReportError("");
+    setReportBusy(reportRequests.current.has(couponId));
+  }
+
+  async function sendReport(draft: ReportDraft) {
+    const { couponId } = draft;
+    const reason = reportReason.trim();
+    if (reportDraft.current !== draft || !reason || !ownsActivation(activated) ||
+      activated.coupon?.id !== couponId || reportRequests.current.has(couponId)) return;
+    reportRequests.current.add(couponId);
+    const active = () => ownsActivation(activated) && reportDraft.current === draft;
+    setReportBusy(true);
+    setReportError("");
+    try {
+      const result = await reportCoupon(couponId, reason);
+      if (!active()) return;
+      if (result?.ok !== true) {
+        setReportError(appText("Не удалось подтвердить отправку жалобы.", "Шикәйәттең ебәрелеүен раҫлап булманы."));
+        return;
+      }
+      closeReport();
+      setReportSent(true);
+    } catch (e) {
+      if (active()) setReportError(
+        e instanceof ApiError && e.status !== 0 && e.message
+          ? e.message
+          : appText("Жалоба не отправилась. Проверь связь и попробуй ещё раз.", "Шикәйәт китмәне. Бәйләнеште тикшереп ҡабатла.")
+      );
+    } finally {
+      reportRequests.current.delete(couponId);
+      if (ownsPrivate() && currentActivation.current?.coupon?.id === couponId) setReportBusy(false);
+    }
+  }
+
   async function onActivate(c: Coupon) {
-    if (historyOnly) return;
+    if (historyOnly || !mounted.current) return;
     if (!isAuthed) {
       navigate("/login");
       return;
     }
+    if (!ownsPrivate() || activationInFlight.current) return;
+    activationInFlight.current = true;
     setBusyId(c.id);
     setActError(null);
     try {
       const res = await activateCoupon(c.id);
+      if (!ownsPrivate()) return;
       track("coupon_activate");
+      currentActivation.current = res;
       setActivated(res);
       setCopied(false);
+      closeReport();
+      setReportSent(false);
     } catch (e) {
+      if (!ownsPrivate()) return;
       const detail = e instanceof ApiError ? e.message : "";
       setActError(
         detail || appText("Не получилось активировать. Попробуй снова.", "Активлаштырып булманы. Ҡабат ҡара.")
       );
     } finally {
-      setBusyId(null);
+      activationInFlight.current = false;
+      if (ownsPrivate()) setBusyId(null);
     }
   }
 
-  async function copyCode(code: string) {
+  async function copyCode(result: CouponActivation) {
+    if (!ownsActivation(result)) return;
     try {
-      await navigator.clipboard.writeText(code);
+      await navigator.clipboard.writeText(result.code);
+      if (!ownsActivation(result)) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => {
+        copyTimer.current = null;
+        if (ownsActivation(result)) setCopied(false);
+      }, 1600);
     } catch {
       /* clipboard недоступен — тихо */
     }
   }
 
   // ---- Экран успеха активации (крупный код) ----
-  if (historyOnly && !isCurrent()) return <ComingSoon kind="business" variant="inline" />;
+  if (historyOnly && (!owner.isCurrent() || !isCurrent())) return <ComingSoon kind="business" variant="inline" />;
 
-  if (activated) {
+  if (ownsActivation(activated)) {
     const c = activated.coupon;
     return (
       <>
@@ -221,7 +286,7 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
             {appText("Покажи код на кассе", "Кассала кодты күрһәт")}
           </div>
           <div className="coupon-code__value">{activated.code}</div>
-          <button type="button" className="btn-soft" onClick={() => copyCode(activated.code)}>
+          <button type="button" className="btn-soft" onClick={() => copyCode(activated)}>
             {copied ? <IconCheck size={18} /> : <IconCopy size={18} />}
             {copied ? appText("Скопировано", "Күсерелде") : appText("Копировать код", "Кодты күсереү")}
           </button>
@@ -240,6 +305,10 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
             type="button"
             className="btn-primary submit-btn"
             onClick={() => {
+              if (!ownsActivation(activated)) return;
+              currentActivation.current = null;
+              closeReport();
+              setReportSent(false);
               setActivated(null);
               setTab("mine");
             }}
@@ -249,7 +318,7 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
 
           {/* «Обещали не то» — жалоба. Купон с витрины не снимаем: одна жалоба бывает
               и наветом конкурента, решает человек, а не счётчик. */}
-          {c && (reportFor === c.id ? (
+          {c && (report?.couponId === c.id ? (
             <div className="act-card" style={{ textAlign: "left" }}>
               <div className="act-card__title">
                 <IconFlag size={18} /> {appText("Что не так с этой скидкой?", "Был ташлама менән нимә дөрөҫ түгел?")}
@@ -264,7 +333,7 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
                 <input
                   className="field__input"
                   value={reportReason}
-                  onChange={(e) => setReportReason(e.target.value)}
+                  onChange={(e) => { if (ownsActivation(activated) && reportDraft.current === report) setReportReason(e.target.value); }}
                   maxLength={500}
                   placeholder={appText("Например: скидку не дали", "Мәҫәлән: ташлама бирмәнеләр")}
                 />
@@ -273,12 +342,14 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
                 <button
                   type="button"
                   className="btn-primary"
-                  onClick={() => sendReport(c.id)}
+                  onClick={() => sendReport(report)}
                   disabled={reportBusy || !reportReason.trim()}
                 >
                   {reportBusy ? appText("Отправляем…", "Ебәрәбеҙ…") : appText("Отправить", "Ебәреү")}
                 </button>
-                <button type="button" className="btn-ghost" onClick={() => setReportFor(null)}>
+                <button type="button" className="btn-ghost" onClick={() => {
+                  if (ownsActivation(activated) && reportDraft.current === report) closeReport();
+                }}>
                   {appText("Отмена", "Баш тартыу")}
                 </button>
               </div>
@@ -288,10 +359,7 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
               type="button"
               className="link-btn"
               style={{ marginTop: 10 }}
-              onClick={() => {
-                setReportFor(c.id);
-                setReportReason("");
-              }}
+              onClick={() => openReport(c.id)}
             >
               {reportSent
                 ? appText("Спасибо, посмотрим", "Рәхмәт, ҡарайбыҙ")
@@ -338,14 +406,6 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
       {!historyOnly && tab === "near" && (
         <>
           {status === "loading" && <LoadingList count={3} />}
-
-          {status === "soon" && (
-            <div className="state" style={{ paddingTop: 28 }}>
-              <div className="state__icon"><IconTicket size={34} /></div>
-              <h2>{appText("Скидки скоро", "Ташламалар тиҙҙән")}</h2>
-              <p>{appText("Заведения уже подключаются. Загляни чуть позже.", "Заведениелар ҡушыла инде. Аҙыраҡ һуңынан кил.")}</p>
-            </div>
-          )}
 
           {status === "error" && (
             <div className="state" style={{ paddingTop: 28 }}>
@@ -440,7 +500,7 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
                           type="button"
                           className="btn-primary coupon-card__btn"
                           onClick={() => onActivate(c)}
-                          disabled={busyId === c.id}
+                          disabled={busyId !== null}
                         >
                           {busyId === c.id
                             ? appText("…", "…")
@@ -460,7 +520,7 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
       {/* ===== Вкладка: мои купоны ===== */}
       {tab === "mine" && (
         <>
-          {!isAuthed ? (
+          {!owner.isCurrent() ? (
             <div className="state" style={{ paddingTop: 24 }}>
               <div className="state__icon"><IconProfile size={34} /></div>
               <h2>{appText("Войди в Юлдаш", "Юлдашҡа ин")}</h2>
@@ -473,21 +533,13 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
             <>
               {mineStatus === "loading" && <LoadingList count={2} />}
 
-              {(mineStatus === "soon" || mineStatus === "error") && (
+              {mineStatus === "error" && (
                 <div className="state" style={{ paddingTop: 28 }}>
-                  <div className={"state__icon" + (mineStatus === "error" ? " state__icon--warn" : "")}>
-                    {mineStatus === "soon" ? <IconTicket size={34} /> : <IconWarn size={34} />}
-                  </div>
-                  <h2>
-                    {mineStatus === "soon"
-                      ? appText("Скоро здесь", "Тиҙҙән бында")
-                      : appText("Не получилось загрузить", "Йөкләргә булманы")}
-                  </h2>
-                  {mineStatus === "error" && (
-                    <button type="button" className="btn-primary" onClick={() => loadMine()}>
-                      {appText("Повторить", "Ҡабатлау")}
-                    </button>
-                  )}
+                  <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
+                  <h2>{appText("Не получилось загрузить", "Йөкләргә булманы")}</h2>
+                  <button type="button" className="btn-primary" onClick={loadMine}>
+                    {appText("Повторить", "Ҡабатлау")}
+                  </button>
                 </div>
               )}
 
@@ -505,6 +557,7 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
                   )) : (
                     <div className="list">
                       {mine.map((m) => {
+                        const reserved = m.status === "reserved";
                         const redeemed = m.status === "redeemed";
                         const gone = m.status === "canceled" || m.status === "expired";
                         return (
@@ -523,14 +576,16 @@ export default function CouponsScreen({ historyOnly = false, isCurrent = ALWAYS_
                             <span
                               className={
                                 "badge " +
-                                (redeemed ? "badge--mint" : gone ? "badge--danger" : "badge--gold")
+                                (redeemed ? "badge--mint" : gone ? "badge--danger" : reserved ? "badge--gold" : "")
                               }
                             >
                               {redeemed
                                 ? appText("Использован", "Ҡулланылған")
                                 : gone
                                 ? appText("Недействителен", "Ғәмәлдә түгел")
-                                : appText("Активен", "Әүҙем")}
+                                : reserved
+                                ? appText("Активен", "Әүҙем")
+                                : appText("Статус неизвестен", "Торошо билдәһеҙ")}
                             </span>
                           </div>
                         );

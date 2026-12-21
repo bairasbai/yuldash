@@ -4,12 +4,13 @@
 //  последние отзывы (без телефона). Открывается тапом с карточки
 //  поездки (из RideSheet). Плюс публичные регулярные маршруты.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { useAuth } from "../auth/AuthProvider";
 import { fetchDriverPublic, type DriverPublic } from "../api/driver";
-import { apiGet } from "../api/client";
+import { ApiError, apiGet, getSessionGeneration } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { LoadingList, ErrorState } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconArrow, IconCalendar, IconFlag, IconCheck, IconChat } from "../components/Icons";
@@ -17,7 +18,8 @@ import { YuStar } from "../components/BrandIcons";
 import { serverDate } from "../utils/serverTime";
 
 import { dayMonthShort, pluralRu } from "../utils/format";
-type Status = "loading" | "error" | "ready";
+type Status = "loading" | "missing" | "denied" | "error" | "ready";
+type ScheduleState = { status: "loading" | "error" | "unavailable" } | { status: "ready"; items: PublicSchedule[] };
 
 interface PublicSchedule {
   id: number;
@@ -61,47 +63,72 @@ function timeAgo(iso: string, ru: boolean): string {
 }
 
 export default function DriverProfileScreen() {
+  const { id } = useParams<{ id: string }>();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <DriverProfileContent key={JSON.stringify([id, generation])} driverId={Number(id)} generation={generation} />;
+}
+
+function DriverProfileContent({ driverId, generation }: { driverId: number; generation: string }) {
   const { appText, lang } = useLang();
   const { isAuthed } = useAuth();
   const ru = lang !== "ba";
   const navigate = useNavigate();
-  const { id } = useParams<{ id: string }>();
-  const driverId = Number(id);
+  const validId = Number.isSafeInteger(driverId) && driverId > 0;
 
   const [status, setStatus] = useState<Status>("loading");
   const [driver, setDriver] = useState<DriverPublic | null>(null);
-  const [schedules, setSchedules] = useState<PublicSchedule[]>([]);
-
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      if (!driverId) {
-        setStatus("error");
-        return;
-      }
-      setStatus("loading");
-      fetchDriverPublic(driverId, signal)
-        .then((d) => {
-          setDriver(d);
-          setStatus("ready");
-        })
-        .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError") return;
-          setStatus("error");
-        });
-      // Публичные регулярные маршруты (мягко: нет на проде до релиза → пусто).
-      apiGet<PublicSchedule[]>(`/drivers/${driverId}/schedule`, { auth: false, signal })
-        .then(setSchedules)
-        .catch(() => setSchedules([]));
-    },
-    [driverId]
-  );
+  const [schedule, setSchedule] = useState<ScheduleState>({ status: "loading" });
+  const [profileReload, reloadProfile] = useState(0);
+  const [scheduleReload, reloadSchedule] = useState(0);
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+    if (!validId) {
+      setStatus("missing");
+      return;
+    }
 
+    const request = new AbortController();
+    const active = () => !request.signal.aborted && generation === getSessionGeneration();
+    if (!active()) return;
+
+    setStatus("loading");
+    void fetchDriverPublic(driverId, request.signal).then(data => {
+      if (!active()) return;
+      setDriver(data);
+      setStatus("ready");
+    }).catch(error => {
+      if (!active() || error?.name === "AbortError") return;
+      if (error instanceof ApiError && error.status === 404) setStatus("missing");
+      else if (error instanceof ApiError && error.status === 403) setStatus("denied");
+      else setStatus("error");
+    });
+    return () => request.abort();
+  }, [driverId, generation, profileReload, validId]);
+
+  useEffect(() => {
+    if (!validId) return;
+    const request = new AbortController();
+    const active = () => !request.signal.aborted && generation === getSessionGeneration();
+    if (!active()) return;
+
+    setSchedule({ status: "loading" });
+    void apiGet<PublicSchedule[]>(`/drivers/${driverId}/schedule`, { auth: false, signal: request.signal })
+      .then(items => {
+        if (active()) setSchedule({ status: "ready", items });
+      })
+      .catch(error => {
+        if (!active() || error?.name === "AbortError") return;
+        const unavailable = error instanceof ApiError && (error.status === 403 || error.status === 404);
+        setSchedule({ status: unavailable ? "unavailable" : "error" });
+      });
+    return () => request.abort();
+  }, [driverId, generation, profileReload, scheduleReload, validId]);
+
+  const profileErrorTitle = status === "missing"
+    ? appText("Профиль водителя не найден", "Йөрөтөүсе профиле табылманы")
+    : status === "denied"
+    ? appText("Нет доступа к профилю", "Профилде ҡарарға рөхсәт юҡ")
+    : undefined;
   const WD = ru
     ? ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
     : ["", "Дш", "Сш", "Шр", "Кс", "Йм", "Шб", "Йк"];
@@ -116,7 +143,9 @@ export default function DriverProfileScreen() {
       />
 
       {status === "loading" && <LoadingList count={2} />}
-      {status === "error" && <ErrorState onRetry={() => load()} />}
+      {(status === "error" || status === "missing" || status === "denied") && (
+        <ErrorState title={profileErrorTitle} hint={profileErrorTitle ? "" : undefined} onRetry={() => reloadProfile(value => value + 1)} />
+      )}
 
       {status === "ready" && driver && (
         <>
@@ -170,28 +199,46 @@ export default function DriverProfileScreen() {
           <p className="dprofile-since">{serviceLabel(driver.days_in_service, ru)}</p>
 
           {/* Регулярные маршруты */}
-          {schedules.length > 0 && (
+          <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <IconCalendar size={20} /> {appText("Ездит регулярно", "Даими йөрөй")}
+          </h2>
+          {schedule.status === "loading" && (
+            <p className="taxi-note" role="status">
+              {appText("Загружаем расписание…", "Расписание йөкләнә…")}
+            </p>
+          )}
+          {(schedule.status === "error" || schedule.status === "unavailable") && (
             <>
-              <h2 className="section-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <IconCalendar size={20} /> {appText("Ездит регулярно", "Даими йөрөй")}
-              </h2>
-              <div className="list">
-                {schedules.map((s) => (
-                  <div key={s.id} className="list-row">
-                    <div className="list-row__main">
-                      <div className="repeat-route">
-                        <span>{s.from_city}</span>
-                        <span className="repeat-route__arrow"><IconArrow size={18} /></span>
-                        <span>{s.to_city}</span>
-                      </div>
-                      <div className="list-row__sub">{daysLabel(s.weekdays)} · {s.time}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <p className="notice" role="alert">
+                {schedule.status === "unavailable"
+                  ? appText("Расписание недоступно.", "Расписание асыҡ түгел.")
+                  : appText("Не удалось загрузить расписание.", "Расписаниены йөкләп булманы.")}
+              </p>
+              <button type="button" className="btn-soft" onClick={() => reloadSchedule(value => value + 1)}>
+                {appText("Повторить", "Ҡабатлау")}
+              </button>
             </>
           )}
-
+          {schedule.status === "ready" && (schedule.items.length === 0 ? (
+            <p className="taxi-note" role="status">
+              {appText("Пока нет регулярных маршрутов.", "Әлегә даими маршруттар юҡ.")}
+            </p>
+          ) : (
+            <div className="list">
+              {schedule.items.map(s => (
+                <div key={s.id} className="list-row">
+                  <div className="list-row__main">
+                    <div className="repeat-route">
+                      <span>{s.from_city}</span>
+                      <span className="repeat-route__arrow"><IconArrow size={18} /></span>
+                      <span>{s.to_city}</span>
+                    </div>
+                    <div className="list-row__sub">{[daysLabel(s.weekdays), s.time].filter(Boolean).join(" · ")}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ))}
           {/* Отзывы */}
           <h2 className="section-title">{appText("Отзывы", "Кире бәйләнеш")}</h2>
           {driver.reviews.length === 0 ? (
