@@ -144,7 +144,10 @@ internal object BoardingApi {
      * «Водитель подъезжает», а ответ несёт новый срок «Не пришёл» — от этого нажатия + 15 минут.
      * То же `driver-status` «arriving», что на экране поездки; повтор срок не сдвигает (сервер).
      */
-    suspend fun markArriving(bookingId: Int, owner: Long = ApiClient.queueSessionGeneration()): Result<NoShowTerms> =
+    suspend fun markArriving(
+        bookingId: Int, owner: Long = ApiClient.queueSessionGeneration(), meetingVersion: Int? = null,
+    ): Result<NoShowTerms> =
         OfflineTripSnapshotHooks.arriving(bookingId, owner) {
-            ApiClient.authorized("POST", "/bookings/$bookingId/driver-status", JSONObject().put("status", "arriving"), owner) }
+            ApiClient.authorized("POST", "/bookings/$bookingId/driver-status",
+                JSONObject().put("status", "arriving").put("meeting_version", meetingVersion), owner) }
 }

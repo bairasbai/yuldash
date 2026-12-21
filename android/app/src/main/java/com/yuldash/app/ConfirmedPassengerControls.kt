@@ -56,6 +56,7 @@ internal fun ConfirmedPassengerControls(
     onNoShow: suspend () -> Result<BookingDecisionOutcome>,
     onNoShowSent: () -> Unit,
     onBoarded: (undoSec: Int) -> Unit,
+    meetingVersion: Int? = null,
 ) {
     val initialCall = initialNoShowTerms?.controlCall
     var terms by remember(bookingId, noShowAt, noShowNeedsArriving, arrivingOpensAt, initialCall?.epoch, initialCall?.started) {
@@ -95,6 +96,7 @@ internal fun ConfirmedPassengerControls(
                         modifier = Modifier.fillMaxWidth().testTag("driverArrivingButton"),
                         locked = !arrivingOpen || blocked || marking,
                         onRefused = onRefused,
+                        meetingVersion = meetingVersion,
                     )
                 } else {
                     if (call?.started == false) return@AnimatedContent

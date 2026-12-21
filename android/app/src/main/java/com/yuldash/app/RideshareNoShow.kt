@@ -195,6 +195,7 @@ internal fun ArrivingButton(
     modifier: Modifier = Modifier,
     locked: Boolean = false,
     onRefused: (ApiException) -> Unit = {},
+    meetingVersion: Int? = null,
 ) {
     val scope = rememberCoroutineScope()
     val gpsAction = rememberDriverGpsAction(bookingId)
@@ -210,7 +211,7 @@ internal fun ArrivingButton(
                 sending = true
                 val gpsTicket = gpsAction.begin(bookingId)
                 scope.launch {
-                    BoardingApi.markArriving(bookingId)
+                    BoardingApi.markArriving(bookingId, meetingVersion = meetingVersion)
                         .also { gpsAction.finish(gpsTicket, it.isSuccess) }
                         .onSuccess { terms ->
                             Toast.makeText(ctx, sentMsg, Toast.LENGTH_SHORT).show()

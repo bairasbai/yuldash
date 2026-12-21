@@ -28,13 +28,14 @@ import kotlinx.coroutines.launch
 
 internal data class DriverDetourCapTarget(
     val bookingId: Int, val owner: Long, val scope: DetourCapScope, val kind: String,
+    val paused: Boolean,
 )
 
 private fun DriverBookingDto.detourCapTarget(owner: Long): DriverDetourCapTarget? {
     val proposal = meetingProposal ?: return null
-    if (proposal.branchPaused || proposal.detourFallback == null || proposal.kind !in detourKinds || meetingVersion < 1 ||
+    if (proposal.detourFallback == null || proposal.kind !in detourKinds || meetingVersion < 1 ||
         proposal.proposalId.codePointCount(0, proposal.proposalId.length) !in 1..40) return null
-    return DriverDetourCapTarget(bookingId, owner, DetourCapScope(proposal.proposalId, meetingVersion), proposal.kind)
+    return DriverDetourCapTarget(bookingId, owner, DetourCapScope(proposal.proposalId, meetingVersion), proposal.kind, proposal.branchPaused)
 }
 
 internal sealed interface DriverDetourCapCheck {
@@ -88,7 +89,10 @@ internal class DriverMeetingAnswerState(val isCurrent: () -> Boolean = { true })
                     onSuccess = { offer ->
                         if (offer?.passengerConfirmed == true) DriverDetourCapCheck.Ready(offer) else DriverDetourCapCheck.Waiting
                     },
-                    onFailure = { DriverDetourCapCheck.Unavailable },
+                    onFailure = {
+                        if (target.paused && (it as? ApiException)?.detailCode == "detour_branch_paused") DriverDetourCapCheck.Off
+                        else DriverDetourCapCheck.Unavailable
+                    },
                 )
                 else -> DriverDetourCapCheck.Unavailable
             }
@@ -106,7 +110,7 @@ internal class DriverMeetingAnswerState(val isCurrent: () -> Boolean = { true })
         val current = ApiClient.getDriverBookings(expectedGeneration = target.owner).getOrNull()
             ?.firstOrNull { it.bookingId == target.bookingId } ?: return false
         // The old action has disappeared. Only the exact receipt establishes that it was recorded.
-        return current.status !in listOf("confirmed", "onboard") || current.detourCapTarget(target.owner) != target
+        return current.status !in listOf("confirmed", "onboard") || current.detourCapTarget(target.owner)?.scope != target.scope
     }
 
     fun answerBooking(
@@ -204,7 +208,7 @@ internal fun DriverMeetingAnswerRow(
     fun current() = state?.isCurrent?.invoke() != false
     val busy = state?.isBusy(b.bookingId) == true
     val target = b.detourCapTarget(owner)
-    val cap = if (proposal.detourFallback != null && !proposal.branchPaused) {
+    val cap = if (proposal.detourFallback != null) {
         target?.let { state?.capCheck(it) } ?: DriverDetourCapCheck.Unavailable
     } else null
     val scope = rememberCoroutineScope()
@@ -219,7 +223,7 @@ internal fun DriverMeetingAnswerRow(
                 (cap == null || cap == DriverDetourCapCheck.Off || (cap is DriverDetourCapCheck.Ready && !expired))
             DriverMeetingProposal(b, busy = busy || retry != null, isCurrent = ::current, canAccept = canAccept,
                 beforeDecision = {
-                    DriverDetourCapStatus(cap, expired, canRefresh = target != null && !busy && retry == null) {
+                    DriverDetourCapStatus(cap, expired, paused = proposal.branchPaused, canRefresh = target != null && !busy && retry == null) {
                         if (current() && target != null) scope.launch { state?.loadCap(target) }
                     }
                 },
@@ -246,8 +250,9 @@ internal fun DriverMeetingAnswerRow(
 
 @Composable
 private fun DriverDetourCapStatus(
-    cap: DriverDetourCapCheck?, expired: Boolean, canRefresh: Boolean, onRefresh: () -> Unit,
+    cap: DriverDetourCapCheck?, expired: Boolean, paused: Boolean, canRefresh: Boolean, onRefresh: () -> Unit,
 ) {
+    if (paused && cap == DriverDetourCapCheck.Waiting) return
     val message = when (cap) {
         DriverDetourCapCheck.Loading -> appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")
         DriverDetourCapCheck.Waiting -> appText("Ждём согласия пассажира", "Юлсының ризалығын көтәбеҙ")
@@ -259,7 +264,7 @@ private fun DriverDetourCapStatus(
         else -> return
     }
     Text(message, style = CanonCaption, color = CanonText)
-    if (cap is DriverDetourCapCheck.Ready && cap.offer.mayDecrease && !expired) DetourCapReductionHint()
+    if (!paused && cap is DriverDetourCapCheck.Ready && cap.offer.mayDecrease && !expired) DetourCapReductionHint()
     if (expired) {
         Text(appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел"), style = CanonCaption, color = CanonMuted)
     }

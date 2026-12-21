@@ -28,7 +28,7 @@ const modules = {
   client: `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} }; globalThis.__drvPax.ApiError=ApiError; export const getSessionGeneration=()=>"fixture";
     export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
     export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
-  bookings: `const h=globalThis.__drvPax; export const fetchDriverBookings=()=>{h.fetches++;return Promise.resolve(h.rows)}; export const markArriving=id=>{h.arrivings.push(id);return Promise.resolve({ok:true,driver_phase:'arriving'})}; export const rateBooking=()=>Promise.resolve(); export const answerMeetingPoint=async()=>({});`,
+  bookings: `const h=globalThis.__drvPax; export const fetchDriverBookings=()=>{h.fetches++;return Promise.resolve(h.rows)}; export const markArriving=id=>{h.arrivings.push(id);return Promise.resolve({ok:true,driver_phase:'arriving'})}; export const rateBooking=()=>Promise.resolve(); export const answerMeetingPoint=async()=>({}); export const fetchBookingDetails=async()=>({});`,
   states: `export const LoadingList='loading';`,
   icons: `export const IconProfile='icon'; export const IconStar='icon';`,
   card: `export default 'FileIncidentCard';`,

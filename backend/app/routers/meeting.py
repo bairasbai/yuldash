@@ -183,7 +183,7 @@ def detour_state(booking_id: int, response: Response, user: User = Depends(curre
                         state["shortfall_junction_preview_enabled"] = True
     if cap_mode := detour_cap_mode(session, config):
         state["cap_mode"] = cap_mode
-    if (not paused and cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed
+    if (cap_mode == "required" and joint_detour_cap_enabled(config) and booking.status == BookingStatus.confirmed
             and rideshare_detour.before_departure(ride) and "pickup" in terms and "dropoff" in terms):
         state["joint_cap_enabled"] = True
     if terms and booking.onboard_at is not None:

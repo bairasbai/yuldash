@@ -55,11 +55,12 @@ import { DriverStageRecovery } from "./DriverStageRecovery";
 import { useDriverStages } from "../utils/useDriverStages";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { SeasonalDetourNotice } from "./SeasonalDetourNotice";
+import { MeetingMapButton } from "./MeetingMapButton";
 
 /** RS-03 А: точное место встречи/высадки пассажира для водителя.
  *  До подтверждения — только факт «место указано»; при confirmed/onboard — ориентир/пояснение
  *  и «Маршрут» (Яндекс.Карты); после поездки — «место было указано». */
-function MeetingPointNote({ b }: { b: DriverBookingRow }) {
+function MeetingPointNote({ b, onChanged }: { b: DriverBookingRow; onChanged: () => void }) {
   const { appText, lang } = useLang();
   const open = b.status === CONFIRMED || b.status === ONBOARD;
   if (!open) {
@@ -87,21 +88,15 @@ function MeetingPointNote({ b }: { b: DriverBookingRow }) {
       {b.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
       {meetParts.length > 0 && <div>{meetParts.join(" · ")}</div>}
       {b.meet_lat != null && b.meet_lng != null && (
-        <a
-          href={`https://yandex.ru/maps/?rtext=~${b.meet_lat},${b.meet_lng}&rtt=auto`}
-          target="_blank" rel="noopener noreferrer"
-          style={{ minHeight: 48, display: "inline-flex", alignItems: "center" }}
-        >
-          {appText("Маршрут к точке →", "Нөктәгә маршрут →")}
-        </a>
+        <MeetingMapButton bookingId={b.booking_id} role="driver" version={b.meeting_version ?? 0}
+          kind="pickup" lat={b.meet_lat} lng={b.meet_lng}
+          label={appText("Маршрут к точке →", "Нөктәгә маршрут →")} onChanged={onChanged} />
       )}
       {alightParts.length > 0 && <div>{appText("Высадить: ", "Төшөрөргә: ")}{alightParts.join(" · ")}</div>}
       {b.alight_lat != null && b.alight_lng != null && (
-        <a href={`https://yandex.ru/maps/?rtext=~${b.alight_lat},${b.alight_lng}&rtt=auto`}
-          target="_blank" rel="noopener noreferrer"
-          style={{ minHeight: 48, display: "inline-flex", alignItems: "center" }}>
-          {appText("Маршрут к месту высадки →", "Төшөү урынына маршрут →")}
-        </a>
+        <MeetingMapButton bookingId={b.booking_id} role="driver" version={b.meeting_version ?? 0}
+          kind="dropoff" lat={b.alight_lat} lng={b.alight_lng}
+          label={appText("Маршрут к месту высадки →", "Төшөү урынына маршрут →")} onChanged={onChanged} />
       )}
     </div>
   );
@@ -339,7 +334,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
       )}
       {(b.status !== "done" || completedContactsVisible(b.completedContactDeadline)) &&
         <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops} from={b.from_city} to={b.to_city} />}
-      <MeetingPointNote b={b} />
+      <MeetingPointNote b={b} onChanged={reload} />
       <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
       <DriverProposalAnswer key={`${session}:${b.booking_id}`} b={b} onDone={reload} />
     </div>
@@ -422,7 +417,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                       onArriving={() =>
                         void act(
                           b.booking_id,
-                          () => markArriving(b.booking_id),
+                          () => markArriving(b.booking_id, b.meeting_version ?? 0),
                           { ru: "Не удалось сохранить статус. Проверь сеть.", ba: "Хәлде һаҡлап булманы. Селтәрҙе тикшер." },
                           { ru: "Пассажир уведомлён", ba: "Пассажир хәбәрҙар ителде" },
                           { rideId: b.ride_id ?? 0, closing: false }

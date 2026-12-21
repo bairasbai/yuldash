@@ -105,6 +105,7 @@ internal fun DriverBoardingControls(
     onNoShow: (suspend (Int) -> Result<BookingDecisionOutcome>)? = null,
     stageDecisions: DriverDecisionUi? = null,
     initialNoShowTerms: NoShowTerms? = null,
+    meetingVersion: Int? = null,
 ) {
     val rowScope = rememberCoroutineScope()
     val scope = boardingScope ?: rowScope
@@ -133,6 +134,7 @@ internal fun DriverBoardingControls(
                 noShowNeedsArriving = noShowNeedsArriving,
                 arrivingOpensAt = arrivingOpensAt,
                 initialNoShowTerms = initialNoShowTerms,
+                meetingVersion = meetingVersion,
                 marking = marking || stageActions.isPending(bookingId),
                 blocked = bookingDecisionBlocked(),
                 onMark = {

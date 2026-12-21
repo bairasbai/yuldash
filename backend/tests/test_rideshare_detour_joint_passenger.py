@@ -3,7 +3,7 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import timedelta
+from datetime import timedelta, timezone
 from decimal import Decimal
 from queue import Queue
 from secrets import token_urlsafe
@@ -16,9 +16,10 @@ from sqlmodel import Session, select
 
 from app import rideshare_detour_joint_authority as authority
 from app import rideshare_detour_joint_pending as pending
+from app import rideshare_detour_seasonal as seasonal
 from app.config import Settings
 from app.db import engine
-from app.models import Booking, Ride, User
+from app.models import Booking, DriverProfile, Ride, User
 from app.rideshare_detour_cap_models import DetourCapReceipt
 from app.rideshare_detour_joint_cap_models import PendingJointDetourCap
 from app.rideshare_detour_joint_measurement import JointDetourCapIntent
@@ -398,20 +399,40 @@ def _move_fixture_to_postgres_clock(case):
 
 
 @postgres
-def test_postgres_checks_real_expiry_after_waiting_for_the_pending_row(joint_offer, monkeypatch):
+@pytest.mark.parametrize("lock", ["offer", "car"])
+def test_postgres_checks_real_expiry_after_waiting_for_the_offer_or_car(joint_offer, joint_case, monkeypatch, lock):
     case = joint_offer
     monkeypatch.setattr(authority, "detour_observation_time", database_now)
     monkeypatch.setattr(pending, "detour_observation_time", database_now)
     case.config.rideshare_detour_cap_quote_seconds = 3
     _move_fixture_to_postgres_clock(case)
+    if lock == "car":
+        monkeypatch.setattr(seasonal, "settlements_snapshot", lambda _: joint_case["catalog"])
+        driver_id = case.actors["driver"]["id"]
+        with Session(engine) as session:
+            now = database_now(session).replace(tzinfo=timezone.utc)
+            profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver_id)).one_or_none()
+            if profile is None:
+                profile = DriverProfile(user_id=driver_id)
+            profile.car_plate, profile.car_make, profile.car_model = "QA-010", "QA", "Winter"
+            session.add(profile)
+            session.commit()
+        pickup = json.loads(_original_terms(case)[2])["pickup"]
+        case.config.rideshare_detour_seasonal_branches = json.dumps({pickup["shared_branch"]["branch_id"]: [{
+            "driver_id": driver_id, "car_plate": "QA-010", "car_make": "QA", "car_model": "Winter",
+            "confirmed_at": (now - timedelta(hours=1)).isoformat(), "valid_until": (now + timedelta(hours=4)).isoformat(),
+        }]})
     first = _show_and_commit(case, _measured(case))
     assert first.expires_at == first.shown_at + timedelta(seconds=3)
     waiting = Queue()
     with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
         holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
-        assert holder.exec(select(PendingJointDetourCap.id).where(
-            PendingJointDetourCap.id == first.offer_id,
-        ).with_for_update()).one() == first.offer_id
+        if lock == "car":
+            holder.exec(select(DriverProfile).where(DriverProfile.user_id == driver_id).with_for_update()).one()
+        else:
+            holder.exec(select(PendingJointDetourCap.id).where(
+                PendingJointDetourCap.id == first.offer_id,
+            ).with_for_update()).one()
         late = pool.submit(_contend, waiting, lambda session: _accept(
             session, case, first.offer_id, first.maximum_rubles,
         ))

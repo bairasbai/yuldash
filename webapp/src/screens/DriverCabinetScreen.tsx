@@ -189,11 +189,10 @@ export default function DriverCabinetScreen() {
   const [schedules, setSchedules] = useState<DriverSchedule[]>([]);
   const [finishing, setFinishing] = useState<number | null>(null);
   const [finishNote, setFinishNote] = useState("");
-  // Брони, ждущие ответа водителя. Раньше веб их не показывал вовсе: человек бронировал
-  // место и ждал молчания, а водитель с сайта не мог ни подтвердить, ни отклонить.
-  const [pending, setPending] = useState<DriverBooking[]>([]);
-  // Брони «в пути» (пассажир в машине): «Снять поездку?» предупреждает, сколько их у этой поездки.
-  const [onboard, setOnboard] = useState<DriverBooking[]>([]);
+  // Заявки и пассажиры в машине из последнего ответа этого входа.
+  const [cabinetBookings, setCabinetBookings] = useState<{
+    generation: string; pending: DriverBooking[]; onboard: DriverBooking[];
+  }>();
   const [passengersReload, setPassengersReload] = useState(0);
 
   /** Завершить рейс целиком (POST /rides/{id}/complete) — закрывает все брони разом. */
@@ -217,6 +216,8 @@ export default function DriverCabinetScreen() {
   }
 
   const generation = getSessionGeneration();
+  const pending = cabinetBookings?.generation === generation ? cabinetBookings.pending : [];
+  const onboard = cabinetBookings?.generation === generation ? cabinetBookings.onboard : [];
   const [recipientRevision, setRecipientRevision] = useState(0);
   const recipientChanged = useCallback(() => { setRecipientRevision((version) => version + 1); }, []);
   const userId = user?.id;
@@ -333,14 +334,13 @@ export default function DriverCabinetScreen() {
     fetchDriverBookings(signal)
       .then((rows) => {
         if (signal?.aborted || request !== pendingRequest.current || generation !== getSessionGeneration()) return;
-        setPending(rows.filter((b) => b.status === "pending"));
-        setOnboard(rows.filter((b) => b.status === "onboard"));
+        setCabinetBookings({
+          generation,
+          pending: rows.filter((b) => b.status === "pending"),
+          onboard: rows.filter((b) => b.status === "onboard"),
+        });
       })
-      .catch((e) => {
-        if (signal?.aborted || request !== pendingRequest.current || generation !== getSessionGeneration() || e?.name === "AbortError") return;
-        setPending([]);
-        // «В машине» не стираем: последнее известное предупреждение лучше, чем никакого.
-      });
+      .catch(() => { /* Сохраняем последний ответ до свежего чтения. */ });
   }, [generation]);
 
   useEffect(() => {
@@ -386,8 +386,6 @@ export default function DriverCabinetScreen() {
     load(ac.signal);
     return () => ac.abort();
   }, [load]);
-  useVisibleInterval(10000, loadPending, pending.length > 0 || onboard.length > 0);
-
   async function toggleOnline() {
     const isCurrent = () => generation === getSessionGeneration();
     if (!driver || onlineMutation.current || !isCurrent()) return;
@@ -418,6 +416,7 @@ export default function DriverCabinetScreen() {
     () => rides.filter((r) => !r.status || r.status === "active"),
     [rides]
   );
+  useVisibleInterval(10000, loadPending, activeRides.length > 0 || pending.length > 0 || onboard.length > 0);
 
   const doneRides = useMemo(() => rides.filter((r) => r.status === "done"), [rides]);
   const archive = useMemo(

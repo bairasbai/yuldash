@@ -671,8 +671,9 @@ export interface ArrivingResult {
  * ручка, что «Выехал/Подъезжаю» на экране поездки; повтор срок не сдвигает (сервер). Раньше чем за
  * 30 минут до выезда — 409 `arriving_too_early` (приёмка PR184): пассажиру ничего не уходит.
  */
-export function markArriving(id: number): Promise<ArrivingResult> {
-  return apiPost<ArrivingResult>(`/bookings/${id}/driver-status`, { status: "arriving" }).then((result) => { emitDriverAction(id, false); return result; });
+export function markArriving(id: number, version?: number): Promise<ArrivingResult> {
+  return apiPost<ArrivingResult>(`/bookings/${id}/driver-status`, { status: "arriving", meeting_version: version })
+    .then((result) => { emitDriverAction(id, false); return result; });
 }
 
 /** Ответ на «Сел» и «Отменить»: итоговый статус брони и сколько секунд ещё можно отменить. */

@@ -95,9 +95,9 @@ export function MeetingActions({ details, onChanged }: { details: BookingDetails
             {appText("Ждём ответа водителя — пока действует прежнее место.", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала.")}
           </p>}
           {proposal.detour_fallback && <p className="act-card__text">{appText("Запасная остановка", "Запас туҡталыш")} · {proposal.detour_fallback}</p>}
-          {!proposal.branch_paused && proposal.detour_fallback && st === "confirmed" && version > 0 && (
+          {proposal.detour_fallback && st === "confirmed" && version > 0 && (
             <PassengerDetourCap key={snapshot} bookingId={details.booking_id} proposalId={proposal.proposal_id}
-              version={version} kind={proposal.kind} owner={owner} onChanged={onChanged} />
+              version={version} kind={proposal.kind} owner={owner} paused={proposal.branch_paused === true} onChanged={onChanged} />
           )}
           <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy}
             onClick={() => withdraw({ proposal_id: proposal.proposal_id, base_version: version })}>

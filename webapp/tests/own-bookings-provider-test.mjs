@@ -91,7 +91,7 @@ const mocks = {
   boardingwait: `export default "boardingwait";`,
   schedule: `export default "schedule";`,
   driverboardeddispute: `export default "driverboardeddispute";`,
-  outbox: `export const enqueue=async()=>{};`,
+  outbox: `export const enqueue=async()=>{},createOutboxId=()=>"fixture-arriving";`,
   refusalhook: `export const useBookingRefusal=()=>{};`,
   // Карточка «Поездку отменили в пути» (23.10.2026) — свой набор cancelled-in-transit-test; здесь только заглушка.
   cancelledintransit: `export default "cancelledintransit";`,

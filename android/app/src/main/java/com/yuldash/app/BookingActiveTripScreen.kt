@@ -1774,22 +1774,31 @@ internal fun ActiveTripContent(
         }
     } } else null
     val gpsAction = rememberDriverGpsAction(bookingId)
-    val driverPickupPaused = role == "driver" && "pickup" in pickupDetails?.pausedMeetingPoints.orEmpty()
+    val displayedPickup = pickupDetails
+    val driverPickupPaused = role == "driver" && "pickup" in displayedPickup?.pausedMeetingPoints.orEmpty()
     fun updateTripStatus(st: String) {
         val bid = bookingId
         if (!isTripChatActive() || stageBlocked) return
-        if (st == "arriving" && role == "driver" &&
-            "pickup" in currentTripPrivateDetails(bookingId)?.pausedMeetingPoints.orEmpty()) return
+        val point = if (st == "arriving" && role == "driver" && bid != null) {
+            val fresh = currentTripPrivateDetails(bid)
+            if (displayedPickup == null || displayedPickup.role != "driver" || fresh == null ||
+                fresh.meetingVersion != displayedPickup.meetingVersion || "pickup" in fresh.pausedMeetingPoints) {
+                tripDetails.retry()
+                return
+            }
+            displayedPickup
+        } else null
         val queueSession = tripSession
         val gpsTicket = if (role == "driver" && bid != null) gpsAction.begin(bid) else null
         if (role == "driver") {
             if (bid == null) {
                 bookingStatus = when (st) { "done" -> "done"; "boarded" -> "onboard"; else -> bookingStatus }
             } else voiceScope.launch { try {
-                if (!isTripSessionCurrent()) return@launch
-                val command = driverStatusAction(st)
-                val request = if (command != null) checkNotNull(driverDecisions).sendDriverStatus(bid, command).map { }
-                    else ApiClient.driverStatus(bid, st)
+                 if (!isTripSessionCurrent()) return@launch
+                 val command = driverStatusAction(st)
+                 val phase = if (command == null) Outbox.newDriverStatus(bid, st, point?.meetingVersion) else null
+                 val request = if (command != null) checkNotNull(driverDecisions).sendDriverStatus(bid, command).map { }
+                     else ApiClient.driverStatus(checkNotNull(phase), queueSession)
                 request.also { gpsAction.finish(gpsTicket, it.isSuccess, closed = st == "done" && command == null) }
                     .onSuccess {
                         if (!isTripSessionCurrent()) return@onSuccess
@@ -1812,12 +1821,12 @@ internal fun ActiveTripContent(
                     }
                     .onFailure { e ->
                         if (!isTripSessionCurrent()) return@onFailure
-                        if (command == null && e !is ApiException) {
-                            val saved = withContext(Dispatchers.IO) { Outbox.enqueue(context, Outbox.newDriverStatus(bid, st), queueSession) }
+                         if (phase != null && e !is ApiException) {
+                             val saved = withContext(Dispatchers.IO) { Outbox.enqueue(context, phase, queueSession) }
                             if (!isTripSessionCurrent()) return@onFailure
                             Toast.makeText(context, if (saved) queuedMsg else queueSaveFailMsg, Toast.LENGTH_SHORT).show()
                         } else if (e is ApiException) {
-                            if (e.detailCode == "detour_branch_paused") tripDetails.retry()
+                             if (e.detailCode in setOf("detour_branch_paused", "meeting_point_stale")) tripDetails.retry()
                             Toast.makeText(context, serverSaid(e, statusErrMsg), Toast.LENGTH_LONG).show()
                         }
                     }

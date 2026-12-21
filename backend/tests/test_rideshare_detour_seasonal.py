@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 
 from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, DriverProfile, Ride, RideStatus
+from app.models import Booking, BookingStatus, DriverProfile, Notification, Ride, RideStatus
 from app.ride_stops import stop_point
 from app.routers import bookings, meeting
 from app.timeutil import utcnow
@@ -221,7 +221,8 @@ def test_booking_confirmation_and_ordinary_pickup_follow_the_branch(client, seas
     bid = created.json()["id"]
     monkeypatch.setattr(settings, "rideshare_detour_seasonal_branches", '{"winter":[]}')
     denied = client.post(f"/bookings/{bid}/confirm", headers=driver["auth"])
-    assert (denied.status_code, denied.json()["detail"]["code"]) == (409, "detour_branch_paused")
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["detail"]["code"] == "detour_branch_paused"
     state = client.get(f"/bookings/{bid}/detour", headers=passenger["auth"]).json()
     assert state["paused_points"] == ["pickup"] and state["agreements"] == {}
 
@@ -320,6 +321,10 @@ def test_closure_does_not_send_the_passenger_to_a_closed_pickup_or_mark_no_show(
     assert client.get(f"/bookings/{bid}/detour", headers=outsider["auth"]).status_code in (403, 404)
     replay = client.post(f"/bookings/{bid}/driver-status", headers=driver["auth"], json={"status": "arriving"})
     assert replay.status_code == 200 and replay.json()["already"] is True
+    arriving = f"/bookings/{bid}/commands/v1/driver-status"
+    attempt = _keyed(driver)
+    denied = client.post(arriving, headers=attempt, json={"status": "arriving", "meeting_version": 2})
+    assert (denied.status_code, denied.json()["detail"]["code"]) == (409, "detour_branch_paused")
     for path, payload in (
         ("driver-status", {"status": "boarded"}),
         ("no-show", None),
@@ -333,10 +338,45 @@ def test_closure_does_not_send_the_passenger_to_a_closed_pickup_or_mark_no_show(
     assert clear.status_code == 200, clear.text
     accepted = _agree(client, driver, bid, explicit=False, version=3, proposal_id="clear-winter")
     assert accepted.status_code == 200 and not accepted.json().get("paused_points")
+    for path, headers in ((f"/bookings/{bid}/driver-status", driver["auth"]), (arriving, _keyed(driver))):
+        stale = client.post(path, headers=headers, json={"status": "arriving", "meeting_version": 2})
+        assert (stale.status_code, stale.json()["detail"]["code"]) == (409, "meeting_point_stale")
+    replay_denial = client.post(arriving, headers=attempt, json={"status": "arriving", "meeting_version": 2})
+    assert (replay_denial.status_code, replay_denial.json()["detail"]["code"]) == (409, "detour_branch_paused")
     with Session(engine) as session:
         moved = session.get(Booking, bid)
         assert moved.driver_phase == "" and moved.arriving_at is None and moved.arrival_verified is False
         assert moved.control_call_at is None and moved.control_call_epoch == epoch + 1
+
+
+def test_keyed_arrival_replays_the_recorded_response_when_pickup_pauses(client, seasonal_trip, monkeypatch):
+    driver, passenger, ride_id, bid, (winter, _) = seasonal_trip
+    _configure_confirmed_car(monkeypatch, driver["id"], ride_id)
+    assert _propose(client, passenger, bid, winter, fallback=None).status_code == 200
+    assert _agree(client, driver, bid, explicit=False).status_code == 200
+    monkeypatch.setattr(bookings, "arriving_wait_left", lambda *args, **kwargs: 0)
+    path = f"/bookings/{bid}/commands/v1/driver-status"
+    headers = _keyed(driver)
+    body = {"status": "arriving", "meeting_version": 2}
+    first = client.post(path, headers=headers, json=body)
+    assert first.status_code == 200, first.text
+    query = select(Notification.id).where(
+        Notification.user_id == passenger["id"], Notification.ref_kind == "booking", Notification.ref_id == bid,
+        Notification.title_ru == "Водитель подъезжает",
+    )
+    with Session(engine) as session:
+        notice = session.exec(query).one()
+        arrived_at = session.get(Booking, bid).arriving_at
+        assert arrived_at is not None
+    monkeypatch.setattr(settings, "rideshare_detour_seasonal_branches", '{"winter":[]}')
+    replay = client.post(path, headers=headers, json=body)
+    assert replay.status_code == 200 and replay.json()["ok"] is True
+    assert replay.json()["driver_phase"] == "" and replay.json()["pickup_lat"] is None
+    intent = client.get(f"/command-intents/{headers['Idempotency-Key']}", headers=driver["auth"]).json()
+    assert intent["state"] == "applied"
+    with Session(engine) as session:
+        assert session.exec(query).one() == notice
+        assert session.get(Booking, bid).arriving_at == arrived_at
 
 
 def test_main_road_departure_and_per_booking_emergency_remain_available(client, seasonal_trip, monkeypatch):

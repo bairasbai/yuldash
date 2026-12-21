@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,21 +67,27 @@ internal fun hasOwnPickup(d: com.yuldash.app.data.BookingDetailsDto?): Boolean =
 
 /** Свои данные из ответа сервера доступны пассажиру независимо от открытия чужих контактов. */
 @Composable
-internal fun OwnMeetingPoints(details: com.yuldash.app.data.BookingDetailsDto?, isCurrent: () -> Boolean = { currentOwnBookingDetails(details) != null }) {
+internal fun OwnMeetingPoints(
+    details: com.yuldash.app.data.BookingDetailsDto?,
+    isCurrent: () -> Boolean = { currentOwnBookingDetails(details) != null },
+    onChanged: () -> Unit = {},
+) {
     val d = details?.takeIf { it.role == "passenger" } ?: return
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val latest by androidx.compose.runtime.rememberUpdatedState(d)
     fun current() = scope.isActive && latest === d && isCurrent()
     TripAuthorityContent(::current) {
         Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-            OwnMeetingPoint(d, pickup = true, isCurrent = ::current)
-            OwnMeetingPoint(d, pickup = false, isCurrent = ::current)
+            OwnMeetingPoint(d, pickup = true, isCurrent = ::current, onChanged = onChanged)
+            OwnMeetingPoint(d, pickup = false, isCurrent = ::current, onChanged = onChanged)
         }
     }
 }
 
 @Composable
-private fun OwnMeetingPoint(d: com.yuldash.app.data.BookingDetailsDto, pickup: Boolean, isCurrent: () -> Boolean) {
+private fun OwnMeetingPoint(
+    d: com.yuldash.app.data.BookingDetailsDto, pickup: Boolean, isCurrent: () -> Boolean, onChanged: () -> Unit,
+) {
     val ru = if (pickup) d.meetLandmarkRu else d.alightLandmarkRu
     val ba = if (pickup) d.meetLandmarkBa else d.alightLandmarkBa
     val note = if (pickup) d.meetNote else d.alightNote
@@ -91,23 +96,17 @@ private fun OwnMeetingPoint(d: com.yuldash.app.data.BookingDetailsDto, pickup: B
     val lat = if (pickup) d.meetLat else d.alightLat
     val lng = if (pickup) d.meetLng else d.alightLng
     if (text.isBlank() && (lat == null || lng == null)) return
-    val context = androidx.compose.ui.platform.LocalContext.current
     val title = if (pickup) appText("Место посадки", "Ултырыу урыны") else appText("Место высадки", "Төшөү урыны")
     AppCard {
         Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Text(title, style = CanonBodyStrong, color = CanonText)
             Text(text.ifBlank { appText("Точка на карте", "Карталағы нөктә") }, style = CanonBody, color = CanonText)
             if (lat != null && lng != null) {
-                AppButton(
-                    text = if (pickup) appText("Маршрут к месту посадки", "Ултырыу урынына маршрут")
+                MeetingMapButton(
+                    d.bookingId, d.role, d.meetingVersion, if (pickup) "pickup" else "dropoff", lat, lng,
+                    label = if (pickup) appText("Маршрут к месту посадки", "Ултырыу урынына маршрут")
                            else appText("Маршрут к месту высадки", "Төшөү урынына маршрут"),
-                    style = AppButtonStyle.Secondary, icon = Icons.Default.Map,
-                    onClick = {
-                        if (!isCurrent()) return@AppButton
-                        val uri = android.net.Uri.parse("geo:$lat,$lng?q=$lat,$lng(" + android.net.Uri.encode(title) + ")")
-                        runCatching { context.startActivity(android.content.Intent.createChooser(
-                            android.content.Intent(android.content.Intent.ACTION_VIEW, uri), null)) }
-                    },
+                    title = title, isCurrent = isCurrent, onChanged = onChanged,
                 )
             }
         }
@@ -151,7 +150,7 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
     }
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
         d.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
-        OwnMeetingPoints(d, ::current)
+        OwnMeetingPoints(d, ::current, onChanged)
         detourActions?.invoke()
         BookingMeetingActions(d, busy = busy, error = error, isCurrent = ::current,
             onPropose = { kind, point, onSaved -> submit(onSaved) {

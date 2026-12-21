@@ -99,7 +99,8 @@ import type { DetourReference } from "../api/incidents";
 import { IconStar, IconPhone, IconWarn, IconCheck, IconCar, IconWallet, IconClose } from "../components/Icons";
 import { formatWhen, priceLabel, payMethodLabel, pluralRu } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
-import { enqueue } from "../utils/outbox";
+import { createOutboxId, enqueue } from "../utils/outbox";
+import { MeetingMapButton } from "../components/MeetingMapButton";
 import { useBookingRefusal } from "../utils/useBookingRefusal";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
@@ -205,7 +206,6 @@ export default function ActiveTripScreen() {
   const pendingDriverClick = useRef<ReturnType<typeof beginDriverClick>>(null);
   useEffect(() => () => { finishDriverClick(pendingDriverClick.current, false); pendingDriverClick.current = null; }, [bookingId]);
   const [phaseNote, setPhaseNote] = useState("");
-  const [meetingMap, setMeetingMap] = useState<"checking" | "failed" | null>(null);
   // «Выехал» без сети ждал в очереди, а сервер потом отказал: «Нет сети — отправим позже» больше неправда — пишем отказ.
   useBookingRefusal(bookingId, (refusal) => { if (refusal.kind === "driver_status") setPhaseNote(refusal.message); });
   /** Окно «Завершить поездку?» — завершение нельзя вернуть, случайный тап его не делает. */
@@ -347,26 +347,10 @@ export default function ActiveTripScreen() {
     }
   }, [applyBookingDetails, bookingId, sessionGeneration]);
 
-  async function openMeetingMap(kind: "pickup" | "dropoff", lat: number, lng: number) {
-    setMeetingMap("checking");
-    const updated = await syncBookingDetails(true);
-    if (currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
-    setMeetingMap(updated ? null : "failed");
-    const fresh = rawDetailsRef.current;
-    if (!updated || !fresh || fresh.role !== "passenger" || fresh.status === "cancelled" ||
-        fresh.paused_points?.includes(kind)) return;
-    const latestLat = kind === "pickup" ? fresh.meet_lat : fresh.alight_lat;
-    const latestLng = kind === "pickup" ? fresh.meet_lng : fresh.alight_lng;
-    if (latestLat === lat && latestLng === lng) {
-      window.location.assign(`https://yandex.ru/maps/?rtext=~${lat},${lng}&rtt=auto`);
-    }
-  }
-
   useEffect(() => {
     const lifetime = new AbortController();
     detailsLifetime.current = lifetime;
     setDetourScope(null);
-    setMeetingMap(null);
     tripRef.current = null;
     boardingSnapshotRef.current = null;
     detailsStatusRef.current = null;
@@ -699,6 +683,13 @@ export default function ActiveTripScreen() {
   /** Водитель: «выехал / подъезжаю / завершил». Ошибку показываем текстом, экран не ломаем. */
   async function sendPhase(phase: DriverPhase) {
     if (phaseSending.current || phaseBusy) return;
+    const latest = rawDetailsRef.current;
+    if (phase === "arriving" && (!details || details.role !== "driver" || !latest ||
+        details.meeting_version !== latest.meeting_version || latest.paused_points?.includes("pickup"))) {
+      void syncBookingDetails(true);
+      return;
+    }
+    const arrival = phase === "arriving" ? { version: details?.meeting_version ?? 0, key: createOutboxId() } : undefined;
     phaseSending.current = true;
     const generation = getSessionGeneration();
     const currentSession = () => generation === getSessionGeneration();
@@ -708,7 +699,7 @@ export default function ActiveTripScreen() {
     setPhaseNote("");
     try {
       const staged = phase === "done" ? await driverStages.advance(bookingId, "done") : undefined;
-      if (phase !== "done") await setDriverStatus(bookingId, phase);
+      if (phase !== "done") await setDriverStatus(bookingId, phase, arrival);
       if (phase === "done" && (staged?.state !== "applied" || staged.trip?.status !== "done")) {
         finishDriverClick(click, false);
         pendingDriverClick.current = null;
@@ -743,13 +734,16 @@ export default function ActiveTripScreen() {
       if (phase !== "done" && e instanceof ApiError && e.status === 0) {
         // Трасса без связи: отметка не пропадает — уйдёт сама, когда сеть вернётся.
         try {
-          await enqueue(bookingId, "driver_status", phase);
+          await enqueue(bookingId, "driver_status", phase, arrival?.key, arrival?.version);
           if (!currentSession()) return;
           setPhaseNote(appText("Нет сети — отправим позже", "Селтәр юҡ — һуңыраҡ ебәрербеҙ"));
         } catch {
           if (currentSession()) setPhaseNote(appText("Не получилось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер."));
         }
       } else {
+        if (e instanceof ApiError && (e.code === "meeting_point_stale" || e.code === "detour_branch_paused")) {
+          void syncBookingDetails(true);
+        }
         setPhaseNote(
           e instanceof ApiError && e.message
             ? e.message
@@ -1125,16 +1119,12 @@ export default function ActiveTripScreen() {
             <span className="info-row__k">{pickup ? appText("Место посадки", "Ултырыу урыны") : appText("Место высадки", "Төшөү урыны")}</span>
             <span className="info-row__v">
               {label}
-              {lat != null && lng != null && <button type="button" className="btn-soft trip-btn"
-                disabled={meetingMap === "checking"} onClick={() => void openMeetingMap(kind, lat, lng)}>
-                {appText("На карте →", "Картала →")}
-              </button>}
+              {lat != null && lng != null && <MeetingMapButton bookingId={bookingId} role="passenger"
+                version={details.meeting_version ?? 0} kind={kind} lat={lat} lng={lng}
+                label={appText("На карте →", "Картала →")} onChanged={() => void syncBookingDetails(true)} />}
             </span>
           </div>;
         })}
-        {meetingMap === "failed" && <p className="form-error" role="alert">
-          {appText("Не получилось проверить место встречи. Повтори попытку.", "Осрашыу урынын тикшереп булманы. Ҡабатлап ҡара.")}
-        </p>}
 
       </div>
 

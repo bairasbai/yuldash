@@ -5,7 +5,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,7 +80,6 @@ internal fun DriverMeetingProposal(
 ) {
     val proposal = b.meetingProposal ?: return
     if (b.status != "confirmed" && b.status != "onboard") return
-    val context = androidx.compose.ui.platform.LocalContext.current
     Column(Modifier.fillMaxWidth().padding(top = CanonSpace.xs), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
         Text(
             if (proposal.detourFallback != null && proposal.kind == "dropoff") appText("Заезд для высадки", "Төшөү өсөн өҫтәмә инеү")
@@ -102,21 +100,10 @@ internal fun DriverMeetingProposal(
         }
         if (!proposal.clear && proposal.note.isNotBlank()) Text(proposal.note, style = CanonCaption, color = CanonMuted)
         if (!proposal.branchPaused && !proposal.clear && proposal.lat != null && proposal.lng != null) {
-            val label = appText("Новое место", "Яңы урын")
-            Text(
-                appText("На карте →", "Картала →"),
-                style = CanonCaption, color = CanonGreen2, fontWeight = FontWeight.Bold,
-                modifier = Modifier.heightIn(min = 48.dp).clickable(
-                    onClickLabel = appText("Показать предлагаемое место на карте", "Тәҡдим ителгән урынды картала күрһәтеү"),
-                ) {
-                    if (!isCurrent()) return@clickable
-                    val uri = android.net.Uri.parse(
-                        "geo:${proposal.lat},${proposal.lng}?q=${proposal.lat},${proposal.lng}(" + android.net.Uri.encode(label) + ")")
-                    runCatching {
-                        context.startActivity(android.content.Intent.createChooser(
-                            android.content.Intent(android.content.Intent.ACTION_VIEW, uri), null))
-                    }
-                },
+            MeetingMapButton(
+                b.bookingId, "driver", b.meetingVersion, proposal.kind, proposal.lat, proposal.lng,
+                label = appText("На карте →", "Картала →"), title = appText("Новое место", "Яңы урын"),
+                proposalId = proposal.proposalId, isCurrent = isCurrent,
             )
         }
         if (proposal.branchPaused) SeasonalDetourNotice(proposal.kind)
@@ -146,7 +133,6 @@ internal fun DriverMeetingProposal(
  *  ориентир/пояснение и «Маршрут» в навигатор; после поездки — «место было указано». */
 @Composable
 internal fun PassengerMeetingPoint(b: DriverBookingDto) {
-    val context = androidx.compose.ui.platform.LocalContext.current
     val isBa = LocalAppLanguage.current == AppLanguage.Ba
     val open = b.status == "confirmed" || b.status == "onboard"
     Column(Modifier.fillMaxWidth().padding(top = CanonSpace.xs), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
@@ -164,20 +150,10 @@ internal fun PassengerMeetingPoint(b: DriverBookingDto) {
             val meetText = listOf(lmMeet, b.meetNote).filter { it.isNotBlank() }.joinToString(" · ")
             if (meetText.isNotBlank()) Text(meetText, style = CanonCaption, color = CanonText)
             if (b.meetLat != null && b.meetLng != null) {
-                val label = appText("Место встречи", "Осрашыу урыны")
-                Text(
-                    appText("Маршрут к точке →", "Нөктәгә маршрут →"),
-                    style = CanonCaption, color = CanonGreen2, fontWeight = FontWeight.Bold,
-                    modifier = Modifier.heightIn(min = 48.dp).clickable(
-                        onClickLabel = appText("Маршрут к месту встречи", "Осрашыу урынына маршрут"),
-                    ) {
-                        val uri = android.net.Uri.parse(
-                            "geo:${b.meetLat},${b.meetLng}?q=${b.meetLat},${b.meetLng}(" + android.net.Uri.encode(label) + ")")
-                        runCatching {
-                            context.startActivity(android.content.Intent.createChooser(
-                                android.content.Intent(android.content.Intent.ACTION_VIEW, uri), null))
-                        }
-                    },
+                MeetingMapButton(
+                    b.bookingId, "driver", b.meetingVersion, "pickup", b.meetLat, b.meetLng,
+                    label = appText("Маршрут к точке →", "Нөктәгә маршрут →"),
+                    title = appText("Место встречи", "Осрашыу урыны"),
                 )
             }
             val lmAlight = if (isBa) b.alightLandmarkBa.ifBlank { b.alightLandmarkRu } else b.alightLandmarkRu
@@ -186,16 +162,10 @@ internal fun PassengerMeetingPoint(b: DriverBookingDto) {
                 Text(appText("Высадить: ", "Төшөрөргә: ") + alightText, style = CanonCaption, color = CanonText)
             }
             if (b.alightLat != null && b.alightLng != null) {
-                val label = appText("Место высадки", "Төшөү урыны")
-                Text(
-                    appText("Маршрут к месту высадки →", "Төшөү урынына маршрут →"),
-                    style = CanonCaption, color = CanonGreen2,
-                    modifier = Modifier.heightIn(min = 48.dp).clickable(onClickLabel = label) {
-                        val uri = android.net.Uri.parse(
-                            "geo:${b.alightLat},${b.alightLng}?q=${b.alightLat},${b.alightLng}(" + android.net.Uri.encode(label) + ")")
-                        runCatching { context.startActivity(android.content.Intent.createChooser(
-                            android.content.Intent(android.content.Intent.ACTION_VIEW, uri), null)) }
-                    },
+                MeetingMapButton(
+                    b.bookingId, "driver", b.meetingVersion, "dropoff", b.alightLat, b.alightLng,
+                    label = appText("Маршрут к месту высадки →", "Төшөү урынына маршрут →"),
+                    title = appText("Место высадки", "Төшөү урыны"),
                 )
             }
         }

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session
 
+from .. import rideshare_detour_seasonal as seasonal
 from ..config import Settings, settings
 from ..db import engine, get_session
 from ..models import User
@@ -31,6 +32,7 @@ from ..rideshare_detour_joint_pending import (
     offer_joint_detour_cap_under_locks,
 )
 from ..security import current_user
+from ..timeutil import utcnow
 from .meeting_detour_cap import _OFFER_ID, OfferId, _unavailable
 from .private_booking import PrivateBookingRoute
 
@@ -117,9 +119,7 @@ def read_joint_cap(
     if receipt is not None:
         return {"state": "confirmed", "receipt": _receipt_out(receipt)}
 
-    pending = current_pending_joint_offer_under_locks(session, current, config)
-    if pending is None or pending[0].passenger_confirmed_at is None:
-        current.require_passage(session, config)
+    pending = current_pending_joint_offer_under_locks(session, current, config, require_new_passage=True)
     if pending is None and current_joint_offer_time_under_locks(session, current, config) is None:
         raise _unavailable()
     if user.id == current.evidence.driver_id and (pending is None or pending[0].passenger_confirmed_at is None):
@@ -128,7 +128,12 @@ def read_joint_cap(
         return {"state": "available"}
     row, _ = pending
     offer = JointDetourOfferStatus(row.id, row.maximum_rubles, row.shown_at, row.expires_at, row.passenger_confirmed_at)
-    return {"state": "offered", "offer": _offer_out(offer, intent, config)}
+    out = _offer_out(offer, intent, config)
+    if offer.passenger_confirmed_at is not None and seasonal.paused_sides(
+        session, current.ride, seasonal.stored_choices(current.booking), config=config, now=utcnow(),
+    ):
+        out["branch_paused"] = True
+    return {"state": "offered", "offer": out}
 
 
 @router.post(_PATH + "/quote")

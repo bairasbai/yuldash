@@ -18,6 +18,7 @@ export interface OutboxAction {
   kind: OutboxKind;
   payload: string;
   createdAt: number;
+  meetingVersion?: number;
 }
 
 const listeners = new Set<() => void>();
@@ -113,10 +114,12 @@ export function createOutboxId(): string {
 }
 
 /** Promise завершается только после commit, ошибки записи не маскируются под успех. */
-export async function enqueue(bookingId: number, kind: OutboxKind, payload: string, id: string = createOutboxId()): Promise<void> {
+export async function enqueue(
+  bookingId: number, kind: OutboxKind, payload: string, id: string = createOutboxId(), meetingVersion?: number,
+): Promise<void> {
   const generation = getSessionGeneration(), cleared = clearVersion;
   const active = () => generation === getSessionGeneration() && cleared === clearVersion;
-  await insertAction({ id, session: generation, bookingId, kind, payload, createdAt: Date.now() }, active);
+  await insertAction({ id, session: generation, bookingId, kind, payload, createdAt: Date.now(), meetingVersion }, active);
   changed();
   // Сохранение уже подтверждено. Сбой обновления счётчика не должен предлагать повтор записи.
   await refreshOutbox().catch(() => {});
@@ -228,6 +231,15 @@ async function run(a: OutboxAction): Promise<void> {
         if (trip.role === "driver" && (trip.status === "done" || trip.status === "cancelled" ||
             (a.payload === "boarded" && trip.status === "onboard"))) return;
         throw new ApiError(409, "");
+      }
+      if (a.payload === "arriving") {
+        const version = a.meetingVersion;
+        if (version === undefined || !Number.isSafeInteger(version) || version < 0 || typeof a.id !== "string") {
+          // A legacy row cannot say which point the driver was approaching.
+          throw new ApiError(409, "");
+        }
+        await setDriverStatus(a.bookingId, "arriving", { version, key: a.id });
+        return;
       }
       await setDriverStatus(a.bookingId, a.payload as DriverPhase);
       return;

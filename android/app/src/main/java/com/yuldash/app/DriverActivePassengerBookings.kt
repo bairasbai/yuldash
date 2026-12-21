@@ -121,6 +121,7 @@ internal fun rememberDriverActivePassengerBookings(
                             bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) || "pickup" in b.pausedMeetingPoints },
                             stageDecisions = driverStageDecisions,
                             boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
+                            meetingVersion = b.meetingVersion,
                             onBoardingResult = onBoardingResult?.let { apply -> { result -> apply(b.bookingId, result) } },
                         )
                         DriverRideShareButton(b.bookingId, b.rideId)

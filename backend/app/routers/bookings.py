@@ -1582,6 +1582,7 @@ def booking_role(booking_id: int, response: Response, user: User = Depends(curre
 
 class DriverStatusIn(BaseModel):
     status: str  # departed | arriving | boarded | done
+    meeting_version: int | None = Field(default=None, ge=0, strict=True)
 
 
 def _pickup_point(ride: Ride) -> Optional[tuple]:
@@ -1760,12 +1761,14 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
     # остановки из справочника сёл. Неизвестная справочнику остановка, город и бронь без места
     # (PR184) — без отказа и без «подтверждено по GPS».
     if body.status == "arriving":
+        if body.meeting_version is not None and body.meeting_version != booking.meet_version:
+            raise herr(409, "Место только что изменилось — проверь снова",
+                       "Урын хәҙер генә үҙгәрҙе — тағы ҡара", code="meeting_point_stale")
         pickup = detour_seasonal.stored_choices(booking)["pickup"]
         if detour_seasonal.paused_sides(session, ride, {"pickup": pickup}, config=settings, now=utcnow(), lock=True):
-            if booking.driver_phase != "arriving" or booking.arriving_at is None:
+            # An existing key was already resolved before entering this handler.
+            if keyed or body.meeting_version is not None or booking.driver_phase != "arriving" or booking.arriving_at is None:
                 raise detour_seasonal.paused_error()
-            if keyed:
-                return idempotency.booking_applied(session, booking, ride, user.id)
             return {"ok": True, "already": True, "driver_phase": ""}
         entry = snapshot_cached()
         # Раньше срока «Подъезжаю» не принимаем (приёмка PR184; у остановки — позже на путь до неё):

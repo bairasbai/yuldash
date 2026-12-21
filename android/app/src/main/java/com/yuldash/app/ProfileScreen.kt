@@ -1470,8 +1470,8 @@ internal fun DriverCabinetScreen(
     }
     val bookingsLifecycle = LocalLifecycleOwner.current.lifecycle
     val needsBookingRefresh = driverBookings.any {
-        it.traveler != null || (it.routeDetour && it.status in CONTACT_STATUSES) ||
-            ((it.meetingPointSet || it.meetingProposal != null) && (it.status == "pending" || it.status in CONTACT_STATUSES))
+        it.status == "pending" || it.traveler != null ||
+            ((it.routeDetour || it.meetingPointSet || it.meetingProposal != null) && it.status in CONTACT_STATUSES)
     }
     LaunchedEffect(bookingsLifecycle, meetingSession, bookingsReload, ridesReload, needsBookingRefresh) {
         if (!needsBookingRefresh) return@LaunchedEffect

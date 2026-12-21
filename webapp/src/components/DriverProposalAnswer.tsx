@@ -11,6 +11,7 @@ import { useLang } from "../i18n/lang";
 import { rideshareFareLabel } from "../utils/format";
 import { useDetourCapExpired } from "../utils/useDetourCapExpired";
 import { SeasonalDetourNotice } from "./SeasonalDetourNotice";
+import { MeetingMapButton } from "./MeetingMapButton";
 
 type AnswerBooking = Pick<DriverBookingRow, "booking_id" | "status" | "meeting_proposal" | "meeting_version">;
 interface Answer {
@@ -36,10 +37,13 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
   const proposalId = proposal?.proposal_id;
   const fallback = proposal?.detour_fallback;
   const paused = proposal?.branch_paused === true;
-  const showCap = !paused && Boolean(fallback && proposalId && version > 0 && (b.status === "confirmed" || b.status === "onboard"));
+  const showCap = Boolean(fallback && proposalId && version > 0 && (b.status === "confirmed" || b.status === "onboard"));
   const snapshot = JSON.stringify([b.booking_id, proposalId, version, b.status]);
   const currentSnapshot = useRef(snapshot);
   currentSnapshot.current = snapshot;
+  const capReadScope = JSON.stringify([snapshot, paused]);
+  const currentCapRead = useRef(capReadScope);
+  currentCapRead.current = capReadScope;
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ snapshot: string; error?: string; retry?: Answer; saved?: boolean }>();
   useEffect(() => {
@@ -52,31 +56,33 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
   const loadCap = useCallback(async () => {
     const signal = lifetime.current?.signal;
     if (!showCap || !proposalId || !signal || signal.aborted || !owner || !isAccountSession(owner)
-        || (checkingCap.current?.snapshot === snapshot && checkingCap.current.signal === signal)) return;
-    const current = () => !signal.aborted && isAccountSession(owner) && currentSnapshot.current === snapshot;
-    const attempt = { snapshot, signal };
+        || (checkingCap.current?.snapshot === capReadScope && checkingCap.current.signal === signal)) return;
+    const current = () => !signal.aborted && isAccountSession(owner) && currentCapRead.current === capReadScope;
+    const attempt = { snapshot: capReadScope, signal };
     checkingCap.current = attempt;
-    setCapResult({ snapshot, check: { stage: "loading" } });
+    setCapResult({ snapshot: capReadScope, check: { stage: "loading" } });
     try {
       const state = await fetchBookingDetour(b.booking_id, owner, signal);
       if (!current()) return;
       const mode = state ? detourCapMode(state) : "unavailable";
       if (mode !== "required") {
-        setCapResult({ snapshot, check: { stage: mode } });
+        setCapResult({ snapshot: capReadScope, check: { stage: mode } });
         return;
       }
       const offer = await readDetourCap(b.booking_id, owner, signal, { proposal_id: proposalId, base_version: version });
       if (!current()) return;
-      setCapResult({ snapshot, check: offer?.passenger_confirmed ? { stage: "ready", offer } : { stage: "waiting" } });
-    } catch {
-      if (current()) setCapResult({ snapshot, check: { stage: "unavailable" } });
+      setCapResult({ snapshot: capReadScope, check: offer?.passenger_confirmed ? { stage: "ready", offer } : { stage: "waiting" } });
+    } catch (error) {
+      if (current()) setCapResult({
+        snapshot: capReadScope, check: { stage: paused && error instanceof ApiError && error.code === "detour_branch_paused" ? "off" : "unavailable" },
+      });
     } finally {
       if (checkingCap.current === attempt) checkingCap.current = undefined;
     }
-  }, [b.booking_id, owner, proposalId, showCap, snapshot, version]);
+  }, [b.booking_id, capReadScope, owner, paused, proposalId, showCap, version]);
   useEffect(() => { void loadCap(); }, [loadCap]);
 
-  const capCheck = capResult?.snapshot === snapshot ? capResult.check : undefined;
+  const capCheck = capResult?.snapshot === capReadScope ? capResult.check : undefined;
   const expired = useDetourCapExpired(capCheck?.stage === "ready" ? capCheck.offer.expiresAt : undefined);
   if (!owner || !isAccountSession(owner) || !proposal || (b.status !== "confirmed" && b.status !== "onboard")) return null;
   const { error, retry: pendingRetry, saved } = result?.snapshot === snapshot ? result : {};
@@ -182,13 +188,9 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
         : appText("Точную точку и пояснение уберём. Место посадки по маршруту останется прежним; детали можно уточнить в чате.", "Теүәл нөктәне һәм аңлатманы алып ташлаясаҡбыҙ. Маршрут буйынса ултырыу урыны үҙгәрмәй; ентеклектәрҙе чатта асыҡларға мөмкин.")}</p>}
       {!proposal.point?.clear && proposal.point?.note ? <div className="muted">{proposal.point.note}</div> : null}
       {!paused && !proposal.point?.clear && proposal.point?.lat != null && proposal.point?.lng != null && (
-        <a
-          href={`https://yandex.ru/maps/?rtext=~${proposal.point.lat},${proposal.point.lng}&rtt=auto`}
-          target="_blank" rel="noopener noreferrer"
-          style={{ minHeight: 48, display: "inline-flex", alignItems: "center" }}
-        >
-          {appText("На карте →", "Картала →")}
-        </a>
+        <MeetingMapButton bookingId={b.booking_id} role="driver" version={version} kind={proposal.kind}
+          lat={proposal.point.lat} lng={proposal.point.lng} proposalId={proposal.proposal_id}
+          label={appText("На карте →", "Картала →")} onChanged={onDone} />
       )}
       {paused && <SeasonalDetourNotice kind={proposal.kind} />}
       {showCap && capCheck?.stage === "ready" && (
@@ -196,7 +198,7 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
           <p className="act-card__text">
             {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {rideshareFareLabel(capCheck.offer.maximum_rubles)}
           </p>
-          {capCheck.offer.may_decrease === true && capCheck.offer.maximum_rubles > 0 && !expired && !busy && (
+          {!paused && capCheck.offer.may_decrease === true && capCheck.offer.maximum_rubles > 0 && !expired && !busy && (
             <p className="act-card__text">{appText(...detourCapReductionCopy)}</p>
           )}
         </>
@@ -204,7 +206,7 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
       {showCap && (capCheck?.stage === "loading" || !capCheck) && (
         <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>
       )}
-      {showCap && (expired || capCheck?.stage === "waiting" || capCheck?.stage === "unavailable") && (
+      {showCap && (expired || (!paused && capCheck?.stage === "waiting") || capCheck?.stage === "unavailable") && (
         <>
           {expired
             ? <p className="muted" role="status">{appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел")}</p>

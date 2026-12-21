@@ -329,11 +329,11 @@ private fun passengerDetourContent(
     val locked = busy || loading || ambiguous != null
     val capKind = target.proposalKind?.takeIf { it in detourKinds }
     val capProposal = target.proposalId?.takeIf {
-        !target.proposalPaused && target.status == "confirmed" && target.onboardAt == null && !target.proposalFallback.isNullOrBlank()
+        target.status == "confirmed" && target.onboardAt == null && !target.proposalFallback.isNullOrBlank()
     }?.let { runCatching { DetourCapScope(it, target.version) }.getOrNull() }
     val cap = if (capKind != null && capProposal != null) rememberPassengerDetourCap(
         bookingId, owner, capProposal, capKind, authorized, !locked, ::current,
-        readMode = { refresh()?.capMode }, onRecorded = onCapRecorded,
+        readMode = { refresh()?.capMode }, onRecorded = onCapRecorded, paused = target.proposalPaused,
     ) else null
 
     LaunchedEffect(authorized, ambiguous) {
