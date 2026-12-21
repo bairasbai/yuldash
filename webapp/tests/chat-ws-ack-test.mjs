@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 const { outputFiles } = await build({ entryPoints: [fileURLToPath(new URL('../src/api/chat.ts', import.meta.url))], bundle: true, write: false, format: 'esm', platform: 'node', plugins: [{name:'client',setup(b){
   b.onResolve({filter:/^\.\/client$/},()=>({path:'client',namespace:'fixture'}));
   b.onLoad({filter:/.*/,namespace:'fixture'},()=>({contents:`export const API_BASE='http://local';export const getToken=()=>globalThis.wsFixture.token;export const getSessionGeneration=()=>globalThis.wsFixture.generation;
+    export const apiCommand=()=>{throw new Error('Unexpected owner-scoped chat request');},isAccountSession=()=>{throw new Error('Unexpected scoped chat session check');};
     export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}
     export const apiGet=()=>{},apiPost=async()=>globalThis.wsFixture.receipt,apiDelete=()=>{},apiUpload=()=>{},isOwnApiUrl=()=>true,refreshRejectedToken=async()=>true;`}));
 } }] });
