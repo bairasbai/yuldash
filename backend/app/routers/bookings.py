@@ -1585,6 +1585,10 @@ class DriverStatusIn(BaseModel):
     meeting_version: int | None = Field(default=None, ge=0, strict=True)
 
 
+_ARRIVAL_STALE_CODE = "meeting_point_stale"
+_ARRIVAL_STALE = (409, "Место только что изменилось — проверь снова", "Урын хәҙер генә үҙгәрҙе — тағы ҡара")
+
+
 def _pickup_point(ride: Ride) -> Optional[tuple]:
     """Куда водитель должен подъехать — ТОЛЬКО точный пин точки сбора.
 
@@ -1668,7 +1672,11 @@ def driver_status(booking_id: int, body: DriverStatusIn, user: User = Depends(cu
     if keyed_body is None:
         return _driver_status(booking_id, body, user, session)
     command = keyed_body.command(idempotency.Scope.BOOKING_DRIVER_STATUS, booking_id, body)
-    current = idempotency.execute(session, user.id, command, lambda: _driver_status(booking_id, body, user, session, keyed=True))
+    current = idempotency.execute(
+        session, user.id, command, lambda: _driver_status(booking_id, body, user, session, keyed=True),
+        final_refusals={_ARRIVAL_STALE_CODE: _ARRIVAL_STALE},
+        rejected_response=lambda code: herr(*_ARRIVAL_STALE, code=code) if code == _ARRIVAL_STALE_CODE else None,
+    )
     return {"ok": True, **current}
 
 
@@ -1762,8 +1770,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
     # (PR184) — без отказа и без «подтверждено по GPS».
     if body.status == "arriving":
         if body.meeting_version is not None and body.meeting_version != booking.meet_version:
-            raise herr(409, "Место только что изменилось — проверь снова",
-                       "Урын хәҙер генә үҙгәрҙе — тағы ҡара", code="meeting_point_stale")
+            raise herr(*_ARRIVAL_STALE, code=_ARRIVAL_STALE_CODE)
         pickup = detour_seasonal.stored_choices(booking)["pickup"]
         if detour_seasonal.paused_sides(session, ride, {"pickup": pickup}, config=settings, now=utcnow(), lock=True):
             # An existing key was already resolved before entering this handler.

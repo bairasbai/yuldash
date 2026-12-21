@@ -49,6 +49,7 @@ internal fun tripPassFromDetails(d: BookingDetailsDto, code: String = ""): TripP
     pickupStop = d.pickupStop, dropoffStop = d.dropoffStop, rideHasStops = d.rideHasStops,
     meetLat = d.meetLat, meetLng = d.meetLng, meetNote = d.meetNote,
     meetLandmarkRu = d.meetLandmarkRu, meetLandmarkBa = d.meetLandmarkBa,
+    pausedMeetingPoints = d.pausedMeetingPoints,
 )
 
 private fun canonicalPrivateJson(value: Any?): Any = when (value) {

@@ -154,6 +154,29 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
 
     @Test fun coldPassportIsReadOnlyInBashkirLight() = journey(AppLanguage.Ba, false)
 
+    @Test fun coldPassportKeepsPausedPickupOnlyInTheRouteSegment() {
+        handler = { request ->
+            if (request.path == "/bookings/11/details") {
+                val paused = detailsJson().put("paused_points", org.json.JSONArray(listOf("pickup")))
+                    .put("pickup", "Ургаза").put("pickup_stop", "Ургаза").put("dropoff_stop", "Бурибай")
+                for (field in listOf("meet_lat", "meet_lng", "meet_note", "meet_landmark_ru", "meet_landmark_ba")) {
+                    paused.remove(field)
+                }
+                MockResponse().setBody(paused.toString())
+            } else defaultResponse(request)
+        }
+        val saved = runBlocking { saveCold() }
+        server.shutdown()
+        val lifecycleOwner = TestOwner()
+        mount(saved, AppLanguage.Ba, true, lifecycleOwner)
+        show("Юл өлөшө: Ургаза → Бурибай")
+        compose.onNodeWithText("Ултырыу: Ургаза").assertDoesNotExist()
+        compose.onNodeWithText("Йыйылыу урыны").assertDoesNotExist()
+        show("Ултырыу · Өҫтәмә инеү туҡтатылды. Бәйләнеш булғас, осрашыу урынын тикшер.")
+        show("4821")
+        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.DESTROYED }
+    }
+
     @Test fun backgroundHidesColdPrivatePixelsAndAccessibility() {
         val saved = runBlocking { saveCold() }
         server.shutdown()

@@ -338,15 +338,30 @@ def test_closure_does_not_send_the_passenger_to_a_closed_pickup_or_mark_no_show(
     assert clear.status_code == 200, clear.text
     accepted = _agree(client, driver, bid, explicit=False, version=3, proposal_id="clear-winter")
     assert accepted.status_code == 200 and not accepted.json().get("paused_points")
-    for path, headers in ((f"/bookings/{bid}/driver-status", driver["auth"]), (arriving, _keyed(driver))):
-        stale = client.post(path, headers=headers, json={"status": "arriving", "meeting_version": 2})
-        assert (stale.status_code, stale.json()["detail"]["code"]) == (409, "meeting_point_stale")
+    old_pickup = {"status": "arriving", "meeting_version": 2}
+    legacy = client.post(f"/bookings/{bid}/driver-status", headers=driver["auth"], json=old_pickup)
+    assert (legacy.status_code, legacy.json()["detail"]["code"]) == (409, "meeting_point_stale")
+
+    stale_key = _keyed(driver)
+    stale = client.post(arriving, headers=stale_key, json=old_pickup)
+    assert (stale.status_code, stale.json()["detail"]["code"]) == (409, "meeting_point_stale")
+    intent = client.get(f"/command-intents/{stale_key['Idempotency-Key']}", headers=driver["auth"]).json()
+    assert (intent["state"], intent["result_code"]) == ("rejected", "meeting_point_stale")
+    retry = client.post(arriving, headers=stale_key, json=old_pickup)
+    assert (retry.status_code, retry.json()) == (409, stale.json())
+
+    monkeypatch.setattr(bookings, "arriving_wait_left", lambda *args, **kwargs: 0)
+    current_pickup = {**old_pickup, "meeting_version": accepted.json()["meeting_version"]}
+    changed = client.post(arriving, headers=stale_key, json=current_pickup)
+    assert (changed.status_code, changed.json()["detail"]["code"]) == (409, "idempotency_key_reused")
     replay_denial = client.post(arriving, headers=attempt, json={"status": "arriving", "meeting_version": 2})
     assert (replay_denial.status_code, replay_denial.json()["detail"]["code"]) == (409, "detour_branch_paused")
     with Session(engine) as session:
         moved = session.get(Booking, bid)
         assert moved.driver_phase == "" and moved.arriving_at is None and moved.arrival_verified is False
         assert moved.control_call_at is None and moved.control_call_epoch == epoch + 1
+    new_arrival = client.post(arriving, headers=_keyed(driver), json=current_pickup)
+    assert (new_arrival.status_code, new_arrival.json().get("driver_phase")) == (200, "arriving")
 
 
 def test_keyed_arrival_replays_the_recorded_response_when_pickup_pauses(client, seasonal_trip, monkeypatch):

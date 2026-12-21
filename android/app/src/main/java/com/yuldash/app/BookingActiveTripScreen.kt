@@ -3075,8 +3075,7 @@ internal fun TripPassCard(pass: com.yuldash.app.data.TripPass, modifier: Modifie
                     }
                 }
             }
-            BookingSegmentNote(pass.pickupStop, pass.dropoffStop, pass.rideHasStops, pass.fromCity, pass.toCity)
-            OfflineTripMeetingPoint(pass, ::current)
+            OfflineTripSegment(pass, ::current)
             if (pass.boardingCode.isNotBlank()) TripPassRow(Icons.Default.Pin, appText("Код посадки", "Ултырыу коды"), pass.boardingCode)
             if (pass.payAmount != null || pass.price > 0 || pass.payMethod != null) {
                 val method = pass.payMethod?.takeIf { it in payMethodKeys }?.let { payMethodLabel(it) }

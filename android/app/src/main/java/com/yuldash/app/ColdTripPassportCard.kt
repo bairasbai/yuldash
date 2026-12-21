@@ -61,8 +61,7 @@ internal fun ColdTripPassportCard(value: ColdTripPassport, isCurrent: () -> Bool
                     if (current()) dialDriver(context, pass.driverPhone)
                 }, style = AppButtonStyle.Secondary, icon = Icons.Default.Phone)
             }
-            BookingSegmentNote(pass.pickupStop, pass.dropoffStop, pass.rideHasStops, pass.fromCity, pass.toCity)
-            OfflineTripMeetingPoint(pass, ::current)
+            OfflineTripSegment(pass, ::current)
             if (pass.boardingCode.isNotBlank()) {
                 TripPassRow(Icons.Default.Pin, appText("Код посадки", "Ултырыу коды"), pass.boardingCode)
             }
@@ -81,7 +80,17 @@ internal fun ColdTripPassportCard(value: ColdTripPassport, isCurrent: () -> Bool
 }
 
 @Composable
-internal fun OfflineTripMeetingPoint(pass: TripPass, isCurrent: () -> Boolean) {
+internal fun OfflineTripSegment(pass: TripPass, isCurrent: () -> Boolean) {
+    BookingSegmentNote(pass.pickupStop, pass.dropoffStop, pass.rideHasStops, pass.fromCity, pass.toCity,
+        pausedMeetingPoints = pass.pausedMeetingPoints)
+    for (kind in pass.pausedMeetingPoints) {
+        val side = if (kind == "pickup") appText("Посадка", "Ултырыу") else appText("Высадка", "Төшөү")
+        val note = appText("Заезд приостановлен. Проверь место встречи, когда появится связь.",
+            "Өҫтәмә инеү туҡтатылды. Бәйләнеш булғас, осрашыу урынын тикшер.")
+        Text("$side · $note", style = CanonCaption, color = CanonWarn)
+    }
+    if ("pickup" in pass.pausedMeetingPoints) return
+
     val meeting = pass.contacts()
     val label = if (LocalAppLanguage.current == AppLanguage.Ba) meeting.pickupBa else meeting.pickup
     if (label.isNotBlank()) {

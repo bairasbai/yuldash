@@ -63,8 +63,7 @@ internal fun ConfirmedPassengerControls(
     boardingActions: DriverCabinetBoardingActions,
     onArrivalChanged: () -> Unit,
 ) {
-    val initialCall = initialNoShowTerms?.controlCall
-    var terms by remember(bookingId, boardingOwner, meetingVersion, noShowAt, noShowNeedsArriving, arrivingOpensAt, initialCall?.epoch, initialCall?.started) {
+    var terms by remember(bookingId, boardingOwner, meetingVersion, noShowAt, noShowNeedsArriving, arrivingOpensAt, initialNoShowTerms) {
         mutableStateOf(initialNoShowTerms ?: NoShowTerms(noShowAt = noShowAt, needsArriving = noShowNeedsArriving, arrivingOpensAt = arrivingOpensAt))
     }
     val opensAt = remember(terms) { terms.opensAtMs() }

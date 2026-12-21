@@ -115,7 +115,7 @@ internal fun rememberDriverActivePassengerBookings(
                             DriverBoardingControls(
                                 b.bookingId, b.status, b.boardingUndoSecondsAt(SystemClock.elapsedRealtime()),
                                 passengerId = b.passengerId, passengerName = b.passengerName,
-                                noShowAt = b.noShowAt, noShowNeedsArriving = b.noShowNeedsArriving, initialNoShowTerms = b.controlNoShowTerms,
+                                noShowAt = b.noShowAt, noShowNeedsArriving = b.noShowNeedsArriving, initialNoShowTerms = b.noShowTerms,
                                 arrivingOpensAt = b.arrivingOpensAt, boardingUndo = b.boardingUndo,
                                 boardingScope = boardingScope, boardingOwner = boardingOwner,
                                 boardingActions = boardingActions,

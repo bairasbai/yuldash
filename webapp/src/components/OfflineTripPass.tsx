@@ -56,7 +56,9 @@ export default function OfflineTripPass({ pass }: { pass: TripPass | null }) {
 
   if (!pass) return null;
   const ru = lang !== "ba";
-  const pickup = pass.savedMeeting ? (ru ? pass.savedMeeting.ru : pass.savedMeeting.ba) : pass.pickup;
+  const pickupPaused = pass.pausedMeetingPoints?.includes("pickup");
+  const savedMeeting = pickupPaused ? undefined : pass.savedMeeting;
+  const pickup = pickupPaused ? "" : (ru ? savedMeeting?.ru : savedMeeting?.ba) ?? pass.pickup;
 
   return (
     <div className="act-card act-card--warn">
@@ -104,7 +106,7 @@ export default function OfflineTripPass({ pass }: { pass: TripPass | null }) {
         )}
         {pickup && (
           <div className="info-row">
-            <span className="info-row__k">{pass.savedMeeting
+            <span className="info-row__k">{savedMeeting
               ? appText("Сохранённое место", "Һаҡланған урын")
               : appText("Точка сбора", "Йыйылыу урыны")}</span>
             <span className="info-row__v">{pickup}</span>
@@ -124,10 +126,19 @@ export default function OfflineTripPass({ pass }: { pass: TripPass | null }) {
         )}
       </div>
 
-      {pass.savedMeeting && <p className="act-card__text">
+      {savedMeeting && <p className="act-card__text">
         {appText("Проверь место встречи, когда появится связь.", "Бәйләнеш булғас, осрашыу урынын тикшер.")}
       </p>}
-      <BookingSegmentNote pickupStop={pass.pickupStop} dropoffStop={pass.dropoffStop} rideHasStops={pass.rideHasStops} from={pass.fromCity} to={pass.toCity} />
+      <BookingSegmentNote pickupStop={pass.pickupStop} dropoffStop={pass.dropoffStop} rideHasStops={pass.rideHasStops}
+        from={pass.fromCity} to={pass.toCity} segmentLabel={appText("Участок", "Юл өлөшө")} pausedMeetingPoints={pass.pausedMeetingPoints} />
+      {pass.pausedMeetingPoints?.map(kind => (
+        <p key={kind} className="act-card__text" role="status" style={{ color: "var(--warn)" }}>
+          {kind === "pickup" ? appText("Посадка", "Ултырыу") : appText("Высадка", "Төшөү")}
+          {" · "}
+          {appText("Заезд приостановлен. Проверь место встречи, когда появится связь.",
+            "Өҫтәмә инеү туҡтатылды. Бәйләнеш булғас, осрашыу урынын тикшер.")}
+        </p>
+      ))}
 
       {/* Код посадки крупно: его называют вслух, часто в темноте и в перчатках. */}
       {pass.boardingCode && (

@@ -1,4 +1,4 @@
-import type { BoardingUndoTerms } from "../api/bookings";
+import type { BoardingUndoTerms, MeetingProposal } from "../api/bookings";
 import { isConfirmedBoardingUndo, isNewBoardingUndo, isStaleBoardingAfterUndo, sameBoardingTimestamp } from "./boardingUndo";
 import { serverDate } from "./serverTime";
 
@@ -25,6 +25,7 @@ export interface TripPass {
   boardingCode: string;
   pickup: string;
   savedMeeting?: { ru: string; ba: string };
+  pausedMeetingPoints?: readonly MeetingProposal["kind"][];
   pickupStop?: string | null;
   dropoffStop?: string | null;
   rideHasStops?: boolean;
@@ -34,13 +35,13 @@ export interface TripPass {
   savedAt: number;
 }
 
-export type TripPassSnapshot = Omit<TripPass, "ownerId" | "sessionGeneration" | "boardingCode" | "savedAt">;
+export type TripPassSnapshot = Omit<TripPass, "ownerId" | "sessionGeneration" | "boardingCode" | "savedAt" | "pausedMeetingPoints">;
 export type TripPassState = BoardingUndoTerms & {
   status: "pending" | "confirmed" | "onboard" | "done" | "cancelled";
   role?: "driver" | "passenger";
   cancelled_in_transit?: boolean;
   cancelled_in_transit_at?: string | null;
-  paused_points?: readonly string[];
+  paused_points?: TripPass["pausedMeetingPoints"];
 };
 export type TripPassRecord =
   | { status: "terminal"; cancelledInTransitAt?: number }
@@ -55,6 +56,7 @@ export type TripPassRecord =
       closedCancellationKeys?: Set<string>;
       hidden?: true;
       pass?: TripPass;
+      pausedMeetingPoints?: TripPass["pausedMeetingPoints"];
     };
 
 export const newTripPassRecord = (): TripPassRecord & { status: "confirmed" } => ({
@@ -77,6 +79,8 @@ export function validTripPass(pass: TripPass, owner: TripPassOwner, bookingId: n
       pass.driverPhone, pass.boardingCode, pass.pickup].every(value => typeof value === "string") &&
     (pass.savedMeeting === undefined ||
       (typeof pass.savedMeeting?.ru === "string" && typeof pass.savedMeeting?.ba === "string")) &&
+    (pass.pausedMeetingPoints === undefined || (Array.isArray(pass.pausedMeetingPoints) &&
+      pass.pausedMeetingPoints.every(side => side === "pickup" || side === "dropoff"))) &&
     (pass.payMethod === undefined || ["cash", "sbp", "negotiate"].includes(pass.payMethod)) &&
     [pass.pickupStop, pass.dropoffStop].every(value => value == null || typeof value === "string") &&
     (pass.rideHasStops === undefined || typeof pass.rideHasStops === "boolean");
@@ -115,6 +119,7 @@ export function acceptTripPassState(
       hidden: current.hidden,
       cancellationKey: current.cancellationKey,
       closedCancellationKeys: current.closedCancellationKeys,
+      pausedMeetingPoints: current.pausedMeetingPoints,
       pass: current.pass ? { ...current.pass, boardingCode: "" } : undefined };
   }
   if (confirmedRevision === undefined || confirmedRevision !== current.revision) return previous;
@@ -125,6 +130,7 @@ export function acceptTripPassState(
       hidden: current.hidden,
       cancellationKey: current.cancellationKey,
       closedCancellationKeys: current.closedCancellationKeys,
+      pausedMeetingPoints: current.pausedMeetingPoints,
       pass: current.pass ? { ...current.pass, boardingCode: "" } : undefined };
   }
   if (isNewBoardingUndo(observed, incoming)) {

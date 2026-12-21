@@ -40,7 +40,7 @@ data class DriverBookingDto(
     val pausedMeetingPoints: Set<String> = emptySet(),
     val boardingUndo: BoardingUndoTerms = BoardingUndoTerms(),
     val noShowWaitSec: Int = 0,
-    val controlNoShowTerms: NoShowTerms? = null,
+    val noShowTerms: NoShowTerms? = null,
     val boardingUndoDeadlineElapsedMs: Long? = null,
     val minorPassenger: Boolean = false,
     val traveler: PrivateBookingTraveler? = null,
@@ -84,7 +84,9 @@ internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null
     return DriverBookingDto(
         bookingId = o.optInt("booking_id"),
         noShowWaitSec = o.optInt("no_show_wait_sec").coerceAtLeast(0),
-        controlNoShowTerms = parseNoShowTerms(o).takeIf { it.controlCall != null },
+        noShowTerms = parseNoShowTerms(o).takeIf {
+            it.waitUntilMs != null || it.arrivingWaitUntilMs != null || it.controlCall != null
+        },
         passengerName = o.optString("passenger_name"),
         traveler = parsePrivateBookingTraveler(o, startedElapsedMs),
         passengerRating = if (o.isNull("passenger_rating")) null else o.optDouble("passenger_rating"),
