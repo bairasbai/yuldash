@@ -7,10 +7,12 @@
 //  а при разборе ДТП видно, что человек заявил в этот день.
 //  Все три пункта обязательны — «частично готов» это не готов.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { confirmPretrip, fetchPretrip, type PretripState } from "../api/instant";
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
@@ -18,80 +20,215 @@ import { IconCheck, IconHeart, IconShield, IconWarn, IconWheel } from "../compon
 import { formatWhen } from "../utils/format";
 
 type Status = "loading" | "error" | "soon" | "ready";
+type PretripDraft = { health: boolean; car: boolean; sober: boolean; note: string };
+type PretripView = {
+  owner: NonNullable<ReturnType<typeof getAccountSession>>;
+  lifetime: AbortController;
+  status: Status;
+  reading: boolean;
+  confirming: boolean;
+  confirmed: boolean;
+  uncertain: boolean;
+  draft: PretripDraft;
+};
+
+const emptyDraft: PretripDraft = { health: false, car: false, sober: false, note: "" };
+
+function calendarDay(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function validPretrip(value: unknown): value is PretripState {
+  if (!value || typeof value !== "object") return false;
+  const state = value as Partial<PretripState>;
+  const timestamp = state.confirmed_at;
+  const iso = typeof timestamp === "string"
+    ? /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,6})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?$/.exec(timestamp)
+    : null;
+  const hasTime = iso !== null && typeof timestamp === "string" && calendarDay(iso[1]) &&
+    Number.isFinite(Date.parse(timestamp));
+  return typeof state.required === "boolean" && typeof state.confirmed === "boolean" &&
+    calendarDay(state.day) && typeof state.note === "string" &&
+    (hasTime || (state.confirmed === false && timestamp === null));
+}
 
 export default function PretripCheckScreen() {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
+  const auth = useAuth();
+  const userId = auth.status === "authed" ? auth.user?.id : undefined;
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const screen = useRef<PretripView | null>(null);
 
   const [status, setStatus] = useState<Status>("loading");
   const [state, setState] = useState<PretripState | null>(null);
-  const [health, setHealth] = useState(false);
-  const [car, setCar] = useState(false);
-  const [sober, setSober] = useState(false);
-  const [note, setNote] = useState("");
+  const [draft, setDraft] = useState(emptyDraft);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [unknown, setUnknown] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
   const [err, setErr] = useState("");
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setStatus("loading");
-    fetchPretrip(signal)
-      .then((s) => {
-        setState(s);
-        setNote(s.note || "");
-        setStatus("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setStatus(e instanceof ApiError && (e.status === 404 || e.status === 403) ? "soon" : "error");
+  const ownsScreen = useCallback((view: PretripView) =>
+    screen.current === view && !view.lifetime.signal.aborted && isAccountSession(view.owner), []);
+
+  const load = useCallback(async (view: PretripView, verify = false) => {
+    if (!ownsScreen(view) || view.reading || view.confirming) return;
+    view.reading = true;
+    const updateStatus = (next: Status) => {
+      view.status = next;
+      setStatus(next);
+    };
+    if (verify) {
+      setChecking(true);
+      setCheckFailed(false);
+    } else updateStatus("loading");
+
+    try {
+      const result = await fetchPretrip(view.lifetime.signal, {
+        owner: view.owner,
+        allowAttempt: async () => ownsScreen(view) && view.reading,
       });
-  }, []);
+      if (!ownsScreen(view)) return;
+      if (!validPretrip(result)) throw new TypeError("Invalid pretrip state");
+      if (!verify || !result.confirmed) {
+        view.draft = verify ? { ...view.draft } : { ...emptyDraft, note: result.note };
+        setDraft(view.draft);
+      }
+      view.confirmed = result.confirmed;
+      view.uncertain = false;
+      setUnknown(false);
+      setState(result);
+      updateStatus("ready");
+    } catch (failure) {
+      if (!ownsScreen(view)) return;
+      if (verify) setCheckFailed(true);
+      else updateStatus(failure instanceof ApiError && [403, 404].includes(failure.status) ? "soon" : "error");
+    } finally {
+      if (ownsScreen(view)) {
+        view.reading = false;
+        if (verify) setChecking(false);
+      }
+    }
+  }, [ownsScreen]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  useLayoutEffect(() => {
+    setStatus("loading");
+    setState(null);
+    setDraft(emptyDraft);
+    setBusy(false);
+    setChecking(false);
+    setUnknown(false);
+    setCheckFailed(false);
+    setErr("");
+    const owner = getAccountSession();
+    if (!owner || owner.userId !== userId || owner.generation !== generation || !isAccountSession(owner)) return;
 
+    const view: PretripView = {
+      owner, lifetime: new AbortController(), status: "loading", reading: false,
+      confirming: false, confirmed: false, uncertain: false, draft: emptyDraft,
+    };
+    screen.current = view;
+    void load(view);
+    return () => {
+      screen.current = null;
+      view.lifetime.abort();
+    };
+  }, [userId, generation, load]);
+
+  const renderedView = screen.current;
+  const visibleStatus = renderedView?.owner.userId === userId && renderedView?.owner.generation === generation
+    ? status
+    : "loading";
+  const { health, car, sober, note } = draft;
   const allChecked = health && car && sober;
 
+  function editable(view: PretripView | null): view is PretripView {
+    return view !== null && ownsScreen(view) && view.status === "ready" && view.draft === draft &&
+      !view.confirmed && !view.confirming && !view.uncertain && !view.reading;
+  }
+
+  function edit<K extends keyof PretripDraft>(field: K, value: PretripDraft[K]) {
+    if (!editable(renderedView)) return;
+    renderedView.draft = { ...draft, [field]: value };
+    setDraft(renderedView.draft);
+  }
+
+  function retry(verify = false) {
+    const view = renderedView;
+    if (!view || !ownsScreen(view) || view.draft !== draft ||
+        !(verify ? view.uncertain : view.status === "error")) return;
+    void load(view, verify);
+  }
+
   async function confirm() {
-    if (!allChecked || busy) return;
+    const view = renderedView;
+    if (!allChecked || !editable(view)) return;
+    view.confirming = true;
     setBusy(true);
     setErr("");
+    let attempted = false;
     try {
-      const s = await confirmPretrip({
+      const result = await confirmPretrip({
         health_ok: health,
         car_ok: car,
         no_alcohol: sober,
         note: note.trim().slice(0, 300),
+      }, {
+        owner: view.owner,
+        signal: view.lifetime.signal,
+        beforePost: () => {
+          if (!ownsScreen(view) || !view.confirming || view.draft !== draft) {
+            throw new DOMException("Pretrip form changed", "AbortError");
+          }
+          attempted = true;
+        },
       });
-      setState(s);
-    } catch {
-      setErr(appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла."));
+      if (!ownsScreen(view)) return;
+      if (!validPretrip(result) || !result.confirmed) throw new TypeError("Missing pretrip confirmation");
+      view.confirmed = true;
+      setState(result);
+    } catch (failure) {
+      if (!ownsScreen(view)) return;
+      if (!attempted || (failure instanceof ApiError && [400, 422].includes(failure.status))) {
+        // Прежняя кнопка уже использована. Новая отправка требует текущей редакции формы.
+        view.draft = { ...view.draft };
+        setDraft(view.draft);
+        setErr(failure instanceof ApiError && failure.message ? failure.message :
+          appText("Не получилось. Проверь ответы и повтори.", "Булманы. Яуаптарҙы тикшереп, ҡабатла."));
+      } else {
+        view.uncertain = true;
+        setUnknown(true);
+      }
     } finally {
-      setBusy(false);
+      if (ownsScreen(view)) {
+        view.confirming = false;
+        setBusy(false);
+      }
     }
   }
 
   const items: { on: boolean; set: (v: boolean) => void; title: string; sub: string; icon: JSX.Element }[] = [
     {
       on: health,
-      set: setHealth,
+      set: (value) => edit("health", value),
       title: appText("Чувствую себя хорошо", "Үҙемде яҡшы тоям"),
       sub: appText("Выспался, могу вести машину", "Йоҡлағанмын, машина йөрөтә алам"),
       icon: <IconHeart size={20} />,
     },
     {
       on: car,
-      set: setCar,
+      set: (value) => edit("car", value),
       title: appText("Машина исправна", "Машина төҙөк"),
       sub: appText("Тормоза, свет, резина, стёкла — в порядке", "Тормоз, ут, резина, быяла — тәртиптә"),
       icon: <IconWheel size={20} />,
     },
     {
       on: sober,
-      set: setSober,
+      set: (value) => edit("sober", value),
       title: appText("Алкоголя не было", "Эсемлек эсмәнем"),
       sub: appText(
         "И лекарств, которые влияют на реакцию",
@@ -107,8 +244,8 @@ export default function PretripCheckScreen() {
     <>
       <SubHeader title={appText("Готовность к работе", "Эшкә әҙерлек")} onBack={() => navigate(-1)} />
       <div className="cabinet">
-        {status === "loading" && <LoadingList count={3} />}
-        {status === "soon" && (
+        {visibleStatus === "loading" && <LoadingList count={3} />}
+        {visibleStatus === "soon" && (
           <EmptyStateCard
             icon={<IconShield size={30} />}
             title={appText("Скоро здесь", "Тиҙҙән бында")}
@@ -118,9 +255,9 @@ export default function PretripCheckScreen() {
             )}
           />
         )}
-        {status === "error" && <ErrorState onRetry={() => load()} />}
+        {visibleStatus === "error" && <ErrorState onRetry={() => retry()} />}
 
-        {status === "ready" && state && (
+        {visibleStatus === "ready" && state && (
           <>
             {state.confirmed ? (
               /* PretripDoneCard: печать вырастает, заголовок 19 Bold, пожелание, время отметки. */
@@ -170,6 +307,7 @@ export default function PretripCheckScreen() {
                     type="button"
                     role="checkbox"
                     aria-checked={it.on}
+                    disabled={busy || unknown}
                     className={"pretrip-item" + (it.on ? " is-on" : "")}
                     onClick={() => it.set(!it.on)}
                   >
@@ -189,7 +327,8 @@ export default function PretripCheckScreen() {
                     rows={2}
                     maxLength={300}
                     value={note}
-                    onChange={(e) => setNote(e.target.value)}
+                    disabled={busy || unknown}
+                    onChange={(e) => edit("note", e.target.value)}
                     placeholder={appText("«Заменил лампу ближнего света»", "«Яҡын ут лампаһын алмаштырҙым»")}
                   />
                   <span className="field__hint">
@@ -200,9 +339,25 @@ export default function PretripCheckScreen() {
                 </label>
 
                 <div className="pretrip-confirm">
-                  <button type="button" className="btn-primary submit-btn" onClick={confirm} disabled={!allChecked || busy}>
-                    {busy ? appText("Отмечаем…", "Билдәләйбеҙ…") : appText("Подтвердить готовность", "Әҙерлекте раҫлау")}
-                  </button>
+                  {unknown ? (
+                    <>
+                      <p className="docs-notice is-error" role="alert">
+                        {appText("Не удалось подтвердить готовность. Проверь статус.", "Әҙерлекте раҫлап булманы. Торошто тикшер.")}
+                      </p>
+                      <button type="button" className="btn-soft" onClick={() => retry(true)} disabled={checking}>
+                        {checking ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Проверить статус", "Торошто тикшереү")}
+                      </button>
+                      {checkFailed && (
+                        <p className="docs-notice is-error" role="status">
+                          {appText("Не получилось проверить статус.", "Торошто тикшереп булманы.")}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <button type="button" className="btn-primary submit-btn" onClick={confirm} disabled={!allChecked || busy}>
+                      {busy ? appText("Отмечаем…", "Билдәләйбеҙ…") : appText("Подтвердить готовность", "Әҙерлекте раҫлау")}
+                    </button>
+                  )}
                   {!allChecked && (
                     <p className="dl-blocked pretrip-confirm__hint">
                       {appText(

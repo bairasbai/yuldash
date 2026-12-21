@@ -3,96 +3,201 @@
 //  Список обращений + «Новое обращение» (тема + текст → POST).
 //  Бейдж непрочитанного (ждут ответа пользователя). Все состояния.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration, isAccountSession } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
 import {
   createTicket,
   fetchTickets,
   type TicketListItem,
+  type TicketThread,
 } from "../api/support";
 import { formatRelative } from "../utils/format";
 import { SubHeader } from "./ConsentsScreen";
 import { LoadingList } from "../components/States";
 import { IconWarn, IconChat } from "../components/Icons";
 import { track } from "../analytics";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import {
+  readSupportDraft, subscribeSupportDraft, supportFingerprint, updateSupportDraft, type SupportOwner,
+} from "../utils/supportTicketDraft";
 
 type Load = "loading" | "ok" | "error";
-type Send = "idle" | "sending";
+type TicketRow = Omit<TicketListItem, "created_at">;
+
+function isTicketRow(value: unknown): value is TicketRow {
+  if (!value || typeof value !== "object") return false;
+  const ticket = value as Partial<TicketRow>;
+  return typeof ticket.id === "number" && Number.isSafeInteger(ticket.id) && ticket.id > 0 &&
+    typeof ticket.subject === "string" && (ticket.status === "open" || ticket.status === "closed") &&
+    typeof ticket.last_message === "string" && (ticket.last_sender === "user" || ticket.last_sender === "admin") &&
+    typeof ticket.unread === "boolean" && typeof ticket.updated_at === "string";
+}
+
 
 export default function SupportTicketsScreen() {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
+  const { status, user } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const userId = status === "authed" ? user?.id : undefined;
+  const scope = useMemo(() => userId == null ? null : { userId, generation }, [userId, generation]);
+  const mounted = useRef<SupportOwner | null>(null);
+  const latestRead = useRef<AbortController | null>(null);
+  const [list, setList] = useState<{ owner: SupportOwner; request: AbortController; state: Load; items: TicketRow[] }>();
+  const state = list && list.owner === scope ? list.state : "loading";
+  const items = list && list.owner === scope ? list.items : [];
+  const draft = useSyncExternalStore(subscribeSupportDraft, () => readSupportDraft(scope));
+  const { composing, subject, body, declined } = draft;
+  const sending = draft.attempt !== null;
+  const uncertain = draft.unknown.size > 0 || draft.unknownWithoutFingerprint;
+  const blocked = draft.blockedRevision === draft.revision || draft.unknownWithoutFingerprint;
+  const ownsView = useCallback(
+    () => scope != null && mounted.current === scope && isAccountSession(scope),
+    [scope],
+  );
 
-  const [items, setItems] = useState<TicketListItem[]>([]);
-  const [state, setState] = useState<Load>("loading");
-  const [composing, setComposing] = useState(false);
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  const [send, setSend] = useState<Send>("idle");
-  const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback((signal?: AbortSignal) => {
-    setState("loading");
-    fetchTickets(signal)
-      .then((r) => {
-        setItems(r.items);
-        setState("ok");
+  const load = useCallback(() => {
+    if (!scope || !ownsView()) return;
+    latestRead.current?.abort();
+    const controller = new AbortController();
+    latestRead.current = controller;
+    const ownsRead = () => ownsView() && latestRead.current === controller && !controller.signal.aborted;
+    setList({ owner: scope, request: controller, state: "loading", items: [] });
+    fetchTickets(controller.signal, scope.generation)
+      .then((result) => {
+        if (!ownsRead()) return;
+        const rows: unknown = result?.items;
+        if (Array.isArray(rows) && rows.every(isTicketRow)) {
+          setList({ owner: scope, request: controller, state: "ok", items: rows });
+        } else {
+          setList({ owner: scope, request: controller, state: "error", items: [] });
+        }
       })
       .catch(() => {
-        if (signal?.aborted) return;
-        setState("error");
+        if (ownsRead()) setList({ owner: scope, request: controller, state: "error", items: [] });
       });
-  }, []);
+  }, [ownsView, scope]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  useLayoutEffect(() => {
+    mounted.current = scope;
+    return () => { mounted.current = null; };
+  }, [scope]);
+
+  useLayoutEffect(() => {
+    load();
+    return () => latestRead.current?.abort();
+  }, [load, draft.listRevision]);
+
+  function showCompose(open: boolean) {
+    if (!scope || !ownsView()) return;
+    updateSupportDraft(scope, current =>
+      current.attempt || current.composeEpoch !== draft.composeEpoch || current.composing === open
+        ? current
+        : { ...current, composing: open, composeEpoch: current.composeEpoch + 1, declined: false });
+  }
+
+  function edit(field: "subject" | "body", value: string) {
+    if (!scope || !ownsView()) return;
+    updateSupportDraft(scope, current =>
+      current.composing && current.composeEpoch === draft.composeEpoch && current[field] !== value
+        ? { ...current, [field]: value, revision: current.revision + 1, declined: false }
+        : current);
+  }
 
   async function submit() {
-    const b = body.trim();
-    if (b.length < 1 || send === "sending") return;
-    setSend("sending");
-    setError(null);
-    try {
-      const t = await createTicket(subject.trim(), b);
-      track("support_ticket_create");
-      setComposing(false);
-      setSubject("");
-      setBody("");
-      navigate(`/support/${t.id}`);
-    } catch (e) {
-      setSend("idle");
-      setError(
-        e instanceof ApiError && e.status === 0
-          ? appText("Нет соединения. Проверь интернет.", "Бәйләнеш юҡ. Интернетты тикшер.")
-          : appText("Не получилось отправить. Попробуй ещё раз.", "Ебәреп булманы. Тағы ла ҡабатла.")
-      );
+    if (!scope || !ownsView()) return;
+    const source = readSupportDraft(scope);
+    const subject = source.subject.trim();
+    const body = source.body.trim();
+    if (!draft.composing || !source.composing || source.attempt || !body ||
+        source.composeEpoch !== draft.composeEpoch || source.revision !== draft.revision ||
+        source.blockedRevision === source.revision || source.unknownWithoutFingerprint) return;
+
+    const attempt = { revision: source.revision, composeEpoch: source.composeEpoch };
+    updateSupportDraft(scope, current => ({ ...current, attempt, declined: false }));
+    const canStart = () => {
+      const current = readSupportDraft(scope);
+      return ownsView() && current.attempt === attempt && current.composing &&
+        current.composeEpoch === attempt.composeEpoch && current.revision === attempt.revision;
+    };
+    const finish = (change: (current: ReturnType<typeof readSupportDraft>) => ReturnType<typeof readSupportDraft>) =>
+      updateSupportDraft(scope, current => current.attempt === attempt ? change(current) : current);
+    const unlock = () => finish(current => ({ ...current, attempt: null }));
+
+    const fingerprint = await supportFingerprint(subject, body);
+    if (!canStart()) { unlock(); return; }
+    const unknown = readSupportDraft(scope).unknown;
+    if (unknown.size > 0 && (!fingerprint || unknown.has(fingerprint))) {
+      finish(current => ({ ...current, attempt: null, blockedRevision: current.revision }));
       return;
     }
-    setSend("idle");
+
+    const rememberUnknown = () => finish(current => ({
+      ...current,
+      attempt: null,
+      blockedRevision: attempt.revision,
+      unknown: fingerprint ? new Set([...current.unknown, fingerprint]) : current.unknown,
+      unknownWithoutFingerprint: current.unknownWithoutFingerprint || !fingerprint,
+    }));
+    let reachedWire = false;
+    let ticket: TicketThread;
+    try {
+      ticket = await createTicket(subject, body, {
+        generation: scope.generation,
+        beforePost: () => {
+          if (!canStart()) throw new DOMException("Support draft changed", "AbortError");
+          reachedWire = true;
+        },
+      });
+    } catch (error) {
+      if (!reachedWire) unlock();
+      else if (error instanceof ApiError && [401, 403, 422, 429].includes(error.status)) {
+        finish(current => ({ ...current, attempt: null, declined: true }));
+      } else rememberUnknown();
+      return;
+    }
+
+    if (!ticket || !Number.isSafeInteger(ticket.id) || ticket.id <= 0 || ticket.subject !== subject ||
+        !Array.isArray(ticket.messages) || ticket.messages[0]?.sender !== "user" || ticket.messages[0].body !== body) {
+      rememberUnknown();
+      return;
+    }
+    const current = readSupportDraft(scope);
+    if (current.attempt !== attempt) return;
+    const exactRevision = current.composeEpoch === attempt.composeEpoch && current.revision === attempt.revision;
+    const openThread = exactRevision && ownsView();
+    finish(draft => ({
+      ...draft, attempt: null, declined: false,
+      listRevision: draft.listRevision + (openThread ? 0 : 1),
+      ...(exactRevision ? {
+        composing: false, composeEpoch: draft.composeEpoch + 1, subject: "", body: "", revision: draft.revision + 1,
+      } : {}),
+    }));
+    if (ownsView()) {
+      try { track("support_ticket_create"); }
+      catch { /* An analytics failure does not change a confirmed ticket. */ }
+      if (openThread) navigate("/support/" + ticket.id);
+    }
   }
+
 
   return (
     <>
       <SubHeader
         title={appText("Поддержка Юлдаш", "Юлдаш ярҙамы")}
         subtitle={appText("Мы рядом и поможем", "Беҙ янда, ярҙам итәбеҙ")}
-        onBack={() => navigate(-1)}
+        onBack={() => { if (ownsView()) navigate(-1); }}
       />
 
       {!composing && (
         <button
           type="button"
           className="btn-primary support-new"
-          onClick={() => {
-            setComposing(true);
-            setError(null);
-          }}
+          onClick={() => showCompose(true)}
         >
           {appText("Новое обращение", "Яңы мөрәжәғәт")}
         </button>
@@ -105,7 +210,7 @@ export default function SupportTicketsScreen() {
             <input
               className="field__input"
               value={subject}
-              onChange={(e) => setSubject(e.target.value)}
+              onChange={(e) => edit("subject", e.target.value)}
               maxLength={200}
               placeholder={appText("Например: оплата поездки", "Мәҫәлән: сәфәр түләүе")}
             />
@@ -115,7 +220,7 @@ export default function SupportTicketsScreen() {
             <textarea
               className="field__input field__area"
               value={body}
-              onChange={(e) => setBody(e.target.value)}
+              onChange={(e) => edit("body", e.target.value)}
               rows={4}
               maxLength={4000}
               placeholder={appText(
@@ -125,17 +230,27 @@ export default function SupportTicketsScreen() {
             />
           </label>
 
-          {error && <div className="auth__error">{error}</div>}
+          {uncertain && (
+            <div className="auth__error">
+              <p role="alert">{appText(
+                "Не удалось подтвердить отправку. Проверь список обращений.",
+                "Ебәреүҙе раҫлап булманы. Мөрәжәғәттәр исемлеген тикшер.",
+              )}</p>
+              <button type="button" className="btn-soft" onClick={load}>
+                {appText("Обновить список", "Исемлекте яңыртырға")}
+              </button>
+            </div>
+          )}
+          {declined && <div className="auth__error" role="alert">
+            {appText("Не получилось отправить. Попробуй ещё раз.", "Ебәреп булманы. Тағы ла ҡабатла.")}
+          </div>}
 
           <div className="support-compose__actions">
             <button
               type="button"
               className="btn-soft"
-              onClick={() => {
-                setComposing(false);
-                setError(null);
-              }}
-              disabled={send === "sending"}
+              onClick={() => showCompose(false)}
+              disabled={sending}
             >
               {appText("Отмена", "Баш тартыу")}
             </button>
@@ -143,9 +258,9 @@ export default function SupportTicketsScreen() {
               type="button"
               className="btn-primary"
               onClick={submit}
-              disabled={body.trim().length < 1 || send === "sending"}
+              disabled={body.trim().length < 1 || sending || blocked}
             >
-              {send === "sending"
+              {sending
                 ? appText("Отправляем…", "Ебәрәбеҙ…")
                 : appText("Отправить", "Ебәреү")}
             </button>
@@ -156,11 +271,11 @@ export default function SupportTicketsScreen() {
       {state === "loading" && <LoadingList count={3} />}
 
       {state === "error" && (
-        <div className="state">
+        <div className="state" role="alert">
           <div className="state__icon state__icon--warn"><IconWarn size={34} /></div>
           <h2>{appText("Не удалось загрузить", "Йөкләп булманы")}</h2>
           <p>{appText("Проверь соединение и попробуй снова.", "Бәйләнеште тикшереп, ҡабат ҡара.")}</p>
-          <button type="button" className="btn-primary" onClick={() => load()}>
+          <button type="button" className="btn-primary" onClick={load}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>
@@ -186,7 +301,11 @@ export default function SupportTicketsScreen() {
               key={t.id}
               type="button"
               className="support-row"
-              onClick={() => navigate(`/support/${t.id}`)}
+              onClick={() => {
+                if (ownsView() && list && list.request === latestRead.current && !list.request.signal.aborted) {
+                  navigate("/support/" + t.id);
+                }
+              }}
             >
               <div className="support-row__main">
                 <div className="support-row__top">
