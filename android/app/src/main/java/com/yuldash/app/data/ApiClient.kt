@@ -1680,9 +1680,7 @@ object ApiClient {
             } else if (action.payload == "arriving" && (action.meetingVersion == null || action.requestKey.isBlank())) {
                 // The saved click from an older client has no known boarding point.
                 Result.failure(ApiException(409, "", "meeting_point_stale"))
-            } else sendDriverPhase(
-                action.bookingId, action.payload, generation, action.meetingVersion, action.requestKey.ifBlank { null },
-            ).map { QueuedActionResult.ActionApplied }
+            } else driverStatus(action, generation).map { QueuedActionResult.ActionApplied }
             "rate" -> {
                 val owner = OfflineTripSnapshots.currentOwner()
                 val rating = QueuedRating.read(action)
