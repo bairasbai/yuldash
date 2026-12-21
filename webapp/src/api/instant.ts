@@ -809,8 +809,16 @@ export function markCashReceived(
 }
 
 /** «Забыл вещь в машине» — открывает чат заказа на запись ещё на 48 часов (обе стороны). */
-export function reportLostItem(orderId: number): Promise<{ ok?: boolean; until?: string }> {
-  return apiPost(`/instant/orders/${orderId}/lost-item`);
+export function reportLostItem(
+  orderId: number,
+  scope?: { owner: Parameters<typeof apiCommand>[1]; signal: AbortSignal; beforePost: () => void },
+): Promise<{ ok?: boolean; until?: string; chat_open_until?: string }> {
+  const path = `/instant/orders/${orderId}/lost-item`;
+  return scope
+    ? apiPost(path, undefined, {
+      _generation: scope.owner.generation, signal: scope.signal, beforePost: scope.beforePost, oneShot: true,
+    })
+    : apiPost(path);
 }
 
 // ------------------------- Предрейсовая готовность (580-ФЗ) -------------------------

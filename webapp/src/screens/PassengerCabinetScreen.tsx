@@ -115,7 +115,7 @@ export default function PassengerCabinetScreen() {
         )}
 
         <div className="cab-metrics">
-          <CabinetMetric label={appText("Активные", "Актив")} value={loading ? "—" : String(active.length)} />
+          <CabinetMetric label={appText("Активные", "Актив")} value={status === "ready" ? String(active.length) : "—"} />
           <CabinetMetric label={appText("Заявки", "Заявкалар")} value={loading || requestCount == null ? "—" : String(requestCount)} />
           <CabinetMetric label={appText("Рейтинг", "Рейтинг")} value={ratingText} />
         </div>
