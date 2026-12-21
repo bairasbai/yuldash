@@ -293,6 +293,7 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
         val map = retainedSemanticsClick(text(w, "Маршрут к месту посадки"))
         val application = Shadows.shadowOf(context as Application)
         compose.runOnIdle { map() }
+        awaitUi { application.peekNextStartedActivity() != null }
         assertEquals(Intent.ACTION_CHOOSER, requireNotNull(application.nextStartedActivity).action)
         scroll(w, hasText("Изменить место посадки"))
         node(w, "Изменить место посадки").performClick()

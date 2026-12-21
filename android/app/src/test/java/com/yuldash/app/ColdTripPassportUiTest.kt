@@ -154,9 +154,10 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
 
     @Test fun coldPassportIsReadOnlyInBashkirLight() = journey(AppLanguage.Ba, false)
 
-    private fun usePausedPickupResponse() {
+    private fun usePausedPickupResponse(beforeReply: () -> Unit = {}) {
         handler = { request ->
             if (request.path == "/bookings/11/details") {
+                beforeReply()
                 val paused = detailsJson().put("paused_points", org.json.JSONArray(listOf("pickup")))
                     .put("pickup", "Ургаза").put("pickup_stop", "Ургаза").put("dropoff_stop", "Бурибай")
                 for (field in listOf("meet_lat", "meet_lng", "meet_note", "meet_landmark_ru", "meet_landmark_ba")) {
@@ -181,22 +182,52 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.DESTROYED }
     }
 
-    @Test fun readingThePauseFromTheMapInvalidatesTheOlderColdPassportWithoutAnotherGet() {
+    @Test fun readingThePauseFromTheMapInvalidatesTheOlderColdPassportWithoutAnotherGet() =
+        mapPauseInvalidatesOlderPassport(background = false)
+
+    @Test fun readingThePauseFromTheMapInBackgroundInvalidatesTheOlderColdPassport() =
+        mapPauseInvalidatesOlderPassport(background = true)
+
+    private fun mapPauseInvalidatesOlderPassport(background: Boolean) {
         runBlocking { saveCold() }
-        usePausedPickupResponse()
+        val requested = CountDownLatch(1)
+        val reply = CountDownLatch(1)
+        usePausedPickupResponse {
+            if (background) {
+                requested.countDown()
+                assertTrue(reply.await(10, TimeUnit.SECONDS))
+            }
+        }
         val before = requests.count { it.path == "/bookings/11/details" }
+        val lifecycleOwner = TestOwner()
+        val label = "Проверить карту"
+        val rejected = "Не получилось проверить место встречи. Повтори попытку."
         compose.setContent {
             YuldashTheme(darkTheme = false) {
-                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru, LocalLifecycleOwner provides lifecycleOwner) {
                     MeetingMapButton(11, "passenger", 2, "pickup", 55.1, 55.2,
-                        label = "Проверить карту", title = "Посадка")
+                        label = label, title = "Посадка")
                 }
             }
         }
-        compose.onNodeWithText("Проверить карту").performClick()
-        show("Не получилось проверить место встречи. Повтори попытку.")
+        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.onNodeWithText(label).performClick()
+        if (background) {
+            try {
+                assertTrue(requested.await(10, TimeUnit.SECONDS))
+                compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.STARTED }
+                compose.onNodeWithText(label).assertDoesNotExist()
+            } finally {
+                reply.countDown()
+            }
+            show(label)
+            compose.onNodeWithText(rejected).assertDoesNotExist()
+        } else {
+            show(rejected)
+        }
         assertEquals(before + 1, requests.count { it.path == "/bookings/11/details" })
         server.shutdown()
+        TripPassStore.initStores(passPlain.restarted(), passSecure.restarted())
         reopenAuthority()
         OfflineTripSnapshots.init(context)
         assertNull("The paused map cannot be restored from the previous grant",

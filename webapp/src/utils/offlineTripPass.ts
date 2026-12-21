@@ -31,23 +31,27 @@ async function change<Result>(
   }, denied);
 }
 
-export async function readTripPassRevision(owner: TripPassOwner | null, bookingId: number): Promise<string | null | undefined> {
+export async function readTripPassStamp(owner: TripPassOwner | null, bookingId: number) {
   if (!owner || !positiveTripId(bookingId) || !currentOwner(owner)) return;
   try {
     const rows = await readTripRecords(owner, () => currentOwner(owner));
     if (!rows || !currentOwner(owner)) return;
     const record = rows.get(bookingId);
     if (record?.status === "terminal" || record?.cancellationKey) return;
-    return record?.revision ?? null;
+    return { revision: record?.revision ?? null, pauseRevision: record?.pauseRevision ?? null };
   } catch {
     return undefined;
   }
 }
 
+export async function readTripPassRevision(owner: TripPassOwner | null, bookingId: number): Promise<string | null | undefined> {
+  return (await readTripPassStamp(owner, bookingId))?.revision;
+}
+
 /** Data accepted from the authenticated details, role or action response only. */
 export async function observeTripPass(
   owner: TripPassOwner | null, bookingId: number, state: TripPassState,
-  revision: string | null | undefined, snapshot?: TripPassSnapshot, signal?: AbortSignal,
+  revision: string | null | undefined, snapshot?: TripPassSnapshot, signal?: AbortSignal, pauseRevision: string | null = null,
 ): Promise<void> {
   if (!owner || state.status === "pending") return;
   try {
@@ -59,9 +63,14 @@ export async function observeTripPass(
       }
       const previousRevision = previous && previous.status !== "terminal" ? previous.revision : null;
       const currentRead = revision !== undefined && revision === previousRevision;
+      const previousPauses = record.pausedMeetingPoints ?? [];
+      const observedPauses = state.paused_points ?? [];
+      const samePauseRevision = pauseRevision === (record.pauseRevision ?? null);
+      const confirmsPauses = observedPauses.length > 0 && previousPauses.every(side => observedPauses.includes(side));
       const previousPass = record.pass;
       let pass = previousPass;
-      if (currentRead && snapshot && snapshot.bookingId === bookingId && record.status === state.status) {
+      if (currentRead && (samePauseRevision || confirmsPauses) && snapshot &&
+          snapshot.bookingId === bookingId && record.status === state.status) {
         const matchingStage = record.status === "onboard"
           ? !record.onboardAt || sameBoardingTimestamp(record.onboardAt, state.onboard_at)
           : !record.undoId || (record.undoId === state.boarding_undo_confirmed_id &&
@@ -72,22 +81,16 @@ export async function observeTripPass(
         const candidate = { ...snapshot, ownerId: owner.userId, sessionGeneration: owner.generation, boardingCode, savedAt };
         if (matchingStage && validTripPass(candidate, owner, bookingId)) pass = candidate;
       }
-      // A pause redacts the point even if another read replaced the snapshot in flight.
-      // Restoring a meeting instruction requires a complete read started under the current revision.
-      const previousPauses = record.pausedMeetingPoints ?? [];
-      const observedPauses = state.paused_points ?? [];
-      const pausedMeetingPoints = pass === previousPass
-        ? [...new Set([...previousPauses, ...observedPauses])]
-        : observedPauses;
-      const pauseChanged = pausedMeetingPoints.length !== previousPauses.length ||
-        pausedMeetingPoints.some(side => !previousPauses.includes(side));
-      if (pass === previousPass && !pauseChanged) return { result: true, record };
+      if (pass === previousPass && observedPauses.length === 0) return { result: true, record };
+      const pausedMeetingPoints = pass !== previousPass && samePauseRevision
+        ? observedPauses
+        : [...new Set([...previousPauses, ...observedPauses])];
 
       return { result: true, record: {
         ...record,
         rideId: pass?.rideId ?? record.rideId,
-        // A details response already in flight may still point to the old meeting place.
-        revision: pauseChanged ? crypto.randomUUID() : record.revision,
+        // Every observed pause invalidates in-flight meeting directions, without invalidating the boarding code.
+        pauseRevision: observedPauses.length ? crypto.randomUUID() : record.pauseRevision,
         pausedMeetingPoints,
         pass: pass && pausedMeetingPoints.includes("pickup")
           ? { ...pass, pickup: "", savedMeeting: undefined }
@@ -96,7 +99,9 @@ export async function observeTripPass(
     }, false, signal);
   } catch {
     if (!signal?.aborted && currentOwner(owner) &&
-        (state.status === "onboard" || state.status === "cancelled" || state.status === "done")) reportStorageFailure();
+        (state.paused_points?.length || state.status === "onboard" || state.status === "cancelled" || state.status === "done")) {
+      reportStorageFailure();
+    }
   }
 }
 

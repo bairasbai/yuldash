@@ -6,7 +6,7 @@
 //  оценивает завершённую поездку. Квитанция — GET /trips/{id}/receipt.
 // ================================================================
 import { apiGet, apiPost, getAccountSession, isAccountSession } from "./client";
-import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
+import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, readTripPassStamp, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
 import type { TripPassOwner } from "../utils/tripPass";
 import type { DetourReference } from "./incidents";
 import type { CodriverSummary } from "./rides";
@@ -342,7 +342,7 @@ export async function fetchBookingDetails(
   saveOffline = false,
 ): Promise<BookingDetails> {
   const owner = getAccountSession();
-  const revision = await readTripPassRevision(owner, id);
+  const stamp = await readTripPassStamp(owner, id);
   const started = readContactClock();
   const details = await apiGet<BookingDetails>(`/bookings/${id}/details`, { signal, cache: "no-store", _generation: owner?.generation });
   setCompletedContactDeadline(details, started);
@@ -377,7 +377,7 @@ export async function fetchBookingDetails(
           seats: details.seats,
         }
       : undefined;
-    await observeTripPass(owner, id, details, revision, snapshot, signal);
+    await observeTripPass(owner, id, details, stamp?.revision, snapshot, signal, stamp?.pauseRevision);
   }
   requireCurrentBookingSession(owner, signal);
   return details;

@@ -56,13 +56,12 @@ internal fun MeetingMapButton(
                     val fresh = ApiClient.authorized(
                         "GET", "/bookings/$bookingId/details", null, owner, freshRead = true,
                     ).mapCatching { parseBookingDetailsDto(it) }.getOrNull()
-                    if (!canOpen()) return@launch
                     if (passportOwner != null && fresh != null && fresh.bookingId == bookingId && fresh.role == role &&
-                        fresh.pausedMeetingPoints.isNotEmpty()) {
+                        fresh.pausedMeetingPoints.isNotEmpty() && ApiClient.isCurrentSession(owner)) {
                         // The follow-up details and boarding-code requests may never arrive.
                         OfflineTripSnapshots.revokeColdDurably(passportOwner, bookingId)
-                        if (!canOpen()) return@launch
                     }
+                    if (!canOpen()) return@launch
                     val proposal = fresh?.meetingProposal
                     val samePoint = when {
                         proposalId != null -> proposal != null && proposal.proposalId == proposalId && proposal.kind == kind &&

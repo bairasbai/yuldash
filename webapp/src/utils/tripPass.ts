@@ -57,6 +57,7 @@ export type TripPassRecord =
       hidden?: true;
       pass?: TripPass;
       pausedMeetingPoints?: TripPass["pausedMeetingPoints"];
+      pauseRevision?: string;
     };
 
 export const newTripPassRecord = (): TripPassRecord & { status: "confirmed" } => ({
@@ -120,6 +121,7 @@ export function acceptTripPassState(
       cancellationKey: current.cancellationKey,
       closedCancellationKeys: current.closedCancellationKeys,
       pausedMeetingPoints: current.pausedMeetingPoints,
+      pauseRevision: current.pauseRevision,
       pass: current.pass ? { ...current.pass, boardingCode: "" } : undefined };
   }
   if (confirmedRevision === undefined || confirmedRevision !== current.revision) return previous;
@@ -131,6 +133,7 @@ export function acceptTripPassState(
       cancellationKey: current.cancellationKey,
       closedCancellationKeys: current.closedCancellationKeys,
       pausedMeetingPoints: current.pausedMeetingPoints,
+      pauseRevision: current.pauseRevision,
       pass: current.pass ? { ...current.pass, boardingCode: "" } : undefined };
   }
   if (isNewBoardingUndo(observed, incoming)) {

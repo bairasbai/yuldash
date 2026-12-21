@@ -384,16 +384,33 @@ await test("ответ о повторной паузе убирает точк�
   await save(value);
   await api.observeTripPass(owner, id, paused, await api.readTripPassRevision(owner, id));
 
-  const concurrentRevision = await api.readTripPassRevision(owner, id);
-  await api.observeTripPass(owner, id, confirmed, concurrentRevision, value);
+  const { revision, pauseRevision } = await api.readTripPassStamp(owner, id);
+  await api.observeTripPass(owner, id, confirmed, revision, value, undefined, pauseRevision);
   assert.equal((await read()).savedMeeting?.ru, "Ворота");
-  await api.observeTripPass(owner, id, paused, concurrentRevision, value);
+  await api.observeTripPass(owner, id, paused, revision, value, undefined, pauseRevision);
   api = h.api = await import(bundle + "#" + ++instance);
   await api.initializeSessionStorage();
   const pass = await read();
   assert.deepEqual(pass.pausedMeetingPoints, ["pickup"]);
   assert.equal(pass.savedMeeting, undefined);
   assert.equal(pass.pickup, "");
+});
+
+for (const fullDetails of [false, true]) await test(`повторная пауза не даёт запоздалому ответу вернуть точку (${fullDetails})`, async () => {
+  const value = { ...snapshot, savedMeeting: { ru: "Ворота", ba: "Ҡапҡа" } };
+  const confirmed = { role: "passenger", status: "confirmed" };
+  const paused = { ...confirmed, paused_points: ["pickup"] };
+  await save(value);
+  await api.observeTripPass(owner, id, paused, await api.readTripPassRevision(owner, id));
+
+  const { revision, pauseRevision } = await api.readTripPassStamp(owner, id);
+  await api.observeTripPass(owner, id, paused, revision, fullDetails ? value : undefined, undefined, pauseRevision);
+  await api.observeTripPass(owner, id, confirmed, revision, value, undefined, pauseRevision);
+  await api.saveTripPassCode(owner, id, revision, "6973");
+  const pass = await read();
+  assert.deepEqual(pass.pausedMeetingPoints, ["pickup"]);
+  assert.equal(pass.savedMeeting, undefined);
+  assert.equal(pass.boardingCode, "6973");
 });
 
 await test("F07 hide unmounts private fields while the disk write is running and keeps the receipt", async () => {

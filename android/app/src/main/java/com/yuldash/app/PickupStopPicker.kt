@@ -34,7 +34,10 @@ internal fun LazyListScope.pickupStopItem(
 ) {
     item(key = "pickup-stop") {
         if (bookingId == null) BookingSegmentPicker(ride, picked, dropoff, onPick, onDropoff)
-        else details?.let { BookingSegmentNote(it.pickupStop, it.dropoffStop, it.rideHasStops, it.fromCity, it.toCity) }
+        else details?.let {
+            BookingSegmentNote(it.pickupStop, it.dropoffStop, it.rideHasStops, it.fromCity, it.toCity,
+                pausedMeetingPoints = it.pausedMeetingPoints)
+        }
     }
 }
 

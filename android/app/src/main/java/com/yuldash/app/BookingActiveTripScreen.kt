@@ -438,6 +438,7 @@ internal fun BookingScreen(
             historyRemovalBusy = false
         }
     }
+    val pickupPaused = "pickup" in details?.pausedMeetingPoints.orEmpty()
     val displayRide = details?.let {
         ride.copy(
             id = it.rideId.toString(),
@@ -450,9 +451,9 @@ internal fun BookingScreen(
             price = if (it.price > 0) it.price else ride.price,
             seats = it.seats,
             verified = it.driverVerified || ride.verified,
-            pickup = it.pickup,
-            pickupLat = it.pickupLat,
-            pickupLng = it.pickupLng,
+            pickup = if (pickupPaused) "" else it.pickup,
+            pickupLat = if (pickupPaused) null else it.pickupLat,
+            pickupLng = if (pickupPaused) null else it.pickupLng,
         )
     } ?: ride
     val contactUnlocked = details?.contactUnlocked == true && OfflineTripSnapshots.privateDetails(details)
@@ -863,7 +864,7 @@ internal fun BookingScreen(
             }
             item {
                 // RS-03 А: своя точка встречи важнее общего пина поездки (её пассажир и ставил).
-                if (!hasOwnPickup(details)) BookingMeetingCard(
+                if (!hasOwnPickup(details) && !pickupPaused) BookingMeetingCard(
                     contactUnlocked = contactUnlocked,
                     bookingExists = bookingId != null,
                     exactPickup = exactPickup,
