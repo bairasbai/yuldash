@@ -8,10 +8,10 @@
 //  или списать с причиной (GET /admin/debts + confirm/reject/forgive). Отдельный
 //  веб-экран /admin/debts остался и переиспользует карточку DebtCard отсюда.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchPendingPayments,
   fetchPaymentsSummary,
@@ -21,8 +21,6 @@ import {
   confirmDebt,
   rejectDebt,
   forgiveDebt,
-  type PendingPayment,
-  type PaymentsSummary,
   type AdminDebt,
 } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
@@ -30,7 +28,16 @@ import { AdminIntro, ListedEmpty, ListedError, ListedLoading } from "../componen
 import { kopExactLabel } from "../utils/format";
 import { DEBT_ALREADY, isDebtAlreadySettled, type DebtAction } from "../utils/debtAlready";
 
-type State = "loading" | "error" | "ready";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import {
+  isAdminDebtList,
+  isPaymentsSummary,
+  isPendingPaymentList,
+  useAdminDebtActions,
+  useAdminQueueLifetime,
+  useAdminQueueRead,
+  type AdminDebtActions,
+} from "../utils/adminPaymentQueue";
 
 const PURPOSE: Record<string, [string, string]> = {
   boost: ["Буст поездки", "Сәфәр бусты"],
@@ -47,24 +54,25 @@ const PURPOSE: Record<string, [string, string]> = {
 export function DebtCard({
   debt,
   busy,
+  actions,
   onDone,
 }: {
   debt: AdminDebt;
   busy: boolean;
+  actions: AdminDebtActions;
   onDone: (msg: string) => void;
 }) {
   const { appText } = useLang();
   const [forgiving, setForgiving] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [lock, setLock] = useState(false);
 
   async function run(fn: () => Promise<unknown>, ok: string, action: DebtAction) {
-    if (lock || busy) return;
-    setLock(true);
+    if (busy || !actions.begin(debt.driver_id)) return;
     setError(null);
     try {
       const res = await fn();
+      if (!actions.isLive()) return;
       setForgiving(false);
       setReason("");
       // «Уже оплачено» — не «подтверждено»: долг закрыли другим путём, пока админ смотрел
@@ -72,17 +80,18 @@ export function DebtCard({
       const already = DEBT_ALREADY[action];
       onDone(isDebtAlreadySettled(res) ? appText(already.ru, already.ba) : ok);
     } catch (e) {
+      if (!actions.isLive()) return;
       setError(
         e instanceof ApiError && e.message
           ? e.message
           : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Сетте тикшереп ҡабатла.")
       );
     } finally {
-      setLock(false);
+      actions.finish(debt.driver_id);
     }
   }
 
-  const disabled = lock || busy;
+  const disabled = actions.pending.has(debt.driver_id) || busy;
   const noName = appText("Без имени", "Исемһеҙ");
 
   return (
@@ -167,50 +176,39 @@ export function DebtCard({
 }
 
 export default function AdminPaymentRequestsScreen() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <AdminPaymentRequestsSession key={generation} generation={generation} />;
+}
+
+function AdminPaymentRequestsSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
-
-  const [state, setState] = useState<State>("loading");
-  const [items, setItems] = useState<PendingPayment[]>([]);
-  const [debts, setDebts] = useState<AdminDebt[]>([]);
-  const [summary, setSummary] = useState<PaymentsSummary | null>(null);
+  const isLive = useAdminQueueLifetime(generation);
+  const paymentsRead = useAdminQueueRead(isLive, fetchPendingPayments, isPendingPaymentList);
+  const debtsRead = useAdminQueueRead(isLive, fetchAdminDebts, isAdminDebtList);
+  const summaryRead = useAdminQueueRead(isLive, fetchPaymentsSummary, isPaymentsSummary);
+  const debtActions = useAdminDebtActions(isLive);
+  const items = paymentsRead.state.phase === "ready" ? paymentsRead.state.data : [];
+  const debts = debtsRead.state.phase === "ready" ? debtsRead.state.data : [];
+  const summary = summaryRead.state.phase === "ready" ? summaryRead.state.data : null;
+  const lockedPayment = useRef<number | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [rowError, setRowError] = useState<{ id: number; msg: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setState("loading");
-    fetchPendingPayments(signal)
-      .then((list) => {
-        setItems(list);
-        setState("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setState("error");
-      });
-    // Сводка и долги — не критичны: ошибку глотаем, список платежей важнее.
-    fetchPaymentsSummary(signal).then(setSummary).catch(() => {});
-    fetchAdminDebts(signal).then(setDebts).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
-
   async function decide(paymentId: number, confirm: boolean) {
-    if (busyId) return;
+    if (!isLive() || lockedPayment.current !== null || !items.some(row => row.payment_id === paymentId)) return;
+    lockedPayment.current = paymentId;
     setBusyId(paymentId);
     setRowError(null);
     try {
       if (confirm) await confirmPayment(paymentId);
       else await rejectPayment(paymentId);
-      setItems((prev) => prev.filter((p) => p.payment_id !== paymentId));
-      // Обновим сводку после подтверждения (мягко).
-      if (confirm) fetchPaymentsSummary().then(setSummary).catch(() => {});
+      if (!isLive()) return;
+      paymentsRead.reload();
+      if (confirm) summaryRead.reload();
     } catch (e) {
+      if (!isLive()) return;
       setRowError({
         id: paymentId,
         msg:
@@ -219,7 +217,8 @@ export default function AdminPaymentRequestsScreen() {
             : appText("Не получилось. Попробуй ещё раз.", "Булманы. Ҡабат ҡара."), // DRAFT
       });
     } finally {
-      setBusyId(null);
+      lockedPayment.current = null;
+      if (isLive()) setBusyId(null);
     }
   }
 
@@ -235,6 +234,13 @@ export default function AdminPaymentRequestsScreen() {
             "Картаңды сумма һәм исем буйынса тикшер, аҙаҡ раҫла — буст эшләй. Донаттар иҫәпләнә."
           )}
         </AdminIntro>
+
+        {summaryRead.state.phase === "error" && (
+          <ListedError
+            message={appText("Не удалось загрузить сводку оплат.", "Түләүҙәр йомғағын йөкләп булманы.")}
+            onRetry={summaryRead.reload}
+          />
+        )}
 
         {summary && (
           <div className="acard acard--tight">
@@ -254,6 +260,12 @@ export default function AdminPaymentRequestsScreen() {
         {toast && <p className="dl-hint">{toast}</p>}
 
         {/* Долги водителей по комиссии за такси (Модель А «на доверии») — на подтверждение. */}
+        {debtsRead.state.phase === "error" && (
+          <ListedError
+            message={appText("Не удалось загрузить долги за такси.", "Такси бурыстарын йөкләп булманы.")}
+            onRetry={debtsRead.reload}
+          />
+        )}
         {debts.length > 0 && (
           <>
             <strong className="acard__title">{appText("Долги за такси", "Такси бурыстары")}</strong>
@@ -268,19 +280,26 @@ export default function AdminPaymentRequestsScreen() {
                 key={g.debt_id}
                 debt={g}
                 busy={busyId !== null}
+                actions={debtActions}
                 onDone={(msg) => {
                   setToast(msg);
-                  load();
+                  debtsRead.reload();
                 }}
               />
             ))}
           </>
         )}
 
-        {state === "loading" && <ListedLoading />}
-        {state === "error" && <ListedError onRetry={() => load()} />}
+        {(paymentsRead.state.phase === "loading" || debtsRead.state.phase === "loading"
+          || summaryRead.state.phase === "loading") && <ListedLoading />}
+        {paymentsRead.state.phase === "error" && (
+          <ListedError
+            message={appText("Не удалось загрузить заявки на оплату.", "Түләү заявкаларын йөкләп булманы.")}
+            onRetry={paymentsRead.reload}
+          />
+        )}
 
-        {state === "ready" && items.length === 0 && debts.length === 0 && (
+        {paymentsRead.state.phase === "ready" && debtsRead.state.phase === "ready" && items.length === 0 && debts.length === 0 && (
           <ListedEmpty
             title={appText("Нет заявок на оплату", "Түләү заявкалары юҡ")}
             subtitle={appText(
@@ -290,8 +309,7 @@ export default function AdminPaymentRequestsScreen() {
           />
         )}
 
-        {state === "ready" &&
-          items.map((p) => {
+        {items.map((p) => {
             const purpose = PURPOSE[p.purpose] ?? [p.purpose, p.purpose];
             return (
               <article key={p.payment_id} className="acard">
