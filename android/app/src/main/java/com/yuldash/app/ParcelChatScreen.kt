@@ -31,8 +31,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,12 +50,119 @@ import com.yuldash.app.data.MessageDto
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Статусы, после которых сервер новых сообщений не принимает: чат становится «только чтение». */
 private val PARCEL_CHAT_CLOSED_STATUSES = setOf("delivered", "canceled", "cancelled", "returned")
+
+internal class ParcelChatHistory {
+    private enum class Delivery { REST, SOCKET, REST_CONFIRMED }
+    private data class Pending(val message: MessageDto, val afterId: Int, var delivery: Delivery)
+
+    class Read(internal val restConfirmedAtStart: Set<Int>) {
+        internal val arrived = mutableMapOf<Int, MessageDto>()
+    }
+
+    private var confirmed = emptyList<MessageDto>()
+    private val pending = linkedMapOf<Int, Pending>()
+    private val seenIds = mutableSetOf<Int>()
+    private var highestId = 0
+    private var nextTempId = -2
+    private var currentRead: Read? = null
+    private var followUp = false
+
+    var messages by mutableStateOf<List<MessageDto>>(emptyList())
+        private set
+
+    fun beginRead(requireFresh: Boolean): Read? {
+        if (currentRead != null) {
+            if (requireFresh) followUp = true
+            return null
+        }
+        return Read(pending.filterValues { it.delivery == Delivery.REST_CONFIRMED }.keys)
+            .also { currentRead = it }
+    }
+
+    /** null — устаревшее чтение, true — нужен один новый запрос. */
+    fun finishRead(read: Read, snapshot: List<MessageDto>?): Boolean? {
+        if (currentRead !== read) return null
+        currentRead = null
+        if (snapshot != null) {
+            val rows = snapshot.filter { it.id > 0 }.associateBy { it.id }.toMutableMap()
+            for ((id, message) in read.arrived) rows.putIfAbsent(id, message)
+            confirmed = rows.values.sortedBy { it.id }
+            for (id in rows.keys) rememberId(id)
+            for (id in read.restConfirmedAtStart) pending.remove(id)
+            publish()
+        }
+        return followUp.also { followUp = false }
+    }
+
+    fun enqueue(text: String, userId: Int): Int {
+        val id = nextTempId--
+        pending[id] = Pending(MessageDto(id, text, userId), highestId, Delivery.REST)
+        publish()
+        return id
+    }
+
+    fun markSocket(id: Int) {
+        pending[id]?.delivery = Delivery.SOCKET
+    }
+
+    fun markRestConfirmed(id: Int) {
+        val item = pending[id] ?: return
+        if (item.delivery == Delivery.REST) item.delivery = Delivery.REST_CONFIRMED
+    }
+
+    fun failRest(id: Int) {
+        if (pending[id]?.delivery == Delivery.REST) removePending(id)
+    }
+
+    fun rejectSocket(id: Int): String? {
+        if (pending[id]?.delivery != Delivery.SOCKET) return null
+        return removePending(id)?.text
+    }
+
+    fun acceptSocket(message: MessageDto, userId: Int) {
+        // Строка, уже полученная в истории, не подтверждает другую исходящую попытку.
+        if (message.id <= 0 || !rememberId(message.id)) return
+
+        if (message.senderId == userId) {
+            // В кадре нет ID попытки. Эхо можно сопоставить с отправкой через
+            // сокет только без конкурирующего REST-сообщения с тем же текстом.
+            val matching = pending.values.filter { it.message.text == message.text }
+            if (matching.none { it.delivery != Delivery.SOCKET }) {
+                val echo = matching.firstOrNull { message.id > it.afterId }
+                if (echo != null) pending.remove(echo.message.id)
+            }
+        }
+        currentRead?.arrived?.put(message.id, message)
+        confirmed = (confirmed + message).sortedBy { it.id }
+        publish()
+    }
+
+    fun clearRead() {
+        currentRead = null
+        followUp = false
+    }
+
+    private fun rememberId(id: Int): Boolean {
+        highestId = maxOf(highestId, id)
+        return seenIds.add(id)
+    }
+
+    private fun removePending(id: Int): MessageDto? =
+        pending.remove(id)?.message?.also { publish() }
+
+    private fun publish() {
+        messages = confirmed + pending.values.map { it.message }
+    }
+}
 
 /**
  * Чат по конкретной посылке.
@@ -70,121 +179,174 @@ internal fun ParcelChatScreen(
     parcelStatus: String,
     onBack: () -> Unit,
 ) {
+    val generation by ApiClient.sessionChanges.collectAsState()
+    key(parcelId, generation) {
+        ParcelChatForSession(parcelId, peerIsCourier, parcelStatus, generation, onBack)
+    }
+}
+
+@Composable
+private fun ParcelChatForSession(
+    parcelId: Int,
+    peerIsCourier: Boolean,
+    parcelStatus: String,
+    generation: Long,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val myId = remember { ApiClient.myUserId() ?: -1 }
+    val history = remember { ParcelChatHistory() }
 
-    var messages by remember(parcelId) { mutableStateOf<List<MessageDto>>(emptyList()) }
-    var input by remember(parcelId) { mutableStateOf("") }
-    var sending by remember(parcelId) { mutableStateOf(false) }
-    var historyLoading by remember(parcelId) { mutableStateOf(true) }
-    var historyError by remember(parcelId) { mutableStateOf(false) }
-    var historyTick by remember(parcelId) { mutableStateOf(0) }
-    var wsConnected by remember(parcelId) { mutableStateOf(false) }
-    var tempSeq by remember(parcelId) { mutableStateOf(-2) }
+    var attached by remember { mutableStateOf(false) }
+    var input by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var historyLoading by remember { mutableStateOf(true) }
+    var historyError by remember { mutableStateOf(false) }
+    var wsConnected by remember { mutableStateOf(false) }
+    var wasEverConnected by remember { mutableStateOf(false) }
 
-    // Статус приходит параметром — тем, что был в момент ОТКРЫТИЯ чата. Дальше он живёт своей
-    // жизнью: курьер вручил посылку, отправитель отменил — а экран об этом не знал и продолжал
-    // пускать в поле ввода. Человек писал, сообщение не уходило, и он видел только «не
-    // отправлено», не понимая причины. Мягко переспрашиваем свой список раз в ~20 секунд
-    // (в фоне цикл стоит — правило про невидимый экран, lessons.md).
-    var liveStatus by remember(parcelId) { mutableStateOf(parcelStatus) }
+    var liveStatus by remember { mutableStateOf(parcelStatus) }
     val statusOwner = LocalLifecycleOwner.current
-    LaunchedEffect(parcelId, peerIsCourier, statusOwner) {
+    LaunchedEffect(peerIsCourier, statusOwner) {
         statusOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 delay(20_000)
-                // Отдельной ручки «одна посылка» в API нет, и заводить её ради статуса не стоит:
-                // берём свой же список (сервер и так проверяет, что посылка твоя).
+                if (!attached || !ApiClient.isCurrentSession(generation)) break
+                // Статус берём из прежнего списка, отдельного запроса к посылке нет.
                 val list = if (peerIsCourier) ApiClient.getMyParcels() else ApiClient.getCarryingParcels()
-                list.onSuccess { items ->
-                    items.firstOrNull { it.id == parcelId }?.let { liveStatus = it.status }
+                ApiClient.runIfCurrentSession(generation) {
+                    if (attached) list.getOrNull()?.firstOrNull { it.id == parcelId }?.let { liveStatus = it.status }
                 }
-                if (liveStatus in PARCEL_CHAT_CLOSED_STATUSES) break   // дальше меняться нечему
+                if (liveStatus in PARCEL_CHAT_CLOSED_STATUSES) break
             }
         }
     }
 
-    // Доставка закрыта → сервер новых сообщений не примет. Показываем спокойный баннер и
-    // оставляем историю: по ней потом разбирают спор («я же написал, что меня не будет дома»).
     val readOnly = liveStatus in PARCEL_CHAT_CLOSED_STATUSES
-
     val sendFailMsg = appText("Сообщение не отправлено. Повтори.", "Хәбәр ебәрелмәне. Ҡабатла.")
     val tooFastMsg = appText("Слишком быстро. Подожди минуту и продолжи.",
                              "Артыҡ тиҙ. Бер минут көт тә дауам ит.")
 
-    // История (REST). Повтор — по кнопке «Повторить».
-    LaunchedEffect(parcelId, historyTick) {
-        historyLoading = true
-        historyError = false
-        ApiClient.getParcelMessages(parcelId)
-            .onSuccess { messages = it }
-            .onFailure { historyError = true }
-        historyLoading = false
+    fun loadHistory(showProgress: Boolean = false, requireFresh: Boolean = false) {
+        ApiClient.runIfCurrentSession(generation) launchRead@{
+            if (!attached || !scope.isActive) return@launchRead
+            val read = history.beginRead(requireFresh) ?: return@launchRead
+            if (showProgress) {
+                historyLoading = true
+                historyError = false
+            }
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val result: Result<List<MessageDto>> = try {
+                    ApiClient.getParcelMessages(parcelId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                ensureActive()
+                var followUp = false
+                ApiClient.runIfCurrentSession(generation) publishRead@{
+                    if (!attached) return@publishRead
+                    followUp = history.finishRead(read, result.getOrNull()) ?: return@publishRead
+                    historyLoading = false
+                    if (result.isSuccess || showProgress) historyError = result.isFailure
+                }
+                if (followUp) loadHistory()
+            }
+        }
     }
 
-    // Realtime: эхо своего сообщения заменяет оптимистичное (как в чате брони и такси).
-    val chatSocket = remember(parcelId) {
+    val chatSocket = remember {
         ChatSocket.forParcel(
             parcelId,
             onMessage = { inc ->
                 scope.launch {
-                    val optIdx = messages.indexOfFirst { it.id < 0 && it.senderId == myId && it.text == inc.text }
-                    val dto = MessageDto(inc.id, inc.text, inc.senderId, flag = inc.flag, fromAdmin = inc.fromAdmin)
-                    messages = when {
-                        optIdx >= 0 -> messages.toMutableList().also { it[optIdx] = dto }
-                        inc.id > 0 && messages.any { it.id == inc.id } -> messages
-                        else -> messages + dto
+                    ApiClient.runIfCurrentSession(generation) {
+                        if (attached) history.acceptSocket(MessageDto(
+                            id = inc.id, text = inc.text, senderId = inc.senderId, voiceUrl = inc.voiceUrl,
+                            deleted = inc.deleted, edited = inc.edited, flag = inc.flag, fromAdmin = inc.fromAdmin,
+                            createdAt = inc.timestamp,
+                        ), myId)
                     }
                 }
             },
-            onConnected = { wsConnected = it },
-            // Сервер не принял сообщение (слишком быстрый поток). Убираем его с экрана и
-            // возвращаем текст в поле ввода — иначе оно висело бы как отправленное.
+            onConnected = { connected ->
+                scope.launch {
+                    var reconnect = false
+                    ApiClient.runIfCurrentSession(generation) {
+                        if (attached) {
+                            reconnect = connected && wasEverConnected
+                            if (connected) wasEverConnected = true
+                            wsConnected = connected
+                        }
+                    }
+                    if (reconnect) loadHistory(requireFresh = true)
+                }
+            },
             onRejected = { tempId, _ ->
                 scope.launch {
-                    val lost = messages.firstOrNull { it.id == tempId }
-                    messages = messages.filter { it.id != tempId }
-                    if (lost != null && input.isBlank()) input = lost.text
-                    Toast.makeText(context, tooFastMsg, Toast.LENGTH_SHORT).show()
+                    ApiClient.runIfCurrentSession(generation) reject@{
+                        if (!attached) return@reject
+                        val lost = history.rejectSocket(tempId) ?: return@reject
+                        if (input.isBlank()) input = lost
+                        Toast.makeText(context, tooFastMsg, Toast.LENGTH_SHORT).show()
+                    }
                 }
             },
         )
     }
-    DisposableEffect(parcelId) {
-        chatSocket.connect()
-        onDispose { chatSocket.close() }
-    }
-    // После реконнекта дотягиваем пропущенное по REST (живой приём стоял, пока сокет был мёртв).
-    var wasEverConnected by remember(parcelId) { mutableStateOf(false) }
-    LaunchedEffect(wsConnected) {
-        if (wsConnected) {
-            if (wasEverConnected) ApiClient.getParcelMessages(parcelId).onSuccess { messages = it }
-            wasEverConnected = true
+
+    DisposableEffect(chatSocket) {
+        attached = true
+        if (ApiClient.isCurrentSession(generation)) chatSocket.connect()
+        onDispose {
+            attached = false
+            history.clearRead()
+            chatSocket.close()
         }
     }
+    LaunchedEffect(Unit) { loadHistory(showProgress = true) }
 
     fun send() {
         val text = input.trim()
-        if (text.isEmpty() || sending || readOnly) return
-        val tempId = tempSeq
-        tempSeq -= 1
-        messages = messages + MessageDto(tempId, text, myId)   // оптимистично — сразу в ленту
-        input = ""
-        val viaWs = wsConnected && chatSocket.send(text, tempId)
-        if (viaWs) return   // эхо WS заменит оптимистичное настоящим
-        sending = true
-        scope.launch {
-            ApiClient.sendParcelMessage(parcelId, text)
-                .onSuccess { ApiClient.getParcelMessages(parcelId).onSuccess { messages = it } }
-                .onFailure {
-                    messages = messages.filter { it.id != tempId }   // честно: не ушло — не показываем
-                    input = text
-                    Toast.makeText(context, serverSaid(it, sendFailMsg), Toast.LENGTH_LONG).show()
+        var tempId: Int? = null
+        ApiClient.runIfCurrentSession(generation) {
+            if (attached && text.isNotEmpty() && !sending && liveStatus !in PARCEL_CHAT_CLOSED_STATUSES) {
+                tempId = history.enqueue(text, myId)
+                input = ""
+            }
+        }
+        val id = tempId ?: return
+        if (wsConnected && ApiClient.isCurrentSession(generation) && chatSocket.send(text, id)) {
+            ApiClient.runIfCurrentSession(generation) { if (attached) history.markSocket(id) }
+            return
+        }
+        ApiClient.runIfCurrentSession(generation) post@{
+            if (!attached || !scope.isActive) return@post
+            sending = true
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val result = ApiClient.sendParcelMessage(parcelId, text)
+                ensureActive()
+                var refresh = false
+                ApiClient.runIfCurrentSession(generation) publishSend@{
+                    if (!attached) return@publishSend
+                    result.onSuccess {
+                        history.markRestConfirmed(id)
+                        refresh = true
+                    }.onFailure {
+                        history.failRest(id)
+                        if (input.isBlank()) input = text
+                        Toast.makeText(context, serverSaid(it, sendFailMsg), Toast.LENGTH_LONG).show()
+                    }
+                    sending = false
                 }
-            sending = false
+                if (refresh) loadHistory(requireFresh = true)
+            }
         }
     }
+
+    val messages = history.messages
 
     Scaffold(
         containerColor = CanonBg,
@@ -238,7 +400,7 @@ internal fun ParcelChatScreen(
                         text = appText("Проверь интернет и повтори", "Интернетты тикшереп ҡабатла"),
                         icon = Icons.Default.Refresh,
                         action = appText("Повторить", "Ҡабатлау"),
-                        onAction = { historyTick++ },
+                        onAction = { loadHistory(showProgress = true) },
                     )
                 }
                 else -> ChatContent(

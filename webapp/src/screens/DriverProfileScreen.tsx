@@ -288,7 +288,7 @@ function DriverProfileContent({ driverId, generation }: { driverId: number; gene
             className="report-link"
             onClick={() =>
               isAuthed
-                ? navigate(`/report?user=${driverId}&name=${encodeURIComponent(driver.name)}`)
+                ? navigate(`/report?user=${driverId}`)
                 : navigate("/login")
             }
           >
