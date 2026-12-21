@@ -108,9 +108,20 @@ export function fetchBlocks(signal?: AbortSignal): Promise<BlockedUser[]> {
   return apiGet<BlockedUser[]>("/blocks", { signal });
 }
 
+type ScopedReportCommand = { generation: string; signal: AbortSignal; beforePost: () => void };
+
+function reportCommandOptions(scope?: ScopedReportCommand) {
+  return scope ? {
+    _generation: scope.generation,
+    signal: scope.signal,
+    beforePost: scope.beforePost,
+    oneShot: true,
+  } : undefined;
+}
+
 /** Заблокировать пользователя (POST /blocks). Идемпотентно на сервере. */
-export function blockUser(blockedUserId: number): Promise<unknown> {
-  return apiPost("/blocks", { blocked_user_id: blockedUserId });
+export function blockUser(blockedUserId: number, scope?: ScopedReportCommand): Promise<unknown> {
+  return apiPost("/blocks", { blocked_user_id: blockedUserId }, reportCommandOptions(scope));
 }
 
 /** Убрать пользователя из чёрного списка (DELETE /blocks/{id}). */
@@ -125,8 +136,10 @@ export interface ReportableUser {
 }
 
 /** С кем была поездка — на них можно пожаловаться или заблокировать. Требует входа. */
-export function fetchReportableUsers(signal?: AbortSignal): Promise<ReportableUser[]> {
-  return apiGet<ReportableUser[]>("/reportable-users", { signal });
+export function fetchReportableUsers(signal?: AbortSignal, generation?: string): Promise<ReportableUser[]> {
+  return apiGet<ReportableUser[]>("/reportable-users", generation
+    ? { signal, _generation: generation, cache: "no-store" }
+    : { signal });
 }
 
 /** Категории жалоб (§9, закрытый перечень — зеркало ReportCategory на бэке). */
@@ -161,14 +174,14 @@ export interface ReportCreated {
 }
 
 /** Пожаловаться на попутчика (POST /reports). Анонимно: цель не видит автора. Требует входа. */
-export function sendReport(body: ReportInput): Promise<ReportCreated> {
+export function sendReport(body: ReportInput, scope?: ScopedReportCommand): Promise<ReportCreated> {
   return apiPost<ReportCreated>("/reports", {
     target_user_id: body.target_user_id ?? null,
     category: body.category,
     reason: (body.reason ?? "").slice(0, 1000),
     order_id: body.order_id ?? null,
     booking_id: body.booking_id ?? null,
-  });
+  }, reportCommandOptions(scope));
 }
 
 // ================================================================

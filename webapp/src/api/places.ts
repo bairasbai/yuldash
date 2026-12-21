@@ -5,7 +5,7 @@
 //  Эндпоинтов может ещё не быть на проде (release-2026-07) → 404
 //  ловим в экране мягкой деградацией, без краша.
 // ================================================================
-import { apiDelete, apiGet, apiPost } from "./client";
+import { apiCommand, apiDelete, apiGet, apiPost } from "./client";
 
 export type SavedPlaceKind = "home" | "work" | "custom";
 
@@ -38,16 +38,36 @@ export interface RecentPlace {
   used_at: string;
 }
 
-export function fetchSavedPlaces(signal?: AbortSignal): Promise<SavedPlace[]> {
-  return apiGet<SavedPlace[]>("/places/saved", { signal });
+type SavedPlaceScope = {
+  owner: Parameters<typeof apiCommand>[1];
+  allowAttempt: () => Promise<boolean>;
+};
+
+export function fetchSavedPlaces(
+  signal?: AbortSignal,
+  scope?: SavedPlaceScope & { oneShot?: boolean },
+): Promise<SavedPlace[]> {
+  return scope
+    ? apiCommand<SavedPlace[]>("/places/saved", scope.owner, {
+        method: "GET", signal, allowAttempt: scope.allowAttempt, oneShot: scope.oneShot,
+      })
+    : apiGet<SavedPlace[]>("/places/saved", { signal });
 }
 
 export function upsertSavedPlace(body: SavedPlaceInput): Promise<SavedPlace> {
   return apiPost<SavedPlace>("/places/saved", body);
 }
 
-export function deleteSavedPlace(id: number): Promise<{ ok: boolean }> {
-  return apiDelete<{ ok: boolean }>(`/places/saved/${id}`);
+export function deleteSavedPlace(
+  id: number,
+  scope?: SavedPlaceScope & { signal: AbortSignal },
+): Promise<{ ok: boolean }> {
+  const path = `/places/saved/${id}`;
+  return scope
+    ? apiCommand<{ ok: boolean }>(path, scope.owner, {
+        method: "DELETE", signal: scope.signal, allowAttempt: scope.allowAttempt, oneShot: true,
+      })
+    : apiDelete<{ ok: boolean }>(path);
 }
 
 export function fetchRecentPlaces(signal?: AbortSignal): Promise<RecentPlace[]> {
