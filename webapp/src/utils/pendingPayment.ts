@@ -43,7 +43,7 @@ export function readPendingPayment(): PendingPayment | null {
     const p = JSON.parse(raw) as PendingPayment;
     if (!p || typeof p.paymentId !== "number" || typeof p.at !== "number") return null;
     if (Date.now() - p.at > MAX_AGE_MS) {
-      localStorage.removeItem(KEY);
+      forgetPayment(p);
       return null;
     }
     return p;
@@ -52,10 +52,27 @@ export function readPendingPayment(): PendingPayment | null {
   }
 }
 
-export function forgetPayment(): void {
+export function isPendingPaymentCurrent(expected: PendingPayment): boolean {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return false;
+    const current = JSON.parse(raw) as PendingPayment | null;
+    return current?.paymentId === expected.paymentId &&
+      current.at === expected.at &&
+      current.what === expected.what &&
+      current.backTo === expected.backTo;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the record was still current when cleanup began. */
+export function forgetPayment(expected?: PendingPayment): boolean {
+  if (expected && !isPendingPaymentCurrent(expected)) return false;
   try {
     localStorage.removeItem(KEY);
   } catch {
-    /* нечего чистить */
+    /* Storage may refuse cleanup even though the record matched. */
   }
+  return true;
 }
