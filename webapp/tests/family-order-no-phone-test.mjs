@@ -19,17 +19,24 @@ import { all, bundleComponent, button, checker, langMock, mount, ofType, text } 
 const t = checker();
 const L = (lang, ru, ba) => (lang === "ba" ? ba : ru);
 
+class FixtureApiError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function openForm(lang) {
+  globalThis.__fo = { nav: [], sent: [], reply: { id: 37 }, generation: "first", errorClass: FixtureApiError };
   const Screen = await bundleComponent("src/screens/FamilyOrderScreen.tsx", {
     mocks: {
       "react-router-dom": `export const useNavigate=()=>p=>globalThis.__fo.nav.push(p);`,
       "/i18n/lang": langMock(lang),
       "/features": `export const getFeatures = () => ({ rides: true });`,
       "/api/requests": `export const createRequestForAnother=async(body)=>{globalThis.__fo.sent.push(body);return globalThis.__fo.reply;};`,
-      "/api/client": `export class ApiError extends Error{}; export const getSessionGeneration=()=>globalThis.__fo.generation;`,
+      "/api/client": `export const ApiError=globalThis.__fo.errorClass; export const getSessionGeneration=()=>globalThis.__fo.generation;`,
     },
   });
-  globalThis.__fo = { nav: [], sent: [], reply: { id: 37 }, generation: "first" };
   const h = mount(Screen);
   h.render();
   await h.settle();
@@ -59,6 +66,18 @@ async function fillAndSend(lang, note) {
   assert.equal(globalThis.__fo.sent.length, 1, "заявка должна уйти один раз");
   return h;
 }
+
+function holdReply() {
+  let resolve;
+  let reject;
+  globalThis.__fo.reply = new Promise((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { resolve, reject };
+}
+
+const inputsOf = tree => [...ofType(tree, "input"), ...ofType(tree, "textarea")];
 
 for (const lang of ["ru", "ba"]) {
   await t.test(`${lang}: на экране нет поля телефона`, async () => {
@@ -104,6 +123,68 @@ for (const lang of ["ru", "ba"]) {
     button(h.tree, L(lang, "Смотреть отклики", "Яуаптарҙы ҡарарға")).props.onClick();
     button(h.tree, L(lang, "Мои заявки", "Минең заявкалар")).props.onClick();
     assert.deepEqual(globalThis.__fo.nav, ["/requests/37/responses", "/my-requests"]);
+  });
+}
+
+for (const lang of ["ru", "ba"]) {
+  await t.test(lang + ": при удержанном ответе поля недоступны, черновик не меняется и ожидание объявляется", async () => {
+    const h = await openForm(lang);
+    const submit = await fillForm(h, lang, "Тестовая заметка");
+    const before = inputsOf(h.tree);
+    const draft = before.map(input => input.props.value);
+    const gate = holdReply();
+    const pending = submit();
+    before.forEach(input => input.props.onChange({ target: { value: "Не должно примениться" } }));
+    await submit();
+    await h.settle();
+
+    const waiting = L(lang, "Отправляем…", "Ебәрәбеҙ…");
+    const rendered = inputsOf(h.tree);
+    const status = all(h.tree).find(node => node.props?.role === "status");
+    const held = {
+      disabled: rendered.map(input => input.props.disabled === true),
+      values: rendered.map(input => input.props.value),
+      announced: text(status),
+      buttonDisabled: button(h.tree, waiting)?.props.disabled === true,
+      requests: globalThis.__fo.sent.length,
+    };
+    gate.resolve({ id: 37 });
+    await pending;
+    h.unmount();
+
+    assert.deepEqual(held, {
+      disabled: [true, true, true, true],
+      values: draft,
+      announced: waiting,
+      buttonDisabled: true,
+      requests: 1,
+    }, "Удержанный ответ: " + JSON.stringify(held));
+  });
+
+  await t.test(lang + ": отказ объявляется, черновик остаётся и прежнее действие можно повторить", async () => {
+    const h = await openForm(lang);
+    const submit = await fillForm(h, lang, "Тестовая заметка");
+    const draft = inputsOf(h.tree).map(input => input.props.value);
+    const gate = holdReply();
+    const pending = submit();
+    const error = L(lang, "Тестовый отказ", "Һынау кире ҡағыуы");
+    gate.reject(new FixtureApiError(422, error));
+    await pending;
+    await h.settle();
+    assert.equal(globalThis.__fo.sent.length, 1);
+    assert.deepEqual(inputsOf(h.tree).map(input => input.props.value), draft);
+    assert.ok(inputsOf(h.tree).every(input => input.props.disabled !== true));
+    const announced = text(all(h.tree).find(node => node.props?.role === "alert"));
+
+    globalThis.__fo.reply = { id: 37 };
+    const retry = button(h.tree, L(lang, "Оставить заявку", "Заявка ҡалдырырға"));
+    assert.equal(retry.props.disabled, false);
+    await retry.props.onClick();
+    await h.settle();
+    assert.deepEqual(globalThis.__fo.sent, [globalThis.__fo.sent[0], globalThis.__fo.sent[0]]);
+    assert.ok(button(h.tree, L(lang, "Смотреть отклики", "Яуаптарҙы ҡарарға")));
+    h.unmount();
+    assert.equal(announced, error);
   });
 }
 

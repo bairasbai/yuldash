@@ -29,11 +29,13 @@ export default function SafetyScreen() {
   const { appText } = useLang();
   const navigate = useNavigate();
   const [onlyTrusted, setOnlyTrusted] = useState(() => loadFilters().onlyTrusted);
+  const [saveFailed, setSaveFailed] = useState(false);
 
   // Не выбирал — включено (17.10.2026); нажатие здесь — выбор человека, его лента и запомнит.
   function toggleTrusted(next: boolean) {
-    setOnlyTrusted(next);
-    saveVerifiedOnly(next);
+    const saved = saveVerifiedOnly(next);
+    setSaveFailed(!saved);
+    if (saved) setOnlyTrusted(next);
   }
 
   const rows: { to: string; icon: JSX.Element; title: string; sub: string }[] = [
@@ -142,6 +144,11 @@ export default function SafetyScreen() {
             aria-label={appText("Проверенные водители на карте", "Картала раҫланған йөрөтөүселәр")}
           />
         </label>
+        {saveFailed && (
+          <p className="auth__error" role="alert">
+            {appText("Не получилось сохранить фильтр. Попробуй ещё раз.", "Фильтрҙы һаҡлап булманы. Ҡабатлап ҡара.") /* DRAFT */}
+          </p>
+        )}
 
         {rows.map((r) => (
           <Link key={r.to} className="list-row list-row--link" to={r.to}>

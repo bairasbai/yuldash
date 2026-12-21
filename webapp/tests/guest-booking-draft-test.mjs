@@ -211,4 +211,39 @@ await test("G10-late-A-response-cannot-overwrite-mounted-B",async()=>{
   assert.equal(sheet(view).props.ride.matched_dropoff_stop,undefined);assert.equal(sheet(view).props.initialSelection,null);
   view.unmount();await Promise.resolve();
 });
+for (const departure of ["unmount", "account switch"]) await test(
+  "ride detail aborts a manual retry on " + departure,
+  async () => {
+    h.generation = "login-A";
+    const reads = [];
+    const view = await mountedDetail(historicStops("login-A"), (id, signal) =>
+      new Promise((resolve, reject) => reads.push({ id, signal, resolve, reject })));
+    reads[0].reject(new Error("fixture offline"));
+    await view.settle();
+    const error = all(view.tree).find(node => node.type === "ErrorState");
+    assert(error, "a failed read offers a manual retry");
+    error.props.onRetry();
+    view.render();
+    assert.deepEqual(reads.map(read => read.id), [42, 42]);
+
+    if (departure === "unmount") {
+      view.unmount();
+      assert.equal(reads[1].signal?.aborted, true, "unmount aborts the retry's GET");
+    } else {
+      h.generation = "login-B";
+      view.render();
+      assert.deepEqual(reads.map(read => read.id), [42, 42, 42]);
+      assert.equal(reads[1].signal?.aborted, true, "owner change aborts the retry's GET");
+      assert.equal(reads[2].signal.aborted, false);
+      reads[2].resolve({ ...freshRide, price: 600 });
+      await view.settle();
+      reads[1].resolve({ ...freshRide, price: 999, matched_stop: "Акъяр" });
+      await view.settle();
+      assert.equal(sheet(view).props.ride.price, 600);
+      assert.equal(sheet(view).props.ride.matched_stop, undefined);
+      view.unmount();
+    }
+    await Promise.resolve();
+  },
+);
 console.log("Guest booking draft: "+(total-bad)+"/"+total+" passed");if(bad)process.exitCode=1;

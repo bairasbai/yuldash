@@ -15,6 +15,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { build } from "esbuild";
+import { all, bundleComponent, langMock, mount } from "./shallow-harness.mjs";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -220,6 +221,49 @@ await test("переключатель в «Безопасности» назв�
   assert.ok(safety.includes('appText("Проверенные водители на карте", "Картала раҫланған йөрөтөүселәр")'));
   assert.ok(safety.includes("В списке «Ближайшие» на карте показывать только проверенных водителей."));
   assert.ok(!safety.includes("принимать поездки"), "настройка ничего не «принимает» за человека");
+});
+
+for (const language of ["ru", "ba"]) await test("Safety screen reports a rejected filter write in " + language, async ({ fp, store }) => {
+  const checkedBefore = language === "ru";
+  store.set(KEY, JSON.stringify({ conditions: ["child"], seats: 4, verifiedOnly: checkedBefore }));
+  let rejectWrite = true;
+  globalThis.localStorage.setItem = (key, value) => {
+    if (rejectWrite) throw new Error("fixture storage quota");
+    store.set(key, String(value));
+  };
+  globalThis.__safetyFilterFixture = fp;
+  try {
+    const Screen = await bundleComponent("src/screens/SafetyScreen.tsx", {
+      mocks: {
+        "react-router-dom": "export const useNavigate = () => () => {}; export function Link() {return null;}",
+        "/i18n/lang": langMock(language),
+        "/filterPrefs": "export const loadFilters = (...args) => globalThis.__safetyFilterFixture.loadFilters(...args); export const saveVerifiedOnly = (...args) => globalThis.__safetyFilterFixture.saveVerifiedOnly(...args);",
+      },
+    });
+    const view = mount(Screen);
+    view.render();
+    const checkbox = () => all(view.tree).find(node => node.type === "input" && node.props.type === "checkbox");
+    const warning = () => all(view.tree).find(node => node.props?.role === "alert");
+
+    assert.equal(checkbox().props.checked, checkedBefore);
+    checkbox().props.onChange({ target: { checked: !checkedBefore } });
+    view.render();
+    assert.equal(checkbox().props.checked, checkedBefore, "a failed write keeps the last known selection");
+    assert.equal(fp.loadFilters().onlyTrusted, checkedBefore);
+    assert.equal(warning()?.props.children, language === "ru"
+      ? "Не получилось сохранить фильтр. Попробуй ещё раз."
+      : "Фильтрҙы һаҡлап булманы. Ҡабатлап ҡара.");
+
+    rejectWrite = false;
+    checkbox().props.onChange({ target: { checked: !checkedBefore } });
+    view.render();
+    assert.equal(checkbox().props.checked, !checkedBefore);
+    assert.equal(warning(), undefined);
+    assert.deepEqual(fp.loadFilters(), { conditions: ["child"], seats: 4, onlyTrusted: !checkedBefore });
+    view.unmount();
+  } finally {
+    delete globalThis.__safetyFilterFixture;
+  }
 });
 
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);

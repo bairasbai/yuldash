@@ -4,12 +4,14 @@
 //  точки GET /places/recent. Тап → создаём заявку POST /requests
 //  и ведём к откликам. RequireAuth. Все состояния.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { getFeatures } from "../features";
-import { ApiError } from "../api/client";
-import { fetchMyRoutes, type PopularRoute } from "../api/discovery";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import { fetchMyRoutes } from "../api/discovery";
 import { fetchRecentPlaces } from "../api/places";
 import { createRequest } from "../api/requests";
 import { LoadingList, ErrorState } from "../components/States";
@@ -23,9 +25,27 @@ interface RouteRow {
   count?: number;
 }
 
+interface ScreenScope {
+  read: AbortController | null;
+  submitting: boolean;
+}
+
 export default function RepeatTripScreen() {
+  const { status, user } = useAuth();
+  if (status !== "authed" || !user) return <LoadingList count={3} />;
+  return <AccountRepeatTrip key={user.id} userId={user.id} />;
+}
+
+function AccountRepeatTrip({ userId }: { userId: number }) {
   const { appText } = useLang();
   const navigate = useNavigate();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  // Только штатное открытие после проверки профиля может принять новое поколение.
+  const [owner] = useState(() => {
+    const account = getAccountSession();
+    return account?.userId === userId ? account : null;
+  });
+  const screen = useRef<ScreenScope | null>(null);
 
   const [status, setStatus] = useState<Status>("loading");
   const [routes, setRoutes] = useState<RouteRow[]>([]);
@@ -33,76 +53,81 @@ export default function RepeatTripScreen() {
   const [creating, setCreating] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const ownsScreen = useCallback((scope: ScreenScope) => (
+    screen.current === scope && owner !== null && isAccountSession(owner) && getFeatures().rides
+  ), [owner]);
+
+  useLayoutEffect(() => {
+    if (!owner || generation !== owner.generation || !isAccountSession(owner)) return;
+    const scope: ScreenScope = { read: null, submitting: false };
+    screen.current = scope;
+    return () => {
+      screen.current = null;
+      scope.read?.abort();
+    };
+  }, [generation, owner]);
+
+  const load = useCallback(async () => {
+    const scope = screen.current;
+    if (!scope || !ownsScreen(scope)) return;
+    scope.read?.abort();
+    const read = new AbortController();
+    scope.read = read;
+    const current = () => ownsScreen(scope) && scope.read === read && !read.signal.aborted;
     setStatus("loading");
     setError(null);
-    fetchMyRoutes(signal)
-      .then((rows: PopularRoute[]) => {
-        if (rows.length > 0) {
-          setRoutes(rows);
-          setRecentOnly(false);
-          setStatus("ready");
-        } else {
-          // Нет частых маршрутов → пробуем недавние точки как запасной вариант.
-          return fetchRecentPlaces(signal).then((recent) => {
-            setRoutes(
-              recent
-                .filter((r) => r.address)
-                .map((r) => ({ from_city: r.address, to_city: "" }))
-            );
-            setRecentOnly(true);
-            setStatus("ready");
-          });
-        }
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // /my-routes 404 (до деплоя) → мягко пробуем недавние.
-        if (e instanceof ApiError && e.status === 404) {
-          fetchRecentPlaces(signal)
-            .then((recent) => {
-              setRoutes(
-                recent
-                  .filter((r) => r.address)
-                  .map((r) => ({ from_city: r.address, to_city: "" }))
-              );
-              setRecentOnly(true);
-              setStatus("ready");
-            })
-            .catch((e2) => {
-              if (e2 instanceof ApiError && e2.status === 404) {
-                setRoutes([]);
-                setRecentOnly(true);
-                setStatus("ready");
-              } else setStatus("error");
-            });
-        } else setStatus("error");
+    try {
+      const frequent = await fetchMyRoutes(read.signal).catch((e: unknown) => {
+        if (e instanceof ApiError && e.status === 404) return [];
+        throw e;
       });
-  }, []);
+      if (!current()) return;
+      if (frequent.length > 0) {
+        setRoutes(frequent);
+        setRecentOnly(false);
+      } else {
+        // Пустой список или старый сервер без /my-routes — читаем запасной источник один раз.
+        const recent = await fetchRecentPlaces(read.signal).catch((e: unknown) => {
+          if (e instanceof ApiError && e.status === 404) return [];
+          throw e;
+        });
+        if (!current()) return;
+        setRoutes(recent.filter((r) => r.address).map((r) => ({ from_city: r.address, to_city: "" })));
+        setRecentOnly(true);
+      }
+      setStatus("ready");
+    } catch (e) {
+      if (current() && !(e instanceof Error && e.name === "AbortError")) setStatus("error");
+    }
+  }, [ownsScreen]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  useEffect(() => { void load(); }, [load]);
+
+  function openRequestForm() {
+    const scope = screen.current;
+    if (scope && !scope.submitting && ownsScreen(scope)) navigate("/request");
+  }
 
   async function repeat(r: RouteRow) {
-    if (creating || !getFeatures().rides) return;
-    const key = `${r.from_city}→${r.to_city}`;
-    // Недавняя точка без пары городов — ведём в форму заявки (не гадаем маршрут).
+    const scope = screen.current;
+    if (!scope || scope.submitting || !ownsScreen(scope)) return;
+    // Недавняя точка без пары городов — ведём в форму заявки.
     if (!r.to_city) {
       navigate("/request");
       return;
     }
-    setCreating(key);
+    scope.submitting = true;
+    setCreating(`${r.from_city}→${r.to_city}`);
     setError(null);
     try {
       const row = await createRequest({
         from_city: r.from_city,
         to_city: r.to_city,
       });
-      navigate(`/requests/${row.id}/responses`);
+      if (ownsScreen(scope)) navigate(`/requests/${row.id}/responses`);
     } catch (e) {
+      if (!ownsScreen(scope)) return;
+      scope.submitting = false;
       setError(
         e instanceof ApiError && e.message
           ? e.message
@@ -111,6 +136,8 @@ export default function RepeatTripScreen() {
       setCreating(null);
     }
   }
+
+  if (!owner || generation !== owner.generation || !isAccountSession(owner)) return <LoadingList count={3} />;
 
   return (
     <>
@@ -121,7 +148,7 @@ export default function RepeatTripScreen() {
       />
 
       {status === "loading" && <LoadingList count={3} />}
-      {status === "error" && <ErrorState onRetry={() => load()} />}
+      {status === "error" && <ErrorState onRetry={load} />}
 
       {status === "ready" &&
         (routes.length === 0 ? (
@@ -134,7 +161,7 @@ export default function RepeatTripScreen() {
                 "Сәфәр ҡылғас — маршрут тиҙ ҡабатлау өсөн бында күренәсәк."
               )}
             </p>
-            <button type="button" className="btn-primary" onClick={() => navigate("/request")}>
+            <button type="button" className="btn-primary" onClick={openRequestForm}>
               {appText("Создать заявку", "Заявка ҡалдыр")}
             </button>
           </div>
@@ -176,7 +203,7 @@ export default function RepeatTripScreen() {
                 </button>
               );
             })}
-            {error && <div className="auth__error">{error}</div>}
+            {error && <div className="auth__error" role="alert">{error}</div>}
           </div>
         ))}
     </>

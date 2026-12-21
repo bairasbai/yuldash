@@ -84,12 +84,13 @@ export function loadFilters(): FilterPrefs {
   };
 }
 
-function write(conditions: readonly NearbyCondition[], seats: number, choice: boolean | null): void {
+function write(conditions: readonly NearbyCondition[], seats: number, choice: boolean | null): boolean {
   try {
     const prefs = { conditions, seats: groupSize(seats) };
     localStorage.setItem(KEY, JSON.stringify(choice == null ? prefs : { ...prefs, verifiedOnly: choice }));
+    return true;
   } catch {
-    /* хранилище недоступно (приватный режим) — настройка живёт, пока открыт экран */
+    return false;
   }
 }
 
@@ -103,9 +104,9 @@ export function saveFilters(f: FilterPrefs): void {
 }
 
 /** Переключатель «Проверенные водители на карте» в «Безопасности» — это и есть выбор человека. */
-export function saveVerifiedOnly(on: boolean): void {
+export function saveVerifiedOnly(on: boolean): boolean {
   const { conditions, seats } = loadFilters();
-  write(conditions, seats, on);
+  return write(conditions, seats, on);
 }
 
 /**

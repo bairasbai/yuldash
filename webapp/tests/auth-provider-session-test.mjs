@@ -62,6 +62,24 @@ await test('startup rejected request from A cannot make B a guest',async()=>{
 await test('late manual profile refresh cannot replace B',async()=>{
   await readyA();const refresh=render().refresh();await loginB();h.requests[1].resolve(A);await refresh;assertB();
 });
+await test('older manual profile refresh cannot replace the latest profile of the same account', async () => {
+  await readyA();
+  const generation = h.generation;
+  const older = render().refresh();
+  const latest = render().refresh();
+  assert.equal(h.requests.length, 3);
+
+  const freshProfile = { ...A, name: 'Latest A', avatar_url: '/synthetic/current.png' };
+  h.requests[2].resolve(freshProfile);
+  await latest;
+  assert.deepEqual(render().user, freshProfile);
+
+  h.requests[1].resolve({ ...A, name: 'Earlier A', avatar_url: '/synthetic/old.png' });
+  await older;
+  assert.deepEqual(render().user, freshProfile);
+  assert.equal(render().status, 'authed');
+  assert.equal(h.generation, generation);
+});
 await test('logout waiting for reconciliation never signs out a newer account',async()=>{
   await readyA();h.reconcileGate=deferred();const logout=render().logout();await loginB();h.reconcileGate.resolve();await logout;
   assert.deepEqual(h.logoutBearers,[]);assertB();assert.deepEqual(h.clears,[]);
