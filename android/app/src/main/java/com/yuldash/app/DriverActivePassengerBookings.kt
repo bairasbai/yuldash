@@ -111,7 +111,11 @@ internal fun rememberDriverActivePassengerBookings(
                             refusal.content()
                         }
                         AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = { onOpenTrip(b.bookingId) })
-                        if (b.status == "onboard" || "pickup" !in b.pausedMeetingPoints) {
+                        // Seasonal pause hides the meeting point, but the driver still needs to mark
+                        // arrival ("Подъезжаю") and boarding ("Сел"). Show controls for confirmed/
+                        // onboard regardless of pausedMeetingPoints; the pause only suppresses the
+                        // meeting point UI, not the arrival/boarding flow.
+                        if (b.status == "onboard" || b.status == "confirmed") {
                             DriverBoardingControls(
                                 b.bookingId, b.status, b.boardingUndoSecondsAt(SystemClock.elapsedRealtime()),
                                 passengerId = b.passengerId, passengerName = b.passengerName,
