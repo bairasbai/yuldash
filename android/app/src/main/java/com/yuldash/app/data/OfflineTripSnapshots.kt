@@ -244,13 +244,9 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     @Synchronized fun forgetDetails(bookingId: Int) { details.remove(bookingId); driverCodes.remove(bookingId); changed() }
     suspend fun privateChanged(owner: SnapshotOwner, bookingId: Int, invalidateLiveReads: Boolean = false): SnapshotPersistence {
         val revocation = synchronized(this) {
-            if (!current(owner)) return SnapshotPersistence.STALE
-            val ticket = gate.ticket() ?: return SnapshotPersistence.STALE
+            val ticket = gate.ticket()?.takeIf { current(owner) } ?: return SnapshotPersistence.STALE
             val revoked = gate.revokeCold(ticket, bookingId, invalidateLiveReads) ?: return SnapshotPersistence.STALE
-            if (invalidateLiveReads) {
-                warmFallbacks.remove(bookingId)
-                forgetLive(owner, bookingId)
-            } else forgetDetails(bookingId)
+            if (invalidateLiveReads) { warmFallbacks.remove(bookingId); forgetLive(owner, bookingId) } else forgetDetails(bookingId)
             revoked
         }
         val store = repo(owner) ?: return SnapshotPersistence.NOT_DURABLE
@@ -260,21 +256,16 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         coldPassport.revokeColdDurably(owner, bookingId)
     fun retryRemovedPassports(bookingIds: Set<Int>) = coldPassport.retryRemovedPassports(bookingIds)
 
-    override fun revoked(owner: SnapshotOwner, bookingId: Int) {
-        synchronized(this) {
-            if (current(owner)) { live.remove(bookingId); details.remove(bookingId); driverCodes.remove(bookingId); histories.remove(bookingId); terminals.remove(bookingId); warmFallbacks.remove(bookingId); changed() }
-        }
+    override fun revoked(owner: SnapshotOwner, bookingId: Int) = synchronized(this) {
+        if (current(owner)) { live.remove(bookingId); details.remove(bookingId); driverCodes.remove(bookingId); histories.remove(bookingId); terminals.remove(bookingId); warmFallbacks.remove(bookingId); changed() }
     }
     override suspend fun coldDenied(ticket: SnapshotTicket, bookingId: Int): SnapshotPersistence =
         privateChanged(ticket.owner, bookingId)
     @Synchronized fun forgetLive(owner: SnapshotOwner, bookingId: Int) {
         if (current(owner)) { live.remove(bookingId); driverCodes.remove(bookingId); if (details[bookingId]?.details?.status !in setOf("done", "cancelled")) details.remove(bookingId); changed() }
     }
-    @Synchronized fun failedDetails(proof: SnapshotNetworkProof) {
-        gate.withCurrentRejectedDetails(proof) {
-            failedDetails(proof.request.ticket, proof.request.bookingId, false)
-        }
-    }
+    @Synchronized fun failedDetails(proof: SnapshotNetworkProof) =
+        gate.withCurrentRejectedDetails(proof) { failedDetails(proof.request.ticket, proof.request.bookingId, false) }
 
     @Synchronized fun failedDetails(ticket: SnapshotTicket?, bookingId: Int, fallbackAllowed: Boolean) {
         ticket ?: return
