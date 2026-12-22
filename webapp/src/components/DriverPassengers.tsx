@@ -420,7 +420,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                       Не раньше срока от сервера (`no_show_at`: выезд или «Подъезжаю» + 15 минут, решения
                       18.10.2026): до него — неактивная кнопка и подпись «можно отметить с …», после —
                       кнопка и вопрос «Точно?»; на поездке с остановками сначала «Подъезжаю». */}
-                  {st === CONFIRMED && (
+                  {st === CONFIRMED && !pickupPaused && (
                     <DriverNoShow
                       bookingId={b.booking_id} control={b} onRefresh={reload}
                       noShowAt={b.no_show_at}
