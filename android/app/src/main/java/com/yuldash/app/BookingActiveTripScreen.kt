@@ -1466,7 +1466,9 @@ internal fun ActiveTripContent(
         OfflineTripSnapshots.currentOwner() == tripOwner &&
         (isCurrentReceiptParent?.invoke() ?: (voiceScope.isActive && isCurrentParent?.invoke() != false))
     val codeRevision = bookingId?.let { OfflineTripSnapshots.projection(it)?.codeProof?.request?.ticket?.sequence }
-    val offlinePassState = rememberActiveTripOfflinePass(bookingId, tripSession, boardingCode, bookingStatus.takeIf { it in setOf("done", "cancelled") }, role, pickupDetails, bookingStatus, codeRevision) { isTripSessionCurrent() && bookingId?.let(OfflineTripSnapshots::allowsLive) == true }
+    // Load TripPass unconditionally for passengers so pause notice works on cold restart.
+    // The CODE loading logic inside only runs when allowsLive is true.
+    val offlinePassState = rememberActiveTripOfflinePass(bookingId, tripSession, boardingCode, bookingStatus.takeIf { it in setOf("done", "cancelled") }, role, pickupDetails, bookingStatus, codeRevision) { isTripSessionCurrent() }
     var tripPass by offlinePassState::pass
     fun isTripDetailsCurrent() = voiceScope.isActive && isTripSessionCurrent() && bookingStatus != "done" && bookingStatus != "cancelled"
     fun isTripChatActive() = isTripDetailsCurrent() && (bookingId == null || OfflineTripSnapshots.allowsLive(bookingId))

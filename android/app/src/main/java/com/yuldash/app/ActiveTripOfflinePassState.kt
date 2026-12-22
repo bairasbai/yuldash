@@ -24,9 +24,14 @@ import com.yuldash.app.data.*
     val context = LocalContext.current
     val state = remember(bookingId, session) { ActiveTripOfflinePassState() }
     val current by rememberUpdatedState(isCurrent)
+    // Load TripPass from disk synchronously so the pause notice is available on first render.
+    val id = bookingId
+    if (id != null && !TripPassStore.isHidden(id) && role != "driver" && (terminal == null)) {
+        val loaded = TripPassStore.load(context, id)
+        if (loaded != null) state.pass = loaded
+    }
     LaunchedEffect(bookingId, code, state.retry, terminal, role, details, status, codeRevision) {
         val id = bookingId ?: return@LaunchedEffect
-        state.pass = TripPassStore.load(context, id)
         val actual = OfflineTripSnapshots.projection(id)?.details
         val passDetails = offlinePassDetails(actual, id, status)
         val currentCode = OfflineTripSnapshots.currentBoardingCode(id)
