@@ -37,6 +37,8 @@ import com.yuldash.app.data.SnapshotPreferencesDisk
 import com.yuldash.app.data.SnapshotWiringFixture
 import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.ui.theme.YuldashTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import java.util.concurrent.CountDownLatch
@@ -67,17 +69,19 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         TripPassStore.initStores(passPlain, passSecure)
     }
 
-    private suspend fun saveCold(): ColdTripPassport {
+    private suspend fun saveCold(restart: Boolean = true): ColdTripPassport {
         OfflineTripSnapshots.init(context)
         ApiClient.getBookingDetails(11).getOrThrow()
         ApiClient.getBoardingCode(11).getOrThrow()
         val pass = requireNotNull(OfflineTripSnapshots.privatePass(11))
         assertEquals(SnapshotPersistence.COMMITTED, OfflineTripSnapshots.saveColdPassport(context, pass,
             expectedGeneration = ApiClient.queueSessionGeneration()))
-        passPlain = passPlain.restarted(); passSecure = passSecure.restarted()
-        TripPassStore.initStores(passPlain, passSecure)
-        reopenAuthority()
-        OfflineTripSnapshots.init(context)
+        if (restart) {
+            passPlain = passPlain.restarted(); passSecure = passSecure.restarted()
+            TripPassStore.initStores(passPlain, passSecure)
+            reopenAuthority()
+            OfflineTripSnapshots.init(context)
+        }
         return requireNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
     }
 
@@ -185,11 +189,11 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
     @Test fun readingThePauseFromTheMapInvalidatesTheOlderColdPassportWithoutAnotherGet() =
         mapPauseInvalidatesOlderPassport(background = false)
 
-    @Test fun readingThePauseFromTheMapInBackgroundInvalidatesTheOlderColdPassport() =
+    @Test fun aLateCodeCannotResaveTheOlderPassportAfterTheMapConfirmsAPauseInBackground() =
         mapPauseInvalidatesOlderPassport(background = true)
 
-    private fun mapPauseInvalidatesOlderPassport(background: Boolean) {
-        runBlocking { saveCold() }
+    private fun mapPauseInvalidatesOlderPassport(background: Boolean): Unit = runBlocking {
+        saveCold(restart = !background)
         val requested = CountDownLatch(1)
         val reply = CountDownLatch(1)
         usePausedPickupResponse {
@@ -199,39 +203,67 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
             }
         }
         val before = requests.count { it.path == "/bookings/11/details" }
-        val lifecycleOwner = TestOwner()
-        val label = "Проверить карту"
-        val rejected = "Не получилось проверить место встречи. Повтори попытку."
-        compose.setContent {
-            YuldashTheme(darkTheme = false) {
-                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru, LocalLifecycleOwner provides lifecycleOwner) {
-                    MeetingMapButton(11, "passenger", 2, "pickup", 55.1, 55.2,
-                        label = label, title = "Посадка")
+        val codeRequested = CountDownLatch(1)
+        val codeReply = CountDownLatch(1)
+        val pauseResponse = handler
+        if (background) {
+            ApiClient.testTimeoutMs = 15_000
+            handler = { request ->
+                when {
+                    request.path == "/bookings/11/boarding-code" -> {
+                        codeRequested.countDown()
+                        check(codeReply.await(15, TimeUnit.SECONDS))
+                        defaultResponse(request)
+                    }
+                    request.path == "/bookings/11/details" &&
+                        requests.count { it.path == request.path } > before + 1 -> MockResponse().setResponseCode(503)
+                    else -> pauseResponse(request)
                 }
             }
         }
-        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.RESUMED }
-        compose.onNodeWithText(label).performClick()
-        if (background) {
-            try {
-                assertTrue(requested.await(10, TimeUnit.SECONDS))
+        val pendingCode = if (background) async(Dispatchers.IO) { ApiClient.getBoardingCode(11) } else null
+        val lifecycleOwner = TestOwner()
+        val label = "Проверить карту"
+        val rejected = "Не получилось проверить место встречи. Повтори попытку."
+        try {
+            if (pendingCode != null) assertTrue(codeRequested.await(10, TimeUnit.SECONDS))
+            compose.setContent {
+                YuldashTheme(darkTheme = false) {
+                    CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru, LocalLifecycleOwner provides lifecycleOwner) {
+                        MeetingMapButton(11, "passenger", 2, "pickup", 55.1, 55.2,
+                            label = label, title = "Посадка")
+                    }
+                }
+            }
+            compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.RESUMED }
+            compose.onNodeWithText(label).performClick()
+            if (background) {
+                compose.waitUntil(5000) { requested.count == 0L }
                 compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.STARTED }
                 compose.onNodeWithText(label).assertDoesNotExist()
-            } finally {
                 reply.countDown()
+                show(label)
+                compose.onNodeWithText(rejected).assertDoesNotExist()
+            } else {
+                show(rejected)
             }
-            show(label)
-            compose.onNodeWithText(rejected).assertDoesNotExist()
-        } else {
-            show(rejected)
+            assertEquals(before + 1, requests.count { it.path == "/bookings/11/details" })
+        } finally {
+            reply.countDown()
+            codeReply.countDown()
         }
-        assertEquals(before + 1, requests.count { it.path == "/bookings/11/details" })
+        // A successful held code would normally trigger a cold save in the screen's active flow.
+        if (pendingCode?.await()?.isSuccess == true) {
+            OfflineTripSnapshots.privatePass(11)?.let {
+                OfflineTripSnapshots.saveColdPassport(context, it, expectedGeneration = ApiClient.queueSessionGeneration())
+            }
+        }
         server.shutdown()
         TripPassStore.initStores(passPlain.restarted(), passSecure.restarted())
         reopenAuthority()
         OfflineTripSnapshots.init(context)
         assertNull("The paused map cannot be restored from the previous grant",
-            runBlocking { OfflineTripSnapshots.loadColdPassport(owner(), 11) })
+            OfflineTripSnapshots.loadColdPassport(owner(), 11))
     }
 
     @Test fun backgroundHidesColdPrivatePixelsAndAccessibility() {

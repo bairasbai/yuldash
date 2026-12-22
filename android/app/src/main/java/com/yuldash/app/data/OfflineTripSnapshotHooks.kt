@@ -52,7 +52,9 @@ internal object OfflineTripSnapshotHooks {
     }
 
     suspend fun details(bookingId: Int, expectedGeneration: Long? = null,
-        navigation: TripNavigationReadGate? = null): Result<BookingDetailsDto> {
+        navigation: TripNavigationReadGate? = null,
+        shouldObserve: (BookingDetailsDto) -> Boolean = { true },
+    ): Result<BookingDetailsDto> {
         navigation?.checkOpen()
         prepareRead()
         val started = android.os.SystemClock.elapsedRealtime()
@@ -68,7 +70,7 @@ internal object OfflineTripSnapshotHooks {
         if (result.isFailure && result.exceptionOrNull() !is java.io.IOException && result.exceptionOrNull() !is ApiException) read.invalid()
         navigation?.checkOpen()
         if (result.isFailure) OfflineTripSnapshots.failedDetails(read.ticket, bookingId, read.fallbackAllowed)
-        result.getOrNull()?.let { value -> read.proof()?.let {
+        result.getOrNull()?.takeIf(shouldObserve)?.let { value -> read.proof()?.let {
             if (!OfflineTripSnapshots.acceptDetails(it, value)) {
                 OfflineTripSnapshots.failedDetails(it)
                 return Result.failure(ApiException(409, "", "snapshot_superseded"))

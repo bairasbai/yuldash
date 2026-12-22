@@ -56,29 +56,30 @@ internal fun MeetingMapButton(
                     val fresh = ApiClient.authorized(
                         "GET", "/bookings/$bookingId/details", null, owner, freshRead = true,
                     ).mapCatching { parseBookingDetailsDto(it) }.getOrNull()
-                    if (passportOwner != null && fresh != null && fresh.bookingId == bookingId && fresh.role == role &&
-                        fresh.pausedMeetingPoints.isNotEmpty() && ApiClient.isCurrentSession(owner)) {
-                        // The follow-up details and boarding-code requests may never arrive.
-                        OfflineTripSnapshots.revokeColdDurably(passportOwner, bookingId)
-                    }
-                    if (!canOpen()) return@launch
-                    val proposal = fresh?.meetingProposal
-                    val samePoint = when {
-                        proposalId != null -> proposal != null && proposal.proposalId == proposalId && proposal.kind == kind &&
-                            !proposal.branchPaused && !proposal.clear && proposal.lat == lat && proposal.lng == lng
-                        fresh == null || kind in fresh.pausedMeetingPoints -> false
-                        kind == "pickup" -> fresh.meetLat == lat && fresh.meetLng == lng
-                        else -> fresh.alightLat == lat && fresh.alightLng == lng
-                    }
-                    val visible = if (role == "driver") fresh?.status in setOf("confirmed", "onboard")
-                        else fresh?.status in setOf("pending", "confirmed", "onboard")
-                    if (fresh != null && fresh.bookingId == bookingId && fresh.role == role &&
-                        visible && fresh.meetingVersion == version && samePoint) {
-                        val uri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(title)})")
-                        runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)) }
-                    } else {
-                        failed = true
-                        if (fresh != null) changed()
+                        ?.takeIf { it.bookingId == bookingId && it.role == role }
+                    val observedPause = fresh?.pausedMeetingPoints.orEmpty().isNotEmpty()
+                    try {
+                        if (!canOpen()) return@launch
+                        val proposal = fresh?.meetingProposal
+                        val samePoint = when {
+                            proposalId != null -> proposal != null && proposal.proposalId == proposalId && proposal.kind == kind &&
+                                !proposal.branchPaused && !proposal.clear && proposal.lat == lat && proposal.lng == lng
+                            fresh == null || kind in fresh.pausedMeetingPoints -> false
+                            kind == "pickup" -> fresh.meetLat == lat && fresh.meetLng == lng
+                            else -> fresh.alightLat == lat && fresh.alightLng == lng
+                        }
+                        val visible = if (role == "driver") fresh?.status in setOf("confirmed", "onboard")
+                            else fresh?.status in setOf("pending", "confirmed", "onboard")
+                        if (fresh != null && visible && fresh.meetingVersion == version && samePoint) {
+                            val uri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(title)})")
+                            runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)) }
+                        } else failed = true
+                        if (fresh != null && (failed || observedPause)) changed()
+                    } finally {
+                        // A map read can confirm a pause even if the app went to the background.
+                        if (observedPause && passportOwner != null && ApiClient.isCurrentSession(owner)) {
+                            OfflineTripSnapshots.privateChanged(passportOwner, bookingId, invalidateLiveReads = true)
+                        }
                     }
                 } finally {
                     loading = false

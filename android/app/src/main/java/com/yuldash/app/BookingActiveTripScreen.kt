@@ -378,6 +378,22 @@ internal fun BookingScreen(
     val statusChanged by rememberUpdatedState(onBookingStatusChange)
     fun isBookingDisplayCurrent() = bookingScope.isActive && detailsSession == ApiClient.queueSessionGeneration() &&
         OfflineTripSnapshots.currentOwner() == bookingOwner && (currentParent?.invoke() != false)
+    suspend fun applyDetails(loaded: com.yuldash.app.data.BookingDetailsDto, session: Long, announceStatus: Boolean) {
+        if (!isBookingDisplayCurrent()) return
+        if (!ride.matchesPrivateBookingRide(loaded.bookingId, loaded.rideId)) {
+            detailsError = true
+            return
+        }
+        rawDetails = loaded
+        detailsError = false
+        if (announceStatus && loaded.status.isNotBlank()) statusChanged(loaded.status)
+        // Пассажир сохраняет свежие условия встречи вместе с кодом посадки.
+        if (loaded.contactUnlocked && loaded.role == "passenger" && loaded.status in CONTACT_STATUSES && !TripPassStore.isHidden(loaded.bookingId)) {
+            offlineSaveBusy = true
+            offlineSaveFailed = !saveTripPass(context, loaded, session)
+            offlineSaveBusy = false
+        } else offlineSaveFailed = false
+    }
     LaunchedEffect(bookingId, detailsReload) {
         val bid = bookingId ?: return@LaunchedEffect
         val session = detailsSession
@@ -386,24 +402,7 @@ internal fun BookingScreen(
         val result = ApiClient.getBookingDetails(bid)
         if (session != ApiClient.queueSessionGeneration() || !isBookingDisplayCurrent()) return@LaunchedEffect
         result
-            .onSuccess { loaded ->
-                if (!ride.matchesPrivateBookingRide(bid, loaded.rideId)) {
-                    detailsError = true
-                    return@onSuccess
-                }
-                detailsSession = session
-                rawDetails = loaded; detailsError = false
-                if (loaded.status.isNotBlank()) statusChanged(loaded.status)
-                // F11: как только бронь подтверждена (телефон/встреча открыты) — сохраняем офлайн-паспорт.
-                // Так экран активной поездки поднимет данные без сети на трассе без связи.
-                // Только ПАССАЖИРУ (RS-03 А): паспорт с кодом посадки — его документ, на устройстве
-                // водителя он чужой файл (план RS-03, Android п.1).
-                if (loaded.contactUnlocked && loaded.role == "passenger" && loaded.status in CONTACT_STATUSES && !TripPassStore.isHidden(bid)) {
-                    offlineSaveBusy = true
-                    offlineSaveFailed = !saveTripPass(context, loaded, session)
-                    offlineSaveBusy = false
-                } else offlineSaveFailed = false
-            }
+            .onSuccess { applyDetails(it, session, announceStatus = true) }
             .onFailure { detailsError = true }
         detailsLoading = false
     }
@@ -492,11 +491,9 @@ internal fun BookingScreen(
             isCurrent = { isBookingDisplayCurrent() && details?.let(OfflineTripSnapshots::currentAcceptedDetails) == true && canSharePending },
             onDismiss = { showPendingShare = false }, onTrustedContacts = onTrustedContacts)
     }
-    // Ждёт ответа водителя — тихо сверяемся с сервером, пока экран на виду: пуш может не дойти, а
-    // подтверждение открывает телефон и точку встречи (приёмка 18.10). Сменился статус — полная загрузка.
-    BookingPendingRefresh(bookingId, bookingPending, details?.status, detailsSession, onDetails = { loaded ->
-        if (isBookingDisplayCurrent() && ride.matchesPrivateBookingRide(loaded.bookingId, loaded.rideId)) rawDetails = loaded
-    }) { detailsReload++ }
+    BookingPendingRefresh(bookingId, !detailsLoading && (bookingPending || rawDetails.hasMeetingToRefresh()),
+        bookingPending, rawDetails, detailsSession, onDetails = { applyDetails(it, detailsSession, announceStatus = false) }
+    ) { detailsReload++ }
     val passengerCancellation = if (bookingId != null && onCancelBooking == null) {
         rememberPassengerCancellation(detailsSession, bookingId, "pending".takeIf { bookingPending },
             isCurrent = ::isBookingDisplayCurrent) { result ->

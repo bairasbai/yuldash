@@ -9,27 +9,44 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BookingDetailsDto
+import com.yuldash.app.data.OfflineTripSnapshotHooks
 import kotlinx.coroutines.delay
 
-/** Keep a pending booking fresh only while the screen is visible. */
+internal fun BookingDetailsDto?.hasMeetingToRefresh(): Boolean {
+    val details = this ?: return false
+    return details.status in CONTACT_STATUSES &&
+        (details.routeDetour || details.meetingVersion > 0 || details.meetLat != null || details.alightLat != null ||
+            details.meetLandmarkId != null || details.alightLandmarkId != null ||
+            details.meetingProposal != null || details.pausedMeetingPoints.isNotEmpty())
+}
+
+/** Pending status and agreed points stay fresh while the booking is visible. */
 @Composable
 internal fun BookingPendingRefresh(
-    bookingId: Int?, pending: Boolean, detailsStatus: String?, session: Long,
-    onDetails: (BookingDetailsDto) -> Unit, onChanged: () -> Unit,
+    bookingId: Int?, enabled: Boolean, pending: Boolean, details: BookingDetailsDto?, session: Long,
+    onDetails: suspend (BookingDetailsDto) -> Unit, onChanged: () -> Unit,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestStatus by rememberUpdatedState(detailsStatus)
+    val latestDetailsValue by rememberUpdatedState(details)
     val latestChanged by rememberUpdatedState(onChanged)
     val latestDetails by rememberUpdatedState(onDetails)
-    LaunchedEffect(bookingId, pending, lifecycleOwner, session) {
-        val id = bookingId?.takeIf { pending } ?: return@LaunchedEffect
+    LaunchedEffect(bookingId, enabled, pending, lifecycleOwner, session) {
+        val id = bookingId?.takeIf { enabled } ?: return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (session == ApiClient.queueSessionGeneration()) {
                 delay(PENDING_BOOKING_REFRESH_MS)
                 if (session != ApiClient.queueSessionGeneration()) return@repeatOnLifecycle
-                val fresh = ApiClient.getBookingDetails(id).getOrNull() ?: continue
+                val previous = latestDetailsValue
+                // Unchanged polling results must not revoke a valid offline passport.
+                val changed: (BookingDetailsDto) -> Boolean = { fresh ->
+                    pending || previous == null || fresh.status != previous.status ||
+                        fresh.contactUnlocked != previous.contactUnlocked || fresh.meetingVersion != previous.meetingVersion ||
+                        fresh.meetingProposal != previous.meetingProposal || fresh.pausedMeetingPoints != previous.pausedMeetingPoints
+                }
+                val fresh = OfflineTripSnapshotHooks.details(id, session, shouldObserve = changed)
+                    .getOrNull()?.takeIf(changed) ?: continue
                 if (session != ApiClient.queueSessionGeneration()) return@repeatOnLifecycle
-                if (fresh.status != latestStatus) latestChanged() else latestDetails(fresh)
+                if (fresh.status != previous?.status) latestChanged() else latestDetails(fresh)
             }
         }
     }

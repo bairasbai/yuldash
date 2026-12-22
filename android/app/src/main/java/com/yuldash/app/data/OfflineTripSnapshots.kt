@@ -242,10 +242,17 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     }
     @Synchronized fun projection(bookingId: Int): TripPrivateProjection? = details[bookingId]?.takeIf { freshDetails(it.details) }
     @Synchronized fun forgetDetails(bookingId: Int) { details.remove(bookingId); driverCodes.remove(bookingId); changed() }
-    suspend fun privateChanged(owner: SnapshotOwner, bookingId: Int): SnapshotPersistence {
-        if (!current(owner) || bookingId <= 0) return SnapshotPersistence.STALE
-        val revocation = gate.ticket()?.let { gate.revokeCold(it, bookingId) } ?: return SnapshotPersistence.STALE
-        forgetDetails(bookingId)
+    suspend fun privateChanged(owner: SnapshotOwner, bookingId: Int, invalidateLiveReads: Boolean = false): SnapshotPersistence {
+        val revocation = synchronized(this) {
+            if (!current(owner)) return SnapshotPersistence.STALE
+            val ticket = gate.ticket() ?: return SnapshotPersistence.STALE
+            val revoked = gate.revokeCold(ticket, bookingId, invalidateLiveReads) ?: return SnapshotPersistence.STALE
+            if (invalidateLiveReads) {
+                warmFallbacks.remove(bookingId)
+                forgetLive(owner, bookingId)
+            } else forgetDetails(bookingId)
+            revoked
+        }
         val store = repo(owner) ?: return SnapshotPersistence.NOT_DURABLE
         return publish(durableAck = true) { store.revokeCold(revocation) }
     }
