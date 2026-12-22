@@ -64,6 +64,15 @@ internal fun currentTripPrivateDetails(bookingId: Int?): BookingDetailsDto? = bo
 internal fun currentTripPassengerDetails(bookingId: Int?): BookingDetailsDto? = bookingId?.let {
     OfflineTripSnapshots.projection(it)?.details?.takeIf { it.role == "passenger" && OfflineTripSnapshots.freshDetails(it) }
 }
+
+/** Passenger details for the meeting-points UI, falling back to cached projection when offline.
+ *  The pause notice (SeasonalDetourNotice) needs only pausedMeetingPoints and meetingProposal.branchPaused,
+ *  which are preserved in the cached projection even when freshDetails is false. */
+internal fun currentTripPassengerDetailsOrCached(bookingId: Int?): BookingDetailsDto? = bookingId?.let {
+    // First try fresh projection (online)
+    OfflineTripSnapshots.projection(it)?.details?.takeIf { it.role == "passenger" && OfflineTripSnapshots.freshDetails(it) }
+        ?: OfflineTripSnapshots.cachedPassengerProjection(it)?.details?.takeIf { it.role == "passenger" && (it.pausedMeetingPoints.isNotEmpty() || it.meetingProposal?.branchPaused == true) }
+}
 internal fun currentOwnBookingDetails(value: BookingDetailsDto?): BookingDetailsDto? = value?.takeIf {
     OfflineTripSnapshots.freshDetails(it) && (it.role == "passenger" || OfflineTripSnapshots.privateDetails(it))
 }

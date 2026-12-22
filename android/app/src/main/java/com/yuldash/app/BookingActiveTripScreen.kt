@@ -2101,11 +2101,11 @@ internal fun ActiveTripContent(
                         if (showChat || !isTripChatActive()) null else currentFareDetails()
                     }
                 }
-                currentTripPassengerDetails(bookingId)?.let { details ->
+                currentTripPassengerDetailsOrCached(bookingId)?.let { details ->
                     details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
                     details.meetingProposal?.takeIf { it.branchPaused }?.let { SeasonalDetourNotice(it.kind) }
                 }
-                PassengerMeetingPoints(currentTripPassengerDetails(bookingId), isCurrentParent = ::isTripChatActive,
+                PassengerMeetingPoints(currentTripPassengerDetailsOrCached(bookingId), isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 currentTripPrivateDetails(bookingId)?.takeIf { it.role == "driver" }?.let { details ->
                     details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
