@@ -2101,10 +2101,9 @@ internal fun ActiveTripContent(
                         if (showChat || !isTripChatActive()) null else currentFareDetails()
                     }
                 }
-                currentTripPassengerDetailsOrCached(bookingId)?.let { details ->
-                    details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
-                    details.meetingProposal?.takeIf { it.branchPaused }?.let { SeasonalDetourNotice(it.kind) }
-                }
+                // On cold restart the in-memory projection is empty, but the offline TripPass
+                // (loaded from disk) still has pausedMeetingPoints. Use it for the pause notice.
+                tripPass?.pausedMeetingPoints?.forEach { SeasonalDetourNotice(it) }
                 PassengerMeetingPoints(currentTripPassengerDetailsOrCached(bookingId), isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 currentTripPrivateDetails(bookingId)?.takeIf { it.role == "driver" }?.let { details ->
