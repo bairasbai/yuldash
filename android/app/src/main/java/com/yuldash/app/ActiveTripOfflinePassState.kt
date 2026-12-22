@@ -61,6 +61,9 @@ internal fun Modifier.tripAuthorityDraw(current: () -> Boolean): Modifier =
 internal fun currentTripPrivateDetails(bookingId: Int?): BookingDetailsDto? = bookingId?.let {
     OfflineTripSnapshots.projection(it)?.details?.takeIf(OfflineTripSnapshots::privateDetails)
 }
+internal fun currentTripPassengerDetails(bookingId: Int?): BookingDetailsDto? = bookingId?.let {
+    OfflineTripSnapshots.projection(it)?.details?.takeIf { it.role == "passenger" && OfflineTripSnapshots.freshDetails(it) }
+}
 internal fun currentOwnBookingDetails(value: BookingDetailsDto?): BookingDetailsDto? = value?.takeIf {
     OfflineTripSnapshots.freshDetails(it) && (it.role == "passenger" || OfflineTripSnapshots.privateDetails(it))
 }

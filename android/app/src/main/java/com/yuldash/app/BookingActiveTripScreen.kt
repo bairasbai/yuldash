@@ -887,6 +887,10 @@ internal fun BookingScreen(
                             }
                         }
                     }
+                    currentOwnBookingDetails(details)?.let { fareDetails ->
+                        fareDetails.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
+                        fareDetails.meetingProposal?.takeIf { it.branchPaused }?.let { SeasonalDetourNotice(it.kind) }
+                    }
                     PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent,
                         completionScope = bookingScope, detourActions = detourUi?.card) { detailsReload++ }
                     if (!bookingCancelled) driverRefusal?.content?.invoke()
@@ -2097,7 +2101,11 @@ internal fun ActiveTripContent(
                         if (showChat || !isTripChatActive()) null else currentFareDetails()
                     }
                 }
-                PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
+                currentTripPassengerDetails(bookingId)?.let { details ->
+                    details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
+                    details.meetingProposal?.takeIf { it.branchPaused }?.let { SeasonalDetourNotice(it.kind) }
+                }
+                PassengerMeetingPoints(currentTripPassengerDetails(bookingId), isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 currentTripPrivateDetails(bookingId)?.takeIf { it.role == "driver" }?.let { details ->
                     details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
