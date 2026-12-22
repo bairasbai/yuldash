@@ -58,6 +58,7 @@ internal fun MeetingMapButton(
                     ).mapCatching { parseBookingDetailsDto(it) }.getOrNull()
                         ?.takeIf { it.bookingId == bookingId && it.role == role }
                     val observedPause = fresh?.pausedMeetingPoints.orEmpty().isNotEmpty()
+                    var refresh = false
                     try {
                         if (!canOpen()) return@launch
                         val proposal = fresh?.meetingProposal
@@ -74,12 +75,15 @@ internal fun MeetingMapButton(
                             val uri = Uri.parse("geo:$lat,$lng?q=$lat,$lng(${Uri.encode(title)})")
                             runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)) }
                         } else failed = true
-                        if (fresh != null && (failed || observedPause)) changed()
+                        refresh = fresh != null && (failed || observedPause)
                     } finally {
                         // A map read can confirm a pause even if the app went to the background.
                         if (observedPause && passportOwner != null && ApiClient.isCurrentSession(owner)) {
                             OfflineTripSnapshots.privateChanged(passportOwner, bookingId, invalidateLiveReads = true)
                         }
+                        // Reload only after the stale authority is gone; otherwise the refresh
+                        // reuses the old live permit and the pause revokes it again.
+                        if (refresh) changed()
                     }
                 } finally {
                     loading = false
