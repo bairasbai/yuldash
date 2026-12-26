@@ -2953,14 +2953,7 @@ object ApiClient {
         } ?: return staleSession()
         val body = JSONObject().put("standing", standing).put("expected_stop_revision", expectedStopRevision)
         return call("PUT", "/instant/orders/$orderId/stop", body, auth = true, expectedGeneration = expectedGeneration)
-            .mapCatching { response ->
-                require(response.opt("ok") == true && response.opt("standing") == standing)
-                val order = response.getJSONObject("order")
-                require(order.opt("id") == orderId && order.opt("driver_id") == driverId)
-                require(order.opt("status") == "onboard" && order.opt("standing") == standing)
-                require(order.opt("stop_revision") == expectedStopRevision + 1)
-                order.toInstantOrderDto()
-            }
+            .mapCatching { it.toUpdatedInstantStop(orderId, driverId, standing, expectedStopRevision) }
     }
 
     /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
@@ -2995,17 +2988,7 @@ object ApiClient {
      *  Клиент дёргает через `alternativesAfterSec` секунд поиска. Пустой список — предлагать
      *  нечего, честно ждём дальше. Молчаливой подмены класса нет: решает пассажир. */
     suspend fun getInstantAlternatives(orderId: Int): Result<Pair<Int, List<InstantAlternativeDto>>> =
-        call("GET", "/instant/orders/$orderId/alternatives", null, auth = true).map { o ->
-            val arr = o.optJSONArray("options") ?: JSONArray()
-            o.optInt("after_sec", 20) to (0 until arr.length()).map { i ->
-                val c = arr.getJSONObject(i)
-                InstantAlternativeDto(
-                    category = c.optString("category"),
-                    price = c.optInt("price"),
-                    priceDiff = c.optInt("price_diff"),
-                )
-            }
-        }
+        call("GET", "/instant/orders/$orderId/alternatives", null, auth = true).map { it.toInstantAlternatives() }
 
     /** Пассажир согласился искать и в соседнем классе. Возвращает новую (уже зафиксированную)
      *  цену: он видел её на экране до нажатия и заплатит ровно её. */
@@ -3029,36 +3012,6 @@ object ApiClient {
         if (classesEnabled != null) body.put("car_classes_enabled", JSONArray(classesEnabled))
         if (options != null) body.put("car_options", JSONArray(options))
         return call("POST", "/taxi/classes", body, auth = true).map { it.toDriverClassesDto() }
-    }
-
-    private fun JSONObject.toDriverClassesDto(): DriverClassesDto {
-        val arr = optJSONArray("classes") ?: JSONArray()
-        val opts = optJSONArray("options") ?: JSONArray()
-        val all = optJSONArray("all_options") ?: JSONArray()
-        val car = optJSONObject("car")
-        return DriverClassesDto(
-            place = optString("place"),
-            classes = (0 until arr.length()).map { i ->
-                val c = arr.getJSONObject(i)
-                val miss = c.optJSONArray("missing") ?: JSONArray()
-                DriverClassDto(
-                    carClass = c.optString("car_class"),
-                    category = c.optString("category"),
-                    available = c.optBoolean("available"),
-                    enabled = c.optBoolean("enabled"),
-                    missing = (0 until miss.length()).map { m -> miss.optString(m) },
-                    driversHave = c.optInt("drivers_have"),
-                    driversNeed = c.optInt("drivers_need"),
-                    open = c.optBoolean("open", true),
-                    first = c.optBoolean("first"),
-                )
-            },
-            options = (0 until opts.length()).map { opts.optString(it) },
-            allOptions = (0 until all.length()).map { all.optString(it) },
-            colorOk = car?.let { if (it.isNull("color_ok")) null else it.optBoolean("color_ok") },
-            carYear = car?.let { if (it.isNull("year")) null else it.optInt("year") },
-            seats = car?.let { if (it.isNull("seats")) null else it.optInt("seats") },
-        )
     }
 
     /** Мои быстрые заказы (свежие сверху) — восстановить активный заказ при возврате на экран. */
