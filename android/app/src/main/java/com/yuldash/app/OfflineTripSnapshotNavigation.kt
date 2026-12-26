@@ -148,14 +148,15 @@ internal suspend fun restoreBookingSnapshotNavigation(
         }
     }
     val live = booking == null || version.let { currentLive() && !loading && !unavailable && OfflineTripSnapshots.allowsLive(booking) }
+    fun retryUnverifiedTrip() {
+        if (navigation.isOpen && currentLive() && !loading && booking != null && !OfflineTripSnapshots.allowsLive(booking)) {
+            loading = true
+            retry++
+        }
+    }
     if (!live && terminal == null) {
         ActiveTripUnverifiedScreen(loading, failure ?: IllegalStateException("Fresh trip authority unavailable"),
-            onRetry = {
-                if (currentLive() && !loading && booking != null && !OfflineTripSnapshots.allowsLive(booking)) {
-                    loading = true
-                    retry++
-                }
-            }, onBack = { if (currentLive()) onBack() },
+            onRetry = ::retryUnverifiedTrip, onBack = { if (currentLive()) onBack() },
             cancellationRecovery = {
                 booking?.let { id ->
                     ActiveTripCancellationRecovery(session, id, { recoveryRole }, ::currentLive, cancellationWork) {
@@ -187,6 +188,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
                     onTrustedContacts = { if (currentLive()) onTrustedContacts() }, onTripStopped = { if (currentLive()) onTripStopped() },
                     onOpenReceipt = { if (currentReceipt(it)) onOpenReceipt(it) }, detourReport = detourReport,
                     onOpenDetourIncident = { if (currentLive()) onOpenDetourIncident(it) },
+                    onRefreshUnverifiedTrip = ::retryUnverifiedTrip,
                     cancellationWork = cancellationWork)
             }
         }

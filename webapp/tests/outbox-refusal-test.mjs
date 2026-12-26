@@ -30,7 +30,7 @@ await check('«Выехал» из очереди, сервер ответил 4
 });
 
 for (const status of [400, 403, 404, 409, 410, 422]) await check('отказ насовсем HTTP ' + status + ' по отметке запоминается, а следующая отметка идёт дальше', async api => {
-  await api.enqueue(42, 'driver_status', 'departed'); await api.enqueue(42, 'driver_status', 'arriving');
+  await api.enqueue(42, 'driver_status', 'departed'); await api.enqueue(42, 'driver_status', 'arriving', 'qa-arriving-42', 2);
   let calls = 0; globalThis.fetch = async () => ++calls === 1 ? refuse(status, { ru: 'Отказ ' + status, ba: 'Баш тартыу ' + status })() : new Response('{}');
   await api.flushOutbox();
   assert.equal(calls, 2); assert.equal((await storedActions()).length, 0);
@@ -70,7 +70,7 @@ await check('обрыв сети (fetch упал): отметка остаётс
 });
 
 await check('«Понятно»: отказ снимается и подписчики узнают; два отказа — по очереди', async api => {
-  await api.enqueue(42, 'driver_status', 'departed'); await api.enqueue(42, 'driver_status', 'arriving');
+  await api.enqueue(42, 'driver_status', 'departed'); await api.enqueue(42, 'driver_status', 'arriving', 'qa-arriving-42', 2);
   let notified = 0; const stop = api.subscribeOutboxRefusals(() => notified++);
   globalThis.fetch = refuse(409, { ru: 'Нельзя', ba: 'Ярамай' });
   await api.flushOutbox();

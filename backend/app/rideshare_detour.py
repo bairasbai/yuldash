@@ -1,6 +1,7 @@
 """Detour consent bound to the booking's existing private meeting points."""
 
 import json
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal
@@ -178,7 +179,7 @@ def fulfillment_options(booking: Booking, ride: Ride, terms: dict) -> list[Detou
 
 def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_id: str,
                        proposal_version: int, expected_boarding: str, *, contacted_traveler: bool,
-                       owner_answer_path_required: bool = False) -> str:
+                       owner_answer_path_required: bool = False, before_record: Callable[[], None] | None = None) -> str:
     terms = agreements(booking)
     term = terms.get(kind)
     if (term is None or term["proposal_id"] != proposal_id
@@ -206,6 +207,8 @@ def record_fulfillment(booking: Booking, ride: Ride, kind: DetourKind, proposal_
                        "Яуап ҡалдырыу өсөн өҫтәмә инеү карточкаһын ас.",
                        code="detour_owner_response_requires_command")
 
+    if before_record is not None:
+        before_record()
     fulfilled_at = utcnow().isoformat()
     term.update(fulfilled_at=fulfilled_at, fulfilled_boarding_at=boarding)
     booking.detour_agreements_json = json.dumps(terms, ensure_ascii=False, sort_keys=True)

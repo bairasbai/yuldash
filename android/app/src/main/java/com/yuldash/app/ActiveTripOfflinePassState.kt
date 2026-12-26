@@ -24,9 +24,14 @@ import com.yuldash.app.data.*
     val context = LocalContext.current
     val state = remember(bookingId, session) { ActiveTripOfflinePassState() }
     val current by rememberUpdatedState(isCurrent)
+    // Cold restore belongs to OfflineActiveTripSnapshot. This effect only uses live authority.
     LaunchedEffect(bookingId, code, state.retry, terminal, role, details, status, codeRevision) {
         val id = bookingId ?: return@LaunchedEffect
-        state.pass = TripPassStore.load(context, id)
+        if (terminal == null) {
+            state.pass = if (current() && role == "passenger" && !TripPassStore.isHidden(id)) {
+                TripPassStore.load(context, id)
+            } else null
+        }
         val actual = OfflineTripSnapshots.projection(id)?.details
         val passDetails = offlinePassDetails(actual, id, status)
         val currentCode = OfflineTripSnapshots.currentBoardingCode(id)

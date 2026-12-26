@@ -55,6 +55,12 @@ internal data class DetourState(
     val fixedContributions: FixedDetourContributionRead = FixedDetourContributionRead(),
 )
 
+internal fun JSONObject.readDetourSides(key: String): Set<String> {
+    val sides = optJSONArray(key) ?: return emptySet()
+    return (0 until sides.length()).mapNotNull { sides.opt(it) as? String }
+        .filter { it in detourKinds }.toSet()
+}
+
 internal fun parseDetourState(body: JSONObject): DetourState {
     fun names(key: String): Map<String, String> {
         val values = body.optJSONObject(key)
@@ -62,8 +68,6 @@ internal fun parseDetourState(body: JSONObject): DetourState {
     }
     val agreements = body.optJSONObject("agreements")
     val jointCapEnabled = body.opt("joint_cap_enabled") == true
-    val fulfillable = body.optJSONArray("fulfillable")
-    val kinds = List(fulfillable?.length() ?: 0) { fulfillable?.optString(it) }
     val requiresOwnerContact = body.opt("requires_owner_contact") == true
     val answers = body.optJSONObject("owner_answers").takeIf { requiresOwnerContact }
     val junctionSides = body.optJSONArray("shortfall_junction_sides")
@@ -89,7 +93,7 @@ internal fun parseDetourState(body: JSONObject): DetourState {
         fallbacks = names("fallbacks"),
         agreements = currentAgreements,
         requestFallbacks = names("request_fallbacks"),
-        fulfillable = detourKinds.filter { it in kinds }.toSet(),
+        fulfillable = body.readDetourSides("fulfillable"),
         boardingAt = body.nonBlank("boarding_at"),
         requiresOwnerContact = requiresOwnerContact,
         ownerAnswers = detourKinds.mapNotNull { kind ->

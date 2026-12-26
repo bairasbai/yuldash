@@ -38,6 +38,7 @@ import { JointDetourCapActions } from "../components/JointDetourCapActions";
 import { DetourFareAgreement } from "../components/DetourFareAgreement";
 import { BaggageFareAgreement } from "../components/BaggageFareAgreement";
 import { DriverProposalAnswer } from "../components/DriverProposalAnswer";
+import { SeasonalDetourNotice } from "../components/SeasonalDetourNotice";
 import { DetourFallbackOffer } from "../components/DetourFallbackOffer";
 import { DriverDetourRefusal } from "../components/DriverDetourRefusal";
 import type { RefusalDecision } from "../api/driverDetourRefusal";
@@ -98,7 +99,8 @@ import type { DetourReference } from "../api/incidents";
 import { IconStar, IconPhone, IconWarn, IconCheck, IconCar, IconWallet, IconClose } from "../components/Icons";
 import { formatWhen, priceLabel, payMethodLabel, pluralRu } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
-import { enqueue } from "../utils/outbox";
+import { createOutboxId, enqueue } from "../utils/outbox";
+import { MeetingMapButton } from "../components/MeetingMapButton";
 import { useBookingRefusal } from "../utils/useBookingRefusal";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
@@ -417,7 +419,10 @@ export default function ActiveTripScreen() {
           return true;
         }
         const elapsed = Date.now() - lastDetailsAtRef.current;
-        if (rawDetailsRef.current?.traveler_name || shouldRefreshBookingDetails(previousStatus, fresh.status, elapsed)) {
+        const details = rawDetailsRef.current;
+        const hasMeetingPoint = details?.meet_lat != null || details?.alight_lat != null ||
+          details?.meeting_proposal != null || Boolean(details?.paused_points?.length);
+        if (details?.traveler_name || hasMeetingPoint || shouldRefreshBookingDetails(previousStatus, fresh.status, elapsed)) {
           void syncBookingDetails();
         }
         return true;
@@ -678,6 +683,13 @@ export default function ActiveTripScreen() {
   /** Водитель: «выехал / подъезжаю / завершил». Ошибку показываем текстом, экран не ломаем. */
   async function sendPhase(phase: DriverPhase) {
     if (phaseSending.current || phaseBusy) return;
+    const latest = rawDetailsRef.current;
+    if (phase === "arriving" && (!details || details.role !== "driver" || !latest ||
+        details.meeting_version !== latest.meeting_version || latest.paused_points?.includes("pickup"))) {
+      void syncBookingDetails(true);
+      return;
+    }
+    const arrival = phase === "arriving" ? { version: details?.meeting_version ?? 0, key: createOutboxId() } : undefined;
     phaseSending.current = true;
     const generation = getSessionGeneration();
     const currentSession = () => generation === getSessionGeneration();
@@ -687,7 +699,7 @@ export default function ActiveTripScreen() {
     setPhaseNote("");
     try {
       const staged = phase === "done" ? await driverStages.advance(bookingId, "done") : undefined;
-      if (phase !== "done") await setDriverStatus(bookingId, phase);
+      if (phase !== "done") await setDriverStatus(bookingId, phase, arrival);
       if (phase === "done" && (staged?.state !== "applied" || staged.trip?.status !== "done")) {
         finishDriverClick(click, false);
         pendingDriverClick.current = null;
@@ -722,13 +734,16 @@ export default function ActiveTripScreen() {
       if (phase !== "done" && e instanceof ApiError && e.status === 0) {
         // Трасса без связи: отметка не пропадает — уйдёт сама, когда сеть вернётся.
         try {
-          await enqueue(bookingId, "driver_status", phase);
+          await enqueue(bookingId, "driver_status", phase, arrival?.key, arrival?.version);
           if (!currentSession()) return;
           setPhaseNote(appText("Нет сети — отправим позже", "Селтәр юҡ — һуңыраҡ ебәрербеҙ"));
         } catch {
           if (currentSession()) setPhaseNote(appText("Не получилось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер."));
         }
       } else {
+        if (e instanceof ApiError && (e.code === "meeting_point_stale" || e.code === "detour_branch_paused")) {
+          void syncBookingDetails(true);
+        }
         setPhaseNote(
           e instanceof ApiError && e.message
             ? e.message
@@ -910,7 +925,8 @@ export default function ActiveTripScreen() {
     <>
       {header}
 
-      {!driverSegmentHidden && <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop} rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} />}
+      {!driverSegmentHidden && <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop}
+        rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} pausedMeetingPoints={details.paused_points} />}
       {details.role === "passenger" && <BookingCompositionSummary seats={details.seats}
         travelerCount={details.traveler_count} baggageSeats={details.baggage_seats} />}
       {details.role === "passenger" && details.schedule_offer && <PassengerScheduleOffer
@@ -1082,14 +1098,15 @@ export default function ActiveTripScreen() {
           </a>
         )}
 
-        {details.role === "driver" && st !== "cancelled" && contactUnlocked && details.pickup && (
+        {details.role === "driver" && st !== "cancelled" && contactUnlocked && details.pickup &&
+          !details.paused_points?.includes("pickup") && (
           <div className="info-row">
             <span className="info-row__k">{appText("Точка", "Нөктә")}</span>
             <span className="info-row__v">{details.pickup}</span>
           </div>
         )}
         {details.role === "passenger" && st !== "cancelled" && (["pickup", "dropoff"] as const).map((kind) => {
-          if (kind === pendingFallbackKind) return null;
+          if (kind === pendingFallbackKind || details.paused_points?.includes(kind)) return null;
           const pickup = kind === "pickup";
           const lat = pickup ? details.meet_lat : details.alight_lat;
           const lng = pickup ? details.meet_lng : details.alight_lng;
@@ -1104,8 +1121,9 @@ export default function ActiveTripScreen() {
             <span className="info-row__k">{pickup ? appText("Место посадки", "Ултырыу урыны") : appText("Место высадки", "Төшөү урыны")}</span>
             <span className="info-row__v">
               {label}
-              {lat != null && lng != null && <a href={`https://yandex.ru/maps/?rtext=~${lat},${lng}&rtt=auto`} target="_blank" rel="noopener noreferrer"
-                style={{ minHeight: 48, display: "flex", alignItems: "center" }}>{appText("На карте →", "Картала →")}</a>}
+              {lat != null && lng != null && <MeetingMapButton bookingId={bookingId} role="passenger"
+                version={details.meeting_version ?? 0} kind={kind} lat={lat} lng={lng}
+                label={appText("На карте →", "Картала →")} onChanged={() => void syncBookingDetails(true)} />}
             </span>
           </div>;
         })}
@@ -1133,7 +1151,10 @@ export default function ActiveTripScreen() {
         {details.route_detour && st === "done" && detourKinds.map(kind =>
           <DetourOwnerAnswer key={kind} bookingId={bookingId} kind={kind} />)}
       </>}
-      {details.role === "driver" && trip?.role !== "passenger" && active && details.meeting_proposal?.detour_fallback &&
+      {details.role === "driver" && active &&
+        details.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
+      {details.role === "driver" && trip?.role !== "passenger" && active &&
+        (details.meeting_proposal?.detour_fallback || details.meeting_proposal?.branch_paused) &&
         <DriverProposalAnswer key={`driver-meeting:${sessionGeneration}:${bookingId}`}
           b={{ ...details, status: st ?? details.status }} onDone={syncBookingDetails} />}
       {details.role === "driver" && trip?.role !== "passenger" && active &&
@@ -1256,7 +1277,7 @@ export default function ActiveTripScreen() {
               type="button"
               className={"chip" + (trip?.driver_phase === "arriving" ? " chip--on" : "")}
               onClick={() => sendPhase("arriving")}
-              disabled={phaseBusy}
+              disabled={phaseBusy || details.paused_points?.includes("pickup")}
             >
               {appText("Подъезжаю", "Яҡынлашам")}
             </button>
@@ -1269,7 +1290,7 @@ export default function ActiveTripScreen() {
               variant="chip"
               onChanged={applyBoarding}
               onError={setPhaseNote}
-              boardingBlocked={driverStageBlocked}
+              boardingBlocked={driverStageBlocked || details.paused_points?.includes("pickup")}
               onBoard={async () => {
                 const result = await driverStages.advance(bookingId, "boarded");
                 if (result?.state !== "applied") return undefined;
@@ -1293,7 +1314,8 @@ export default function ActiveTripScreen() {
               {appText("Завершить поездку", "Сәфәрҙе тамамлау")}
             </button>
           </div>
-          {trip?.role === "driver" && st === "confirmed" && (trip.control_call_required || trip.control_call_started) && (
+          {trip?.role === "driver" && st === "confirmed" && !details.paused_points?.includes("pickup") &&
+            (trip.control_call_required || trip.control_call_started) && (
             <DriverNoShow bookingId={bookingId} control={trip} noShowAt={trip.no_show_at} noShowWaitSec={trip.no_show_wait_sec}
               needsArriving={trip.no_show_needs_arriving} arrivingOpensAt={trip.arriving_opens_at} arrivingWaitSec={trip.arriving_wait_sec}
               busy={phaseBusy || driverStageBlocked} onRefresh={() => void tickTrip()}

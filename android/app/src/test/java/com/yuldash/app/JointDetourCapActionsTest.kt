@@ -41,6 +41,10 @@ class JointDetourCapActionsTest {
         assertTrue(offered(true).permits(confirm, now))
         assertFalse(offered(true, deadline = now).permits(confirm, now))
         assertFalse(offered(true).permits(quote, now))
+        val paused = JointCapView.Current(
+            pair, JointDetourCapState.Offered(JointDetourCapOffer(amount, pair, future, true, branchPaused = true)),
+        )
+        assertFalse(paused.permits(confirm, now))
     }
 
     @Test

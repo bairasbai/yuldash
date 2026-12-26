@@ -119,6 +119,17 @@ class BoardingApiTest {
     }
 
     @Test
+    fun driverBookings_keepTheServerWaitWhenTheWallClockIsAhead() {
+        val now = System.currentTimeMillis()
+        val row = parseDriverBookingDto(JSONObject(
+            """{"booking_id":5,"status":"confirmed","no_show_at":"1970-01-01T00:00:00","no_show_wait_sec":300}""",
+        ))
+        val terms = requireNotNull(row.noShowTerms) { "The refreshed row lost the server's remaining seconds" }
+        assertNull(terms.controlCall)
+        assertTrue(requireNotNull(terms.waitUntilMs) >= now + 300_000L)
+    }
+
+    @Test
     fun markArriving_postsArrivingAndReadsTheNewWait() = runBlocking {
         server.enqueue(json("""{"ok":true,"driver_phase":"arriving","no_show_at":"2030-01-01T05:30:00","no_show_wait_sec":900,"no_show_needs_arriving":false}"""))
         val before = System.currentTimeMillis()

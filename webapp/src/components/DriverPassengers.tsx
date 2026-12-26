@@ -54,14 +54,18 @@ import { JointDetourCapActions } from "./JointDetourCapActions";
 import { DriverStageRecovery } from "./DriverStageRecovery";
 import { useDriverStages } from "../utils/useDriverStages";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
+import { SeasonalDetourNotice } from "./SeasonalDetourNotice";
+import { MeetingMapButton } from "./MeetingMapButton";
+import { createOutboxId, enqueue } from "../utils/outbox";
 
 /** RS-03 А: точное место встречи/высадки пассажира для водителя.
  *  До подтверждения — только факт «место указано»; при confirmed/onboard — ориентир/пояснение
  *  и «Маршрут» (Яндекс.Карты); после поездки — «место было указано». */
-function MeetingPointNote({ b }: { b: DriverBookingRow }) {
+function MeetingPointNote({ b, onChanged }: { b: DriverBookingRow; onChanged: () => void }) {
   const { appText, lang } = useLang();
   const open = b.status === CONFIRMED || b.status === ONBOARD;
   if (!open) {
+    if (b.paused_points?.length) return <>{b.paused_points.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}</>;
     if (!b.meeting_point_set) return null;
     return (
       <div className="list-row__sub muted">
@@ -82,23 +86,18 @@ function MeetingPointNote({ b }: { b: DriverBookingRow }) {
   ].filter(Boolean);
   return (
     <div className="list-row__sub">
+      {b.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
       {meetParts.length > 0 && <div>{meetParts.join(" · ")}</div>}
       {b.meet_lat != null && b.meet_lng != null && (
-        <a
-          href={`https://yandex.ru/maps/?rtext=~${b.meet_lat},${b.meet_lng}&rtt=auto`}
-          target="_blank" rel="noopener noreferrer"
-          style={{ minHeight: 48, display: "inline-flex", alignItems: "center" }}
-        >
-          {appText("Маршрут к точке →", "Нөктәгә маршрут →")}
-        </a>
+        <MeetingMapButton bookingId={b.booking_id} role="driver" version={b.meeting_version ?? 0}
+          kind="pickup" lat={b.meet_lat} lng={b.meet_lng}
+          label={appText("Маршрут к точке →", "Нөктәгә маршрут →")} onChanged={onChanged} />
       )}
       {alightParts.length > 0 && <div>{appText("Высадить: ", "Төшөрөргә: ")}{alightParts.join(" · ")}</div>}
       {b.alight_lat != null && b.alight_lng != null && (
-        <a href={`https://yandex.ru/maps/?rtext=~${b.alight_lat},${b.alight_lng}&rtt=auto`}
-          target="_blank" rel="noopener noreferrer"
-          style={{ minHeight: 48, display: "inline-flex", alignItems: "center" }}>
-          {appText("Маршрут к месту высадки →", "Төшөү урынына маршрут →")}
-        </a>
+        <MeetingMapButton bookingId={b.booking_id} role="driver" version={b.meeting_version ?? 0}
+          kind="dropoff" lat={b.alight_lat} lng={b.alight_lng}
+          label={appText("Маршрут к месту высадки →", "Төшөү урынына маршрут →")} onChanged={onChanged} />
       )}
     </div>
   );
@@ -226,6 +225,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
     id: number, fn: () => Promise<T>, fail: { ru: string; ba: string },
     done?: { ru: string; ba: string }, gps?: { rideId: number; closing: boolean },
     accepted: (result: T) => boolean = () => true,
+    saveOffline?: () => Promise<void>,
   ) {
     if (pendingAction.current || busyId || session !== getSessionGeneration()) return;
     const action = { ticket: gps ? beginDriverClick(id, gps.rideId, gps.closing) : null };
@@ -246,6 +246,15 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
       if (succeeded && done) setNote(appText(done.ru, done.ba));
       load();
     } catch (e) {
+      if (saveOffline && e instanceof ApiError && e.status === 0 && session === getSessionGeneration()) {
+        try {
+          await saveOffline();
+          if (isCurrent()) setNote(appText("Нет сети — отправим позже", "Селтәр юҡ — һуңыраҡ ебәрербеҙ"));
+        } catch {
+          if (isCurrent()) setNote(appText(fail.ru, fail.ba));
+        }
+        return;
+      }
       if (!isCurrent()) return;
       finish(false);
       setNote(e instanceof ApiError && e.message ? e.message : appText(fail.ru, fail.ba));
@@ -259,6 +268,18 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
         setBusyId(null);
       }
     }
+  }
+
+  function arrive(b: DriverBookingRow) {
+    const version = b.meeting_version ?? 0;
+    const key = createOutboxId();
+    void act(
+      b.booking_id, () => markArriving(b.booking_id, version, key),
+      { ru: "Не удалось сохранить статус. Проверь сеть.", ba: "Хәлде һаҡлап булманы. Селтәрҙе тикшер." },
+      { ru: "Пассажир уведомлён", ba: "Пассажир хәбәрҙар ителде" },
+      { rideId: b.ride_id ?? 0, closing: false }, undefined,
+      () => enqueue(b.booking_id, "driver_status", "arriving", key, version),
+    );
   }
 
   async function sendRating(b: DriverBookingRow, n: number) {
@@ -335,8 +356,9 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
         </div>
       )}
       {(b.status !== "done" || completedContactsVisible(b.completedContactDeadline)) &&
-        <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops} from={b.from_city} to={b.to_city} />}
-      <MeetingPointNote b={b} />
+        <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops}
+          from={b.from_city} to={b.to_city} pausedMeetingPoints={b.paused_points} />}
+      <MeetingPointNote b={b} onChanged={reload} />
       <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
       <DriverProposalAnswer key={`${session}:${b.booking_id}`} b={b} onDone={reload} />
     </div>
@@ -357,6 +379,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
           <div className="list">
             {riding.map((b) => {
               const st = String(b.status);
+              const pickupPaused = b.paused_points?.includes("pickup") === true;
               const stageBlocked = !stages.ready || stages.busy || stages.pending.some(row => row.bookingId === b.booking_id);
               return (
                 <div key={b.booking_id} className="list-row list-row--stack">
@@ -377,7 +400,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                   </button>
 
                   {/* Посадку отмечает водитель: «Сел» рядом с «Не вышел» (решение 17.10.2026). */}
-                  {st === CONFIRMED && (
+                  {st === CONFIRMED && !pickupPaused && (
                     <DriverBoarding bookingId={b.booking_id} rideId={b.ride_id} status={st} onChanged={reload} onError={setNote}
                       boardingBlocked={stageBlocked}
                       onBoard={async () => {
@@ -397,7 +420,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                       Не раньше срока от сервера (`no_show_at`: выезд или «Подъезжаю» + 15 минут, решения
                       18.10.2026): до него — неактивная кнопка и подпись «можно отметить с …», после —
                       кнопка и вопрос «Точно?»; на поездке с остановками сначала «Подъезжаю». */}
-                  {st === CONFIRMED && (
+                  {st === CONFIRMED && !pickupPaused && (
                     <DriverNoShow
                       bookingId={b.booking_id} control={b} onRefresh={reload}
                       noShowAt={b.no_show_at}
@@ -415,15 +438,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                           outcome => outcome?.state === "applied" && outcome.trip?.status === "cancelled",
                         );
                       }}
-                      onArriving={() =>
-                        void act(
-                          b.booking_id,
-                          () => markArriving(b.booking_id),
-                          { ru: "Не удалось сохранить статус. Проверь сеть.", ba: "Хәлде һаҡлап булманы. Селтәрҙе тикшер." },
-                          { ru: "Пассажир уведомлён", ba: "Пассажир хәбәрҙар ителде" },
-                          { rideId: b.ride_id ?? 0, closing: false }
-                        )
-                      }
+                      onArriving={() => { if (!stageBlocked) arrive(b); }}
                     />
                   )}
 
