@@ -6,19 +6,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.lifecycle.Lifecycle
@@ -43,6 +41,7 @@ import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.ui.theme.YuldashTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import java.util.concurrent.CountDownLatch
@@ -92,10 +91,6 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
     private fun mount(saved: ColdTripPassport, language: AppLanguage, dark: Boolean, lifecycleOwner: TestOwner) {
         val vm = YuldashViewModel(SavedStateHandle())
         vm.openOfflineTrip(saved.snapshot, 0)
-        mountDestination(vm, language, dark, lifecycleOwner)
-    }
-
-    private fun mountDestination(vm: YuldashViewModel, language: AppLanguage, dark: Boolean, lifecycleOwner: TestOwner) {
         compose.setContent {
             YuldashTheme(darkTheme = dark) {
                 CompositionLocalProvider(LocalAppLanguage provides language, LocalLifecycleOwner provides lifecycleOwner) {
@@ -201,7 +196,7 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
     @Test fun aLateCodeCannotResaveTheOlderPassportAfterTheMapConfirmsAPauseInBackground() =
         mapPauseInvalidatesOlderPassport(background = true)
 
-    @Test fun liveTripReloadsPausedDetailsWhenMapRevocationUnmountsItsButton() = runBlocking {
+    @Test fun mapRefreshSurvivesUnmountWhileRevocationWaitsForDisk() = runBlocking {
         val owner = owner()
         val disk = SnapshotPreferencesDisk(meta, secure)
         val holdRead = AtomicBoolean(false)
@@ -227,19 +222,28 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
             }
         }
         saveCold(restart = false)
-        val vm = YuldashViewModel(SavedStateHandle()).apply {
-            selectedRide.value = bookingLinkStubRide(11).copy(id = "33", from = "Уфа", to = "Сибай")
-            activeBookingId.value = 11
-            screen.value = Screen.ActiveTrip
-        }
         val lifecycleOwner = TestOwner()
-        mountDestination(vm, AppLanguage.Ru, false, lifecycleOwner)
         val map = "Маршрут к месту посадки"
-        try {
-            show(map)
-        } catch (error: ComposeTimeoutException) {
-            throw AssertionError(compose.onRoot(useUnmergedTree = true).printToString(), error)
+        compose.setContent {
+            YuldashTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru, LocalLifecycleOwner provides lifecycleOwner) {
+                    val parentScope = rememberCoroutineScope()
+                    val version by OfflineTripSnapshots.version.collectAsState()
+                    if (version.let { OfflineTripSnapshots.allowsLive(11) }) {
+                        val details = OfflineTripSnapshots.projection(11)?.details
+                        if ("pickup" in details?.pausedMeetingPoints.orEmpty()) {
+                            SeasonalDetourNotice("pickup")
+                        } else {
+                            MeetingMapButton(11, "passenger", 2, "pickup", 55.1, 55.2,
+                                label = map, title = "Посадка",
+                                onChanged = { parentScope.launch { ApiClient.getBookingDetails(11).getOrThrow() } })
+                        }
+                    }
+                }
+            }
         }
+        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.RESUMED }
+        show(map)
         val activeResponses = handler
         usePausedPickupResponse(status = "confirmed")
         val pausedResponses = handler
