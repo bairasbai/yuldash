@@ -32,6 +32,7 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ColdTripPassport
 import com.yuldash.app.data.MemoryDiskPreferences
 import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.SnapshotDisk
 import com.yuldash.app.data.SnapshotPersistence
 import com.yuldash.app.data.SnapshotPreferencesDisk
 import com.yuldash.app.data.SnapshotWiringFixture
@@ -88,6 +89,10 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
     private fun mount(saved: ColdTripPassport, language: AppLanguage, dark: Boolean, lifecycleOwner: TestOwner) {
         val vm = YuldashViewModel(SavedStateHandle())
         vm.openOfflineTrip(saved.snapshot, 0)
+        mountDestination(vm, language, dark, lifecycleOwner)
+    }
+
+    private fun mountDestination(vm: YuldashViewModel, language: AppLanguage, dark: Boolean, lifecycleOwner: TestOwner) {
         compose.setContent {
             YuldashTheme(darkTheme = dark) {
                 CompositionLocalProvider(LocalAppLanguage provides language, LocalLifecycleOwner provides lifecycleOwner) {
@@ -191,6 +196,54 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
 
     @Test fun aLateCodeCannotResaveTheOlderPassportAfterTheMapConfirmsAPauseInBackground() =
         mapPauseInvalidatesOlderPassport(background = true)
+
+    @Test fun liveTripReloadsPausedDetailsWhenMapRevocationUnmountsItsButton() = runBlocking {
+        val owner = owner()
+        val disk = SnapshotPreferencesDisk(meta, secure)
+        val holdRead = AtomicBoolean(false)
+        val readStarted = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        OfflineTripSnapshots.installForTest(object : SnapshotDisk by disk {
+            override fun read(namespace: String): String? {
+                if (holdRead.compareAndSet(true, false)) {
+                    readStarted.countDown()
+                    check(releaseRead.await(15, TimeUnit.SECONDS))
+                }
+                return disk.read(namespace)
+            }
+        }) { clock }
+        OfflineTripSnapshots.activate(owner.userId, owner.scope, owner.generation)
+        saveCold(restart = false)
+        val vm = YuldashViewModel(SavedStateHandle()).apply {
+            selectedRide.value = bookingLinkStubRide(11)
+            activeBookingId.value = 11
+            screen.value = Screen.ActiveTrip
+        }
+        val lifecycleOwner = TestOwner()
+        mountDestination(vm, AppLanguage.Ru, false, lifecycleOwner)
+        val map = "Маршрут к месту посадки"
+        show(map)
+        usePausedPickupResponse()
+        val readsBefore = requests.count { it.path == "/bookings/11/details" }
+        try {
+            holdRead.set(true)
+            val diskRead = async(Dispatchers.IO) { OfflineTripSnapshots.load(owner, 11) }
+            try {
+                assertTrue(readStarted.await(5, TimeUnit.SECONDS))
+                compose.onNodeWithText(map).performClick()
+                compose.waitUntil(5000) { !OfflineTripSnapshots.allowsLive(11) }
+                compose.onNodeWithText(map).assertDoesNotExist()
+            } finally {
+                releaseRead.countDown()
+            }
+            diskRead.await()
+            show("Посадка · Заезд приостановлен. Уточни место в чате.")
+            compose.onNodeWithText(map).assertDoesNotExist()
+            assertTrue(requests.count { it.path == "/bookings/11/details" } >= readsBefore + 2)
+        } finally {
+            compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.DESTROYED }
+        }
+    }
 
     private fun mapPauseInvalidatesOlderPassport(background: Boolean): Unit = runBlocking {
         saveCold(restart = !background)

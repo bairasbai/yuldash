@@ -78,12 +78,14 @@ internal fun MeetingMapButton(
                         refresh = fresh != null && (failed || observedPause)
                     } finally {
                         // A map read can confirm a pause even if the app went to the background.
-                        if (observedPause && passportOwner != null && ApiClient.isCurrentSession(owner)) {
-                            OfflineTripSnapshots.privateChanged(passportOwner, bookingId, invalidateLiveReads = true)
+                        try {
+                            if (observedPause && passportOwner != null && ApiClient.isCurrentSession(owner)) {
+                                OfflineTripSnapshots.privateChanged(passportOwner, bookingId, invalidateLiveReads = true)
+                            }
+                        } finally {
+                            // Revocation can unmount this button before the durable write returns.
+                            if (refresh && ApiClient.isCurrentSession(owner)) changed()
                         }
-                        // Reload only after the stale authority is gone; otherwise the refresh
-                        // reuses the old live permit and the pause revokes it again.
-                        if (refresh) changed()
                     }
                 } finally {
                     loading = false

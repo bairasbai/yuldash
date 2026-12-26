@@ -1415,6 +1415,7 @@ internal fun ActiveTripContent(
     detourReport: AgreedDetourReportState? = null,
     onOpenDetourIncident: ((Int) -> Unit)? = null,
     cancellationWork: TripCancellationWork? = null,
+    onRefreshUnverifiedTrip: () -> Unit = {},
 ) {
     ResizeWindowForKeyboard()
     val context = LocalContext.current
@@ -2104,7 +2105,10 @@ internal fun ActiveTripContent(
                         ?.forEach { SeasonalDetourNotice(it) }
                 }
                 PassengerMeetingPoints(passengerDetails, isCurrentParent = ::isTripChatActive,
-                    completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
+                    completionScope = voiceScope, detourActions = detourUi?.passengerCard) {
+                    if (bookingId != null && !OfflineTripSnapshots.allowsLive(bookingId)) onRefreshUnverifiedTrip()
+                    else voiceScope.launch { loadTripDetails() }
+                }
                 currentTripPrivateDetails(bookingId)?.takeIf { it.role == "driver" }?.let { details ->
                     details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
                     details.meetingProposal?.takeIf { it.branchPaused && it.kind !in details.pausedMeetingPoints }
