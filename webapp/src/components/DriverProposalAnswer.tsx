@@ -13,7 +13,7 @@ import { useDetourCapExpired } from "../utils/useDetourCapExpired";
 import { SeasonalDetourNotice } from "./SeasonalDetourNotice";
 import { MeetingMapButton } from "./MeetingMapButton";
 
-type AnswerBooking = Pick<DriverBookingRow, "booking_id" | "status" | "meeting_proposal" | "meeting_version">;
+type AnswerBooking = Pick<DriverBookingRow, "booking_id" | "status" | "meeting_proposal" | "meeting_version" | "paused_points">;
 interface Answer {
   proposal_id: string;
   base_version: number;
@@ -192,7 +192,7 @@ export function DriverProposalAnswer({ b, onDone }: { b: AnswerBooking; onDone: 
           lat={proposal.point.lat} lng={proposal.point.lng} proposalId={proposal.proposal_id}
           label={appText("На карте →", "Картала →")} onChanged={onDone} />
       )}
-      {paused && <SeasonalDetourNotice kind={proposal.kind} />}
+      {paused && !b.paused_points?.includes(proposal.kind) && <SeasonalDetourNotice kind={proposal.kind} />}
       {showCap && capCheck?.stage === "ready" && (
         <>
           <p className="act-card__text">

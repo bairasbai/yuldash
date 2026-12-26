@@ -108,7 +108,7 @@ internal fun DriverMeetingProposal(
                 proposalId = proposal.proposalId, isCurrent = isCurrent,
             )
         }
-        if (proposal.branchPaused) SeasonalDetourNotice(proposal.kind)
+        if (proposal.branchPaused && proposal.kind !in b.pausedMeetingPoints) SeasonalDetourNotice(proposal.kind)
         beforeDecision()
         Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Button(

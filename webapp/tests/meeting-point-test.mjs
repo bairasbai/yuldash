@@ -997,6 +997,27 @@ await test('пауза сохраняет согласованный макси�
   }
 });
 
+await test('пауза предложения не повторяет предупреждение для той же стороны', () => {
+  const proposal = { ...paidBooking.meeting_proposal, kind: 'pickup', branch_paused: true };
+  for (const paused_points of [['pickup'], ['dropoff']]) {
+    h.reset();
+    const passenger = render(Actions, {
+      details: { ...details, paused_points, meeting_proposal: proposal },
+      onChanged() {},
+    });
+    const passengerKinds = byName(passenger, 'SeasonalDetourNotice').map(node => node.props.kind);
+    assert.deepEqual(passengerKinds, paused_points.includes('pickup') ? ['pickup'] : ['dropoff', 'pickup']);
+
+    h.reset();
+    const driver = render(DriverAnswer, {
+      b: { ...paidBooking, paused_points, meeting_proposal: proposal },
+      onDone() {},
+    });
+    const driverKinds = byName(driver, 'SeasonalDetourNotice').map(node => node.props.kind);
+    assert.deepEqual(driverKinds, paused_points.includes('pickup') ? [] : ['pickup']);
+  }
+});
+
 await test('истёкшая оферта выключает согласие в обеих ролях без отправки', async () => {
   for (const driver of [false,true]) {
     h.reset();

@@ -149,7 +149,10 @@ class DriverCabinetWave1Test {
         driver(
             taxiOn = false,
             bookings = listOf(
-                booking(bookingId = 77).copy(pausedMeetingPoints = setOf("pickup")),
+                booking(bookingId = 77).copy(
+                    noShowNeedsArriving = true,
+                    pausedMeetingPoints = setOf("pickup"),
+                ),
                 booking(bookingId = 78, status = "onboard", passengerName = "Азамат").copy(
                     pausedMeetingPoints = setOf("pickup"),
                     boardingUndoSec = 120,

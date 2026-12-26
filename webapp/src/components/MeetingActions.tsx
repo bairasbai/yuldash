@@ -91,7 +91,9 @@ export function MeetingActions({ details, onChanged }: { details: BookingDetails
       {details.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
       {proposal ? (
         <>
-          {proposal.branch_paused ? <SeasonalDetourNotice kind={proposal.kind} /> : !details.paused_points?.length && <p className="act-card__text">
+          {proposal.branch_paused && !details.paused_points?.includes(proposal.kind) &&
+            <SeasonalDetourNotice kind={proposal.kind} />}
+          {!proposal.branch_paused && !details.paused_points?.length && <p className="act-card__text">
             {appText("Ждём ответа водителя — пока действует прежнее место.", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала.")}
           </p>}
           {proposal.detour_fallback && <p className="act-card__text">{appText("Запасная остановка", "Запас туҡталыш")} · {proposal.detour_fallback}</p>}

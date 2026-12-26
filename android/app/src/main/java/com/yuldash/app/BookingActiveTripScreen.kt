@@ -2107,7 +2107,8 @@ internal fun ActiveTripContent(
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 currentTripPrivateDetails(bookingId)?.takeIf { it.role == "driver" }?.let { details ->
                     details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
-                    details.meetingProposal?.takeIf { it.branchPaused }?.let { SeasonalDetourNotice(it.kind) }
+                    details.meetingProposal?.takeIf { it.branchPaused && it.kind !in details.pausedMeetingPoints }
+                        ?.let { SeasonalDetourNotice(it.kind) }
                 }
                 detourUi?.driverCard?.invoke()
                 driverRefusal?.content?.invoke()
