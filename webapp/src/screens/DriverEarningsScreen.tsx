@@ -2,13 +2,14 @@
 //  «Мой заработок» водителя (GET /driver/earnings?period=week|month|all).
 //  Плитки заработано ₽ / поездок + разбивка по дням с барами.
 //  Суммы — в РУБЛЯХ (debt.py::driver_earnings), не копейки.
-//  Нули для новичка. Эндпоинт появится на проде после мержа release
-//  (/driver/earnings) → мягкая деградация «скоро». RequireAuth.
+//  Нули для новичка. Приватная история доступна через RequireAuth.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchDriverEarnings,
   type DriverEarnings,
@@ -17,39 +18,80 @@ import {
 import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { EarnPeriodChips, MoneyDayRow, MoneyLine, MoneySectionHeader, MoneyTotalsCard } from "../components/moneyUi";
-import { IconCalendar, IconCar, IconClockCal, IconTrend } from "../components/Icons";
+import { IconCalendar, IconCar, IconClockCal } from "../components/Icons";
 
 import { pluralRu } from "../utils/format";
-type Status = "loading" | "error" | "soon" | "ready";
+type ReadResult =
+  | { status: "loading" }
+  | { status: "error"; request: AbortController }
+  | { status: "ready"; data: DriverEarnings };
 
 export default function DriverEarningsScreen() {
+  const { status, user } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const owner = getAccountSession();
+  if (status !== "authed" || !owner || owner.userId !== user?.id || owner.generation !== generation) {
+    return <LoadingList count={2} />;
+  }
+  return <DriverEarningsForAccount key={`${owner.userId}:${generation}`} userId={owner.userId} generation={generation} />;
+}
+
+function DriverEarningsForAccount({ generation, userId }: { generation: string; userId: number }) {
   const { appText } = useLang();
   const navigate = useNavigate();
 
-  const [period, setPeriod] = useState<EarningsPeriod>("week");
-  const [status, setStatus] = useState<Status>("loading");
-  const [data, setData] = useState<DriverEarnings | null>(null);
+  const [selection, setSelection] = useState<{ period: EarningsPeriod }>({ period: "week" });
+  const { period } = selection;
+  const currentPeriod = useRef<EarningsPeriod>("week");
+  const [result, setResult] = useState<ReadResult>({ status: "loading" });
+  const pending = useRef<AbortController | null>(null);
 
-  const load = useCallback((p: EarningsPeriod, signal?: AbortSignal) => {
-    setStatus("loading");
-    fetchDriverEarnings(p, signal)
-      .then((d) => {
-        setData(d);
-        setStatus("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // 404/501 до релиза → мягкое «скоро», иначе — ошибка с повтором.
-        setStatus(e instanceof ApiError && (e.status === 404 || e.status === 405) ? "soon" : "error");
-      });
+  const cancelRead = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
   }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(period, ac.signal);
-    return () => ac.abort();
-  }, [load, period]);
+  // При уходе погасить сохранённый Retry до пассивной очистки эффекта.
+  useLayoutEffect(() => cancelRead, [cancelRead]);
 
+  const load = useCallback(async (requestedPeriod: EarningsPeriod) => {
+    const owner = { generation, userId };
+    if (currentPeriod.current !== requestedPeriod || !isAccountSession(owner)) return;
+
+    cancelRead();
+    const request = new AbortController();
+    pending.current = request;
+    setResult({ status: "loading" });
+    const isCurrent = () => pending.current === request && !request.signal.aborted && isAccountSession(owner);
+
+    try {
+      const data = await fetchDriverEarnings(requestedPeriod, request.signal);
+      if (!isCurrent()) return;
+      if (data?.period !== requestedPeriod) {
+        setResult({ status: "error", request });
+        return;
+      }
+      setResult({ status: "ready", data });
+    } catch {
+      if (isCurrent()) setResult({ status: "error", request });
+    }
+  }, [cancelRead, generation, userId]);
+
+  useEffect(() => {
+    void load(selection.period);
+    return cancelRead;
+  }, [cancelRead, load, selection]);
+
+  function selectPeriod(nextPeriod: EarningsPeriod) {
+    if (currentPeriod.current === nextPeriod) return;
+    currentPeriod.current = nextPeriod;
+    cancelRead();
+    setResult({ status: "loading" });
+    // Новое чтение нужно и при быстром возврате к тому же периоду до следующего рендера.
+    setSelection({ period: nextPeriod });
+  }
+
+  const data = result.status === "ready" ? result.data : null;
   const maxSum = data ? Math.max(1, ...data.by_day.map((d) => d.sum)) : 1;
   /** "2026-07-14" → "14.07", как shortDay в приложении; неожиданный формат — как есть. */
   const shortDay = (iso: string) => (iso.length >= 10 && iso[4] === "-" && iso[7] === "-" ? `${iso.slice(8, 10)}.${iso.slice(5, 7)}` : iso);
@@ -63,7 +105,7 @@ export default function DriverEarningsScreen() {
         {/* Период — чипами с иконками, как EarnPeriodChip в приложении. */}
         <EarnPeriodChips
           period={period}
-          onSelect={setPeriod}
+          onSelect={selectPeriod}
           items={[
             { key: "week", label: appText("Неделя", "Аҙна"), icon: <IconCalendar size={16} /> },
             { key: "month", label: appText("Месяц", "Ай"), icon: <IconCalendar size={16} /> },
@@ -71,20 +113,14 @@ export default function DriverEarningsScreen() {
           ]}
         />
 
-        {status === "loading" && <LoadingList count={2} />}
-        {status === "soon" && (
-          <EmptyStateCard
-            icon={<IconTrend size={30} />}
-            title={appText("Заработок скоро появится", "Табыш тиҙҙән буласаҡ")}
-            text={appText(
-              "Раздел включится после ближайшего обновления. Все завершённые поездки уже считаются.",
-              "Был бүлек яҡын яңыртыуҙан һуң эшләй башлар. Тамамланған сәфәрҙәр иҫәпләнә инде."
-            )}
-          />
+        {result.status === "loading" && <LoadingList count={2} />}
+        {result.status === "error" && (
+          <ErrorState onRetry={() => {
+            if (pending.current === result.request) void load(period);
+          }} />
         )}
-        {status === "error" && <ErrorState onRetry={() => load(period)} />}
 
-        {status === "ready" && data && (
+        {data && (
           <>
             <MoneyTotalsCard label={appText("Заработано", "Табыш")} value={`${fmt(data.total)} ₽`}>
               <MoneyLine icon={<IconCar size={16} />} label={appText("Поездок", "Сәфәр")} value={fmt(data.trips)} />

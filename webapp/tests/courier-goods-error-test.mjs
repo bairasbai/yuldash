@@ -10,11 +10,19 @@ const mocks={
 export function useState(v){const x=h.current,i=x.i++;if(!(i in x.values))x.values[i]=typeof v==='function'?v():v;return[x.values[i],v=>{if(x.live)x.values[i]=typeof v==='function'?v(x.values[i]):v}];}
 export function useRef(v){const x=h.current,i=x.i++;if(!(i in x.values))x.values[i]={current:v};return x.values[i];}
 export function useCallback(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||deps.some((v,j)=>v!==p.deps[j]))x.values[i]={fn,deps};return x.values[i].fn;}
-export function useEffect(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||!deps||deps.some((v,j)=>v!==p.deps[j])){x.values[i]={deps};h.effects.push(()=>{x.cleanups[i]?.();x.cleanups[i]=fn()});}}`,
+export function useEffect(fn,deps){const x=h.current,i=x.i++,p=x.values[i];if(!p||!deps||deps.some((v,j)=>v!==p.deps[j])){x.values[i]={deps};h.effects.push(()=>{x.cleanups[i]?.();x.cleanups[i]=fn()});}}
+export const useLayoutEffect=useEffect;
+export const useSyncExternalStore=(_subscribe,snapshot)=>snapshot();`,
 'react/jsx-runtime':`export const Fragment='fragment';export const jsx=(type,props,key)=>({type,props,key}),jsxs=jsx;`,
 'react-router-dom':`export const useNavigate=()=>()=>{};export const Link='a';`,
 lang:`export const useLang=()=>({lang:globalThis.__courierGoods.ba?'ba':'ru',appText:(ru,ba)=>globalThis.__courierGoods.ba?ba:ru});`,
-client:`export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}} globalThis.__courierGoods.ApiError=ApiError;`,
+client:`export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}
+export const getSessionGeneration=()=> 'fixture';
+export const getAccountSession=()=>({userId:9,generation:getSessionGeneration()});
+export const isAccountSession=owner=>owner?.userId===9&&owner.generation===getSessionGeneration();
+globalThis.__courierGoods.ApiError=ApiError;`,
+auth:`export const useAuth=()=>({status:'authed',user:{id:9}});`,
+session:`export const subscribeSessionChanges=()=>()=>{};`,
 courier:`export const setGoodsCost=(id,kop)=>globalThis.__courierGoods.save(id,kop);export const fetchCourierMe=courierOnline=courierOffline=fetchCourierAvailable=payCourierCommission=()=>{};`,
 parcels:`export const fetchCarrying=async()=>globalThis.__courierGoods.rows;export const isCarrying=s=>s==='accepted'||s==='in_transit';export const acceptParcel=parcelArrived=setParcelStatus=()=>{};`,
 format:`export const rubLabel=n=>String(n/100);export const formatWhen=dayMonthLong=()=>'';`,
@@ -34,7 +42,7 @@ empty:`export default ()=>null;`,
 };
 // Chained export declarations require independently declared bindings in ES modules.
 for(const key of Object.keys(mocks))mocks[key]=mocks[key].replace(/export const ([A-Za-z][\w]*(?:=[A-Za-z][\w]*)+)=(?=\()/g,(_,names)=>'export const '+names.split('=').join('=()=>null,')+'=');
-const mapping={'/i18n/lang':'lang','/api/client':'client','/api/courier':'courier','/api/parcels':'parcels','/utils/format':'format','/ConsentsScreen':'header','/components/States':'states','/Icons':'icons','/BrandIcons':'brand','/utils/serverTime':'time','/utils/pendingPayment':'payment','/analytics':'analytics','/parcelForm':'form','/TaxiTripProgress':'progress','/utils/navigator':'navigator','/useSheetExit':'sheetExit'};
+const mapping={'/i18n/lang':'lang','/api/client':'client','/auth/AuthProvider':'auth','/utils/sessionCredentials':'session','/api/courier':'courier','/api/parcels':'parcels','/utils/format':'format','/ConsentsScreen':'header','/components/States':'states','/Icons':'icons','/BrandIcons':'brand','/utils/serverTime':'time','/utils/pendingPayment':'payment','/analytics':'analytics','/parcelForm':'form','/TaxiTripProgress':'progress','/utils/navigator':'navigator','/useSheetExit':'sheetExit'};
 const source=await readFile(root+'src/screens/CourierScreen.tsx','utf8');
 const exposed=/\bexport\s+(?:async\s+)?function\s+CarryOrders\b/.test(source)?source:source+'\nexport { CarryOrders };';
 const b=await build({stdin:{contents:exposed,resolveDir:root+'src/screens',loader:'tsx'},bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',plugins:[{name:'controlled',setup(b){b.onResolve({filter:/.*/},a=>{if((a.path.endsWith('/parcelUi')||a.path.endsWith('/CompletedParcelCard')))return null;let k=Object.hasOwn(mocks,a.path)?a.path:Object.entries(mapping).find(([suffix])=>a.path.endsWith(suffix))?.[1];if(!k&&a.path.startsWith('.'))k='empty';return k?{path:k,namespace:'mock'}:null;});b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:'js'}));}}]});

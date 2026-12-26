@@ -34,8 +34,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +53,10 @@ import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.DriverEarningsDayDto
 import com.yuldash.app.data.DriverEarningsDto
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -61,20 +68,68 @@ import kotlinx.coroutines.launch
  */
 @Composable
 internal fun DriverEarningsScreen(onBack: () -> Unit) {
+    val generation by ApiClient.sessionChanges.collectAsState()
+    key(generation) { DriverEarningsForSession(generation, onBack) }
+}
+
+private class DriverEarningsRead(val period: String) {
+    var job: Job? = null
+}
+
+@Composable
+private fun DriverEarningsForSession(generation: Long, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
 
     var period by remember { mutableStateOf("week") }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf<DriverEarningsDto?>(null) }
+    var activeRead by remember { mutableStateOf<DriverEarningsRead?>(null) }
+    var attached by remember { mutableStateOf(false) }
 
-    suspend fun load(p: String) {
-        loading = true; error = false
-        ApiClient.getDriverEarnings(p)
-            .onSuccess { data = it; loading = false }
-            .onFailure { error = true; loading = false }
+    fun load(nextPeriod: String, previous: DriverEarningsRead?) {
+        ApiClient.runIfCurrentSession(generation) {
+            if (!attached || !scope.isActive || activeRead !== previous) return@runIfCurrentSession
+            val read = DriverEarningsRead(nextPeriod)
+            activeRead = read
+            period = read.period
+            loading = true
+            error = false
+            previous?.job?.cancel()
+
+            read.job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                ensureActive()
+                val response = ApiClient.getDriverEarnings(read.period)
+                ensureActive()
+                ApiClient.runIfCurrentSession(generation) publish@{
+                    if (!attached || !isActive || activeRead !== read || period != read.period) return@publish
+                    val loaded = response.getOrNull()?.takeIf { it.period == read.period }
+                    if (loaded != null) data = loaded
+                    error = loaded == null
+                    loading = false
+                }
+            }
+        }
     }
-    LaunchedEffect(period) { load(period) }
+
+    DisposableEffect(Unit) {
+        attached = true
+        onDispose {
+            attached = false
+            val previous = activeRead
+            activeRead = null
+            previous?.job?.cancel()
+        }
+    }
+    LaunchedEffect(Unit) { load(period, previous = null) }
+
+    fun selectPeriod(nextPeriod: String) {
+        if (period != nextPeriod) load(nextPeriod, activeRead)
+    }
+
+    val visibleData = data?.takeIf { it.period == period }
+    val displayedRead = activeRead
+    val reload: () -> Unit = { displayedRead?.let { load(it.period, it) } }
 
     Scaffold(
         containerColor = CanonBg,
@@ -83,8 +138,8 @@ internal fun DriverEarningsScreen(onBack: () -> Unit) {
         // Заработок растёт после каждой поездки — жест сверху вниз даёт свежую сумму,
         // не заставляя выходить с экрана и заходить обратно.
         AppPullRefresh(
-            refreshing = loading && data != null,
-            onRefresh = { scope.launch { load(period) } },
+            refreshing = loading && visibleData != null,
+            onRefresh = reload,
             modifier = Modifier.padding(padding),
         ) {
         LazyColumn(
@@ -95,25 +150,25 @@ internal fun DriverEarningsScreen(onBack: () -> Unit) {
             // Переключатель периода.
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EarnPeriodChip(Icons.Default.CalendarViewWeek, appText("Неделя", "Аҙна"), period == "week") { period = "week" }
-                    EarnPeriodChip(Icons.Default.CalendarMonth, appText("Месяц", "Ай"), period == "month") { period = "month" }
-                    EarnPeriodChip(Icons.Default.AllInclusive, appText("Всё время", "Бөтә ваҡыт"), period == "all") { period = "all" }
+                    EarnPeriodChip(Icons.Default.CalendarViewWeek, appText("Неделя", "Аҙна"), period == "week") { selectPeriod("week") }
+                    EarnPeriodChip(Icons.Default.CalendarMonth, appText("Месяц", "Ай"), period == "month") { selectPeriod("month") }
+                    EarnPeriodChip(Icons.Default.AllInclusive, appText("Всё время", "Бөтә ваҡыт"), period == "all") { selectPeriod("all") }
                 }
             }
 
             when {
-                loading && data == null -> {
+                loading && visibleData == null -> {
                     // Скелетон повторяет форму будущего экрана: одна широкая карточка итога,
                     // потом дни. Иначе при загрузке контент прыгает с двух колонок на одну.
                     item { SkeletonCard(lines = 2) }
                     item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(4) { SkeletonCard(lines = 1) } } }
                 }
-                error && data == null -> item { AppErrorState(onRetry = { scope.launch { load(period) } }) }
+                error && visibleData == null -> item { AppErrorState(onRetry = reload) }
                 else -> {
-                    val d = data ?: return@LazyColumn
+                    val d = visibleData ?: return@LazyColumn
                     // Обновление не удалось, а сумма на экране осталась прежней: без этой плашки
                     // жест «потянуть вниз» выглядел успешным, и водитель считал старую цифру свежей.
-                    if (error) item(key = "stale") { MoneyStaleStrip(onRetry = { scope.launch { load(period) } }) }
+                    if (error) item(key = "stale") { MoneyStaleStrip(onRetry = reload) }
                     // Итог: сумма во всю ширину + строка «поездок». Раньше это были две половинные
                     // плитки, и у водителя с хорошим месяцем шестизначная сумма упиралась в край.
                     // Та же карточка, что у курьера и в расшифровке таксиста — деньги в Юлдаше

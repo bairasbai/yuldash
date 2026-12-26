@@ -3,7 +3,7 @@
 //  Откуда/куда/когда/места/цена/категория + сворачиваемый блок
 //  «Дополнительно» (условия, «только для своих», комментарий).
 // ================================================================
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 import { getFeatures, useFeatures } from "../features";
 import { isRideCategoryOpen } from "../featureRules";
 import { useNavigate } from "react-router-dom";
@@ -20,6 +20,10 @@ import CityField from "../components/CityField";
 import { rideStopPickText } from "../components/StopSuggestField";
 import type { Settlement } from "../api/geo";
 import { minDateTimeNow } from "../utils/dateInput";
+import { parseWholeRubles } from "../utils/format";
+import { useRepeatRequestRoute, type RepeatedRequest } from "../utils/useRepeatRequestRoute";
+
+const MAX_PRICE_RUBLES = 1_000_000;
 
 type Opt =
   | "baggage"
@@ -33,11 +37,35 @@ export default function CreateRequestScreen() {
   const { appText, lang } = useLang();
   const navigate = useNavigate();
 
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const repeated = useRepeatRequestRoute();
+  const [enteredFrom, setEnteredFrom] = useState("");
+  const [enteredTo, setEnteredTo] = useState("");
+  const [routeEdits, setRouteEdits] = useState<{ route: RepeatedRequest; from?: string; to?: string }>();
+  const edits = routeEdits?.route === repeated ? routeEdits : undefined;
+  const from = repeated ? edits?.from ?? repeated.from : enteredFrom;
+  const to = repeated ? edits?.to ?? repeated.to : enteredTo;
+
+  function changePlace(side: "from" | "to", value: string) {
+    if (repeated) {
+      setRouteEdits(previous => ({
+        ...(previous?.route === repeated ? previous : { route: repeated }),
+        [side]: value,
+      }));
+    } else if (side === "from") {
+      setEnteredFrom(value);
+    } else {
+      setEnteredTo(value);
+    }
+  }
+
   const [when, setWhen] = useState(""); // datetime-local
   const [seats, setSeats] = useState(1);
   const [maxPrice, setMaxPrice] = useState("");
+  const [maxPriceError, setMaxPriceError] = useState(false);
+  const maxPriceInput = useRef<HTMLInputElement>(null);
+  const lastPriceBadInput = useRef(false);
+  const maxPriceId = useId();
+  const maxPriceErrorId = maxPriceId + "-error";
   const [category, setCategory] = useState<RideCategory>("regular");
   const features = useFeatures();
   const categoryOpen = isRideCategoryOpen(category, features);
@@ -81,7 +109,18 @@ export default function CreateRequestScreen() {
     : lang === "ba" ? town.name_ba || town.name_ru : town.name_ru;
 
   async function submit() {
+    if (repeated && !repeated.isCurrent()) return;
     if (!canSubmit || !isRideCategoryOpen(category, getFeatures())) return;
+    const badInput = maxPriceInput.current?.validity.badInput || lastPriceBadInput.current;
+    const submittedMaxPrice = !badInput && maxPrice !== "" ? parseWholeRubles(maxPrice, MAX_PRICE_RUBLES) : null;
+    if (badInput || (maxPrice !== "" && submittedMaxPrice === null)) {
+      setMaxPriceError(true);
+      setError(null);
+      maxPriceInput.current?.focus();
+      return;
+    }
+
+    setMaxPriceError(false);
     setBusy(true);
     setError(null);
     const body: RequestInput = {
@@ -89,7 +128,7 @@ export default function CreateRequestScreen() {
       to_city: to.trim(),
       desired_at: when ? new Date(when).toISOString() : null,
       seats,
-      max_price: maxPrice ? Math.max(0, parseInt(maxPrice, 10) || 0) : null,
+      max_price: submittedMaxPrice,
       category,
       only_trusted: onlyTrusted,
       comment: comment.trim(),
@@ -164,16 +203,18 @@ export default function CreateRequestScreen() {
         <CityField
           label={appText("Откуда", "Ҡайҙан")}
           value={from}
-          onChange={setFrom}
-          onPick={(town) => setFrom(settlementText(town))}
+          suggestionsEnabled={!repeated || edits?.from !== undefined}
+          onChange={(value) => changePlace("from", value)}
+          onPick={(town) => changePlace("from", settlementText(town))}
           placeholder={appText("Город или село", "Ҡала йәки ауыл")}
         />
 
         <CityField
           label={appText("Куда", "Ҡайҙа")}
           value={to}
-          onChange={setTo}
-          onPick={(town) => setTo(settlementText(town))}
+          suggestionsEnabled={!repeated || edits?.to !== undefined}
+          onChange={(value) => changePlace("to", value)}
+          onPick={(town) => changePlace("to", settlementText(town))}
           placeholder={appText("Город или село", "Ҡала йәки ауыл")}
         />
 
@@ -209,19 +250,33 @@ export default function CreateRequestScreen() {
               </button>
             </div>
           </div>
-          <label className="field" style={{ flex: 1 }}>
-            <span className="field__label">{appText("Цена до, ₽", "Хаҡ, ₽ ҡәҙәр")}</span>
+          <div className="field" style={{ flex: 1 }}>
+            <label className="field__label" htmlFor={maxPriceId}>{appText("Цена до, ₽", "Хаҡ, ₽ ҡәҙәр")}</label>
             <input
+              ref={maxPriceInput}
+              id={maxPriceId}
               className="field__input"
               type="number"
               inputMode="numeric"
               min={0}
-              max={1000000}
+              max={MAX_PRICE_RUBLES}
               value={maxPrice}
+              onInput={(e) => {
+                // Временно некорректный ввод может иметь пустое value даже до настоящей очистки.
+                lastPriceBadInput.current = e.currentTarget.validity.badInput;
+                setMaxPriceError(false);
+              }}
               onChange={(e) => setMaxPrice(e.target.value)}
+              aria-invalid={maxPriceError || undefined}
+              aria-describedby={maxPriceError ? maxPriceErrorId : undefined}
               placeholder={appText("не важно", "мөһим түгел")}
             />
-          </label>
+            {maxPriceError && (
+              <p id={maxPriceErrorId} className="auth__error" role="alert">
+                {appText("Введи целую сумму от 0 до 1 000 000 ₽.", "0-ҙән 1 000 000 һумға тиклем бөтөн һан индер.")}
+              </p>
+            )}
+          </div>
         </div>
 
         <span className="field__label" style={{ marginTop: 4 }}>

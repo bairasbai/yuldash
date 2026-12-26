@@ -4,10 +4,12 @@
 //  Адрес вводится вручную; если геокодер доступен — подсказываем
 //  координаты (мягкая деградация: 404/ошибка → просто ручной ввод).
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   deleteSavedPlace,
   fetchSavedPlaces,
@@ -22,6 +24,18 @@ import RecentPlaces from "../components/RecentPlaces";
 import { IconHome, IconWork, IconPin, IconTrash, IconCheck } from "../components/Icons";
 
 type Status = "loading" | "error" | "ready";
+type ListState = { phase: Status };
+type Owner = NonNullable<ReturnType<typeof getAccountSession>>;
+type Address = { text: string; coords: { lat: number; lng: number } | null; lookup: boolean };
+type Hits = { query: Address; items: GeoHit[] };
+type Removal = { phase: "sending" | "unknown" | "rejected" };
+type PlaceRead = {
+  controller: AbortController;
+  removed: Set<number>;
+  unknown: Map<number, Removal>;
+};
+
+const emptyAddress: Address = { text: "", coords: null, lookup: false };
 
 function kindIcon(kind: string) {
   if (kind === "home") return <IconHome size={22} />;
@@ -30,62 +44,150 @@ function kindIcon(kind: string) {
 }
 
 export default function SavedPlacesScreen() {
+  const { status, user } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const owner = getAccountSession();
+  if (status !== "authed" || !owner || owner.userId !== user?.id || owner.generation !== generation) return null;
+  return <SavedPlacesForAccount key={generation + ":" + owner.userId} account={owner} />;
+}
+
+function SavedPlacesForAccount({ account }: { account: Owner }) {
   const { appText } = useLang();
   const navigate = useNavigate();
-
-  const [status, setStatus] = useState<Status>("loading");
+  const [owner] = useState(() => account);
+  const lifetime = useRef<AbortController | null>(null);
+  const activeRead = useRef<PlaceRead | null>(null);
+  const [listState, setListState] = useState<ListState>(() => ({ phase: "loading" }));
+  const currentListState = useRef(listState);
+  const status = listState.phase;
   const [places, setPlaces] = useState<SavedPlace[]>([]);
+  const livePlaces = useRef<SavedPlace[]>([]);
+  const [removals, setRemovals] = useState<ReadonlyMap<number, Removal>>(() => new Map());
+  const activeRemovals = useRef(new Map<number, Removal>());
+  const [checking, setChecking] = useState(false);
+  const [checkError, setCheckError] = useState(false);
 
-  // Форма добавления
   const [kind, setKind] = useState<SavedPlaceKind>("custom");
   const [label, setLabel] = useState("");
-  const [address, setAddress] = useState("");
-  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [hits, setHits] = useState<GeoHit[]>([]);
+  const [address, setAddress] = useState(emptyAddress);
+  const currentAddress = useRef(emptyAddress);
+  const [matches, setMatches] = useState<Hits | null>(null);
+  const currentMatches = useRef<Hits | null>(null);
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setStatus("loading");
-    fetchSavedPlaces(signal)
-      .then((rows) => {
-        setPlaces(rows);
-        setStatus("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // Эндпоинта может ещё не быть на проде — покажем пустой список, а не краш.
-        if (e instanceof ApiError && e.status === 404) {
-          setPlaces([]);
-          setStatus("ready");
-        } else setStatus("error");
-      });
+  const owns = useCallback(() => lifetime.current?.signal.aborted === false && isAccountSession(owner), [owner]);
+  const putStatus = useCallback((phase: Status) => {
+    const next = { phase };
+    currentListState.current = next;
+    setListState(next);
   }, []);
+  const putPlaces = useCallback((rows: SavedPlace[]) => {
+    livePlaces.current = rows;
+    setPlaces(rows);
+  }, []);
+  const putHits = useCallback((next: Hits | null) => {
+    currentMatches.current = next;
+    setMatches(next);
+  }, []);
+  function putAddress(next: Address) {
+    currentAddress.current = next;
+    setAddress(next);
+    putHits(null);
+  }
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  const load = useCallback(async (shown?: ReadonlyMap<number, Removal>) => {
+    if (!owns()) return;
+    const verify = shown !== undefined;
+    const unknown = new Map([...activeRemovals.current].filter(([, item]) => item.phase === "unknown"));
+    if (shown && (activeRead.current || !unknown.size || unknown.size !== shown.size ||
+        [...unknown].some(([id, item]) => shown.get(id) !== item))) return;
+    const read: PlaceRead = {
+      controller: new AbortController(), removed: new Set(), unknown: verify ? unknown : new Map(),
+    };
+    activeRead.current?.controller.abort();
+    activeRead.current = read;
+    const current = () => owns() && activeRead.current === read && !read.controller.signal.aborted;
+    const keepUntilResolved = (row: SavedPlace) => {
+      const removal = activeRemovals.current.get(row.id);
+      return removal?.phase === "sending" || (removal?.phase === "unknown" && read.unknown.get(row.id) !== removal);
+    };
+    setChecking(verify);
+    setCheckError(false);
+    if (!verify) putStatus("loading");
 
-  // Подсказки адреса (мягко: нет геокодера — просто нет подсказок).
-  useEffect(() => {
-    const q = address.trim();
-    if (q.length < 2) {
-      setHits([]);
-      return;
+    try {
+      const rows = await fetchSavedPlaces(read.controller.signal, {
+        owner, allowAttempt: async () => current(), oneShot: verify,
+      });
+      if (!current()) return;
+      if (!Array.isArray(rows) || rows.some(row => !row || !Number.isSafeInteger(row.id) || row.id <= 0 ||
+        typeof row.kind !== "string" || typeof row.address !== "string" || typeof row.label !== "string") ||
+        new Set(rows.map(row => row.id)).size !== rows.length) throw new TypeError("Invalid saved-place list");
+      const listed = rows.filter(row => !read.removed.has(row.id));
+      const listedIds = new Set(listed.map(row => row.id));
+      // Чтение не закрывает ещё выполняющееся удаление или неизвестный исход вне этой сверки.
+      const retained = livePlaces.current.filter(row => !listedIds.has(row.id) && keepUntilResolved(row));
+      putPlaces([...listed, ...retained]);
+      for (const [id, item] of read.unknown) {
+        if (activeRemovals.current.get(id) === item) activeRemovals.current.delete(id);
+      }
+      if (read.unknown.size) setRemovals(new Map(activeRemovals.current));
+      putStatus("ready");
+    } catch (failure) {
+      if (!current()) return;
+      if (verify) setCheckError(true);
+      // На старом API списка могло не быть. Сбой сверки ничего не подтверждает.
+      else if (failure instanceof ApiError && failure.status === 404) {
+        putPlaces(livePlaces.current.filter(keepUntilResolved));
+        putStatus("ready");
+      } else putStatus("error");
+    } finally {
+      if (current()) {
+        activeRead.current = null;
+        setChecking(false);
+      }
     }
+  }, [owner, owns, putPlaces, putStatus]);
+
+  useLayoutEffect(() => {
+    if (!isAccountSession(owner)) return;
+    const opened = new AbortController();
+    lifetime.current = opened;
+    void load();
+    return () => {
+      lifetime.current = null;
+      opened.abort();
+      activeRead.current?.controller.abort();
+      activeRead.current = null;
+    };
+  }, [load, owner]);
+
+  useEffect(() => {
+    const q = address.text.trim();
+    if (!address.lookup || q.length < 2 || !owns()) return;
     const ac = new AbortController();
-    const t = setTimeout(() => {
-      geocode(q, ac.signal)
-        .then((r) => setHits(r.items.slice(0, 4)))
-        .catch(() => setHits([]));
+    const current = () => owns() && currentAddress.current === address && !ac.signal.aborted;
+    const timer = setTimeout(() => {
+      if (!current()) return;
+      void geocode(q, ac.signal)
+        .then(result => {
+          if (current()) {
+            const items = result.items.filter(hit => typeof hit.title === "string" && hit.title.trim() &&
+              Number.isFinite(hit.lat) && Number.isFinite(hit.lon)).slice(0, 4);
+            putHits({ query: address, items });
+          }
+        })
+        .catch(() => {
+          if (current()) putHits(null);
+        });
     }, 350);
     return () => {
-      clearTimeout(t);
+      clearTimeout(timer);
       ac.abort();
     };
-  }, [address]);
+  }, [address, owns, putHits]);
 
   const kinds: { key: SavedPlaceKind; label: string }[] = [
     { key: "home", label: appText("Дом", "Өй") },
@@ -94,43 +196,80 @@ export default function SavedPlacesScreen() {
   ];
 
   async function add() {
-    if (!address.trim() || busy) return;
+    const opened = lifetime.current;
+    if (!opened || !owns() || currentAddress.current !== address || !address.text.trim() || saving.current) return;
+    saving.current = true;
     setBusy(true);
     setError(null);
+    const current = () => owns() && !opened.signal.aborted;
     try {
       await upsertSavedPlace({
-        kind,
-        label: label.trim(),
-        address: address.trim(),
-        lat: coords?.lat ?? null,
-        lng: coords?.lng ?? null,
+        kind, label: label.trim(), address: address.text.trim(),
+        lat: address.coords?.lat ?? null, lng: address.coords?.lng ?? null,
       });
-      setLabel("");
-      setAddress("");
-      setCoords(null);
-      setHits([]);
-      setKind("custom");
-      load();
-    } catch (e) {
-      setError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось сохранить. Попробуй снова.", "Һаҡлап булманы. Ҡабат ҡара.")
-      );
+      if (!current()) return;
+      if (currentAddress.current === address) {
+        setLabel("");
+        putAddress(emptyAddress);
+        setKind("custom");
+      }
+      void load();
+    } catch (failure) {
+      if (current()) setError(failure instanceof ApiError && failure.message ? failure.message :
+        appText("Не получилось сохранить. Попробуй снова.", "Һаҡлап булманы. Ҡабат ҡара."));
     } finally {
-      setBusy(false);
+      if (current()) {
+        saving.current = false;
+        setBusy(false);
+      }
     }
   }
 
-  async function remove(id: number) {
-    // Оптимистично убираем из списка; при ошибке перезагрузим.
-    setPlaces((p) => p.filter((x) => x.id !== id));
+  function putRemoval(id: number, removal?: Removal) {
+    if (removal) activeRemovals.current.set(id, removal);
+    else activeRemovals.current.delete(id);
+    setRemovals(new Map(activeRemovals.current));
+  }
+
+  async function remove(place: SavedPlace, rendered: Removal | undefined) {
+    const opened = lifetime.current;
+    if (!opened || !owns() || !livePlaces.current.includes(place) || activeRemovals.current.get(place.id) !== rendered ||
+        (rendered && rendered.phase !== "rejected")) return;
+    const started: Removal = { phase: "sending" };
+    putRemoval(place.id, started);
+    const current = () => owns() && !opened.signal.aborted && activeRemovals.current.get(place.id) === started;
+    let attempted = false;
     try {
-      await deleteSavedPlace(id);
-    } catch {
-      load();
+      const result = await deleteSavedPlace(place.id, {
+        owner, signal: opened.signal,
+        allowAttempt: async () => {
+          attempted = current() && livePlaces.current.includes(place);
+          return attempted;
+        },
+      });
+      if (!current()) return;
+      if (result?.ok !== true) {
+        putRemoval(place.id, { phase: "unknown" });
+        return;
+      }
+      // Чтение, начатое до ACK, может вернуть ту же строку.
+      activeRead.current?.removed.add(place.id);
+      putPlaces(livePlaces.current.filter(row => row.id !== place.id));
+      putRemoval(place.id);
+    } catch (failure) {
+      if (!current()) return;
+      if (!attempted) {
+        putRemoval(place.id, rendered);
+      } else {
+        const declined = failure instanceof ApiError && [400, 401, 403, 409, 422, 429].includes(failure.status);
+        putRemoval(place.id, { phase: declined ? "rejected" : "unknown" });
+      }
     }
   }
+
+  if (!isAccountSession(owner)) return null;
+  const uncertain = new Map([...removals].filter(([, removal]) => removal.phase === "unknown"));
+  const rejected = [...removals.values()].some(removal => removal.phase === "rejected");
 
   return (
     <>
@@ -141,7 +280,11 @@ export default function SavedPlacesScreen() {
       />
 
       {status === "loading" && <LoadingList count={3} />}
-      {status === "error" && <ErrorState onRetry={() => load()} />}
+      {status === "error" && (
+        <ErrorState onRetry={() => {
+          if (currentListState.current === listState) void load();
+        }} />
+      )}
 
       {status === "ready" && (
         <>
@@ -175,13 +318,35 @@ export default function SavedPlacesScreen() {
                   <button
                     type="button"
                     className="icon-btn"
-                    onClick={() => remove(p.id)}
+                    disabled={removals.get(p.id)?.phase === "sending" || removals.get(p.id)?.phase === "unknown"}
+                    onClick={() => void remove(p, removals.get(p.id))}
                     aria-label={appText("Удалить", "Юйыу")}
                   >
                     <IconTrash size={20} />
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+
+          {rejected && (
+            <p className="auth__error" role="alert">
+              {appText("Не получилось удалить адрес. Попробуй ещё раз.", "Адрес юйылманы. Ҡабат ҡара.")}
+            </p>
+          )}
+          {uncertain.size > 0 && (
+            <div className="invite-redeem">
+              <p className="auth__error" role="alert">
+                {appText("Не удалось подтвердить удаление адреса.", "Адрес юйылыуын раҫлап булманы.")}
+              </p>
+              <button type="button" className="btn-soft" disabled={checking} onClick={() => void load(uncertain)}>
+                {checking ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Проверить список", "Исемлекте тикшереү")}
+              </button>
+              {checkError && (
+                <p className="auth__error" role="status">
+                  {appText("Не удалось обновить список адресов.", "Адрестар исемлеген яңыртып булманы.")}
+                </p>
+              )}
             </div>
           )}
 
@@ -217,15 +382,16 @@ export default function SavedPlacesScreen() {
               <span className="field__label">{appText("Адрес", "Адрес")}</span>
               <input
                 className="field__input"
-                value={address}
+                value={address.text}
                 onChange={(e) => {
-                  setAddress(e.target.value);
-                  setCoords(null);
+                  if (owns() && currentAddress.current === address) {
+                    putAddress({ text: e.target.value, coords: null, lookup: true });
+                  }
                 }}
                 placeholder={appText("Город, улица, дом", "Ҡала, урам, йорт")}
                 autoComplete="off"
               />
-              {coords && (
+              {address.coords && (
                 <span className="field__hint">
                   <IconCheck size={13} />{" "}
                   {appText("Точка на карте выбрана", "Картала нөктә һайланды")}
@@ -233,17 +399,16 @@ export default function SavedPlacesScreen() {
               )}
             </label>
 
-            {hits.length > 0 && !coords && (
+            {matches && matches.query === address && matches.items.length > 0 && (
               <div className="geo-hits">
-                {hits.map((h, i) => (
+                {matches.items.map((h, i) => (
                   <button
                     key={i}
                     type="button"
                     className="geo-hit"
                     onClick={() => {
-                      setAddress(h.title);
-                      setCoords({ lat: h.lat, lng: h.lon });
-                      setHits([]);
+                      if (!owns() || currentAddress.current !== matches.query || currentMatches.current !== matches) return;
+                      putAddress({ text: h.title, coords: { lat: h.lat, lng: h.lon }, lookup: false });
                     }}
                   >
                     <IconPin size={18} />
@@ -259,7 +424,7 @@ export default function SavedPlacesScreen() {
               type="button"
               className="btn-primary submit-btn"
               onClick={add}
-              disabled={!address.trim() || busy}
+              disabled={!address.text.trim() || busy}
             >
               {busy ? (
                 appText("Сохраняем…", "Һаҡлайбыҙ…")

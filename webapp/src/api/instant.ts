@@ -809,8 +809,16 @@ export function markCashReceived(
 }
 
 /** «Забыл вещь в машине» — открывает чат заказа на запись ещё на 48 часов (обе стороны). */
-export function reportLostItem(orderId: number): Promise<{ ok?: boolean; until?: string }> {
-  return apiPost(`/instant/orders/${orderId}/lost-item`);
+export function reportLostItem(
+  orderId: number,
+  scope?: { owner: Parameters<typeof apiCommand>[1]; signal: AbortSignal; beforePost: () => void },
+): Promise<{ ok?: boolean; until?: string; chat_open_until?: string }> {
+  const path = `/instant/orders/${orderId}/lost-item`;
+  return scope
+    ? apiPost(path, undefined, {
+      _generation: scope.owner.generation, signal: scope.signal, beforePost: scope.beforePost, oneShot: true,
+    })
+    : apiPost(path);
 }
 
 // ------------------------- Предрейсовая готовность (580-ФЗ) -------------------------
@@ -823,8 +831,15 @@ export interface PretripState {
   note: string;
 }
 
-export function fetchPretrip(signal?: AbortSignal): Promise<PretripState> {
-  return apiGet<PretripState>("/taxi/pretrip", { signal });
+type PretripOwner = Parameters<typeof apiCommand>[1];
+
+export function fetchPretrip(
+  signal?: AbortSignal,
+  scope?: { owner: PretripOwner; allowAttempt: () => Promise<boolean> },
+): Promise<PretripState> {
+  return scope
+    ? apiCommand<PretripState>("/taxi/pretrip", scope.owner, { method: "GET", signal, allowAttempt: scope.allowAttempt })
+    : apiGet<PretripState>("/taxi/pretrip", { signal });
 }
 
 /** Все три пункта обязательны — «частично готов» это не готов (правило сервера). */
@@ -833,8 +848,13 @@ export function confirmPretrip(body: {
   car_ok: boolean;
   no_alcohol: boolean;
   note?: string;
-}): Promise<PretripState> {
-  return apiPost<PretripState>("/taxi/pretrip", body);
+}, scope: { owner: PretripOwner; signal: AbortSignal; beforePost: () => void }): Promise<PretripState> {
+  return apiPost<PretripState>("/taxi/pretrip", body, {
+    _generation: scope.owner.generation,
+    signal: scope.signal,
+    beforePost: scope.beforePost,
+    oneShot: true,
+  });
 }
 
 // ------------------------- Сроки документов (без пере-подачи) -------------------------

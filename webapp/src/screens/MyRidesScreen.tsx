@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
 import { fetchMyBookings, type MyBooking } from "../api/bookings";
 import { fetchDriverRides } from "../api/driver";
 import { useAuth } from "../auth/AuthProvider";
@@ -13,12 +13,22 @@ import { IconCar, IconRoute, IconShield, IconSignal } from "../components/Icons"
 import { BookingCommandRecovery } from "../components/BookingCommandRecovery";
 import PassengerCancellation from "../components/PassengerCancellation";
 import { useRefreshOwnBookings } from "../booking/OwnBookingsProvider";
+import { repeatRequestRoute } from "../utils/repeatRequestRoute";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type Segment = "active" | "history" | "all";
 type ViewState = "loading" | "error" | "ready";
 
 const ACTIVE = new Set(["pending", "confirmed", "onboard"]);
 const HISTORY = new Set(["done", "cancelled"]);
+
+type ReadScope = { authStatus: ReturnType<typeof useAuth>["status"]; generation: string; userId: number | null };
+type BookingRead = { scope: ReadScope; state: ViewState; rows: MyBooking[] };
+
+function repeatPlace(stop: string | null | undefined, city: string, hasStops: boolean | undefined): string {
+  if (stop === "" || (stop == null && hasStops === false)) return typeof city === "string" ? city.trim() : "";
+  return typeof stop === "string" ? stop.trim() : "";
+}
 
 /**
  * Вкладка «Поездки» — зеркало Android RidesScreen («Мои поездки»).
@@ -30,50 +40,87 @@ const HISTORY = new Set(["done", "cancelled"]);
 export default function MyRidesScreen() {
   const { appText } = useLang();
   const navigate = useNavigate();
-  const { status: authStatus } = useAuth();
+  const { status: authStatus, user, retrySession } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const userId = user?.id ?? null;
+  const scope = useMemo(() => ({ authStatus, generation, userId }), [authStatus, generation, userId]);
+  const mountedScope = useRef<ReadScope | null>(null);
+  const latestRead = useRef<AbortController | null>(null);
+  const published = useRef<BookingRead | null>(null);
   const refreshOwnBookings = useRefreshOwnBookings();
   const [segment, setSegment] = useState<Segment>("active");
-  const [state, setState] = useState<ViewState>("loading");
-  const [bookings, setBookings] = useState<MyBooking[]>([]);
-  const [myDriverRides, setMyDriverRides] = useState(0);
+  const [snapshot, setSnapshot] = useState<BookingRead | null>(null);
+  const state = snapshot?.scope === scope ? snapshot.state : "loading";
+  const bookings = snapshot?.scope === scope ? snapshot.rows : [];
+  const [driverCount, setDriverCount] = useState<{ scope: ReadScope; count: number }>();
+  const myDriverRides = driverCount?.scope === scope ? driverCount.count : 0;
   const ads = usePartnerAds("ridesList");
   const inlineAd = ads[0];
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setState("loading");
-    fetchMyBookings(signal)
+  const isCurrent = useCallback(() =>
+    mountedScope.current === scope && getSessionGeneration() === generation, [scope, generation]);
+
+  const load = useCallback(() => {
+    if (!isCurrent()) return;
+    latestRead.current?.abort();
+    latestRead.current = null;
+
+    const publish = (state: ViewState, rows: MyBooking[] = []) => {
+      const next = { scope, state, rows };
+      published.current = next;
+      setSnapshot(next);
+    };
+    if (authStatus !== "authed") {
+      publish(authStatus === "guest" ? "ready" : authStatus === "loading" ? "loading" : "error");
+      return;
+    }
+
+    const owner = getAccountSession();
+    if (!owner || owner.generation !== generation || owner.userId !== userId || !isAccountSession(owner)) {
+      publish("loading");
+      return;
+    }
+    const controller = new AbortController();
+    latestRead.current = controller;
+    const ownsRead = () => isCurrent() && latestRead.current === controller && !controller.signal.aborted && isAccountSession(owner);
+    publish("loading");
+    fetchMyBookings(controller.signal)
       .then((rows) => {
-        setBookings(rows);
-        setState("ready");
+        if (ownsRead()) publish("ready", rows);
       })
       .catch((error) => {
-        if (signal?.aborted || error?.name === "AbortError") return;
-        // 401 (не вошёл) — не ошибка сети: просто пусто, как в Android.
-        if (error instanceof ApiError && error.status === 401) {
-          setBookings([]);
-          setState("ready");
-          return;
-        }
-        setState("error");
+        if (!ownsRead() || error?.name === "AbortError") return;
+        publish(error instanceof ApiError && error.status === 401 ? "ready" : "error");
       });
-  }, []);
+  }, [authStatus, generation, isCurrent, scope, userId]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
-  }, [load]);
+  useLayoutEffect(() => {
+    mountedScope.current = scope;
+    load();
+    return () => {
+      mountedScope.current = null;
+      published.current = null;
+      latestRead.current?.abort();
+    };
+  }, [load, scope]);
 
-  // Сколько у человека своих маршрутов — спрашиваем только когда броней нет: это единственное
-  // место, где ответ на что-то влияет.
+  // Сколько у человека своих маршрутов — спрашиваем только когда броней нет.
   useEffect(() => {
     if (state !== "ready" || bookings.length > 0 || authStatus !== "authed") return;
+    const owner = getAccountSession();
+    if (!owner || owner.generation !== generation || owner.userId !== userId || !isAccountSession(owner)) return;
     const controller = new AbortController();
+    const showCount = (count: number) => {
+      if (isCurrent() && !controller.signal.aborted && isAccountSession(owner)) setDriverCount({ scope, count });
+    };
     fetchDriverRides("active", controller.signal)
-      .then((rides) => setMyDriverRides(rides.length))
-      .catch(() => setMyDriverRides(0));
+      .then((rides) => showCount(rides.length))
+      .catch(() => showCount(0));
     return () => controller.abort();
-  }, [state, bookings.length, authStatus]);
+  }, [state, bookings.length, authStatus, scope, isCurrent, generation, userId]);
+
+  const currentRow = () => isCurrent() && snapshot?.state === "ready" && published.current === snapshot;
+
 
   const segments: { key: Segment; label: string }[] = [
     { key: "active", label: appText("Активные", "Актив") },
@@ -88,7 +135,11 @@ export default function MyRidesScreen() {
     <>
       <ScreenHeader title={appText("Мои поездки", "Минең сәфәрҙәр")} />
       <BookingCommandRecovery />
-      <PassengerCancellation onChanged={() => { refreshOwnBookings(); load(); }} />
+      <PassengerCancellation onChanged={() => {
+        if (!isCurrent()) return;
+        refreshOwnBookings();
+        load();
+      }} />
 
       <div className="segmented" role="tablist" aria-label={appText("Какие поездки показать", "Ниндәй сәфәрҙәрҙе күрһәтергә")}>
         {segments.map((s) => (
@@ -112,7 +163,7 @@ export default function MyRidesScreen() {
           <div className="state__icon state__icon--danger"><IconSignal size={30} /></div>
           <h2>{appText("Не удалось загрузить поездки", "Сәфәрҙәрҙе йөкләп булманы")}</h2>
           <p>{appText("Проверь интернет и повтори", "Интернетты тикшереп ҡабатла")}</p>
-          <button type="button" className="btn-primary my-rides__action" onClick={() => load()}>
+          <button type="button" className="btn-primary my-rides__action" onClick={() => authStatus === "unavailable" ? retrySession() : load()}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>
@@ -123,13 +174,15 @@ export default function MyRidesScreen() {
           {/* Здесь только брони — говорим правду и, если маршруты есть, отправляем туда, где они лежат. */}
           <div className="state">
             <div className="state__icon"><IconRoute size={30} /></div>
-            <h2>{appText("Ты пока никуда не едешь", "Әлегә бер ҡайҙа ла бармайһың")}</h2>
-            <p>
-              {appText(
-                "Здесь появятся поездки, на которые ты забронировал место.",
-                "Бында һин урын алған сәфәрҙәр күренәсәк."
-              )}
-            </p>
+            <h2>{segment === "history"
+              ? appText("В истории пока нет поездок", "Тарихта әлегә сәфәрҙәр юҡ")
+              : appText("Ты пока никуда не едешь", "Әлегә бер ҡайҙа ла бармайһың")}</h2>
+            <p>{segment === "history"
+              ? appText("Здесь появятся завершённые и отменённые поездки.", "Бында тамамланған һәм кире алынған сәфәрҙәр күренәсәк.")
+              : appText(
+                  "Здесь появятся поездки, на которые ты забронировал место.",
+                  "Бында һин урын алған сәфәрҙәр күренәсәк."
+                )}</p>
             <button type="button" className="btn-primary my-rides__action" onClick={() => navigate("/request")}>
               {appText("Создать заявку", "Заявка булдырыу")}
             </button>
@@ -172,11 +225,19 @@ export default function MyRidesScreen() {
                 }
                 secondaryAction={canOpenReceipt ? appText("Квитанция", "Квитанция") : history ? "" : opensActiveTrip ? appText("Чат", "Чат") : appText("Написать", "Яҙыу")}
                 onPrimary={() => {
-                  if (history) navigate("/request");
-                  else if (opensActiveTrip) navigate(`/trip/${b.id}`);
+                  if (!currentRow()) return;
+                  if (history) {
+                    const owner = getAccountSession();
+                    if (!owner || owner.generation !== generation || owner.userId !== userId || !isAccountSession(owner)) return;
+                    const from = repeatPlace(b.pickup_stop, b.from_city, b.ride_has_stops);
+                    const to = repeatPlace(b.dropoff_stop, b.to_city, b.ride_has_stops);
+                    const marker = repeatRequestRoute.stage(owner, from, to);
+                    navigate("/request", { state: { repeatRequestMarker: marker } });
+                  } else if (opensActiveTrip) navigate(`/trip/${b.id}`);
                   else navigate(`/booking/${b.id}`);
                 }}
                 onSecondary={() => {
+                  if (!currentRow()) return;
                   if (canOpenReceipt) navigate(`/receipt/${b.id}`);
                   else if (opensActiveTrip) navigate(`/trip/${b.id}/chat`);
                   else navigate("/chat");

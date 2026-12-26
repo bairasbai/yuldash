@@ -9,10 +9,10 @@
 //       стрелками назад/вперёд, не дальше сегодня.
 //  Двуязычно, все состояния, тач-цели ≥48px.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { API_BASE, ApiError, getSessionGeneration, getToken } from "../api/client";
 import {
   fetchTaxiApplications,
   approveTaxiApp,
@@ -33,49 +33,103 @@ import { SectionHeader } from "../components/cabinetUi";
 import { AdminFilterChips, AdminIntro, AdminStatusBadge, ListedEmpty, ListedError } from "../components/adminUi";
 import { RideCardSkeleton } from "../components/States";
 import { serverDate } from "../utils/serverTime";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { IconCar, IconChevron, IconShield, IconTrash } from "../components/Icons";
 
 type State = "loading" | "error" | "ready";
 
-/** Защищённое фото документа: тянем с токеном → objectURL, чистим при размонтировании. */
-function SecureDoc({ url, cap }: { url: string; cap: string }) {
-  const { appText } = useLang();
-  const [src, setSrc] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+type DocumentPreview =
+  | { phase: "loading" | "missing" | "denied" | "error" }
+  | { phase: "ready" | "decode-error"; src: string };
 
-  useEffect(() => {
-    if (!url) {
-      setFailed(true);
-      return;
-    }
-    let objUrl: string | null = null;
-    const ac = new AbortController();
-    fetchSecureDoc(url, ac.signal)
-      .then((u) => {
-        objUrl = u;
-        setSrc(u);
-      })
-      .catch((e) => {
-        if (ac.signal.aborted || e?.name === "AbortError") return;
-        setFailed(true);
-      });
+function documentError(error: unknown): DocumentPreview {
+  const message = error instanceof Error ? error.message : "";
+  if (message === "doc 404") return { phase: "missing" };
+  if (message === "doc 401" || message === "doc 403") return { phase: "denied" };
+  return { phase: "error" };
+}
+
+/** Защищённое фото связано с конкретным адресом и сеансом. */
+function SecureDoc(props: { url: string; cap: string; generation: string }) {
+  return <SecureDocPreview key={JSON.stringify([props.generation, props.url])} {...props} />;
+}
+
+function SecureDocPreview({ url, cap, generation }: { url: string; cap: string; generation: string }) {
+  const { appText } = useLang();
+  const [preview, setPreview] = useState<DocumentPreview>({ phase: url ? "loading" : "missing" });
+  const [attempt, setAttempt] = useState(0);
+  const livePreview = useRef<string | null>(null);
+  const current = useCallback(() => generation === getSessionGeneration() && Boolean(getToken()), [generation]);
+
+  useLayoutEffect(() => {
+    if (!url || !current()) return;
+    const request = new AbortController();
+    const target = url.startsWith("/") && !url.startsWith("//") ? API_BASE + url : url;
+    const active = () => current() && !request.signal.aborted;
+    let opened: string | null = null;
+
+    void fetchSecureDoc(target, request.signal, true).then(src => {
+      if (!active()) {
+        URL.revokeObjectURL(src);
+        return;
+      }
+      opened = src;
+      livePreview.current = src;
+      setPreview({ phase: "ready", src });
+    }).catch(error => {
+      if (active()) setPreview(documentError(error));
+    });
+
     return () => {
-      ac.abort();
-      if (objUrl) URL.revokeObjectURL(objUrl);
+      request.abort();
+      if (livePreview.current === opened) livePreview.current = null;
+      if (opened) URL.revokeObjectURL(opened);
     };
-  }, [url]);
+  }, [url, current, attempt]);
+
+  const shown: DocumentPreview = current() ? preview : { phase: "denied" };
+  const retry = () => {
+    if (!current()) return;
+    livePreview.current = null;
+    setPreview({ phase: "loading" });
+    setAttempt((value) => value + 1);
+  };
+  const decodeMessage = shown.phase === "decode-error"
+    ? appText("Файл загружен, но снимок не отображается.", "Файл йөкләнде, әммә һүрәт күренмәй.")
+    : appText("Не удалось загрузить файл.", "Файлды йөкләп булманы.");
 
   return (
     <>
       <span className="acard__label">{cap}</span>
-      {failed ? (
-        <small className="adoc-none">{appText("нет файла", "файл юҡ")}</small>
-      ) : !src ? (
-        <div className="adoc skeleton" aria-hidden />
-      ) : (
-        <a href={src} target="_blank" rel="noreferrer" className="adoc">
-          <img src={src} alt={cap} loading="lazy" />
+      {shown.phase === "missing" && <small className="adoc-none">{appText("нет файла", "файл юҡ")}</small>}
+      {shown.phase === "denied" && (
+        <small className="adoc-none" role="alert">{appText("Нет доступа к файлу.", "Файлды ҡарарға рөхсәт юҡ.")}</small>
+      )}
+      {shown.phase === "loading" && <div className="adoc skeleton" aria-hidden />}
+      {"src" in shown && (
+        <a
+          href={shown.src}
+          target="_blank"
+          rel="noreferrer"
+          className="adoc"
+          onClick={(event) => { if (!current() || livePreview.current !== shown.src) event.preventDefault(); }}
+        >
+          {shown.phase === "decode-error" ? appText("Открыть файл", "Файлды асырға") : (
+            <img
+              src={shown.src}
+              alt={cap}
+              loading="lazy"
+              onError={() => {
+                if (current() && livePreview.current === shown.src) setPreview(value => value.phase === "ready" && value.src === shown.src
+                  ? { phase: "decode-error", src: value.src }
+                  : value);
+              }}
+            />
+          )}
         </a>
+      )}
+      {(shown.phase === "error" || shown.phase === "decode-error") && (
+        <ListedError message={decodeMessage} onRetry={retry} />
       )}
     </>
   );
@@ -169,6 +223,11 @@ export default function AdminTaxiScreen() {
 }
 
 function Applications() {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <TaxiApplicationsSession key={generation} generation={generation} />;
+}
+
+function TaxiApplicationsSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const [filter, setFilter] = useState("pending");
   const [state, setState] = useState<State>("loading");
@@ -183,22 +242,34 @@ function Applications() {
   const [nowMs] = useState(() => Date.now());
   const currentYear = new Date(nowMs).getFullYear();
 
+  const mounted = useRef(false);
+  const current = useCallback(
+    () => mounted.current && generation === getSessionGeneration() && Boolean(getToken()),
+    [generation],
+  );
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
   useEffect(() => {
+    if (!current()) return;
     const ac = new AbortController();
     const version = listVersion.current;
     setState("loading");
     fetchTaxiApplications(filter, ac.signal)
       .then((list) => {
-        if (ac.signal.aborted || version !== listVersion.current) return;
+        if (!current() || ac.signal.aborted || version !== listVersion.current) return;
         setApps(list);
         setState("ready");
       })
       .catch((e) => {
-        if (ac.signal.aborted || version !== listVersion.current || e?.name === "AbortError") return;
+        if (!current() || ac.signal.aborted || version !== listVersion.current || e?.name === "AbortError") return;
         setState("error");
       });
     return () => ac.abort();
-  }, [filter, reloadCount]);
+  }, [filter, reloadCount, current]);
 
   function resetList() {
     listVersion.current += 1;
@@ -215,15 +286,15 @@ function Applications() {
   }
 
   async function review(id: number, action: () => Promise<unknown>) {
-    if (busyId !== null || conflictedId !== null) return;
+    if (!current() || busyId !== null || conflictedId !== null) return;
     const version = listVersion.current;
     setBusyId(id);
     setRowError(null);
     try {
       await action();
-      reloadList();
+      if (current()) reloadList();
     } catch (e) {
-      if (version !== listVersion.current) return;
+      if (!current() || version !== listVersion.current) return;
       if (e instanceof ApiError && e.status === 409) {
         setConflictedId(id);
         return;
@@ -233,7 +304,7 @@ function Applications() {
         msg: e instanceof ApiError && e.message ? e.message : appText("Не получилось. Попробуй ещё раз.", "Булманы. Ҡабат ҡара.") /* DRAFT */,
       });
     } finally {
-      setBusyId(null);
+      if (current()) setBusyId(null);
     }
   }
 
@@ -292,11 +363,11 @@ function Applications() {
               <span className="acard__text">{appText("Разрешение: ", "Рөхсәт: ") + (a.permit_number || "—")}</span>
               {meta && <span className="acard__sub">{meta}</span>}
               {(a.status === "pending" || canReviewClasses) && <ReviewVehicle vehicle={a.vehicle} />}
-              {a.permit_photo_url && <SecureDoc url={a.permit_photo_url} cap={appText("Разрешение на такси", "Такси рөхсәте")} />}
-              {a.osago_url && <SecureDoc url={a.osago_url} cap={appText("Полис ОСАГО", "ОСАГО полисы")} />}
-              {a.selfie_url && <SecureDoc url={a.selfie_url} cap={appText("Селфи с правами (сверь лицо)", "Права менән селфи (йөҙҙө сағыштыр)")} />}
+              {a.permit_photo_url && <SecureDoc generation={generation} url={a.permit_photo_url} cap={appText("Разрешение на такси", "Такси рөхсәте")} />}
+              {a.osago_url && <SecureDoc generation={generation} url={a.osago_url} cap={appText("Полис ОСАГО", "ОСАГО полисы")} />}
+              {a.selfie_url && <SecureDoc generation={generation} url={a.selfie_url} cap={appText("Селфи с правами (сверь лицо)", "Права менән селфи (йөҙҙө сағыштыр)")} />}
               {a.criminal_record_url && (
-                <SecureDoc url={a.criminal_record_url} cap={appText("Справка о несудимости", "Судимлек юҡлығы белешмәһе")} />
+                <SecureDoc generation={generation} url={a.criminal_record_url} cap={appText("Справка о несудимости", "Судимлек юҡлығы белешмәһе")} />
               )}
               {a.status === "rejected" && a.comment && (
                 <span className="acard__text acard__text--danger">{appText("Комментарий: ", "Комментарий: ") + a.comment}</span>

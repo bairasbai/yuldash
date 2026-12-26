@@ -12,11 +12,13 @@
 //  Мягкая деградация: courier/* появятся после мержа release
 //  (404/405 → «скоро», 403 → онбординг/пауза).
 // ================================================================
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import PriorityCard from "../components/PriorityCard";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchCourierMe,
   courierOnline,
@@ -25,6 +27,7 @@ import {
   payCourierCommission,
   setGoodsCost,
   type CourierMe,
+  type CourierProfile,
   type CourierZone,
   type CommissionPayment,
 } from "../api/courier";
@@ -52,6 +55,20 @@ import { track } from "../analytics";
 
 type Boot = "loading" | "error" | "soon" | "need-approval" | "ready";
 type Tab = "available" | "carry" | "cabinet";
+type CourierView = { boot: Boot; me: CourierMe | null };
+type CourierOwner = NonNullable<ReturnType<typeof getAccountSession>>;
+type AuthenticatedCourier = NonNullable<ReturnType<typeof useAuth>["user"]>;
+type LineControl = "header" | "orders";
+type LineFailure = { control: LineControl; message: string; unconfirmed?: boolean };
+type LineCommand =
+  | { kind: "toggle"; control: LineControl }
+  | { kind: "zone"; zone: CourierZone }
+  | { kind: "city" };
+
+function isCourierProfile(profile: CourierProfile | null | undefined): profile is CourierProfile {
+  return !!profile && Number.isSafeInteger(profile.id) && profile.id > 0 &&
+    typeof profile.online === "boolean" && typeof profile.zone === "string" && typeof profile.work_city === "string";
+}
 
 const ZONES: { key: CourierZone; ru: string; ba: string }[] = [
   { key: "city", ru: "По городу", ba: "Ҡала эсендә" },
@@ -59,90 +76,195 @@ const ZONES: { key: CourierZone; ru: string; ba: string }[] = [
   { key: "region", ru: "По республике", ba: "Республика буйынса" },
 ];
 
+function matchingCourierOwner(userId: number): CourierOwner | null {
+  const owner = getAccountSession();
+  return owner?.userId === userId ? owner : null;
+}
+
 export default function CourierScreen() {
+  const { status, user } = useAuth();
+  if (status !== "authed" || !user) return <LoadingList count={2} />;
+  return <CourierForUser key={user.id} user={user} />;
+}
+
+function CourierForUser({ user }: { user: AuthenticatedCourier }) {
   const { appText } = useLang();
   const navigate = useNavigate();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const mounted = useRef(false);
+  const latestView = useRef<CourierView>({ boot: "loading", me: null });
+  const activeRead = useRef<AbortController | null>(null);
+  const linePending = useRef<object | null>(null);
+  const zoneDraft = useRef<CourierZone>("city");
+  const cityDraft = useRef("");
 
-  const [boot, setBoot] = useState<Boot>("loading");
-  const [me, setMe] = useState<CourierMe | null>(null);
+  const [confirmed, setConfirmed] = useState(() => ({ user, owner: matchingCourierOwner(user.id) }));
+  const [mountOwner] = useState(confirmed.owner);
+  const owner = confirmed.owner;
+  const [{ boot, me }, setView] = useState(latestView.current);
   const [tab, setTab] = useState<Tab>("available");
   const [zone, setZone] = useState<CourierZone>("city");
   const [onlineBusy, setOnlineBusy] = useState(false);
-  // Город работы: по нему сервер отбирает заказы. Без него курьеру сыпалось всё подряд.
+  // Город работы: по нему сервер отбирает заказы.
   const [workCity, setWorkCity] = useState("");
   const [cityDirty, setCityDirty] = useState(false);
-  /** Смена зоны не дошла до сервера — сказать, иначе чип врёт. */
-  const [zoneNote, setZoneNote] = useState("");
+  const [lineFailure, setLineFailure] = useState<LineFailure | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setBoot("loading");
-    fetchCourierMe(signal)
-      .then((data) => {
-        setMe(data);
-        if (data.profile?.zone) setZone(data.profile.zone as CourierZone);
-        if (data.profile?.work_city) setWorkCity(data.profile.work_city);
-        setBoot("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        if (e instanceof ApiError && e.status === 403) setBoot("need-approval");
-        else if (e instanceof ApiError && (e.status === 404 || e.status === 405)) setBoot("soon");
-        else setBoot("error");
-      });
+  const ownsScreen = useCallback((scope: CourierOwner | null) => (
+    mounted.current && scope !== null && isAccountSession(scope)
+  ), []);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeRead.current?.abort();
+    };
   }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  const publish = useCallback((view: CourierView) => {
+    latestView.current = view;
+    setView(view);
+  }, []);
+
+  useLayoutEffect(() => {
+    // Новый сохранённый access может появиться раньше подтверждённого /me.
+    if (confirmed.user === user) return;
+    const next = matchingCourierOwner(user.id);
+    if (!next || next.generation !== generation) return;
+
+    if (confirmed.owner?.generation !== next.generation) {
+      activeRead.current?.abort();
+      linePending.current = null;
+      setOnlineBusy(false);
+      const previous = latestView.current;
+      if (previous.boot === "loading") publish({ ...previous, boot: previous.me ? "ready" : "error" });
+    }
+    setConfirmed({ user, owner: next });
+  }, [confirmed, generation, publish, user]);
+
+  const selectZone = useCallback((next: CourierZone) => {
+    zoneDraft.current = next;
+    setZone(next);
+  }, []);
+
+  const load = useCallback((scope: CourierOwner | null, afterRefusal = false) => {
+    if (!ownsScreen(scope)) return;
+    activeRead.current?.abort();
+    const request = new AbortController();
+    activeRead.current = request;
+    const draftAtStart = cityDraft.current;
+    const canResolveUnconfirmed = afterRefusal || !linePending.current;
+    const current = () => ownsScreen(scope) && activeRead.current === request && !request.signal.aborted;
+    publish({ ...latestView.current, boot: "loading" });
+    fetchCourierMe(request.signal)
+      .then((data) => {
+        if (!current()) return;
+        if (!data || (data.profile !== null && !isCourierProfile(data.profile))) {
+          publish({ ...latestView.current, boot: "error" });
+          return;
+        }
+        if (data.profile?.zone) selectZone(data.profile.zone as CourierZone);
+        if (data.profile?.work_city && cityDraft.current === draftAtStart) {
+          cityDraft.current = data.profile.work_city;
+          setWorkCity(data.profile.work_city);
+        }
+        if (canResolveUnconfirmed && data.profile) {
+          setLineFailure((failure) => failure?.unconfirmed
+            ? (failure.message ? { control: failure.control, message: failure.message } : null)
+            : failure);
+        }
+        publish({ boot: "ready", me: data });
+      })
+      .catch((error) => {
+        if (!current() || error?.name === "AbortError") return;
+        if (error instanceof ApiError && error.status === 403) publish({ boot: "need-approval", me: null });
+        else if (error instanceof ApiError && (error.status === 404 || error.status === 405)) publish({ boot: "soon", me: null });
+        else publish({ ...latestView.current, boot: "error" });
+      });
+  }, [ownsScreen, publish, selectZone]);
+
+  useEffect(() => { load(mountOwner); }, [load, mountOwner]);
 
   const online = !!me?.profile?.online;
   const paused = !!me?.paused_until && serverMs(me.paused_until) > Date.now();
+  const lineLocked = onlineBusy || !ownsScreen(owner);
+  const unconfirmedMessage = appText(
+    "Не удалось подтвердить статус линии. Показано последнее подтверждённое состояние.",
+    "Линияның торошон раҫлап булманы. Һуңғы раҫланған торош күрһәтелә.",
+  );
+  const lineError = !paused && lineFailure
+    ? [lineFailure.unconfirmed ? unconfirmedMessage : "", lineFailure.message].filter(Boolean).join(" ")
+    : undefined;
+  const errorByOrders = lineFailure?.control === "orders" && tab === "available" && !online;
 
-  async function toggleOnline() {
-    if (onlineBusy || !me) return;
-    setOnlineBusy(true);
-    try {
-      const prof = online
-        ? await courierOffline()
-        : await courierOnline({ zone, work_city: workCity.trim() });
-      track(online ? "courier_offline" : "courier_online");
-      setMe({ ...me, profile: prof });
-    } catch (e) {
-      // 403 = мягкая пауза по качеству → перечитаем кабинет (покажет плашку).
-      if (e instanceof ApiError && e.status === 403) load();
-    } finally {
-      setOnlineBusy(false);
-    }
+  function canChangeLine() {
+    return ownsScreen(owner) && !linePending.current && me !== null &&
+      latestView.current.me === me && latestView.current.boot === "ready";
   }
 
-  async function changeZone(z: CourierZone) {
-    if (z === zone) return;
-    const prev = zone;
-    setZone(z);
-    setZoneNote("");
-    if (online && me) {
-      try {
-        const prof = await courierOnline({ zone: z, work_city: workCity.trim() });
-        setMe({ ...me, profile: prof });
-      } catch {
-        // Зону отбирает СЕРВЕР. Если он не принял новую, а чип остался
-        // переключённым, курьер думает, что работает по республике,
-        // а заказы приходят по-старому. Возвращаем как было и говорим.
-        setZone(prev);
-        setZoneNote(
-          appText(
-            "Не получилось сменить зону. Проверь связь и попробуй ещё раз.",
-            "Зонаны алмаштырып булманы. Бәйләнеште тикшереп ҡабатла."
-          )
-        );
+  function showUnconfirmed(control: LineControl) {
+    setLineFailure({ control, unconfirmed: true, message: "" });
+  }
+
+  async function changeLine(command: LineCommand) {
+    if (!canChangeLine() || (command.kind === "toggle" && paused)) return;
+    const intent = {};
+    linePending.current = intent;
+    setOnlineBusy(true);
+    setLineFailure((failure) => failure?.unconfirmed ? failure : null);
+    const control = command.kind === "toggle" ? command.control : "header";
+    const targetOnline = command.kind !== "toggle" || !online;
+    const targetZone = command.kind === "zone" ? command.zone : zoneDraft.current;
+    const requestedCity = cityDraft.current;
+    try {
+      const profile = targetOnline
+        ? await courierOnline({ zone: targetZone, work_city: requestedCity.trim() })
+        : await courierOffline();
+      if (!ownsScreen(owner) || !latestView.current.me) return;
+      const profileId = latestView.current.me.profile?.id;
+      if (!isCourierProfile(profile) || profile.online !== targetOnline || (profileId !== undefined && profile.id !== profileId)) {
+        showUnconfirmed(control);
+        return;
+      }
+      // Чтение, начатое до подтверждения команды, уже не должно менять статус линии.
+      activeRead.current?.abort();
+      publish({ boot: "ready", me: { ...latestView.current.me, profile } });
+      setLineFailure(null);
+      if (command.kind === "zone") selectZone(targetZone);
+      if (command.kind === "city" && cityDraft.current === requestedCity) setCityDirty(false);
+      if (command.kind === "toggle") track(targetOnline ? "courier_online" : "courier_offline");
+    } catch (error) {
+      if (!ownsScreen(owner) || !latestView.current.me) return;
+      if (!(error instanceof ApiError) || error.status === 0 || error.status === 408 || error.status >= 500) {
+        showUnconfirmed(control);
+        return;
+      }
+      const forbidden = command.kind === "toggle" && error.status === 403;
+      setLineFailure((failure) => ({
+        control: forbidden ? "header" : control,
+        unconfirmed: failure?.unconfirmed,
+        message: error.message || appText("Не получилось изменить статус. Проверь сеть.", "Статусты үҙгәртеп булманы. Селтәрҙе тикшер."),
+      }));
+      // Прежняя сверка кабинета при отказе в смене линии, в том числе при паузе.
+      if (forbidden) load(owner, true);
+    } finally {
+      if (linePending.current === intent) {
+        linePending.current = null;
+        if (ownsScreen(owner)) setOnlineBusy(false);
       }
     }
   }
 
+  function changeZone(z: CourierZone) {
+    if (z === zoneDraft.current || !canChangeLine()) return;
+    if (online) return changeLine({ kind: "zone", zone: z });
+    selectZone(z);
+    setLineFailure((failure) => failure?.unconfirmed ? failure : null);
+  }
+
   // ---------------- Состояния гейта ----------------
-  if (boot === "loading") {
+  if (!matchingCourierOwner(user.id) || boot === "loading") {
     return (
       <>
         <SubHeader title={appText("Режим курьера", "Курьер режимы")} onBack={() => navigate(-1)} />
@@ -154,7 +276,7 @@ export default function CourierScreen() {
     return (
       <>
         <SubHeader title={appText("Режим курьера", "Курьер режимы")} onBack={() => navigate(-1)} />
-        <ErrorState onRetry={() => load()} />
+        <ErrorState onRetry={() => load(owner)} />
       </>
     );
   }
@@ -216,8 +338,8 @@ export default function CourierScreen() {
         <button
           type="button"
           className="line-hero__head"
-          onClick={toggleOnline}
-          disabled={onlineBusy || paused}
+          onClick={() => changeLine({ kind: "toggle", control: "header" })}
+          disabled={lineLocked || paused}
           aria-pressed={online}
           aria-label={appText("Работа курьера", "Курьер эше")}
         >
@@ -233,6 +355,7 @@ export default function CourierScreen() {
           <span className={"switch" + (online ? " on" : "")} aria-hidden />
         </button>
         <div className="line-hero__zone">
+          {lineError && !errorByOrders && <div className="notice" role="alert">{lineError}</div>}
 
       {/* Город работы: сервер по нему отбирает заказы, поэтому спрашиваем до выхода на линию */}
       <label className="field" style={{ marginTop: 0 }}>
@@ -241,6 +364,7 @@ export default function CourierScreen() {
           className="field__input"
           value={workCity}
           onChange={(e) => {
+            cityDraft.current = e.target.value;
             setWorkCity(e.target.value);
             setCityDirty(true);
           }}
@@ -266,15 +390,8 @@ export default function CourierScreen() {
           type="button"
           className="btn-soft"
           style={{ width: "100%", marginTop: 8 }}
-          onClick={async () => {
-            try {
-              const prof = await courierOnline({ zone, work_city: workCity.trim() });
-              if (me) setMe({ ...me, profile: prof });
-              setCityDirty(false);
-            } catch {
-              /* не применилось — прежний город остаётся, экран не ломаем */
-            }
-          }}
+          onClick={() => changeLine({ kind: "city" })}
+          disabled={lineLocked}
         >
           {appText("Сохранить город", "Ҡаланы һаҡларға")}
         </button>
@@ -286,17 +403,12 @@ export default function CourierScreen() {
       </span>
       <div className="chips">
         {ZONES.map((z) => (
-          <button key={z.key} type="button" className={"chip" + (zone === z.key ? " chip--on" : "")} onClick={() => changeZone(z.key)}>
+          <button key={z.key} type="button" className={"chip" + (zone === z.key ? " chip--on" : "")} onClick={() => changeZone(z.key)} disabled={lineLocked}>
             {appText(z.ru, z.ba)}
           </button>
         ))}
       </div>
 
-      {zoneNote && (
-        <div className="notice" role="status">
-          {zoneNote}
-        </div>
-      )}
         </div>
       </section>
 
@@ -313,9 +425,17 @@ export default function CourierScreen() {
         </button>
       </div>
 
-      {tab === "available" && <AvailableOrders zone={zone} online={online} onGoOnline={toggleOnline} />}
+      {tab === "available" && (
+        <AvailableOrders
+          zone={zone}
+          online={online}
+          onGoOnline={() => changeLine({ kind: "toggle", control: "orders" })}
+          lineDisabled={lineLocked || paused}
+          lineError={errorByOrders ? lineError : undefined}
+        />
+      )}
       {tab === "carry" && <CarryOrders onGoAvailable={() => setTab("available")} />}
-      {tab === "cabinet" && me && <Cabinet me={me} onReload={() => load()} />}
+      {tab === "cabinet" && me && <Cabinet me={me} onReload={() => load(owner)} />}
     </>
   );
 }
@@ -325,11 +445,15 @@ function AvailableOrders({
   zone,
   online,
   onGoOnline,
+  lineDisabled,
+  lineError,
 }: {
   zone: CourierZone;
   /** На линии ли курьер: без линии курьерских заказов не показываем. */
   online: boolean;
   onGoOnline: () => void;
+  lineDisabled: boolean;
+  lineError?: string;
 }) {
   const { appText } = useLang();
   const [boot, setBoot] = useState<"loading" | "error" | "ready">("loading");
@@ -434,10 +558,11 @@ function AvailableOrders({
                 )}
         </p>
         {!online && (
-          <button type="button" className="btn-primary" onClick={onGoOnline}>
+          <button type="button" className="btn-primary" onClick={onGoOnline} disabled={lineDisabled}>
             {appText("Включить линию", "Линияны ҡабыҙыу")}
           </button>
         )}
+        {lineError && <div className="notice" role="alert">{lineError}</div>}
         {online && dir.trim() && (
           <button type="button" className="btn-soft" onClick={() => setDir("")}>
             {appText("Любое направление", "Теләһә ниндәй йүнәлеш")}

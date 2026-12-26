@@ -10,18 +10,19 @@
 //  и БЕЗ округления: «188 ₽» в списке против «188,50 ₽» в чеке —
 //  первый повод усомниться в приложении.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
 import { fetchMyOrders, type InstantOrder } from "../api/instant";
 import { LoadingList } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCar, IconChevron, IconReceipt } from "../components/Icons";
 import { kopExactLabel } from "../utils/format";
 import { serverDate } from "../utils/serverTime";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
-type Status = "loading" | "error" | "soon" | "ready";
+type Status = "loading" | "error" | "ready";
 
 /** ISO (UTC) → «03.08.2026, 23:10» в часах человека. Резать строку нельзя: поездка в 23:10
  *  показалась бы вчерашним днём, и человек не нашёл бы её там, где ищет. */
@@ -41,12 +42,18 @@ function tripDayLabel(iso: string | null, fallback: string): string {
 export default function MyTaxiTripsScreen() {
   const { appText } = useLang();
   const navigate = useNavigate();
+  const [owner] = useState(getAccountSession);
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const mounted = useRef(false);
+  const request = useRef<AbortController | null>(null);
+  const ownsSession = owner !== null && owner.generation === generation && isAccountSession(owner);
+  const ownsScreen = useCallback(() => mounted.current && owner !== null && isAccountSession(owner), [owner]);
 
   const [status, setStatus] = useState<Status>("loading");
   const [rows, setRows] = useState<InstantOrder[]>([]);
   const [, setClock] = useState(0);
   const now = Date.now();
-  const nextDeadline = rows.reduce((nearest, row) => {
+  const nextDeadline = (ownsSession ? rows : []).reduce((nearest, row) => {
     if (row.status !== "expired") return nearest;
     const until = serverDate(row.wait_until)?.getTime() ?? 0;
     return until > now ? Math.min(nearest, until) : nearest;
@@ -58,24 +65,37 @@ export default function MyTaxiTripsScreen() {
     return () => clearTimeout(timer);
   }, [nextDeadline, now]);
 
-  const load = useCallback((signal?: AbortSignal) => {
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [generation]);
+
+  const load = useCallback(() => {
+    if (!ownsScreen()) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const current = () => ownsScreen() && request.current === controller && !controller.signal.aborted;
     setStatus("loading");
-    fetchMyOrders(50, signal)
+    fetchMyOrders(50, controller.signal)
       .then((r) => {
+        if (!current()) return;
         setRows(r);
         setStatus("ready");
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setStatus(e instanceof ApiError && e.status === 404 ? "soon" : "error");
+        if (!current() || e?.name === "AbortError") return;
+        setStatus("error");
       });
-  }, []);
+  }, [ownsScreen]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  useEffect(() => { load(); }, [generation, load]);
+
+  if (!ownsSession) return null;
 
   return (
     <>
@@ -87,28 +107,13 @@ export default function MyTaxiTripsScreen() {
 
       {status === "loading" && <LoadingList count={3} />}
 
-      {status === "soon" && (
-        <div className="state" style={{ paddingTop: 32 }}>
-          <div className="state__icon">
-            <IconCar size={34} />
-          </div>
-          <h2>{appText("Скоро здесь", "Тиҙҙән бында")}</h2>
-          <p>
-            {appText(
-              "История поездок на такси включится с ближайшим обновлением.",
-              "Такси сәфәрҙәре тарихы яҡын яңыртыуҙа тоташа."
-            )}
-          </p>
-        </div>
-      )}
-
       {status === "error" && (
         <div className="state" style={{ paddingTop: 32 }}>
           <div className="state__icon state__icon--warn">
             <IconCar size={34} />
           </div>
           <h2>{appText("Не получилось загрузить", "Йөкләргә булманы")}</h2>
-          <button type="button" className="btn-primary" onClick={() => load()}>
+          <button type="button" className="btn-primary" onClick={load}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
         </div>
@@ -146,7 +151,10 @@ export default function MyTaxiTripsScreen() {
                     return appText("Поиск завершён", "Эҙләү тамамланды");
                   return appText("Машину не нашли", "Машина табылманы");
                 }
-                return appText("В работе", "Эштә");
+                if (["scheduled", "created", "searching", "offered", "accepted", "arriving", "onboard"].includes(s)) {
+                  return appText("В работе", "Эштә");
+                }
+                return appText("Статус неизвестен", "Статус билдәһеҙ");
               }
               const done = o.status === "done";
               const payKop = o.passenger_price_kop || 0;
@@ -205,7 +213,7 @@ export default function MyTaxiTripsScreen() {
                   type="button"
                   className="money-row"
                   style={{ width: "100%", textAlign: "left" }}
-                  onClick={() => navigate(`/taxi-receipt/${o.id}`)}
+                  onClick={() => { if (ownsScreen()) navigate(`/taxi-receipt/${o.id}`); }}
                 >
                   {card}
                 </button>

@@ -213,6 +213,7 @@ await t.test("openTripLocation: адрес без ключа, вход перв�
     mocks: {
       "./client": `export const API_BASE="https://yulbash.ru";export const getToken=()=>globalThis.__ptKey;export const getSessionGeneration=()=>globalThis.__ptGen;
         export const refreshRejectedToken=async(k)=>{(globalThis.__ptRefreshed??=[]).push(k);globalThis.__ptKey="FRESH";return true;};export const apiGet=()=>{};export const apiPost=()=>{};export const apiDelete=()=>{};
+        export const apiCommand=()=>{throw new Error('Unexpected owner-scoped chat request');},isAccountSession=()=>{throw new Error('Unexpected scoped chat session check');};
         export const apiUpload=()=>{};export const isOwnApiUrl=()=>true;export class ApiError extends Error{}`,
     },
   });

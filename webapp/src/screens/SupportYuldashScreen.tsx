@@ -8,10 +8,10 @@
 //
 //  Деньги идут платформе, а не водителю: его заработок не меняется.
 // ================================================================
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
 import {
   supportDonate,
   SUPPORT_PRESETS_RUB,
@@ -23,14 +23,40 @@ import { SubHeader } from "./ConsentsScreen";
 import SbpPay from "../components/SbpPay";
 import { IconHeart } from "../components/Icons";
 import { rememberPayment } from "../utils/pendingPayment";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
+
+type Submission = "idle" | "sending" | "handoff" | "unknown";
+
+function isPaymentLink(value: unknown): value is string {
+  if (typeof value !== "string" || /[\s\\]/u.test(value)) return false;
+  const authority = /^https:\/\/([^/?#]+)/i.exec(value)?.[1];
+  if (!authority || authority.includes("@")) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
 
 export default function SupportYuldashScreen() {
   const { appText } = useLang();
   const navigate = useNavigate();
+  const [owner] = useState(getAccountSession);
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const mounted = useRef(false);
+  const attempt = useRef<{ waiting: boolean } | null>(null);
+  const ownsSession = owner !== null && generation === owner.generation && isAccountSession(owner);
+  const current = () => mounted.current && owner !== null && isAccountSession(owner);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, [generation]);
 
   const [amount, setAmount] = useState<number>(SUPPORT_PRESETS_RUB[0]);
   const [custom, setCustom] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [submission, setSubmission] = useState<Submission>("idle");
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SupportResult | null>(null);
 
@@ -38,29 +64,69 @@ export default function SupportYuldashScreen() {
   const effective = custom.trim() ? customNum : amount;
   const valid = effective >= SUPPORT_MIN_RUB && effective <= SUPPORT_MAX_RUB;
 
+  const locked = submission !== "idle";
+  const feedback = submission === "unknown"
+    ? appText(
+        "Не удалось подтвердить начало оплаты. Проверь операцию в приложении банка.",
+        "Түләү башланыуын раҫлап булманы. Банк ҡушымтаһында операцияны тикшер."
+      )
+    : error;
+
+  function leave() {
+    if (attempt.current?.waiting) {
+      attempt.current = { waiting: false };
+      setSubmission("unknown");
+    }
+    navigate(-1);
+  }
+
   async function pay() {
-    if (!valid || busy) return;
-    setBusy(true);
+    if (!valid || !current() || attempt.current) return;
+    const intent = { waiting: true };
+    attempt.current = intent;
+    setSubmission("sending");
     setError(null);
+
     try {
       const r = await supportDonate(effective);
-      // ЮKassa вернула ссылку — уводим на неё, дальше платит банк.
-      if (r.confirmation_url) {
-        rememberPayment(r.payment_id, "donate", "/support-yuldash");
-        window.location.href = r.confirmation_url;
+      if (!current() || attempt.current !== intent) return;
+      intent.waiting = false;
+
+      if (r && Number.isSafeInteger(r.payment_id) && r.payment_id > 0) {
+        if (r.method === "yookassa" && r.status === "pending" && isPaymentLink(r.confirmation_url)) {
+          setSubmission("handoff");
+          rememberPayment(r.payment_id, "donate", "/support-yuldash");
+          window.location.href = r.confirmation_url;
+          return;
+        }
+        if (r.method === "yookassa" && r.status === "succeeded") {
+          setResult(r);
+          return;
+        }
+        if (r.method === "sbp_manual" && r.status === "pending" && typeof r.payee?.phone === "string" &&
+            (r.payee.bank == null || typeof r.payee.bank === "string") &&
+            (r.payee.name == null || typeof r.payee.name === "string") &&
+            (r.amount == null || (Number.isSafeInteger(r.amount) && r.amount > 0))) {
+          setResult(r);
+          return;
+        }
+      }
+      setSubmission("unknown");
+    } catch (e) {
+      if (!current() || attempt.current !== intent) return;
+      intent.waiting = false;
+      // Ошибки входной проверки сервер возвращает до создания платежа.
+      if (e instanceof ApiError && (e.status === 400 || e.status === 422)) {
+        attempt.current = null;
+        setError(e.message || appText("Проверь сумму и попробуй ещё раз.", "Сумманы тикшереп, тағы ҡара."));
+        setSubmission("idle");
         return;
       }
-      setResult(r);
-    } catch (e) {
-      setError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
-      );
-    } finally {
-      setBusy(false);
+      setSubmission("unknown");
     }
   }
+
+  if (!ownsSession) return null;
 
   // ---- Оплачено сразу (dev/mock или карта прошла) ----
   if (result?.status === "succeeded") {
@@ -95,6 +161,7 @@ export default function SupportYuldashScreen() {
             bank={result.payee.bank}
             name={result.payee.name}
             amountRub={result.amount ?? effective}
+            canAct={current}
           />
           <p className="pay-sbp__hint">
             {appText(
@@ -121,7 +188,7 @@ export default function SupportYuldashScreen() {
       <SubHeader
         title={appText("Поддержать Юлдаш 🌱", "Юлдашҡа ярҙам итеү 🌱")}
         subtitle={appText("Серверы, карты, SMS и поддержка", "Серверҙар, карталар, SMS һәм ярҙам")}
-        onBack={() => navigate(-1)}
+        onBack={leave}
       />
 
       <div className="act-card act-card--mint">
@@ -140,7 +207,9 @@ export default function SupportYuldashScreen() {
             key={p}
             type="button"
             className={"chip" + (!custom.trim() && amount === p ? " chip--on" : "")}
+            disabled={locked}
             onClick={() => {
+              if (attempt.current || !current()) return;
               setAmount(p);
               setCustom("");
             }}
@@ -157,7 +226,8 @@ export default function SupportYuldashScreen() {
           type="text"
           inputMode="numeric"
           value={custom}
-          onChange={(e) => setCustom(e.target.value)}
+          disabled={locked}
+          onChange={(e) => { if (!attempt.current && current()) setCustom(e.target.value); }}
           placeholder={appText("Например, 200", "Мәҫәлән, 200")}
           aria-label={appText("Сумма, ₽", "Сумма, ₽")}
         />
@@ -169,23 +239,25 @@ export default function SupportYuldashScreen() {
         </span>
       </label>
 
-      {error && <div className="auth__error">{error}</div>}
+      {feedback && <div className="auth__error" role="alert">{feedback}</div>}
 
       <button
         type="button"
         className="btn-primary submit-btn"
         style={{ marginTop: 14 }}
         onClick={pay}
-        disabled={!valid || busy}
+        disabled={!valid || locked}
       >
-        {busy
+        {submission === "sending"
           ? appText("Отправляем…", "Ебәрәбеҙ…")
-          : valid
-            ? appText(`Поддержать на ${effective} ₽`, `${effective} ₽ менән ярҙам итеү`)
-            : appText("Поддержать", "Ярҙам итеү")}
+          : submission === "handoff"
+            ? appText("Переходим к оплате…", "Түләүгә күсәбеҙ…")
+            : valid
+              ? appText(`Поддержать на ${effective} ₽`, `${effective} ₽ менән ярҙам итеү`)
+              : appText("Поддержать", "Ярҙам итеү")}
       </button>
 
-      <button type="button" className="btn-soft" style={{ marginTop: 10 }} onClick={() => navigate(-1)}>
+      <button type="button" className="btn-soft" style={{ marginTop: 10 }} onClick={leave}>
         {appText("Не сейчас", "Хәҙер түгел")}
       </button>
     </>

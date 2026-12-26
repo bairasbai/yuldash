@@ -41,6 +41,7 @@ export default function TaxiDriverOnboardNavigator({
   const { appText } = useLang();
   const [following, setFollowing] = useState(true);
   const [recenterTick, setRecenterTick] = useState(0);
+  const finishLabel = appText("Завершить поездку", "Сәфәрҙе тамамлау");
 
   const eta = Math.max(0, Math.round(order.eta_min));
   const arrival = eta > 0 ? hhmm(new Date(Date.now() + eta * 60_000)) : null;
@@ -127,7 +128,7 @@ export default function TaxiDriverOnboardNavigator({
             <YuRoute size={18} />
             {appText("Открыть голосовой навигатор", "Тауышлы навигаторҙы асыу")}
           </button>
-          {actionError && <p className="tdn-err">{actionError}</p>}
+          {actionError && <p className="tdn-err" role="alert">{actionError}</p>}
         </>
       }
       extra={
@@ -142,8 +143,8 @@ export default function TaxiDriverOnboardNavigator({
         </div>
       }
       footer={
-        <button type="button" className="btn-primary tdn__finish" onClick={onFinish} disabled={busy}>
-          {busy ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : appText("Завершить поездку", "Сәфәрҙе тамамлау")}
+        <button type="button" className="btn-primary tdn__finish" onClick={onFinish} disabled={busy} aria-label={finishLabel}>
+          {busy ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : finishLabel}
         </button>
       }
     />
