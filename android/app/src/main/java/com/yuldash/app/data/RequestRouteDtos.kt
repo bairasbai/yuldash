@@ -2,6 +2,45 @@ package com.yuldash.app.data
 
 import org.json.JSONObject
 
+/** Заявка пассажира с сервера. */
+data class RequestDto(
+    val id: Int,
+    val fromCity: String,
+    val toCity: String,
+    val seats: Int,
+    val category: String,
+    val withKids: Boolean,
+    val maxPrice: Int,
+    val comment: String,
+    val forRelativeName: String?,
+    val status: String,
+    val desiredAt: String? = null,   // ISO желаемого выезда (может быть null у старых заявок)
+    val canRequestChildRestraint: Boolean = false,
+    val childSeat: Boolean = false,
+    val childRestraintRequest: ChildRestraintCount? = null,
+)
+
+/** Заявка пассажира «ищу попутку». */
+internal fun parseRequestDto(o: JSONObject): RequestDto {
+    return RequestDto(
+        id = o.optInt("id"),
+        fromCity = o.optString("from_city"),
+        toCity = o.optString("to_city"),
+        seats = o.optInt("seats"),
+        category = o.optString("category"),
+        withKids = o.optBoolean("with_kids"),
+        maxPrice = o.optInt("max_price"),
+        comment = o.optString("comment"),
+        forRelativeName = o.optString("for_relative_name").ifBlank { null },
+        status = o.optString("status"),
+        desiredAt = if (o.isNull("desired_at")) null else o.optString("desired_at").ifBlank { null },
+        canRequestChildRestraint = o.opt("can_request_child_restraint") == true,
+        childSeat = o.opt("child_seat") == true || o.has("child_restraint_request") && !o.isNull("child_restraint_request"),
+        childRestraintRequest = readChildRestraintCount(o.optJSONObject("child_restraint_request"))
+            ?.takeIf { it.total in 1..o.optInt("seats") },
+    )
+}
+
 data class RequestFeedDto(val id: Int, val passengerName: String, val from: String, val to: String, val seats: Int, val comment: String, val responded: Boolean, val passengerAvatar: String = "", val prefs: List<String> = emptyList(), val myResponseId: Int? = null,
     // На сколько км заявка уводит с собственного маршрута. null = у водителя нет активных
     // поездок или где-то нет координат — тогда числа не показываем, а не выдумываем.

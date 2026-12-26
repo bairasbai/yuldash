@@ -6622,24 +6622,6 @@ data class ReferralDto(val code: String, val invited: Int, val credits: Int, val
 /** Identity and authoritative status returned by booking creation/replay. */
 data class BookingCreatedDto(val id: Int, val status: String)
 
-/** Заявка пассажира с сервера. */
-data class RequestDto(
-    val id: Int,
-    val fromCity: String,
-    val toCity: String,
-    val seats: Int,
-    val category: String,
-    val withKids: Boolean,
-    val maxPrice: Int,
-    val comment: String,
-    val forRelativeName: String?,
-    val status: String,
-    val desiredAt: String? = null,   // ISO желаемого выезда (может быть null у старых заявок)
-    val canRequestChildRestraint: Boolean = false,
-    val childSeat: Boolean = false,
-    val childRestraintRequest: ChildRestraintCount? = null,
-)
-
 /** Доверенный контакт с сервера. */
 data class BlockDto(val blockedUserId: Int, val name: String)
 data class ReportableUserDto(val id: Int, val name: String)
@@ -6730,27 +6712,6 @@ internal fun parseNotifDto(o: JSONObject): NotifDto {
         refId = if (o.isNull("ref_id")) null else o.optInt("ref_id"),
         read = o.optBoolean("read"),
         createdAt = o.optString("created_at"),
-    )
-}
-
-/** Заявка пассажира «ищу попутку». */
-internal fun parseRequestDto(o: JSONObject): RequestDto {
-    return RequestDto(
-        id = o.optInt("id"),
-        fromCity = o.optString("from_city"),
-        toCity = o.optString("to_city"),
-        seats = o.optInt("seats"),
-        category = o.optString("category"),
-        withKids = o.optBoolean("with_kids"),
-        maxPrice = o.optInt("max_price"),
-        comment = o.optString("comment"),
-        forRelativeName = o.optString("for_relative_name").ifBlank { null },
-        status = o.optString("status"),
-        desiredAt = if (o.isNull("desired_at")) null else o.optString("desired_at").ifBlank { null },
-        canRequestChildRestraint = o.opt("can_request_child_restraint") == true,
-        childSeat = o.opt("child_seat") == true || o.has("child_restraint_request") && !o.isNull("child_restraint_request"),
-        childRestraintRequest = readChildRestraintCount(o.optJSONObject("child_restraint_request"))
-            ?.takeIf { it.total in 1..o.optInt("seats") },
     )
 }
 
