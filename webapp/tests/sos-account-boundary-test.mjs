@@ -158,5 +158,201 @@ await test('unmounted form ignores pending location callbacks and removes its ex
  const before=[...h.instances.values()].map(x=>JSON.stringify(x.values));old.ok(point(56,57));old.error({code:1});
  assert.deepEqual([...h.instances.values()].map(x=>JSON.stringify(x.values)),before,'Unmounted callbacks must not mutate refs or state');
 });
+const copyControl = tree => nodes(tree, node =>
+  node.type === 'button' && [node.props.children].flat(Infinity)
+    .some(text => ['Скопировать', 'Скопировано', 'Күсереү', 'Күсерелде'].includes(text)),
+)[0];
+const copyAlert = tree => nodes(byClass(tree, 'sos-dictate'), node => node.props?.role === 'alert')[0];
+const copySucceeded = tree => [copyControl(tree)?.props.children].flat(Infinity)
+  .some(text => text === 'Скопировано' || text === 'Күсерелде');
+
+for (const [lang, hint] of [
+  ['ru', 'Не получилось скопировать. Продиктуй данные с экрана.'],
+  ['ba', 'Күсереп булманы. Экрандағы мәғлүмәтте әйт.'],
+]) {
+  await test(lang + ': unavailable clipboard leaves the note and shows a visible fallback', async () => {
+    h.lang = lang;
+    const before = enterA();
+    await copyControl(before).props.onClick();
+    const after = render();
+    assert.equal(copyAlert(after)?.props.children, hint);
+    assert.equal(textarea(after).props.value, 'Личный текст A');
+    assert.ok(byClass(after, 'sos-dictate__coords'));
+    assert.equal(nodes(after, node => node.props?.href === 'tel:112').length, 1);
+    assert.equal(h.sends.length, 0);
+  });
+}
+
+await test('clipboard rejection is visible and a successful retry times out', async () => {
+  const initial = enterA();
+  navigator.clipboard = { writeText: async () => { throw new Error('synthetic denial'); } };
+  await copyControl(initial).props.onClick();
+  assert.ok(copyAlert(render()));
+  const writes = [];
+  navigator.clipboard = { writeText: async text => { writes.push(text); } };
+  await copyControl(render()).props.onClick();
+  assert.deepEqual(writes, ['Личный текст A\n54.00000, 55.00000']);
+  assert.equal(copyAlert(render()), undefined);
+  assert.equal(copySucceeded(render()), true);
+  advance(1999);
+  assert.equal(copySucceeded(render()), true);
+  advance(1);
+  assert.equal(copySucceeded(render()), false);
+});
+
+await test('a late success cannot overwrite a newer clipboard error', async () => {
+  const initial = enterA();
+  const old = deferred();
+  navigator.clipboard = { writeText: () => old.promise };
+  const pending = copyControl(initial).props.onClick();
+  navigator.clipboard = { writeText: async () => { throw new Error('synthetic denial'); } };
+  await copyControl(render()).props.onClick();
+  old.resolve();
+  await pending;
+  const after = render();
+  assert.equal(copySucceeded(after), false);
+  assert.ok(copyAlert(after));
+  assert.equal(h.timers.size, 1, 'Only the location expiry timer may remain');
+});
+
+await test('changing the note invalidates an outstanding clipboard acknowledgement', async () => {
+  const initial = enterA();
+  const delayed = deferred();
+  navigator.clipboard = { writeText: () => delayed.promise };
+  const pending = copyControl(initial).props.onClick();
+  textarea(render()).props.onChange({ target: { value: 'Новый учебный текст' } });
+  delayed.resolve();
+  await pending;
+  const after = render();
+  assert.equal(copySucceeded(after), false);
+  assert.equal(copyAlert(after), undefined);
+  assert.equal(textarea(after).props.value, 'Новый учебный текст');
+  assert.equal(h.timers.size, 1, 'Only the location expiry timer may remain');
+});
+
+await test('permission revocation cancels an outstanding clipboard acknowledgement', async () => {
+  reset({ permissionState: 'granted' });
+  await Promise.resolve();
+  const initial = enterA();
+  const delayed = deferred();
+  navigator.clipboard = { writeText: () => delayed.promise };
+  const pending = copyControl(initial).props.onClick();
+  changePermission('denied');
+  delayed.resolve();
+  await pending;
+  const after = render();
+  assert.equal(copySucceeded(after), false);
+  assert.equal(byClass(after, 'sos-dictate__coords'), undefined);
+  assert.equal(h.timers.size, 0);
+});
+
+await test('unmount clears an armed clipboard feedback timer', async () => {
+  const initial = enterA();
+  navigator.clipboard = { writeText: async () => {} };
+  await copyControl(initial).props.onClick();
+  assert.equal(copySucceeded(render()), true);
+  assert.equal(h.timers.size, 2);
+  unmount();
+  assert.equal(h.timers.size, 0);
+});
+
+await test('an in-flight clipboard result from A cannot update B', async () => {
+  const initial = enterA();
+  const delayed = deferred();
+  navigator.clipboard = { writeText: () => delayed.promise };
+  const pending = copyControl(initial).props.onClick();
+  loginB();
+  textarea(render()).props.onChange({ target: { value: 'Учебный текст B' } });
+  delayed.reject(new Error('synthetic denial'));
+  await pending;
+  const after = render();
+  assert.equal(copyAlert(after), undefined);
+  assert.equal(copySucceeded(after), false);
+  assert.equal(textarea(after).props.value, 'Учебный текст B');
+  assert.equal(h.timers.size, 0);
+});
+
+
+await test('location expiry before the clipboard resolves suppresses success', async () => {
+  const initial = enterA();
+  const delayed = deferred();
+  navigator.clipboard = { writeText: () => delayed.promise };
+  advance(59999, { runTimers: false });
+  const pending = copyControl(initial).props.onClick();
+  advance(1, { runTimers: false });
+  delayed.resolve();
+  await pending;
+  const after = render();
+  assert.equal(byClass(after, 'sos-dictate__coords'), undefined);
+  assert.equal(copySucceeded(after), false);
+  assert.equal(copyAlert(after), undefined);
+});
+
+await test('a rendered success becomes inactive when copied coordinates expire', async () => {
+  const initial = enterA();
+  navigator.clipboard = { writeText: async () => {} };
+  advance(59999, { runTimers: false });
+  await copyControl(initial).props.onClick();
+  assert.equal(copySucceeded(render()), true);
+  advance(1, { runTimers: false });
+  const after = render();
+  assert.equal(byClass(after, 'sos-dictate__coords'), undefined);
+  assert.equal(copySucceeded(after), false);
+});
+
+await test('a retired note callback cannot copy old content even after A → B → A', async () => {
+  const old = copyControl(enterA()).props.onClick;
+  textarea(render()).props.onChange({ target: { value: 'Второй учебный текст' } });
+  textarea(render()).props.onChange({ target: { value: 'Личный текст A' } });
+  const writes = [];
+  navigator.clipboard = { writeText: async value => { writes.push(value); } };
+  await old();
+  assert.deepEqual(writes, []);
+  await copyControl(render()).props.onClick();
+  assert.deepEqual(writes, ['Личный текст A\n54.00000, 55.00000']);
+});
+
+await test('a retired location callback cannot copy a newly acquired location that the click did not see', async () => {
+  const initial = enterA();
+  const old = copyControl(initial).props.onClick;
+  geoButton(initial).props.onClick();
+  h.geo.at(-1).ok(point(56, 57));
+  const writes = [];
+  navigator.clipboard = { writeText: async value => { writes.push(value); } };
+  await old();
+  assert.deepEqual(writes, []);
+  await copyControl(render()).props.onClick();
+  assert.deepEqual(writes, ['Личный текст A\n56.00000, 57.00000']);
+});
+
+await test('the earlier success timer cannot clear a newer success', async () => {
+  const initial = enterA();
+  navigator.clipboard = { writeText: async () => {} };
+  await copyControl(initial).props.onClick();
+  const early = [...h.timers.values()].find(timer => timer.at === h.now + 2_000);
+  assert.ok(early);
+  advance(1_000);
+  await copyControl(render()).props.onClick();
+  assert.equal(h.timers.size, 2, 'Only latest clipboard feedback timer and location expiry remain');
+  early.fn();
+  assert.equal(copySucceeded(render()), true);
+  advance(1_999);
+  assert.equal(copySucceeded(render()), true);
+  advance(1);
+  assert.equal(copySucceeded(render()), false);
+});
+
+await test('a guest can copy only the current note without GPS or SOS dispatch', async () => {
+  h.auth = { isAuthed: false, status: 'guest', user: null };
+  render();
+  textarea(render()).props.onChange({ target: { value: 'Учебная заметка без координат' } });
+  const writes = [];
+  navigator.clipboard = { writeText: async value => { writes.push(value); } };
+  await copyControl(render()).props.onClick();
+  assert.deepEqual(writes, ['Учебная заметка без координат']);
+  assert.equal(copySucceeded(render()), true);
+  assert.equal(h.sends.length, 0);
+});
+
 Date.now=realNow;
 console.log(`SOS account boundary: ${total-failed} passed, ${failed} failed`);if(failed)process.exitCode=1;

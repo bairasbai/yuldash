@@ -26,6 +26,7 @@ import { bookingIdFromSearch, sosPath as buildSosPath, taxiOrderIdFromState } fr
 type SendState = "idle" | "sending" | "sent" | "error";
 type IconCmp = ComponentType<{ size?: number }>;
 type SosPosition = { lat: number; lng: number; timestamp: number };
+type CopyFeedback = { kind: "copied" | "error"; position: SosPosition | null };
 const LOCATION_MAX_AGE_MS = 60_000;
 
 function isFreshPosition(position: SosPosition) {
@@ -56,6 +57,8 @@ function SosForm({ generation, bookingId, orderId }: {
 
   const [category, setCategory] = useState<SosCategory>("other");
   const [note, setNote] = useState("");
+  const noteRevision = useRef(0);
+  const renderedNoteRevision = noteRevision.current;
   const [state, setState] = useState<SendState>("idle");
   const sending = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -76,14 +79,27 @@ function SosForm({ generation, bookingId, orderId }: {
   const geoRequest = useRef(0);
   const permission = useRef<PermissionStatus | null>(null);
   const [geoBusy, setGeoBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copyFeedback, setCopyFeedback] = useState<CopyFeedback | null>(null);
+  const copyAttempt = useRef(0);
+  const copyTimer = useRef<number | null>(null);
 
   const isCurrent = useCallback(() => mounted.current && generation === getSessionGeneration(), [generation]);
+  const retireCopy = useCallback(() => {
+    copyAttempt.current += 1;
+    if (copyTimer.current !== null) {
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = null;
+    }
+  }, []);
+  const resetCopyFeedback = useCallback(() => {
+    retireCopy();
+    setCopyFeedback(null);
+  }, [retireCopy]);
   const clearPosition = useCallback(() => {
     posRef.current = null;
     setPos(null);
-    setCopied(false);
-  }, []);
+    resetCopyFeedback();
+  }, [resetCopyFeedback]);
 
   useLayoutEffect(() => {
     mounted.current = true;
@@ -91,8 +107,9 @@ function SosForm({ generation, bookingId, orderId }: {
       mounted.current = false;
       geoRequest.current += 1;
       posRef.current = null;
+      retireCopy();
     };
-  }, []);
+  }, [retireCopy]);
 
   // Если браузер сообщает об отзыве разрешения, старое место сразу недействительно.
   // Отсутствие Permissions API не мешает обычному запросу Geolocation.
@@ -136,6 +153,7 @@ function SosForm({ generation, bookingId, orderId }: {
         if (!isCurrent() || request !== geoRequest.current) return;
         const next = { lat: p.coords.latitude, lng: p.coords.longitude, timestamp: p.timestamp };
         if (isFreshPosition(next) && (!permission.current || permission.current.state === "granted")) {
+          resetCopyFeedback();
           posRef.current = next;
           setPos(next);
         } else {
@@ -150,7 +168,7 @@ function SosForm({ generation, bookingId, orderId }: {
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
     );
-  }, [clearPosition, isCurrent]);
+  }, [clearPosition, isCurrent, resetCopyFeedback]);
 
   // Спрашиваем сразу при открытии: на этом экране секунды на счету.
   useEffect(() => {
@@ -176,19 +194,35 @@ function SosForm({ generation, bookingId, orderId }: {
   const visiblePos = pos && isFreshPosition(pos) && (!permission.current || permission.current.state === "granted") ? pos : null;
   const coordsText = visiblePos ? `${visiblePos.lat.toFixed(5)}, ${visiblePos.lng.toFixed(5)}` : "";
 
+  const visibleCopyFeedback = copyFeedback && copyFeedback.position === visiblePos ? copyFeedback.kind : null;
+
   async function copyCoords() {
-    if (!isCurrent()) return;
+    if (!isCurrent() || noteRevision.current !== renderedNoteRevision) return;
     const snapshot = readFreshPosition();
+    // Копируем новые координаты только после того, как они появились на экране.
+    if (snapshot && snapshot !== visiblePos) return;
     const coords = snapshot ? `${snapshot.lat.toFixed(5)}, ${snapshot.lng.toFixed(5)}` : "";
     const text = [note.trim(), coords].filter(Boolean).join("\n");
     if (!text) return;
+    resetCopyFeedback();
+    const attempt = copyAttempt.current;
+    const isLatest = () => isCurrent() && copyAttempt.current === attempt;
+    const currentPayload = () => {
+      if (!isLatest()) return false;
+      const position = readFreshPosition();
+      return isLatest() && position === snapshot;
+    };
     try {
       await navigator.clipboard.writeText(text);
-      if (!isCurrent()) return;
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+      if (!currentPayload()) return;
+      setCopyFeedback({ kind: "copied", position: snapshot });
+      copyTimer.current = window.setTimeout(() => {
+        if (!isLatest()) return;
+        copyTimer.current = null;
+        setCopyFeedback(null);
+      }, 2000);
     } catch {
-      /* буфер недоступен — цифры на экране, их можно продиктовать */
+      if (currentPayload()) setCopyFeedback({ kind: "error", position: snapshot });
     }
   }
 
@@ -287,7 +321,11 @@ function SosForm({ generation, bookingId, orderId }: {
           <textarea
             className="field__input field__area dl-field__area"
             value={note}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(e) => {
+              noteRevision.current += 1;
+              setNote(e.target.value);
+              resetCopyFeedback();
+            }}
             rows={2}
             maxLength={500}
             placeholder={appText("Где ты, что нужно…", "Ҡайҙа һин, ни кәрәк…")}
@@ -317,11 +355,16 @@ function SosForm({ generation, bookingId, orderId }: {
             </button>
             {(coordsText || note.trim()) && (
               <button type="button" className="btn-soft" onClick={copyCoords}>
-                {copied ? <IconCheck size={18} /> : <IconCopy size={18} />}
-                {copied ? appText("Скопировано", "Күсерелде") : appText("Скопировать", "Күсереү")}
+                {visibleCopyFeedback === "copied" ? <IconCheck size={18} /> : <IconCopy size={18} />}
+                {visibleCopyFeedback === "copied" ? appText("Скопировано", "Күсерелде") : appText("Скопировать", "Күсереү")}
               </button>
             )}
           </div>
+          {visibleCopyFeedback === "error" && (
+            <p className="sos-dictate__muted" role="alert">
+              {appText("Не получилось скопировать. Продиктуй данные с экрана.", "Күсереп булманы. Экрандағы мәғлүмәтте әйт.") /* DRAFT */}
+            </p>
+          )}
         </section>
 
         {/* Сообщить поддержке — требует входа. SMS близким не обещаем: на проде канал выключен. */}
