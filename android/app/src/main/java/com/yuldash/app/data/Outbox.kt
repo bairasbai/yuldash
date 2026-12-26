@@ -20,6 +20,7 @@ data class OutboxAction(
     val payload: String,  // текст сообщения / код статуса
     val createdAt: Long,
     val requestKey: String = "",
+    val meetingVersion: Int? = null,
 )
 
 internal fun OutboxAction.needsDriverStageReview(): Boolean = kind == "driver_status" && (payload == "boarded" || payload == "done")
@@ -139,7 +140,10 @@ object Outbox {
             val arr = JSONArray(raw)
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
-                OutboxAction(o.optLong("id"), o.optInt("booking_id"), o.optString("kind"), o.optString("payload"), o.optLong("created_at"), o.optString("request_key"))
+                OutboxAction(
+                    o.optLong("id"), o.optInt("booking_id"), o.optString("kind"), o.optString("payload"),
+                    o.optLong("created_at"), o.optString("request_key"), o.optInt("meeting_version", -1).takeIf { it >= 0 },
+                )
             }.toMutableList()
         }.getOrNull()
     }
@@ -149,7 +153,9 @@ object Outbox {
         if (migration?.writable == false) return false
         val arr = JSONArray()
         list.forEach { a ->
-            arr.put(JSONObject().put("id", a.id).put("booking_id", a.bookingId).put("kind", a.kind).put("payload", a.payload).put("created_at", a.createdAt).put("request_key", a.requestKey))
+            arr.put(JSONObject().put("id", a.id).put("booking_id", a.bookingId).put("kind", a.kind)
+                .put("payload", a.payload).put("created_at", a.createdAt).put("request_key", a.requestKey)
+                .put("meeting_version", a.meetingVersion))
         }
         val saved = runCatching { commitOfflineString(sp(context), KEY, arr.toString(), plainPrefs ?: return false) }.getOrDefault(false)
         if (saved) version.value = version.value + 1
@@ -320,8 +326,11 @@ object Outbox {
     fun newTripStatus(bookingId: Int, status: String) =
         OutboxAction(nextId(), bookingId, "trip_status", status, System.currentTimeMillis())
 
-    fun newDriverStatus(bookingId: Int, status: String) =
-        OutboxAction(nextId(), bookingId, "driver_status", status, System.currentTimeMillis())
+    fun newDriverStatus(bookingId: Int, status: String, meetingVersion: Int? = null) =
+        OutboxAction(
+            nextId(), bookingId, "driver_status", status, System.currentTimeMillis(),
+            if (meetingVersion != null) java.util.UUID.randomUUID().toString() else "", meetingVersion,
+        )
 
     @Synchronized private fun nextId(): Long { seq += 1; return seq }
 

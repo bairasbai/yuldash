@@ -28,7 +28,7 @@ let hiddenKey = 'hidden-key';
 globalThis.fetch = async (url, init) => {
   if (mode === "down") throw new TypeError("Failed to fetch");
   const body = init?.body ? JSON.parse(init.body) : null;
-  sent.push({ url: String(url), body });
+  sent.push({ url: String(url), body, key: new Headers(init?.headers).get("Idempotency-Key") });
   if (mode === "hidden" || mode === "hidden-bad") return {
     ok: true, status: 200, json: async () => ({ id: 91, sender_id: 7,
       request_id: mode === "hidden-bad" ? "wrong-key" : hiddenKey, hidden_for_me: true }),
@@ -83,6 +83,14 @@ check(
   JSON.stringify(order)
 );
 check(sent[1].url.includes("/driver-status"), "статус ушёл на свою ручку", sent[1].url);
+
+sent.length = 0;
+const arrivalKey = "qa-arriving-version-2";
+await ob.enqueue(7, "driver_status", "arriving");
+await ob.enqueue(7, "driver_status", "arriving", arrivalKey, 2);
+await ob.flushOutbox();
+check(sent.length === 1 && sent[0].body?.meeting_version === 2 && sent[0].key === arrivalKey,
+  "после восстановления «Подъезжаю» сохраняет версию и ключ; старая запись без версии не отправляется");
 
 // --- 4. Сервер отказал: очередь не застревает навсегда ---
 sent.length = 0;

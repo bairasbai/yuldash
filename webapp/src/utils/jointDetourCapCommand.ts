@@ -25,7 +25,7 @@ export function jointDetourAction(
   role: JointDetourRole, scope: JointDetourCapScope, current: JointDetourCapState, now: number,
 ): JointDetourCommand | undefined {
   if (current.state === "available" && role === "passenger") return { kind: "quote", scope };
-  if (current.state !== "offered" || current.offer.expiresAt <= now ||
+  if (current.state !== "offered" || current.offer.branch_paused || current.offer.expiresAt <= now ||
       current.offer.passenger_confirmed !== (role === "driver")) return;
   const { offer_id, maximum_rubles, pickup_proposal_version, dropoff_proposal_version } = current.offer;
   return {
@@ -49,7 +49,8 @@ export function jointDetourOutcome(
   if (current.state === "confirmed") return sameJointDetourCap(current.receipt, command.receipt) ? "saved" : "closed";
   if (current.state !== "offered" || !sameJointDetourCap(current.offer, command.receipt)) return "closed";
   if (command.kind === "accept" && current.offer.passenger_confirmed) return "saved";
-  if (current.offer.expiresAt <= now || (command.kind === "confirm" && !current.offer.passenger_confirmed)) return "closed";
+  if (current.offer.branch_paused || current.offer.expiresAt <= now ||
+      (command.kind === "confirm" && !current.offer.passenger_confirmed)) return "closed";
   return "repeat";
 }
 

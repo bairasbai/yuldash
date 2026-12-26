@@ -128,9 +128,7 @@ import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Notifications
@@ -380,6 +378,22 @@ internal fun BookingScreen(
     val statusChanged by rememberUpdatedState(onBookingStatusChange)
     fun isBookingDisplayCurrent() = bookingScope.isActive && detailsSession == ApiClient.queueSessionGeneration() &&
         OfflineTripSnapshots.currentOwner() == bookingOwner && (currentParent?.invoke() != false)
+    suspend fun applyDetails(loaded: com.yuldash.app.data.BookingDetailsDto, session: Long, announceStatus: Boolean) {
+        if (!isBookingDisplayCurrent()) return
+        if (!ride.matchesPrivateBookingRide(loaded.bookingId, loaded.rideId)) {
+            detailsError = true
+            return
+        }
+        rawDetails = loaded
+        detailsError = false
+        if (announceStatus && loaded.status.isNotBlank()) statusChanged(loaded.status)
+        // Пассажир сохраняет свежие условия встречи вместе с кодом посадки.
+        if (loaded.contactUnlocked && loaded.role == "passenger" && loaded.status in CONTACT_STATUSES && !TripPassStore.isHidden(loaded.bookingId)) {
+            offlineSaveBusy = true
+            offlineSaveFailed = !saveTripPass(context, loaded, session)
+            offlineSaveBusy = false
+        } else offlineSaveFailed = false
+    }
     LaunchedEffect(bookingId, detailsReload) {
         val bid = bookingId ?: return@LaunchedEffect
         val session = detailsSession
@@ -388,24 +402,7 @@ internal fun BookingScreen(
         val result = ApiClient.getBookingDetails(bid)
         if (session != ApiClient.queueSessionGeneration() || !isBookingDisplayCurrent()) return@LaunchedEffect
         result
-            .onSuccess { loaded ->
-                if (!ride.matchesPrivateBookingRide(bid, loaded.rideId)) {
-                    detailsError = true
-                    return@onSuccess
-                }
-                detailsSession = session
-                rawDetails = loaded; detailsError = false
-                if (loaded.status.isNotBlank()) statusChanged(loaded.status)
-                // F11: как только бронь подтверждена (телефон/встреча открыты) — сохраняем офлайн-паспорт.
-                // Так экран активной поездки поднимет данные без сети на трассе без связи.
-                // Только ПАССАЖИРУ (RS-03 А): паспорт с кодом посадки — его документ, на устройстве
-                // водителя он чужой файл (план RS-03, Android п.1).
-                if (loaded.contactUnlocked && loaded.role == "passenger" && loaded.status in CONTACT_STATUSES && !TripPassStore.isHidden(bid)) {
-                    offlineSaveBusy = true
-                    offlineSaveFailed = !saveTripPass(context, loaded, session)
-                    offlineSaveBusy = false
-                } else offlineSaveFailed = false
-            }
+            .onSuccess { applyDetails(it, session, announceStatus = true) }
             .onFailure { detailsError = true }
         detailsLoading = false
     }
@@ -440,6 +437,7 @@ internal fun BookingScreen(
             historyRemovalBusy = false
         }
     }
+    val pickupPaused = "pickup" in details?.pausedMeetingPoints.orEmpty()
     val displayRide = details?.let {
         ride.copy(
             id = it.rideId.toString(),
@@ -452,9 +450,9 @@ internal fun BookingScreen(
             price = if (it.price > 0) it.price else ride.price,
             seats = it.seats,
             verified = it.driverVerified || ride.verified,
-            pickup = it.pickup,
-            pickupLat = it.pickupLat,
-            pickupLng = it.pickupLng,
+            pickup = if (pickupPaused) "" else it.pickup,
+            pickupLat = if (pickupPaused) null else it.pickupLat,
+            pickupLng = if (pickupPaused) null else it.pickupLng,
         )
     } ?: ride
     val contactUnlocked = details?.contactUnlocked == true && OfflineTripSnapshots.privateDetails(details)
@@ -493,11 +491,9 @@ internal fun BookingScreen(
             isCurrent = { isBookingDisplayCurrent() && details?.let(OfflineTripSnapshots::currentAcceptedDetails) == true && canSharePending },
             onDismiss = { showPendingShare = false }, onTrustedContacts = onTrustedContacts)
     }
-    // Ждёт ответа водителя — тихо сверяемся с сервером, пока экран на виду: пуш может не дойти, а
-    // подтверждение открывает телефон и точку встречи (приёмка 18.10). Сменился статус — полная загрузка.
-    BookingPendingRefresh(bookingId, bookingPending, details?.status, detailsSession, onDetails = { loaded ->
-        if (isBookingDisplayCurrent() && ride.matchesPrivateBookingRide(loaded.bookingId, loaded.rideId)) rawDetails = loaded
-    }) { detailsReload++ }
+    BookingPendingRefresh(bookingId, !detailsLoading && (bookingPending || rawDetails.hasMeetingToRefresh()),
+        bookingPending, rawDetails, detailsSession, onDetails = { applyDetails(it, detailsSession, announceStatus = false) }
+    ) { detailsReload++ }
     val passengerCancellation = if (bookingId != null && onCancelBooking == null) {
         rememberPassengerCancellation(detailsSession, bookingId, "pending".takeIf { bookingPending },
             isCurrent = ::isBookingDisplayCurrent) { result ->
@@ -865,7 +861,7 @@ internal fun BookingScreen(
             }
             item {
                 // RS-03 А: своя точка встречи важнее общего пина поездки (её пассажир и ставил).
-                if (!hasOwnPickup(details)) BookingMeetingCard(
+                if (!hasOwnPickup(details) && !pickupPaused) BookingMeetingCard(
                     contactUnlocked = contactUnlocked,
                     bookingExists = bookingId != null,
                     exactPickup = exactPickup,
@@ -1419,6 +1415,7 @@ internal fun ActiveTripContent(
     detourReport: AgreedDetourReportState? = null,
     onOpenDetourIncident: ((Int) -> Unit)? = null,
     cancellationWork: TripCancellationWork? = null,
+    onRefreshUnverifiedTrip: () -> Unit = {},
 ) {
     ResizeWindowForKeyboard()
     val context = LocalContext.current
@@ -1458,7 +1455,6 @@ internal fun ActiveTripContent(
         if (undoSec != null) boardingUndoSec = undoSec
         return true
     }
-    // F11: офлайн-паспорт брони. Читаем СРАЗУ из локального (secure) хранилища — данные видны без сети.
     val authorityRevision by OfflineTripSnapshots.version.collectAsState()
     fun isTripSessionCurrent() = voiceScope.isActive && ApiClient.isCurrentSession(tripSession) && OfflineTripSnapshots.currentOwner() == tripOwner && (isCurrentParent?.invoke() != false)
     // Only receipt navigation can use the lifetime of its explicit, stronger parent.
@@ -1466,8 +1462,10 @@ internal fun ActiveTripContent(
         OfflineTripSnapshots.currentOwner() == tripOwner &&
         (isCurrentReceiptParent?.invoke() ?: (voiceScope.isActive && isCurrentParent?.invoke() != false))
     val codeRevision = bookingId?.let { OfflineTripSnapshots.projection(it)?.codeProof?.request?.ticket?.sequence }
-    val offlinePassState = rememberActiveTripOfflinePass(bookingId, tripSession, boardingCode, bookingStatus.takeIf { it in setOf("done", "cancelled") }, role, pickupDetails, bookingStatus, codeRevision) { isTripSessionCurrent() && bookingId?.let(OfflineTripSnapshots::allowsLive) == true }
-    var tripPass by offlinePassState::pass
+    val offlinePassState = rememberActiveTripOfflinePass(bookingId, tripSession, boardingCode, bookingStatus.takeIf { it in setOf("done", "cancelled") }, role, pickupDetails, bookingStatus, codeRevision) {
+        isTripSessionCurrent() && bookingId?.let(OfflineTripSnapshots::allowsLive) == true
+    }
+    val tripPass = authorityRevision.let { offlinePassState.pass?.takeIf(OfflineTripSnapshots::matchesPass) }
     fun isTripDetailsCurrent() = voiceScope.isActive && isTripSessionCurrent() && bookingStatus != "done" && bookingStatus != "cancelled"
     fun isTripChatActive() = isTripDetailsCurrent() && (bookingId == null || OfflineTripSnapshots.allowsLive(bookingId))
     val verifiedCancellation = authorityRevision.let { bookingId?.let(OfflineTripSnapshots::terminal) }?.takeIf {
@@ -1748,8 +1746,8 @@ internal fun ActiveTripContent(
     } else null
     ActiveTripTerminalCleanup(bookingId, terminalBooking, tripSession, role, inTransit,
         onPassDropped = {
-            inTransit.keep(tripPass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
-            tripPass = null
+            inTransit.keep(offlinePassState.pass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
+            offlinePassState.pass = null
         },
         onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true ||
             (role == "passenger" && (detourReport?.keepCancelledScreen == true ||
@@ -1776,19 +1774,34 @@ internal fun ActiveTripContent(
         }
     } } else null
     val gpsAction = rememberDriverGpsAction(bookingId)
+    val displayedPickup = pickupDetails
+    val driverPickupPaused = role == "driver" && "pickup" in displayedPickup?.pausedMeetingPoints.orEmpty()
+    fun verifiedPickupForArrival() = displayedPickup?.takeIf { shown ->
+        val fresh = currentTripPrivateDetails(bookingId)
+        shown.role == "driver" && fresh != null && fresh.meetingVersion == shown.meetingVersion &&
+            "pickup" !in fresh.pausedMeetingPoints
+    }
+    val arrivalReady = authorityRevision.let { verifiedPickupForArrival() != null }
     fun updateTripStatus(st: String) {
         val bid = bookingId
         if (!isTripChatActive() || stageBlocked) return
+        val point = if (st == "arriving" && role == "driver" && bid != null) {
+            verifiedPickupForArrival() ?: run {
+                tripDetails.refresh()
+                return
+            }
+        } else null
         val queueSession = tripSession
         val gpsTicket = if (role == "driver" && bid != null) gpsAction.begin(bid) else null
         if (role == "driver") {
             if (bid == null) {
                 bookingStatus = when (st) { "done" -> "done"; "boarded" -> "onboard"; else -> bookingStatus }
             } else voiceScope.launch { try {
-                if (!isTripSessionCurrent()) return@launch
-                val command = driverStatusAction(st)
-                val request = if (command != null) checkNotNull(driverDecisions).sendDriverStatus(bid, command).map { }
-                    else ApiClient.driverStatus(bid, st)
+                 if (!isTripSessionCurrent()) return@launch
+                 val command = driverStatusAction(st)
+                 val phase = if (command == null) Outbox.newDriverStatus(bid, st, point?.meetingVersion) else null
+                 val request = if (command != null) checkNotNull(driverDecisions).sendDriverStatus(bid, command).map { }
+                     else ApiClient.driverStatus(checkNotNull(phase), queueSession)
                 request.also { gpsAction.finish(gpsTicket, it.isSuccess, closed = st == "done" && command == null) }
                     .onSuccess {
                         if (!isTripSessionCurrent()) return@onSuccess
@@ -1805,17 +1818,18 @@ internal fun ActiveTripContent(
                                 arrivalVerified = s.arrivalVerified
                                 aloneWithDriver = s.aloneWithDriver; peerId = s.peerId; boardingUndoSec = s.boardingUndoSec
                                 inTransit.accept(s)
-                                if (isTripDetailsCurrent()) tripDetails.serverReached(tripDetails.failure, role, bookingStatus)
+                                if (isTripDetailsCurrent()) tripDetails.refresh()
                             }
                         }
                     }
                     .onFailure { e ->
                         if (!isTripSessionCurrent()) return@onFailure
-                        if (command == null && e !is ApiException) {
-                            val saved = withContext(Dispatchers.IO) { Outbox.enqueue(context, Outbox.newDriverStatus(bid, st), queueSession) }
+                         if (phase != null && e !is ApiException) {
+                             val saved = withContext(Dispatchers.IO) { Outbox.enqueue(context, phase, queueSession) }
                             if (!isTripSessionCurrent()) return@onFailure
                             Toast.makeText(context, if (saved) queuedMsg else queueSaveFailMsg, Toast.LENGTH_SHORT).show()
                         } else if (e is ApiException) {
+                             if (e.detailCode in setOf("detour_branch_paused", "meeting_point_stale")) tripDetails.refresh()
                             Toast.makeText(context, serverSaid(e, statusErrMsg), Toast.LENGTH_LONG).show()
                         }
                     }
@@ -1934,8 +1948,12 @@ internal fun ActiveTripContent(
         bottomBar = {
             if (canChangeTripStatus) {
                 ActiveTripDecisionBar(
-                    primaryText = activeTripActionLabel(nextTripStatus).takeUnless { bookingId != null && role == "passenger" },
+                    primaryText = activeTripActionLabel(nextTripStatus).takeUnless {
+                        (bookingId != null && role == "passenger") || (driverPickupPaused && nextTripStatus == "arriving")
+                    },
                     statusBlocked = stageBlocked,
+                    primaryBlocked = stageBlocked ||
+                        (bookingId != null && role == "driver" && nextTripStatus == "arriving" && !arrivalReady),
                     onMessage = { showChatView(true) },   // переписка — отдельным экраном, как в мессенджерах
                     unread = chat.unread,
                     onPrimary = {
@@ -1948,7 +1966,8 @@ internal fun ActiveTripContent(
                         appText("Завершить поездку", "Сәфәрҙе тамамлау")
                     } else null,
                     onFinish = { if (isTripSessionCurrent()) showDriverFinishConfirmation = true },
-                    boarding = if (stageBlocked) null else activeTripBoardingSlot(role, bookingStatus, bookingId, peerId, if (role == "driver") "" else ride?.driver.orEmpty().ifBlank { tripPass?.driverName.orEmpty() },
+                    boarding = if (stageBlocked || (driverPickupPaused && bookingStatus == "confirmed")) null
+                    else activeTripBoardingSlot(role, bookingStatus, bookingId, peerId, if (role == "driver") "" else ride?.driver.orEmpty().ifBlank { tripPass?.driverName.orEmpty() },
                         boardingUndoSec, undoTerms = boardingUndo, onUndone = { r -> if (isTripSessionCurrent() && boardingGate.resultIsCurrent(bookingStatus, r) && acceptBookingStatus(r.status, r.undo, r.undoSec)) boardingGate.actionCommitted() }),
                 )
             }
@@ -2037,12 +2056,19 @@ internal fun ActiveTripContent(
                 )
             }
             // Пассажир до посадки: номер водителя и точка встречи. Без сети они в паспорте ниже.
-            pickupDetails?.takeIf { it.role in setOf("passenger", "driver") && it.status in setOf("pending", "confirmed", "onboard") }?.let { d -> item(key = "trip-pickup-stop") { BookingSegmentNote(d.pickupStop, d.dropoffStop, d.rideHasStops, d.fromCity, d.toCity) } }
+            pickupDetails?.takeIf { it.role in setOf("passenger", "driver") && it.status in setOf("pending", "confirmed", "onboard") }?.let { d ->
+                item(key = "trip-pickup-stop") {
+                    BookingSegmentNote(d.pickupStop, d.dropoffStop, d.rideHasStops, d.fromCity, d.toCity,
+                        pausedMeetingPoints = d.pausedMeetingPoints)
+                }
+            }
             item(key = "trip-traveler") {
                 TripBookingParticipants(authorityRevision.let { currentTripPrivateDetails(bookingId) }, role)
             }
             passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
-            if (bookingStatus == "confirmed" && liveTripAccess) activeControlCallItem(bookingId, controlNoShow, driverDecisions, ::isTripChatActive) { acceptBookingStatus("cancelled") }
+            if (bookingStatus == "confirmed" && liveTripAccess && !driverPickupPaused) {
+                activeControlCallItem(bookingId, controlNoShow, driverDecisions, ::isTripChatActive) { acceptBookingStatus("cancelled") }
+            }
             val guardianContact = authorityRevision.let {
                 if (role == "driver" && isTripChatActive()) {
                     driverGuardianContact(currentTripPrivateDetails(bookingId), bookingStatus)
@@ -2057,7 +2083,9 @@ internal fun ActiveTripContent(
                 }
             }
             tripContacts?.takeIf { !boardingDone(status, bookingStatus) && !(offline && tripPass != null) }?.let { c ->
-                item(key = "trip-contacts") { ActiveTripContactsCard(c, Modifier.appearIn(1), showMeeting = !hasOwnPickup(pickupDetails), isCurrent = { isTripChatActive() && currentTripPrivateDetails(bookingId)?.let(::passengerContacts) == c }) }
+                item(key = "trip-contacts") { ActiveTripContactsCard(c, Modifier.appearIn(1),
+                    showMeeting = !hasOwnPickup(pickupDetails) && "pickup" !in pickupDetails?.pausedMeetingPoints.orEmpty(),
+                    isCurrent = { isTripChatActive() && currentTripPrivateDetails(bookingId)?.let(::passengerContacts) == c }) }
             }
             item(key = "trip-meeting-points") {
                 fun currentFareDetails() = currentTripPrivateDetails(bookingId)?.takeIf {
@@ -2071,20 +2099,24 @@ internal fun ActiveTripContent(
                         if (showChat || !isTripChatActive()) null else currentFareDetails()
                     }
                 }
-                PassengerMeetingPoints(currentTripPrivateDetails(bookingId), isCurrentParent = ::isTripChatActive,
-                    completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
+                val passengerDetails = currentTripPrivateDetails(bookingId)?.takeIf { it.role == "passenger" }
+                if (passengerDetails == null && role == "passenger" && isTripChatActive()) {
+                    bookingId?.let(OfflineTripSnapshots::cachedPassengerPauseKinds)
+                        ?.forEach { SeasonalDetourNotice(it) }
+                }
+                PassengerMeetingPoints(passengerDetails, isCurrentParent = ::isTripChatActive,
+                    completionScope = voiceScope, detourActions = detourUi?.passengerCard) {
+                    if (bookingId != null && !OfflineTripSnapshots.allowsLive(bookingId)) onRefreshUnverifiedTrip()
+                    else voiceScope.launch { loadTripDetails() }
+                }
+                ActiveTripDriverDetourNotices(currentTripPrivateDetails(bookingId))
                 detourUi?.driverCard?.invoke()
                 driverRefusal?.content?.invoke()
             }
             // F11: офлайн-режим — сервер недоступен, но паспорт поездки сохранён локально.
             if (offline && tripPass != null) {
                 item { OfflineTripBanner(modifier = Modifier.appearIn(0)) }
-                item {
-                    // A known newer server code must not be contradicted by the old offline copy.
-                    val stored = tripPass!!
-                    val shown = stored
-                    TripPassCard(pass = shown, modifier = Modifier.appearIn(1))
-                }
+                item { TripPassCard(pass = tripPass, modifier = Modifier.appearIn(1)) }
             }
             // F12 «Зимний протокол»: спокойное напоминание в морозную ночь (ноя–мар + ночь).
             if (frostyNight) {
@@ -3048,23 +3080,7 @@ internal fun TripPassCard(pass: com.yuldash.app.data.TripPass, modifier: Modifie
                     }
                 }
             }
-            BookingSegmentNote(pass.pickupStop, pass.dropoffStop, pass.rideHasStops, pass.fromCity, pass.toCity)
-            val meeting = pass.contacts()
-            val meetingLabel = (if (LocalAppLanguage.current == AppLanguage.Ba) meeting.pickupBa else meeting.pickup)
-                .ifBlank { if (meeting.exactMeeting) appText("Точка на карте", "Карталағы нөктә") else "" }
-            if (meetingLabel.isNotBlank()) TripPassRow(Icons.Default.LocationOn, appText("Точка сбора", "Йыйылыу урыны"), meetingLabel)
-            val meetingLat = meeting.pickupLat
-            val meetingLng = meeting.pickupLng
-            if (meetingLat != null && meetingLng != null) {
-                val label = appText("Место встречи", "Осрашыу урыны")
-                AppButton(text = appText("Открыть точку на карте", "Нөктәне картала асыу"),
-                    style = AppButtonStyle.Secondary, icon = Icons.Default.Map,
-                    onClick = {
-                        if (!current()) return@AppButton
-                        val uri = Uri.parse("geo:$meetingLat,$meetingLng?q=$meetingLat,$meetingLng(" + Uri.encode(label) + ")")
-                        runCatching { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)) }
-                    })
-            }
+            OfflineTripSegment(pass, ::current)
             if (pass.boardingCode.isNotBlank()) TripPassRow(Icons.Default.Pin, appText("Код посадки", "Ултырыу коды"), pass.boardingCode)
             if (pass.payAmount != null || pass.price > 0 || pass.payMethod != null) {
                 val method = pass.payMethod?.takeIf { it in payMethodKeys }?.let { payMethodLabel(it) }

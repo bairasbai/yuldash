@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isAccountSession } from "../api/client";
+import { ApiError, isAccountSession } from "../api/client";
 import {
   acceptDetourCap, detourCapMode, fetchBookingDetour, isDetourOutcomeUncertain, quoteDetourCap,
   readDetourCap, readDetourCapReceipt, sameDetourCap,
@@ -21,10 +21,11 @@ interface Props {
   version: number;
   kind: DetourKind;
   owner: TripPassOwner;
+  paused?: boolean;
   onChanged: () => void;
 }
 
-export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner, onChanged }: Props) {
+export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner, paused = false, onChanged }: Props) {
   const { appText } = useLang();
   const controller = useRef<AbortController>();
   const busyFor = useRef<AbortSignal>();
@@ -33,6 +34,7 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
   const [view, setView] = useState<CapView>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const lastPaused = useRef(paused);
   const run = useCallback(async (operation: (signal: AbortSignal, scope: DetourCapScope) => Promise<CapView>) => {
     const signal = controller.current?.signal;
     if (!signal || signal.aborted || busyFor.current === signal || !isAccountSession(owner)) return;
@@ -63,7 +65,12 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
       const state = await fetchBookingDetour(bookingId, owner, signal);
       const mode = state ? detourCapMode(state) : "unavailable";
       if (mode !== "required") return { stage: mode };
-      return { stage: "required", offer: await readDetourCap(bookingId, owner, signal, scope) };
+      try {
+        return { stage: "required", offer: await readDetourCap(bookingId, owner, signal, scope) };
+      } catch (error) {
+        if (error instanceof ApiError && error.code === "detour_branch_paused") return { stage: "off" };
+        throw error;
+      }
     };
     if (!known) return verify();
     const [fresh, receipt] = await Promise.allSettled([verify(), recoverReceipt(signal, known)]);
@@ -79,7 +86,14 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
     return () => lifetime.abort();
   }, [refresh]);
 
+  useEffect(() => {
+    if (lastPaused.current === paused || busyFor.current) return;
+    lastPaused.current = paused;
+    void refresh(view?.stage === "required" ? view.offer ?? undefined : undefined);
+  }, [busy, paused, refresh, view]);
+
   function quote() {
+    if (paused) return;
     void run(async (signal, scope) => {
       try {
         return { stage: "required", offer: await quoteDetourCap(bookingId, owner, signal, scope) };
@@ -93,7 +107,7 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
   }
 
   function accept(offer: DetourCapOffer) {
-    if (offer.expiresAt <= Date.now()) return;
+    if (paused || offer.expiresAt <= Date.now()) return;
     void run(async (signal, scope) => {
       try {
         return { stage: "required", offer: await acceptDetourCap(bookingId, owner, signal, scope, offer) };
@@ -114,6 +128,7 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
   const offer = view?.stage === "required" ? view.offer : null;
   const expired = useDetourCapExpired(offer?.expiresAt);
   if (!isAccountSession(owner) || view?.stage === "off" || view?.stage === "completed") return null;
+  if (paused && !offer?.passenger_confirmed && !busy && !failed) return null;
   return (
     <div className="list-row__sub" style={{ display: "grid", gap: 8 }}>
       {busy && <p className="muted" role="status">{appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")}</p>}
@@ -131,21 +146,21 @@ export function PassengerDetourCap({ bookingId, proposalId, version, kind, owner
           <p className="act-card__text">
             {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {rideshareFareLabel(offer.maximum_rubles)}
           </p>
-          {offer.may_decrease === true && offer.maximum_rubles > 0 && !expired && !busy && (
+          {!paused && offer.may_decrease === true && offer.maximum_rubles > 0 && !expired && !busy && (
             <p className="act-card__text">{appText(...detourCapReductionCopy)}</p>
           )}
           {expired
             ? <p className="muted" role="status">{appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел")}</p>
             : offer.passenger_confirmed
             ? <p className="muted" role="status">{appText("Пассажир согласился с максимумом", "Юлсы иң ҙур суммаға ризалашты")}</p>
-            : <button type="button" className="btn-primary" style={{ minHeight: 48 }} disabled={busy} onClick={() => accept(offer)}>
+            : !paused && <button type="button" className="btn-primary" style={{ minHeight: 48 }} disabled={busy} onClick={() => accept(offer)}>
                 {appText("Согласиться с максимумом", "Иң ҙур суммаға ризалашыу")}
               </button>}
           <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy} onClick={() => void refresh(offer ?? undefined)}>
             {appText("Проверить ещё раз", "Тағы бер тикшерергә")}
           </button>
         </>
-      ) : view?.stage === "required" && (
+      ) : !paused && view?.stage === "required" && (
         <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy} onClick={quote}>
           {appText("Узнать максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумманы белеү")}
         </button>

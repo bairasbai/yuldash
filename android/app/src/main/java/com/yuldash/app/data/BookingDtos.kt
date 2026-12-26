@@ -87,6 +87,7 @@ data class BookingDetailsDto(
     val baggageSeats: Int? = null,
     val codriver: RideshareCodriverDto? = null,
     val codriverCrewVersion: Long? = null,
+    val pausedMeetingPoints: Set<String> = emptySet(),
 )
 
 /** RS-03 Б: активное предложение смены места (публичные поля — без автора). */
@@ -94,6 +95,7 @@ data class MeetingProposalDto(
     val proposalId: String, val kind: String, val createdAt: String,
     val lat: Double?, val lng: Double?, val note: String, val landmarkId: Int?, val clear: Boolean,
     val detourFallback: String? = null,
+    val branchPaused: Boolean = false,
 )
 
 
@@ -184,6 +186,7 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         alightLandmarkId = if (o.isNull("alight_landmark_id")) null else o.optInt("alight_landmark_id"),
         meetingVersion = o.optInt("meeting_version", 0),
         meetingProposal = parseMeetingProposal(o.optJSONObject("meeting_proposal")),
+        pausedMeetingPoints = o.readDetourSides("paused_points"),
         boardingUndo = parseBoardingUndo(o),
         canRate = o.optBoolean("can_rate", false),
         myStars = o.optInt("my_stars", 0),
@@ -203,5 +206,6 @@ fun parseMeetingProposal(o: JSONObject?): MeetingProposalDto? {
         landmarkId = if (point == null || point.isNull("landmark_id")) null else point.optInt("landmark_id"),
         clear = point?.optBoolean("clear") ?: false,
         detourFallback = (o.opt("detour_fallback") as? String)?.takeIf(String::isNotBlank),
+        branchPaused = o.opt("branch_paused") == true,
     )
 }

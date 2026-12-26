@@ -31,47 +31,77 @@ async function change<Result>(
   }, denied);
 }
 
-export async function readTripPassRevision(owner: TripPassOwner | null, bookingId: number): Promise<string | null | undefined> {
+export async function readTripPassStamp(owner: TripPassOwner | null, bookingId: number) {
   if (!owner || !positiveTripId(bookingId) || !currentOwner(owner)) return;
   try {
     const rows = await readTripRecords(owner, () => currentOwner(owner));
     if (!rows || !currentOwner(owner)) return;
     const record = rows.get(bookingId);
     if (record?.status === "terminal" || record?.cancellationKey) return;
-    return record?.revision ?? null;
+    return { revision: record?.revision ?? null, pauseRevision: record?.pauseRevision ?? null };
   } catch {
     return undefined;
   }
 }
 
+export async function readTripPassRevision(owner: TripPassOwner | null, bookingId: number): Promise<string | null | undefined> {
+  return (await readTripPassStamp(owner, bookingId))?.revision;
+}
+
 /** Data accepted from the authenticated details, role or action response only. */
 export async function observeTripPass(
   owner: TripPassOwner | null, bookingId: number, state: TripPassState,
-  revision: string | null | undefined, snapshot?: TripPassSnapshot, signal?: AbortSignal,
+  revision: string | null | undefined, snapshot?: TripPassSnapshot, signal?: AbortSignal, pauseRevision: string | null = null,
 ): Promise<void> {
   if (!owner || state.status === "pending") return;
   try {
     await change(owner, bookingId, (previous, closedRides) => {
       if (snapshot && closedRides.has(snapshot.rideId)) return { result: true, record: closeTripPass(previous) };
-      let record = acceptTripPassState(previous, state, revision);
-      if (record && record.status !== "terminal" && !record.hidden && !record.cancellationKey && snapshot &&
-          snapshot.bookingId === bookingId && revision !== undefined && revision ===
-          (previous && previous.status !== "terminal" ? previous.revision : null) && record.status === state.status) {
+      const record = acceptTripPassState(previous, state, revision);
+      if (!record || record.status === "terminal" || record.hidden || record.cancellationKey) {
+        return { result: true, record };
+      }
+      const previousRevision = previous && previous.status !== "terminal" ? previous.revision : null;
+      const currentRead = revision !== undefined && revision === previousRevision;
+      const previousPauses = record.pausedMeetingPoints ?? [];
+      const observedPauses = state.paused_points ?? [];
+      const samePauseRevision = pauseRevision === (record.pauseRevision ?? null);
+      const confirmsPauses = observedPauses.length > 0 && previousPauses.every(side => observedPauses.includes(side));
+      const previousPass = record.pass;
+      let pass = previousPass;
+      if (currentRead && (samePauseRevision || confirmsPauses) && snapshot &&
+          snapshot.bookingId === bookingId && record.status === state.status) {
         const matchingStage = record.status === "onboard"
           ? !record.onboardAt || sameBoardingTimestamp(record.onboardAt, state.onboard_at)
           : !record.undoId || (record.undoId === state.boarding_undo_confirmed_id &&
             sameBoardingTimestamp(record.undoAt, state.boarding_undo_onboard_at));
         const savedAt = Date.now();
-        const boardingCode = record.status === "confirmed" && record.pass &&
-          validTripPass(record.pass, owner, bookingId, savedAt) ? record.pass.boardingCode : "";
-        const pass = { ...snapshot, ownerId: owner.userId, sessionGeneration: owner.generation, boardingCode, savedAt };
-        if (matchingStage && validTripPass(pass, owner, bookingId)) record = { ...record, rideId: snapshot.rideId, pass };
+        const boardingCode = record.status === "confirmed" && previousPass &&
+          validTripPass(previousPass, owner, bookingId, savedAt) ? previousPass.boardingCode : "";
+        const candidate = { ...snapshot, ownerId: owner.userId, sessionGeneration: owner.generation, boardingCode, savedAt };
+        if (matchingStage && validTripPass(candidate, owner, bookingId)) pass = candidate;
       }
-      return { result: true, record };
+      if (pass === previousPass && observedPauses.length === 0) return { result: true, record };
+      const pausedMeetingPoints = pass !== previousPass && samePauseRevision
+        ? observedPauses
+        : [...new Set([...previousPauses, ...observedPauses])];
+
+      return { result: true, record: {
+        ...record,
+        rideId: pass?.rideId ?? record.rideId,
+        // Every observed pause invalidates in-flight meeting directions, without invalidating the boarding code.
+        pauseRevision: observedPauses.length ? crypto.randomUUID() : record.pauseRevision,
+        pausedMeetingPoints,
+        pass: pass && pausedMeetingPoints.includes("pickup")
+          ? { ...pass, pickup: "", savedMeeting: undefined }
+          : pass,
+      } };
     }, false, signal);
   } catch {
     if (!signal?.aborted && currentOwner(owner) &&
-        (state.status === "onboard" || state.status === "cancelled" || state.status === "done")) reportStorageFailure();
+        (state.paused_points?.length || state.status === "onboard" || state.status === "cancelled" || state.status === "done")) {
+      reportStorageFailure();
+    }
   }
 }
 
@@ -219,9 +249,10 @@ export type OfflineTripView = {
 };
 
 function visiblePass(record: TripPassRecord | undefined, owner: TripPassOwner, bookingId: number): TripPass | null {
-  if (!record || record.status === "terminal" || record.hidden || record.cancellationKey || !record.pass ||
-      !validTripPass(record.pass, owner, bookingId)) return null;
-  return record.status === "onboard" ? { ...record.pass, boardingCode: "" } : record.pass;
+  if (!record || record.status === "terminal" || record.hidden || record.cancellationKey || !record.pass) return null;
+  const pass = { ...record.pass, pausedMeetingPoints: record.pausedMeetingPoints };
+  if (!validTripPass(pass, owner, bookingId)) return null;
+  return record.status === "onboard" ? { ...pass, boardingCode: "" } : pass;
 }
 
 export async function readOfflineTrip(bookingId: number): Promise<OfflineTripView | null> {

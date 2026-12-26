@@ -6,7 +6,7 @@
 //  оценивает завершённую поездку. Квитанция — GET /trips/{id}/receipt.
 // ================================================================
 import { apiGet, apiPost, getAccountSession, isAccountSession } from "./client";
-import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
+import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, readTripPassStamp, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
 import type { TripPassOwner } from "../utils/tripPass";
 import type { DetourReference } from "./incidents";
 import type { CodriverSummary } from "./rides";
@@ -211,6 +211,7 @@ export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindo
   meeting_version?: number;
   /** Активное предложение смены места (публичные поля, без автора). */
   meeting_proposal?: MeetingProposal | null;
+  paused_points?: MeetingProposal["kind"][];
 }
 
 /** RS-03 Б: предложение смены места, публичный вид. */
@@ -219,6 +220,7 @@ export interface MeetingProposal {
   kind: "pickup" | "dropoff";
   created_at: string;
   detour_fallback?: string;
+  branch_paused?: boolean;
   point: { lat?: number | null; lng?: number | null; note?: string; landmark_id?: number | null; clear?: boolean };
 }
 
@@ -340,12 +342,16 @@ export async function fetchBookingDetails(
   saveOffline = false,
 ): Promise<BookingDetails> {
   const owner = getAccountSession();
-  const revision = await readTripPassRevision(owner, id);
+  const stamp = await readTripPassStamp(owner, id);
   const started = readContactClock();
   const details = await apiGet<BookingDetails>(`/bookings/${id}/details`, { signal, cache: "no-store", _generation: owner?.generation });
   setCompletedContactDeadline(details, started);
   setTravelerNameDeadline(details, started.monotonic);
   if (details.booking_id === id && (details.role === "driver" || details.role === "passenger")) {
+    const customPickup = !details.paused_points?.includes("pickup") && (
+      details.meet_lat != null || details.meet_lng != null || details.meet_note ||
+      details.meet_landmark_ru || details.meet_landmark_ba
+    );
     const snapshot = saveOffline && details.contact_unlocked &&
       (details.status === "confirmed" || details.status === "onboard")
       ? {
@@ -359,6 +365,10 @@ export async function fetchBookingDetails(
           driverPlate: details.driver_plate ?? "",
           driverPhone: details.driver_phone,
           pickup: details.pickup,
+          savedMeeting: customPickup ? {
+            ru: [details.meet_landmark_ru, details.meet_note].filter(Boolean).join(" · "),
+            ba: [details.meet_landmark_ba || details.meet_landmark_ru, details.meet_note].filter(Boolean).join(" · "),
+          } : undefined,
           pickupStop: details.pickup_stop,
           dropoffStop: details.dropoff_stop,
           rideHasStops: details.ride_has_stops,
@@ -367,7 +377,7 @@ export async function fetchBookingDetails(
           seats: details.seats,
         }
       : undefined;
-    await observeTripPass(owner, id, details, revision, snapshot, signal);
+    await observeTripPass(owner, id, details, stamp?.revision, snapshot, signal, stamp?.pauseRevision);
   }
   requireCurrentBookingSession(owner, signal);
   return details;
@@ -578,6 +588,7 @@ export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWin
   /** Активное предложение места (водителю при confirmed/onboard) + версия для CAS. */
   meeting_proposal?: MeetingProposal | null;
   meeting_version?: number;
+  paused_points?: MeetingProposal["kind"][];
 }
 
 /** Брони на поездки текущего водителя — чтобы оценить пассажиров после поездки. */
@@ -668,8 +679,13 @@ export interface ArrivingResult {
  * ручка, что «Выехал/Подъезжаю» на экране поездки; повтор срок не сдвигает (сервер). Раньше чем за
  * 30 минут до выезда — 409 `arriving_too_early` (приёмка PR184): пассажиру ничего не уходит.
  */
-export function markArriving(id: number): Promise<ArrivingResult> {
-  return apiPost<ArrivingResult>(`/bookings/${id}/driver-status`, { status: "arriving" }).then((result) => { emitDriverAction(id, false); return result; });
+export function markArriving(id: number, version: number, key: string): Promise<ArrivingResult> {
+  const owner = getAccountSession();
+  return apiPost<ArrivingResult>(
+    `/bookings/${id}/driver-status`, { status: "arriving", meeting_version: version },
+    { _generation: owner?.generation, idempotencyKey: key },
+  )
+    .then((result) => { emitDriverAction(id, false); return result; });
 }
 
 /** Ответ на «Сел» и «Отменить»: итоговый статус брони и сколько секунд ещё можно отменить. */

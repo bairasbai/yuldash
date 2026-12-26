@@ -44,6 +44,7 @@ import PassengerScheduleOffer from "../components/PassengerScheduleOffer";
 import ShareTripCard from "../components/ShareTripCard";
 import RideshareReplacement from "../components/RideshareReplacement";
 import AgreedDetourReport from "../components/AgreedDetourReport";
+import { SeasonalDetourNotice } from "../components/SeasonalDetourNotice";
 import type { DetourReference } from "../api/incidents";
 function shouldRefreshDetails(details: BookingDetails): boolean {
   return details.status === "pending" || details.status === "confirmed" || details.status === "onboard" ||
@@ -206,7 +207,9 @@ export default function BookingScreen() {
               </span>
               <span>{d.to_city}</span>
             </div>
-            <BookingSegmentNote pickupStop={d.pickup_stop} dropoffStop={d.dropoff_stop} rideHasStops={d.ride_has_stops} from={d.from_city} to={d.to_city} />
+            <BookingSegmentNote pickupStop={d.pickup_stop} dropoffStop={d.dropoff_stop} rideHasStops={d.ride_has_stops}
+              from={d.from_city} to={d.to_city} pausedMeetingPoints={d.paused_points} />
+            {d.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
             <div className="trip__meta">
               <span>{formatWhen(d.depart_at, ru)}</span>
               <span>
@@ -290,7 +293,7 @@ export default function BookingScreen() {
                   <IconPhone size={18} /> {appText("Позвонить водителю", "Йөрөтөүсегә шылтыратыу")}
                 </a>
               )}
-              {d.pickup && (
+              {d.pickup && !d.paused_points?.includes("pickup") && (
                 <p className="unlock-card__point" style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <IconPin size={18} /> {appText("Место встречи:", "Осрашыу урыны:")} {d.pickup}
                 </p>

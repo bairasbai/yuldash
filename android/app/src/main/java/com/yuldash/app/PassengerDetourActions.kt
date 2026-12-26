@@ -52,13 +52,15 @@ internal data class DetourEditorScope(
     val proposalKind: String?,
     val fromCity: String, val toCity: String, val pickupStop: String?, val dropoffStop: String?,
     val departAt: String, val onboardAt: String?, val contactUnlocked: Boolean, val authorityEpoch: Long,
+    val proposalPaused: Boolean = false,
+    val pausedPoints: Set<String> = emptySet(),
 )
 
 internal fun BookingDetailsDto.detourEditorScope(authorityEpoch: Long): DetourEditorScope? =
     if (role == "passenger" && routeDetour && status in CONTACT_STATUSES)
         DetourEditorScope(rideId, status, meetingVersion, meetingProposal?.proposalId, meetingProposal?.detourFallback,
             meetingProposal?.kind, fromCity, toCity, pickupStop, dropoffStop, departAt, boardingUndo.onboardAt,
-            contactUnlocked, authorityEpoch)
+            contactUnlocked, authorityEpoch, meetingProposal?.branchPaused == true, pausedMeetingPoints)
     else null
 
 /** Owns the editor and pending command for the screen, independently of the lazy card. */
@@ -331,7 +333,7 @@ private fun passengerDetourContent(
     }?.let { runCatching { DetourCapScope(it, target.version) }.getOrNull() }
     val cap = if (capKind != null && capProposal != null) rememberPassengerDetourCap(
         bookingId, owner, capProposal, capKind, authorized, !locked, ::current,
-        readMode = { refresh()?.capMode }, onRecorded = onCapRecorded,
+        readMode = { refresh()?.capMode }, onRecorded = onCapRecorded, paused = target.proposalPaused,
     ) else null
 
     LaunchedEffect(authorized, ambiguous) {

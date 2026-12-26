@@ -13,6 +13,14 @@ internal class ActiveTripDetourUi(
     val driverCard: @Composable () -> Unit,
 )
 
+@Composable
+internal fun ActiveTripDriverDetourNotices(details: BookingDetailsDto?) {
+    val driver = details?.takeIf { it.role == "driver" } ?: return
+    driver.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
+    driver.meetingProposal?.takeIf { it.branchPaused && it.kind !in driver.pausedMeetingPoints }
+        ?.let { SeasonalDetourNotice(it.kind) }
+}
+
 /** Keep both role-bound actions attached to the trip screen instead of the lazy row. */
 @Composable
 internal fun rememberActiveTripDetourUi(

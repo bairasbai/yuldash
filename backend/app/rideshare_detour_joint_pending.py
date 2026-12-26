@@ -140,11 +140,19 @@ def offer_joint_detour_cap_under_locks(
 
 
 def current_pending_joint_offer_under_locks(
-    session: Session, current: LockedJointDetourCapRequest, config: Settings,
+    session: Session, current: LockedJointDetourCapRequest, config: Settings, *, require_new_passage: bool = False,
 ) -> tuple[PendingJointDetourCap, datetime] | None:
     row = _pending(session, current.booking.id)
+    fingerprint = _snapshot_fingerprint(current) if row is not None else ""
     now = current_joint_offer_time_under_locks(session, current, config)
-    if row is None or now is None or not _matches(row, current, now, _snapshot_fingerprint(current)):
+    if require_new_passage and (
+        row is None or row.passenger_confirmed_at is None or now is None or not _matches(row, current, now, fingerprint)
+    ):
+        current.require_passage(session, config)
+        # Seasonal admission can wait on the current driver profile. Check the
+        # offer's own expiry and timestamp the consent only after that wait.
+        now = current_joint_offer_time_under_locks(session, current, config)
+    if row is None or now is None or not _matches(row, current, now, fingerprint):
         return None
     return row, now
 
@@ -154,10 +162,10 @@ def _open_offer(
 ) -> tuple[PendingJointDetourCap, datetime] | None:
     if not joint_detour_cap_enabled(config):
         return None
-    current = lock_joint_detour_cap_intent(session, intent, user, role=role, config=config)
+    current = lock_joint_detour_cap_intent(session, intent, user, role=role, config=config, require_passage=False)
     if current is None:
         return None
-    opened = current_pending_joint_offer_under_locks(session, current, config)
+    opened = current_pending_joint_offer_under_locks(session, current, config, require_new_passage=True)
     if opened is None:
         return None
     row, now = opened
