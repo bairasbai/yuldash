@@ -497,6 +497,18 @@ def ad_submit(ad_id: int, user: User = Depends(current_user), session: Session =
     return _ad_mine(ad, _is_paid(session, ad.id))
 
 
+def _lock_own_ad_for_payment(session: Session, ad_id: int, user_id: int) -> Ad:
+    """Serialize payment requests for this listing through the pending lookup and insert."""
+    ad = session.exec(
+        select(Ad).where(Ad.id == ad_id, Ad.owner_id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).first()
+    if ad is None:
+        raise herr(404, "Объявление не найдено", "Иғлан табылманы")
+    return ad
+
+
 @router.post("/ads/{ad_id}/pay")
 def ad_pay(ad_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Партнёр создаёт заявку на оплату СВОЕГО размещения (СБП «на доверии», подтверждает админ).
@@ -504,9 +516,7 @@ def ad_pay(ad_id: int, user: User = Depends(current_user), session: Session = De
 
     Реклама выключена → «скоро»: брать деньги за показы, которых не будет, нельзя."""
     guard_ads()
-    ad = session.get(Ad, ad_id)
-    if not ad or ad.owner_id != user.id:
-        raise herr(404, "Объявление не найдено", "Иғлан табылманы")
+    ad = _lock_own_ad_for_payment(session, ad_id, user.id)
     if ad.status != "active":
         raise herr(409, "Оплата доступна после одобрения модерацией", "Түләү модерация раҫлағандан һуң мөмкин")
     if ad.budget_kop <= 0:
@@ -567,9 +577,7 @@ def ad_renew(ad_id: int, user: User = Depends(current_user), session: Session = 
     Реклама выключена → «скоро», по той же причине, что и оплата.
     """
     guard_ads()
-    ad = session.get(Ad, ad_id)
-    if not ad or ad.owner_id != user.id:
-        raise herr(404, "Объявление не найдено", "Иғлан табылманы")
+    ad = _lock_own_ad_for_payment(session, ad_id, user.id)
     if ad.status != "active":
         raise herr(409, "Продлить можно только показывающееся объявление",
                    "Тик күрһәтелгән иғланды оҙайтырға мөмкин")
