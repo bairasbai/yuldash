@@ -17,6 +17,7 @@ from ..antifraud import moderate_open_text
 from ..config import settings as app_settings
 from ..db import get_session
 from ..errors import herr
+from ..ledger import has_instant_online_attempt
 from ..middleware import user_over_limit
 from ..models import (DriverProfile, InstantOrder, InstantOrderStatus as S, PriceComplaint,
                       Rating, Settlement, TaxiApplication, User)
@@ -1597,6 +1598,9 @@ def order_receipt(order_id: int, user: User = Depends(current_user),
         "my_rating_tags": (my_rating.tags or "") if my_rating else "",
     }
 
+    if role == "passenger" and not order.paid and payable > 0 and driver is not None:
+        body["cash_mark_available"] = not has_instant_online_attempt(session, order.id)
+
     # Комиссию видит ТОЛЬКО водитель — он её реально платит. Пассажиру её показывать нельзя:
     # в Модели А он платит водителю напрямую, наши 15% через него не проходят, и строка
     # «комиссия платформы 45 ₽» была бы неправдой о его собственных деньгах.
@@ -1848,7 +1852,7 @@ def cash_received(order_id: int, user: User = Depends(current_user),
     Раньше отметить оплату мог ТОЛЬКО пассажир: он вышел из машины и закрыл приложение —
     и заказ навсегда оставался «не оплачен», а в отчётах зияла дыра (аудит 2026-07-26).
     Деньги при этом мимо платформы (Модель А) — ledger не двигаем, только фиксируем факт."""
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.driver_id != user.id:
@@ -1860,7 +1864,11 @@ def cash_received(order_id: int, user: User = Depends(current_user),
         return {"status": "already_paid", "method": order.payment_method}
     from .. import ledger
     amount_kop = promo_ride.payable_kop(order)   # наличными водитель берёт цену МИНУС скидку
-    ledger.settle_instant_order(session, order.id, "cash", amount_kop)
+    result = ledger.settle_instant_order(session, order.id, "cash", amount_kop)
+    if result == "already":
+        return {"status": "already_paid", "method": order.payment_method}
+    if result != "settled":
+        raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
     return {"status": "paid", "method": "cash", "amount_kop": amount_kop}
 
 

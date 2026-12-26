@@ -4933,9 +4933,21 @@ object ApiClient {
             .map { it.toPayTripResult() }
 
     /** Оплатить ЗАВЕРШЁННЫЙ быстрый заказ (такси). methodKey: cash | card | sbp. */
-    suspend fun payInstantOrder(orderId: Int, methodKey: String, expectedGeneration: Long? = null): Result<PayTripResultDto> =
-        call("POST", "/instant/orders/$orderId/pay", JSONObject().put("method", methodKey), auth = true, expectedGeneration = expectedGeneration)
-            .map { it.toPayTripResult() }
+    suspend fun payInstantOrder(
+        orderId: Int,
+        methodKey: String,
+        expectedGeneration: Long? = null,
+        singleAttempt: Boolean = false,
+    ): Result<PayTripResultDto> =
+        call(
+            "POST", "/instant/orders/$orderId/pay",
+            JSONObject().put("method", methodKey),
+            auth = true, expectedGeneration = expectedGeneration, retryOnNetwork = !singleAttempt,
+            singleAttemptMutation = singleAttempt, withoutAuthReplay = singleAttempt,
+        ).map { it.toPayTripResult() }
+
+    internal suspend fun markInstantCashFromReceipt(orderId: Int, generation: Long): Result<PayTripResultDto> =
+        payInstantOrder(orderId, "cash_if_clear", expectedGeneration = generation, singleAttempt = true)
 
     private fun JSONObject.toPayTripResult() = PayTripResultDto(
         status = optString("status"),
@@ -5095,7 +5107,8 @@ object ApiClient {
 
     /** Квитанция за такси-поездку (обе стороны, только после done). Телефонов в чеке нет. */
     suspend fun getInstantReceipt(orderId: Int, expectedGeneration: Long? = null): Result<InstantReceiptDto> =
-        call("GET", "/instant/orders/$orderId/receipt", null, auth = true, expectedGeneration = expectedGeneration).map { o ->
+        call("GET", "/instant/orders/$orderId/receipt", null, auth = true,
+            expectedGeneration = expectedGeneration, freshRead = true).map { o ->
             InstantReceiptDto(
                 orderId = o.optInt("order_id"),
                 role = o.optString("role"),
@@ -5112,6 +5125,7 @@ object ApiClient {
                 waitingFeeKop = o.optInt("waiting_fee_kop"),
                 paymentMethod = o.optString("payment_method"),
                 paid = o.optBoolean("paid"),
+                cashMarkAvailable = o.opt("cash_mark_available") as? Boolean,
                 driverName = o.optString("driver_name"),
                 driverVerified = o.optBoolean("driver_verified"),
                 counterpartyId = o.optInt("counterparty_id"),
@@ -7082,6 +7096,7 @@ data class InstantReceiptDto(
     val driverNetKop: Int = 0,
     val commissionFreeKop: Int = 0,
     val ratingAllowed: Boolean = role == "passenger",
+    val cashMarkAvailable: Boolean? = null,
 )
 
 /** Квитанция за доставку (GET /parcels/{id}/receipt). Телефонов и адресов в чеке нет.

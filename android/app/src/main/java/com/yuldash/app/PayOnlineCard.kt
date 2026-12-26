@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.PayTripResultDto
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -92,6 +93,11 @@ internal fun PayOnlineCard(
     targetKey: String = "",
     ownerGeneration: Long? = null,
     isCurrentParent: () -> Boolean = { true },
+    submitEnabled: Boolean = true,
+    tryStart: () -> Boolean = { true },
+    allowReset: Boolean = true,
+    onPaid: (() -> Unit)? = null,
+    onCanceled: (() -> Unit)? = null,
 ) {
     // Захватываем владельца до любого conditional return. Смена входа скрывает старую
     // карточку, а не перепривязывает прежний заказ к новому аккаунту.
@@ -99,7 +105,9 @@ internal fun PayOnlineCard(
     val session by ApiClient.sessionChanges.collectAsState()
     if (session != owner || !ApiClient.isCurrentSession(owner) ||
         (ownerGeneration != null && ownerGeneration != owner)) return
-    key(targetKey, owner) { PayOnlineOwnedCard(amountKop, pay, modifier, owner, isCurrentParent) }
+    key(targetKey, owner) {
+        PayOnlineOwnedCard(amountKop, pay, modifier, owner, isCurrentParent, submitEnabled, tryStart, allowReset, onPaid, onCanceled)
+    }
 }
 
 @Composable
@@ -109,6 +117,11 @@ private fun PayOnlineOwnedCard(
     modifier: Modifier,
     generation: Long,
     isCurrentParent: () -> Boolean,
+    submitEnabled: Boolean,
+    tryStart: () -> Boolean,
+    allowReset: Boolean,
+    onPaid: (() -> Unit)?,
+    onCanceled: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -117,6 +130,11 @@ private fun PayOnlineOwnedCard(
     fun isCurrent(): Boolean = scope.isActive && ApiClient.isCurrentSession(generation) && currentParent()
     fun commit(action: () -> Unit) {
         ApiClient.runIfCurrentSession(generation) { if (isCurrent()) action() }
+    }
+    fun showToast(message: String, duration: Int) {
+        scope.launch(Dispatchers.Main.immediate) {
+            commit { Toast.makeText(context, message, duration).show() }
+        }
     }
     LaunchedEffect(generation) {
         var ask = false
@@ -141,18 +159,25 @@ private fun PayOnlineOwnedCard(
     var busy by remember { mutableStateOf(false) }
     var paymentId by remember { mutableStateOf<Int?>(null) }
 
-    val soonMsg = appText(
+    val soonMsg = if (onPaid != null) appText(
+        "Онлайн-оплата сейчас недоступна. Проверь чек.",
+        "Әлегә онлайн түләп булмай. Чекты тикшер.",
+    ) else appText(
         "Онлайн-оплата сейчас недоступна. Рассчитайся, как договорились.",
         "Әлегә онлайн түләп булмай. Килешкәнсә иҫәпләш.",
     )
-    val errMsg = appText("Не получилось оплатить. Проверь сеть и повтори.", "Түләп булманы. Селтәрҙе тикшереп ҡабатла.")
+    val errMsg = if (onPaid != null) appText(
+        "Не получилось подтвердить оплату. Проверь чек.",
+        "Түләүҙе раҫлап булманы. Чекты тикшер.",
+    ) else appText("Не получилось оплатить. Проверь сеть и повтори.", "Түләп булманы. Селтәрҙе тикшереп ҡабатла.")
     val notYetMsg = appText(
         "Оплата ещё не подтверждена. Заверши её в браузере и проверь снова.",
         "Түләү әле раҫланманы. Уны браузерҙа тамамла ла яңынан тикшер.",
     )
 
     fun startPay() {
-        if (!isCurrent() || stage != PayOnlineStage.Idle || busy || OnlinePayGate.unavailableFor(generation)) return
+        if (!isCurrent() || stage != PayOnlineStage.Idle || busy || !submitEnabled ||
+            OnlinePayGate.unavailableFor(generation) || !tryStart()) return
         busy = true
         scope.launch {
             if (!isCurrent()) return@launch
@@ -161,7 +186,10 @@ private fun PayOnlineOwnedCard(
                     busy = false
                     res.paymentId?.let { paymentId = it }
                     when {
-                        res.isPaid -> stage = PayOnlineStage.Paid
+                        res.isPaid -> {
+                            stage = PayOnlineStage.Paid
+                            onPaid?.invoke()
+                        }
                         !res.confirmationUrl.isNullOrBlank() -> {
                             runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(res.confirmationUrl))) }
                             stage = PayOnlineStage.Waiting
@@ -174,10 +202,10 @@ private fun PayOnlineOwnedCard(
                     if (e is ApiException && e.status == 503) {
                         // Сервер честно сказал «ещё нельзя» → прячем карточку на всю сессию.
                         OnlinePayGate.unavailable = true
-                        Toast.makeText(context, soonMsg, Toast.LENGTH_LONG).show()
+                        showToast(soonMsg, Toast.LENGTH_LONG)
                     } else {
                         val msg = if (e is ApiException) (e.message ?: errMsg) else errMsg
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        showToast(msg, Toast.LENGTH_LONG)
                     }
                 } }
         }
@@ -185,7 +213,7 @@ private fun PayOnlineOwnedCard(
 
     fun checkPayment() {
         if (!isCurrent() || stage != PayOnlineStage.Waiting || busy || OnlinePayGate.unavailableFor(generation)) return
-        val pid = paymentId ?: run { stage = PayOnlineStage.Idle; return }
+        val pid = paymentId ?: run { if (allowReset) stage = PayOnlineStage.Idle; return }
         busy = true
         scope.launch {
             // Тот же механизм, что у Boost: сервер при pending сам перепроверяет оплату у ЮKassa.
@@ -194,14 +222,24 @@ private fun PayOnlineOwnedCard(
                 .onSuccess { st -> commit {
                     if (paymentId == pid) {
                         busy = false
-                        if (st.paymentId == pid && st.status == "succeeded") stage = PayOnlineStage.Paid
-                        else Toast.makeText(context, notYetMsg, Toast.LENGTH_SHORT).show()
+                        if (st.paymentId == pid && st.status == "succeeded") {
+                            stage = PayOnlineStage.Paid
+                            onPaid?.invoke()
+                        } else if (st.paymentId == pid && st.status == "canceled" && onCanceled != null) {
+                            paymentId = null
+                            stage = PayOnlineStage.Idle
+                            onCanceled()
+                        } else showToast(notYetMsg, Toast.LENGTH_SHORT)
                     }
                 } }
-                .onFailure { error -> commit { busy = false; Toast.makeText(context, serverSaid(error, errMsg), Toast.LENGTH_LONG).show() } }
+                .onFailure { error -> commit {
+                    busy = false
+                    showToast(serverSaid(error, errMsg), Toast.LENGTH_LONG)
+                } }
         }
     }
 
+    if (stage == PayOnlineStage.Paid && onPaid != null) return
     AppCard(modifier = modifier) {
         AnimatedContent(
             targetState = stage,
@@ -241,11 +279,12 @@ private fun PayOnlineOwnedCard(
                             onClick = { startPay() },
                             icon = Icons.Default.CreditCard,
                             loading = busy,
+                            enabled = submitEnabled,
                             // Текст кнопки при loading прячется под спиннер (см. AppButtonContent) —
                             // тест двойного нажатия находит кнопку по тегу, не по тексту.
                             modifier = Modifier.testTag("pay_online_submit"),
                         )
-                        Text(
+                        if (allowReset) Text(
                             appText(
                                 "Наличными или переводом напрямую — тоже можно, как договорились.",
                                 "Нәҡзләй йәки туранан-тура күсереп тә була — нисек һөйләшкәнһегеҙ.",
@@ -266,8 +305,11 @@ private fun PayOnlineOwnedCard(
                             text = appText("Проверить оплату", "Түләүҙе тикшереү"),
                             onClick = { checkPayment() },
                             loading = busy,
+                            enabled = allowReset || paymentId != null,
                         )
-                        TextButton(onClick = { if (isCurrent() && stage == PayOnlineStage.Waiting && !busy) stage = PayOnlineStage.Idle }) {
+                        if (allowReset) TextButton(onClick = {
+                            if (isCurrent() && stage == PayOnlineStage.Waiting && !busy) stage = PayOnlineStage.Idle
+                        }) {
                             Text(appText("Выбрать другой способ", "Икенсе ысул һайлау"), color = CanonMuted, fontSize = 14.sp)
                         }
                     }
