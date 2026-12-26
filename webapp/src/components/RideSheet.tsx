@@ -198,7 +198,8 @@ export default function RideSheet({
     } : null;
   const roadwayTerms = roadwayInput ? JSON.stringify(roadwayInput) : null;
   const roadwayAccepted = roadwayTerms !== null && roadwayConsent === roadwayTerms;
-  const available = eff.boarding_closed ? 0 : roadwayForm ? Math.min(eff.seats_total, 8)
+  const available = eff.boarding_closed ? 0 : roadwayForm
+    ? Math.min(roadwayQuote?.available_seats ?? Math.max(eff.seats_left, ...(eff.seats_by_leg ?? [])), 8)
     : (seatsOnSpan(eff, pickupStop, dropoffStop) ?? eff.seats_left);
   const showBookingTerms = !parcelCategory && !ownBooking && !unresolved && !conflictBookingId &&
     (!recoveredBooking || canRebook) && available > 0;
@@ -794,7 +795,7 @@ export default function RideSheet({
               {appText("Найти другую поездку", "Башҡа сәфәр табыу")}
             </button>
           )}
-          {!roadwayForm && !useSurcharge && <p className="sheet__note" aria-live="polite">
+          {(!roadwayForm || available === 0) && !useSurcharge && <p className="sheet__note" aria-live="polite">
             {available > 0
               ? appText("Итого: ", "Бөтәһе: ") + priceLabel(perSeat * seats, ru)
               : appText("На твоём участке мест нет. Посмотри другие поездки.", "Һинең участкаңда урын юҡ. Башҡа сәфәрҙәрҙе ҡара.")}
@@ -1129,7 +1130,7 @@ export default function RideSheet({
           onClick={() => book(unresolved && !ownBooking)}
           disabled={busy || (!unresolved && travelerDetourConflict) ||
             (!unresolved && !ownBooking && (!recoveredBooking || canRebook) && (blockedComposition || surchargeBlocked)) ||
-            (roadwayForm && (!roadwayAccepted || roadwayIncompatible || roadwayCapability !== roadwayScope)) ||
+            (roadwayForm && (!roadwayAccepted || roadwayIncompatible || roadwayCapability !== roadwayScope || seats > available)) ||
             (!isAuthed && (travelerConflict || seats > available)) || (isAuthed && !ownBooking && (restoringCommand ||
             ((!recoveredBooking || canRebook) && ((!retryInput && !roadwayPending &&
               ((!roadwayForm && !pickupReady) || seats < 1 || seats > available)) ||

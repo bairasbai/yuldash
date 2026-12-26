@@ -2098,7 +2098,7 @@ internal fun ActiveTripContent(
                     else voiceScope.launch { loadTripDetails() }
                 }
                 val driverDetails = currentTripPrivateDetails(bookingId)
-                if (driverDetails?.role == "driver") driverDetails.roadwayPin?.let { RoadwayConfirmedPoints(it) }
+                if (driverDetails?.role == "driver") driverDetails.roadwayPin?.let { RoadwayConfirmedPoints(it, driverDetails.pausedMeetingPoints) }
                 ActiveTripDriverDetourNotices(driverDetails)
                 detourUi?.driverCard?.invoke()
                 driverRefusal?.content?.invoke()

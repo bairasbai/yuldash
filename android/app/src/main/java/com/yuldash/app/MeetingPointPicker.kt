@@ -88,6 +88,8 @@ internal fun OwnMeetingPoints(
 private fun OwnMeetingPoint(
     d: com.yuldash.app.data.BookingDetailsDto, pickup: Boolean, isCurrent: () -> Boolean, onChanged: () -> Unit,
 ) {
+    val kind = if (pickup) "pickup" else "dropoff"
+    if (kind in d.pausedMeetingPoints) return
     val ru = if (pickup) d.meetLandmarkRu else d.alightLandmarkRu
     val ba = if (pickup) d.meetLandmarkBa else d.alightLandmarkBa
     val note = if (pickup) d.meetNote else d.alightNote
@@ -105,7 +107,7 @@ private fun OwnMeetingPoint(
             Text(text.ifBlank { appText("Точка на карте", "Карталағы нөктә") }, style = CanonBody, color = CanonText)
             if (lat != null && lng != null) {
                 MeetingMapButton(
-                    d.bookingId, d.role, d.meetingVersion, if (pickup) "pickup" else "dropoff", lat, lng,
+                    d.bookingId, d.role, d.meetingVersion, kind, lat, lng,
                     label = if (pickup) appText("Маршрут к месту посадки", "Ултырыу урынына маршрут")
                            else appText("Маршрут к месту высадки", "Төшөү урынына маршрут"),
                     title = title, isCurrent = isCurrent, onChanged = onChanged,

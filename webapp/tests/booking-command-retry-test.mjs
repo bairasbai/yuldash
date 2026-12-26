@@ -470,7 +470,8 @@ globalThis.fetch = async (url, options) => {
   }
   assert.equal(path, "/rides/12/roadway-pin/quote");
   assert.deepEqual(JSON.parse(options.body), quoteBody);
-  return reply({ ...roadwayBooking.roadway_pin, capacity_from: capacityFrom, capacity_to: dropoff, extra_m: returnedExtra });
+  return reply({ ...roadwayBooking.roadway_pin, capacity_from: capacityFrom, capacity_to: dropoff,
+    available_seats: 1, extra_m: returnedExtra });
 };
 assert.equal(await api.readRoadwayCapability(ownerA(), signal()), false);
 const lookup = await api.lookupRoadwayPin(ownerA(), 12, "pickup", draft, signal());
@@ -478,6 +479,7 @@ assert.deepEqual(lookup.stops, [pickup]);
 const quoted = await api.quoteRoadwayPin(ownerA(), 12, quoteBody, signal());
 assert.equal(quoted.price_rub, 0);
 assert.equal(quoted.extra_m, "1000");
+assert.equal(quoted.available_seats, 1);
 returnedExtra = "1000.001";
 await assert.rejects(api.quoteRoadwayPin(ownerA(), 12, quoteBody, signal()), /Unexpected roadway quote/);
 assert.deepEqual(previewPaths, ["/rides/roadway-pin/capabilities", "/rides/12/roadway-pin/lookup",

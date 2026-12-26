@@ -11,6 +11,7 @@ from sqlmodel import Session
 from ..db import get_session
 from ..errors import herr
 from ..models import Ride, User
+from .. import ride_seats
 from ..rideshare_roadway_catalog import (
     Latitude,
     Longitude,
@@ -76,6 +77,7 @@ class RoadwayPinQuoteOut(BaseModel):
     dropoff: NamedAnchorOut | RoadwayStopOut
     capacity_from: NamedAnchorOut
     capacity_to: NamedAnchorOut
+    available_seats: int
     price_rub: int
     surcharge_rub: Literal[0]
     extra_m: Decimal
@@ -127,18 +129,22 @@ def quote_roadway_pin(
     user: User = Depends(current_user), session: Session = Depends(get_session),
 ) -> RoadwayPinQuoteOut:
     response.headers["Cache-Control"] = "private, no-store"
+    ride = session.get(Ride, ride_id)
     result = verify_roadway_quote(
-        session, user, session.get(Ride, ride_id),
+        session, user, ride,
         catalog_version=body.catalog_version, ride_terms_version=body.ride_terms_version,
         pickup_id=body.pickup_id, dropoff_id=body.dropoff_id,
     )
     quote = result.quote
     capacity_from = _anchor_out(result.capacity_from, result.capacity_from_at)
     capacity_to = _anchor_out(result.capacity_to, result.capacity_to_at)
+    assert ride is not None  # An absent or inaccessible ride has already been rejected.
+    span = ride_seats.span(ride, result.capacity_from.ride_name, result.capacity_to.ride_name)
     return RoadwayPinQuoteOut(
         catalog_version=quote.axis_version, ride_terms_version=result.ride_terms_version,
         pickup=capacity_from if isinstance(quote.pickup, RoadwayAnchor) else _stop_out(quote.pickup, result.pickup_at),
         dropoff=capacity_to if isinstance(quote.dropoff, RoadwayAnchor) else _stop_out(quote.dropoff, result.dropoff_at),
         capacity_from=capacity_from, capacity_to=capacity_to, price_rub=quote.price_rub,
+        available_seats=ride_seats.free_on(ride, span),
         surcharge_rub=quote.surcharge_rub, extra_m=quote.extra_m,
     )

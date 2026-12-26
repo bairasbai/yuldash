@@ -44,6 +44,7 @@ export interface RoadwayBooking extends RoadwayVersions {
 export interface RoadwayQuote extends RoadwayBooking {
   capacity_from: RoadwayPoint;
   capacity_to: RoadwayPoint;
+  available_seats: number;
 }
 
 export interface RoadwayBookingInput extends RoadwayPair {
@@ -88,6 +89,7 @@ export async function quoteRoadwayPin(
       !Number.isSafeInteger(result.price_rub) || result.price_rub < 0 || result.surcharge_rub !== 0 ||
       typeof result.extra_m !== "string" || result.extra_m.trim() === "" ||
       !Number.isFinite(Number(result.extra_m)) || Number(result.extra_m) < 0 || Number(result.extra_m) > 1000 ||
+      !Number.isSafeInteger(result.available_seats) || result.available_seats < 0 ||
       result.capacity_from?.kind !== "anchor" || result.capacity_to?.kind !== "anchor") {
     throw new Error("Unexpected roadway quote");
   }

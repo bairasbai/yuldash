@@ -282,6 +282,7 @@ private fun RoadwayPinRoleChoices(state: RoadwayPinFormState, role: RoadwayPinRo
 }
 
 internal fun roadwaySeatLimit(ride: Ride, quote: RoadwayPinQuote): Int {
+    quote.availableSeats?.let { return it }
     val places = routePlaces(ride)
     fun RoadwayPoint.place() = places.firstOrNull { it == nameRu || it == nameBa }
     val from = quote.capacityFrom.place()
@@ -303,12 +304,17 @@ private fun RoadwayPriceReview(quote: RoadwayPinQuote, seats: Int) {
 }
 
 @Composable
-internal fun RoadwayConfirmedPoints(receipt: RoadwayBookingReceipt) {
+internal fun RoadwayConfirmedPoints(receipt: RoadwayBookingReceipt, pausedMeetingPoints: Set<String>) {
+    val pickup = receipt.pickup.takeUnless { RoadwayPinRole.Pickup.wire in pausedMeetingPoints }
+    val dropoff = receipt.dropoff.takeUnless { RoadwayPinRole.Dropoff.wire in pausedMeetingPoints }
+    if (pickup == null && dropoff == null) return
     AppCard {
         Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Text(appText("Безопасная точка на трассе", "Трассала хәүефһеҙ нөктә"), style = CanonBodyStrong, color = CanonText)
-            Text(roadwayRoleLabel(RoadwayPinRole.Pickup) + " · " + roadwayPointLabel(receipt.pickup), style = CanonBody, color = CanonText)
-            Text(roadwayRoleLabel(RoadwayPinRole.Dropoff) + " · " + roadwayPointLabel(receipt.dropoff), style = CanonBody, color = CanonText)
+            if (pickup != null)
+                Text(roadwayRoleLabel(RoadwayPinRole.Pickup) + " · " + roadwayPointLabel(pickup), style = CanonBody, color = CanonText)
+            if (dropoff != null)
+                Text(roadwayRoleLabel(RoadwayPinRole.Dropoff) + " · " + roadwayPointLabel(dropoff), style = CanonBody, color = CanonText)
         }
     }
 }

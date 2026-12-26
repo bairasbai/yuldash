@@ -139,6 +139,26 @@ def test_roadway_lookup_and_quote_price_use_current_driver_contributions(client,
         assert literal not in pickup_lookup.text and literal not in priced.text
 
 
+def test_quote_returns_available_seats_for_the_covered_legs(client, ride_scene, catalog, monkeypatch):
+    ride_id, _, _, _ = ride_scene
+    with Session(engine) as session:
+        ride = session.get(Ride, ride_id)
+        ride.seats_left = 1
+        ride.leg_free = "1,3"
+        session.add(ride)
+        session.commit()
+    catalog["directions"][0]["measurements"].append(
+        {"pickup_id": "middle", "dropoff_id": "east", "extra_m": "0"}
+    )
+    monkeypatch.setattr(settings, "rideshare_roadway_pin_catalog", json.dumps(catalog, ensure_ascii=False))
+    version = _lookup(client, ride_scene).json()["catalog_version"]
+    whole_span = _quote(client, ride_scene, version)
+    downstream = _quote(client, ride_scene, version, pickup_id="middle")
+    assert whole_span.status_code == downstream.status_code == 200
+    assert whole_span.json()["available_seats"] == 1
+    assert downstream.json()["available_seats"] == 3
+
+
 def test_quote_checks_the_whole_ordered_pair_and_exact_distance(client, ride_scene, catalog):
     version = _lookup(client, ride_scene).json()["catalog_version"]
     response = _quote(client, ride_scene, version, pickup_id="origin")

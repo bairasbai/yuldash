@@ -4,7 +4,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -22,8 +25,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.BookingCreatedDto
+import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.CommandIntent
+import com.yuldash.app.data.RoadwayBookingReceipt
 import com.yuldash.app.data.RoadwayPinRole
+import com.yuldash.app.data.RoadwayPinVersion
+import com.yuldash.app.data.RoadwayPoint
 import com.yuldash.app.ui.theme.YuldashTheme
 import java.net.URI
 import java.util.concurrent.atomic.AtomicReference
@@ -41,6 +48,50 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RoadwayPinBookingInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun passengerKeepsOnlyOpenRoadwayPointsAndRoutes() = verifyPausedPoints(driver = false)
+
+    @Test fun driverKeepsOnlyOpenRoadwayPoints() = verifyPausedPoints(driver = true)
+
+    private fun verifyPausedPoints(driver: Boolean) {
+        val pickupName = "Карман у посадки"
+        val dropoffName = "Остановка у высадки"
+        val receipt = RoadwayBookingReceipt(
+            RoadwayPinVersion("pilot-v1", 9),
+            RoadwayPoint("pickup", true, pickupName, "Ултырыу кеҫәһе", "2030-04-10T12:00:00Z"),
+            RoadwayPoint("dropoff", true, dropoffName, "Төшөү туҡталышы", "2030-04-10T13:00:00Z"),
+            priceRub = 150, surchargeRub = 0, extraMeters = "1000",
+        )
+        val passenger = BookingDetailsDto(
+            bookingId = 41, rideId = 80, role = "passenger", status = "confirmed", contactUnlocked = true,
+            fromCity = "Сибай", toCity = "Баймак", departAt = "", seats = 1, price = 150,
+            driverName = "", driverVerified = true, driverPhone = "", driverCar = "",
+            pickup = "", pickupLat = null, pickupLng = null, fromLat = null, fromLng = null, toLat = null, toLng = null,
+            meetLat = 52.2, meetLng = 58.1, alightLat = 52.3, alightLng = 58.2, roadwayPin = receipt,
+        )
+        var paused by mutableStateOf(emptySet<String>())
+        compose.setContent {
+            YuldashTheme {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    if (driver) RoadwayConfirmedPoints(receipt, paused)
+                    else OwnMeetingPoints(passenger.copy(pausedMeetingPoints = paused), isCurrent = { true })
+                }
+            }
+        }
+        fun checkSide(name: String, route: String, open: Boolean) {
+            val label = compose.onNodeWithText(name, substring = true)
+            if (open) label.assertExists() else label.assertDoesNotExist()
+            if (!driver) {
+                val action = compose.onNodeWithText(route)
+                if (open) action.assertExists() else action.assertDoesNotExist()
+            }
+        }
+        for (pausedSides in listOf(setOf("pickup"), setOf("dropoff"), setOf("pickup", "dropoff"), emptySet())) {
+            compose.runOnIdle { paused = pausedSides }
+            checkSide(pickupName, "Маршрут к месту посадки", "pickup" !in pausedSides)
+            checkSide(dropoffName, "Маршрут к месту высадки", "dropoff" !in pausedSides)
+        }
+    }
 
     @Test fun consentBindsTheQuotedPointsAndPrice() {
         val args = InstrumentationRegistry.getArguments()

@@ -27,6 +27,7 @@ data class RoadwayBookingReceipt(
 internal data class RoadwayPinQuote(
     val version: RoadwayPinVersion, val pickup: RoadwayPoint, val dropoff: RoadwayPoint,
     val capacityFrom: RoadwayPoint, val capacityTo: RoadwayPoint, val priceRub: Int, val surchargeRub: Int, val extraMeters: String,
+    val availableSeats: Int?,
 ) {
     fun bookingBody(rideId: Int, seats: Int, payMethod: String, frontSeat: Boolean, mode: String?, codriver: Long?) =
         version.toJson().put("ride_id", rideId).put("seats", seats).put("pickup_id", pickup.id).put("dropoff_id", dropoff.id)
@@ -110,8 +111,11 @@ internal fun parseRoadwayQuote(raw: JSONObject): RoadwayPinQuote {
     val from = parseRoadwayPoint(raw.getJSONObject("capacity_from"))
     val to = parseRoadwayPoint(raw.getJSONObject("capacity_to"))
     require(!from.isStop && !to.isStop && from.id != to.id)
+    val available = if (raw.has("available_seats")) {
+        requiredRoadwayNumber(raw, "available_seats").also { require(it <= Int.MAX_VALUE) }.toInt()
+    } else null
     return RoadwayPinQuote(receipt.version, receipt.pickup, receipt.dropoff, from, to,
-        receipt.priceRub, receipt.surchargeRub, receipt.extraMeters)
+        receipt.priceRub, receipt.surchargeRub, receipt.extraMeters, available)
 }
 
 internal fun isRoadwayPinBooking(body: JSONObject) = body.has("catalog_version") || body.has("ride_terms_version") ||
