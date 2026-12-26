@@ -135,9 +135,9 @@ await test("стили: затемнение — position: fixed с inset: 0; и
 // ---------------------------------------------------------------- подмена соседей
 
 /** Подмена всего, что файл импортирует, кроме `real`: компонент — строка-имя, функция — свой ответ из over. */
-function autoStubs(file, over = [], real = []) {
+function autoStubs(file, over = [], real = [], react = REACT) {
   const src = readFileSync(root + "src/" + file, "utf8");
-  const list = [[/^react$/, REACT], [/^react\/jsx-runtime$/, JSX], [/^react-dom$/, PORTAL], [/\/i18n\/lang$/, LANG_SWITCH], ...over];
+  const list = [[/^react$/, react], [/^react\/jsx-runtime$/, JSX], [/^react-dom$/, PORTAL], [/\/i18n\/lang$/, LANG_SWITCH], ...over];
   const escape = (x) => x.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
   const seen = new Set();
   for (const m of src.matchAll(/(?:^|\n)\s*(?:import|export)\s+(type\s+)?([^;]*?)\s+from\s+"([^"]+)"/g)) {
@@ -255,7 +255,7 @@ const Respond = await load(
 );
 const MyRequests = await load(
   "src/screens/MyRequestsScreen.tsx",
-  autoStubs("screens/MyRequestsScreen.tsx", [[/\/api\/requests$/, `export const cancelRequest = (...a) => globalThis.__restExit.api("cancelRequest", ...a); export const fetchMatchRides = () => new Promise(() => {}); export const fetchMyRequests = () => new Promise(() => {});`]], SHEET_EXIT)
+  autoStubs("screens/MyRequestsScreen.tsx", [[/\/api\/requests$/, `export const cancelRequest = (...a) => globalThis.__restExit.api("cancelRequest", ...a); export const fetchMatchRides = () => new Promise(() => {}); export const fetchMyRequests = () => new Promise(() => {});`]], SHEET_EXIT, REACT + "\nexport function useSyncExternalStore() { throw new Error('Unexpected request feed hook'); }")
 );
 
 /** Ответы «сети» подменяются в каждой проверке; вызовы пишем. */

@@ -3,7 +3,7 @@
 //  GET /notifications → лента + счётчик непрочитанного (бейдж).
 //  POST /notifications/read {id} | {all:true} → пометить прочитанным.
 // ================================================================
-import { apiGet, apiPost } from "./client";
+import { apiCommand, apiGet, apiPost } from "./client";
 
 /** Одно уведомление ленты. Заголовок/текст приходят парой ru/ba. */
 export interface AppNotification {
@@ -24,8 +24,21 @@ export interface NotificationsOut {
   items: AppNotification[];
 }
 
-export function fetchNotifications(signal?: AbortSignal): Promise<NotificationsOut> {
-  return apiGet<NotificationsOut>("/notifications?limit=100", { signal });
+type NotificationsScope = {
+  owner: Parameters<typeof apiCommand>[1];
+  allowAttempt: () => Promise<boolean>;
+};
+
+export function fetchNotifications(
+  signal?: AbortSignal,
+  scope?: NotificationsScope & { oneShot?: boolean },
+): Promise<NotificationsOut> {
+  const path = "/notifications?limit=100";
+  return scope
+    ? apiCommand<NotificationsOut>(path, scope.owner, {
+        method: "GET", signal, allowAttempt: scope.allowAttempt, oneShot: scope.oneShot,
+      })
+    : apiGet<NotificationsOut>(path, { signal });
 }
 
 /** Только счётчик — для бейджа в профиле (мягко: ошибку глотает вызывающий). */
@@ -39,12 +52,21 @@ export interface ReadResult {
   unread: number;
 }
 
+function markNotifications(body: { id: number } | { all: true }, scope?: NotificationsScope): Promise<ReadResult> {
+  const path = "/notifications/read";
+  return scope
+    ? apiCommand<ReadResult>(path, scope.owner, {
+        method: "POST", body: JSON.stringify(body), allowAttempt: scope.allowAttempt, oneShot: true,
+      })
+    : apiPost<ReadResult>(path, body);
+}
+
 /** Пометить одно уведомление прочитанным. Возвращает актуальный unread. */
-export function markRead(id: number): Promise<ReadResult> {
-  return apiPost<ReadResult>("/notifications/read", { id });
+export function markRead(id: number, scope?: NotificationsScope): Promise<ReadResult> {
+  return markNotifications({ id }, scope);
 }
 
 /** Пометить все прочитанными. */
-export function markAllRead(): Promise<ReadResult> {
-  return apiPost<ReadResult>("/notifications/read", { all: true });
+export function markAllRead(scope?: NotificationsScope): Promise<ReadResult> {
+  return markNotifications({ all: true }, scope);
 }
