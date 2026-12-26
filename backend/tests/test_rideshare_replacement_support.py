@@ -21,7 +21,13 @@ def disrupted(user_factory, monkeypatch):
     monkeypatch.setattr(settings, "rideshare_replacement_support_enabled", True)
     driver = user_factory("Тестовый водитель для поддержки", role=UserRole.driver, taxi_approved=False)
     owner = user_factory("Тестовый заказчик для поддержки")
-    now = datetime(2080, 1, 1) + timedelta(days=driver["id"])
+    with Session(engine) as session:
+        latest_departure = session.exec(
+            select(Ride.depart_at).where(Ride.depart_at.is_not(None)).order_by(Ride.depart_at.desc()).limit(1)
+        ).first()
+    # PostgreSQL reuses one synthetic database across the suite. Future rides
+    # from other tests must not become candidates when this test expects none.
+    now = max(datetime(2080, 1, 1), latest_departure or datetime.min) + timedelta(days=1)
     monkeypatch.setattr(bookings, "utcnow", lambda: now)
     route = ("Сибай", "Акъяр")
     departure = now + timedelta(hours=1)
