@@ -47,6 +47,7 @@ import { SectionHeader } from "./cabinetUi";
 import { pluralRu } from "../utils/format";
 import { BookingCompositionSummary } from "./BookingComposition";
 import { BookingSegmentNote } from "./PickupStopChoice";
+import { RoadwayBookingSummary } from "./RoadwayPinChoice";
 import { beginDriverClick, finishDriverClick } from "../utils/driverActions";
 import { rideShareKeep, subscribeRideShare, takeRidingFocus } from "../utils/rideShareStore";
 import RideShareNote from "./RideShareNote";
@@ -359,8 +360,10 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
         </div>
       )}
       {(b.status !== "done" || completedContactsVisible(b.completedContactDeadline)) &&
-        <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops}
-          from={b.from_city} to={b.to_city} pausedMeetingPoints={b.paused_points} />}
+        (b.roadway_pin && (b.status === "confirmed" || b.status === "onboard")
+          ? <RoadwayBookingSummary booking={b.roadway_pin} pausedPoints={b.paused_points} />
+          : <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops}
+            from={b.from_city} to={b.to_city} pausedMeetingPoints={b.paused_points} />)}
       <MeetingPointNote b={b} onChanged={reload} />
       <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
       <BookingChildRestraintSummary mode={b.child_restraint_mode} status={b.status}

@@ -306,6 +306,8 @@ await t.test("Пассажир видит стоимость с багажом �
         export const readBookingCommand = async () => undefined;
         export const reconcileBookingCommand = async () => undefined;
         export const restorePublicBookingInput = async () => undefined;
+        export const restoreRoadwayBookingInput = async () => undefined;
+        export const createRoadwayBooking = async () => { throw new Error("Unexpected roadway booking"); };
         export const createBooking = async input => {
           globalThis.__baggageFareForm.push(input);
           return { id: 77, status: "pending" };
@@ -314,10 +316,11 @@ await t.test("Пассажир видит стоимость с багажом �
       "/useRideBookingMode": `export const isBookingTimingValid = () => true;
         export const useRideBookingMode = () => ({ mode: "manual", readMode: () => "manual" });`,
       "react-router-dom": "export const useNavigate = () => () => {};",
+      "/api/roadwayPin": "export const readRoadwayCapability = async () => false;",
       "/features": "export const useFeatures = () => ({ rides: true, ready: true }); export const getFeatures = useFeatures;",
       "/AuthProvider": "export const useAuth = () => ({ isAuthed: true, user: {id: 7} });",
       "/OwnBookingsProvider": "export const useOwnBooking = () => null; export const useRefreshOwnBookings = () => () => {};",
-      "/utils/format": "export const formatWhen = () => ''; export const priceLabel = String; export const payMethodLabel = String; export const pluralRu = (_n,_a,b) => b;",
+      "/utils/format": "export const formatWhen = () => ''; export const priceLabel = String; export const rideshareFareLabel = String; export const payMethodLabel = String; export const pluralRu = (_n,_a,b) => b;",
     },
   });
   const ride = {

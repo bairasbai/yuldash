@@ -41,7 +41,7 @@ internal suspend fun submitDisplayedBooking(
     seats: Int, payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
     frontSeat: Boolean, pickupStop: String?, dropoffStop: String?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
     travelerName: String?, largeBaggage: Boolean, routeDetour: Boolean, boardingAssistance: Boolean, baggageSeats: Int,
-    expectedBookingMode: String?, baggageSurcharge: BookingBaggageConsent?, canSend: () -> Boolean,
+    expectedBookingMode: String?, baggageSurcharge: BookingBaggageConsent?, roadwayPin: RoadwayBookingConsent?, canSend: () -> Boolean,
     childRestraintMode: BookingChildRestraintMode? = null,
     childRestraintRequest: ChildRestraintCount? = null,
     onPrepared: (String, String) -> Unit,
@@ -49,6 +49,16 @@ internal suspend fun submitDisplayedBooking(
     if (original != null) return BookingCommandApi.repeatPrepared(rideId, original.wireBody, generation, original.key)
     val expectedPrice = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price
     val expectedCodriverVersion = ride.codriverCrewVersion.takeIf { ride.codriver != null }
+    if (roadwayPin != null) {
+        if (!canSend() || minor || travelerName != null || largeBaggage || routeDetour || boardingAssistance ||
+            baggageSeats != 0 || meeting?.isEmpty == false || alighting?.isEmpty == false ||
+            childRestraintRequest != null || (childRestraintMode != null && childRestraintMode != BookingChildRestraintMode.NotNeeded) ||
+            roadwayPin != RoadwayBookingConsent(roadwayPin.quote, seats, payMethod, frontSeat, expectedBookingMode)) {
+            return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
+        }
+        val body = roadwayPin.quote.bookingBody(rideId, seats, payMethod, frontSeat, expectedBookingMode, expectedCodriverVersion)
+        return BookingCommandApi.book(rideId, body, generation, recovery.slot?.key, recovery.retry, onPrepared, canSend = canSend)
+    }
     if (baggageSurcharge != null) {
         val shown = baggageSurcharge.terms
         if (!canSend() || childRestraintMode != null && childRestraintMode != BookingChildRestraintMode.NotNeeded) {

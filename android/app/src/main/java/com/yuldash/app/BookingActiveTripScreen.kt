@@ -313,6 +313,7 @@ internal fun BookingScreen(
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
     onOpenDetourIncident: (Int) -> Unit = {},
     onConfirmBaggageRide: ((BookingBaggageConsent, minor: Boolean, guardianName: String, guardianPhone: String) -> Unit)? = null,
+    onConfirmRoadwayRide: ((RoadwayBookingConsent) -> Unit)? = null, roadwayPicker: RoadwayPinMapPicker = defaultRoadwayPinMapPicker,
     onConfirmRide: (payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
         travelerName: String?, expectedBookingMode: String?) -> Unit
 ) {
@@ -527,9 +528,20 @@ internal fun BookingScreen(
         delay((endsAt - SystemClock.elapsedRealtime()).coerceAtLeast(0))
         bookingMode = timing.mode(personalReview)
     }
+    val roadwayEligible = bookingId == null && onGuestBooking == null && onConfirmRoadwayRide != null && !isOwnRide(ride) &&
+        !ride.boardingClosed && !minorPassenger && !forAnother && !largeBaggage && !routeDetour && !boardingAssistance &&
+        baggageSeats == 0 && meetPickup?.isEmpty != false && meetDropoff?.isEmpty != false &&
+        childRestraint?.canBookWithoutRestraint != false
+    val roadway = rememberRoadwayPinForm(ride.id.toIntOrNull(), detailsSession, roadwayEligible, recovery, ::isBookingDisplayCurrent)
+    val roadwayActive = roadway.active && bookingId == null && !canRepeatOriginal
+    val roadwayConsent = roadway.consent?.takeIf { it == RoadwayBookingConsent(it.quote, selectedSeats, payMethod, frontSeat, bookingMode) &&
+        selectedSeats in 1..roadwaySeatLimit(ride, it.quote) }
+    RoadwayPinBookingMap(roadway, ride, detailsSession, ::isBookingDisplayCurrent, roadwayPicker)
     val primaryLabel = when {
         bookingId == null && recovery?.knownBooking?.status?.let { it != "cancelled" } == true -> appText("Бронь найдена", "Бронь табылды")
         canRepeatOriginal -> appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
+        roadwayActive -> if (bookingMode == "manual") appText("Отправить заявку с безопасной точкой", "Хәүефһеҙ нөктә менән заявка ебәреү")
+            else appText("Забронировать с безопасной точкой", "Хәүефһеҙ нөктә менән бронләү")
         bookingId == null && displayRide.boardingClosed -> appText("Посадка закрыта", "Ултыртыу ябылған")
         bookingId == null && !canCreateBooking -> appText("Мест нет", "Урын юҡ")
         bookingId == null && recovery?.needsOriginalBody == true ->
@@ -546,7 +558,9 @@ internal fun BookingScreen(
     }
     val restraintTravelerLimit = restraintTravelerLimit(displayRide, selectedSeats, baggageSeats, forAnother)
     val primaryEnabled = if (bookingId == null) !bookingBusy && recovery?.canSubmit != false &&
-        (canRepeatOriginal || (canCreateBooking && timingForm.status == BookingTimingStatus.Ready &&
+        (canRepeatOriginal || if (roadwayActive) roadwayEligible && !roadway.busy && !displayRide.boardingClosed &&
+            roadwayConsent != null && timingForm.status == BookingTimingStatus.Ready && recovery?.retry != true
+        else (canCreateBooking && timingForm.status == BookingTimingStatus.Ready &&
             requiredContactsReady && travelerReady && !forAnotherDetourBlocked &&
             (recovery?.retry == true || childRestraint?.ready(restraintTravelerLimit, baggageFareForm.selected) != false) &&
             (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
@@ -562,39 +576,8 @@ internal fun BookingScreen(
         primaryEnabled -> Icons.Default.EventSeat
         else -> Icons.Default.Schedule
     }
-    if (showCancelConfirmation && onCancelBooking != null) {
-        AlertDialog(
-            onDismissRequest = { showCancelConfirmation = false },
-            title = { Text(appText("Отменить бронь?", "Бронде кире алырғамы?")) },
-            text = {
-                Text(
-                    appText(
-                        "Место освободится, а водитель получит уведомление.",
-                        "Урын бушаясаҡ, ә йөрөтөүсе хәбәр аласаҡ.",
-                    ),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showCancelConfirmation = false
-                        onCancelBooking()
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(appText("Да, отменить", "Эйе, кире алырға"), color = CanonRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showCancelConfirmation = false },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(appText("Оставить бронь", "Бронде ҡалдырырға"))
-                }
-            },
-        )
-    }
+    if (showCancelConfirmation && onCancelBooking != null)
+        BookingCancelConfirmation({ showCancelConfirmation = false }, onCancelBooking)
     // Отменили в пути — экран помощи; детали отменённой брони ещё грузятся — загрузка (CancelledInTransit.kt).
     if (bookingId != null && bookingCancelledOverride(details, normalizedBookingStatus, detailsLoading, onSos, onBack, detourReport)) return
     val replacement = rememberReplacementRideSearch(bookingId.takeIf { bookingCancelled && details?.role == "passenger" }, detailsSession, ::isBookingDisplayCurrent)
@@ -648,7 +631,7 @@ internal fun BookingScreen(
                     onMessage = onMessage,
                     onPrimary = {
                         if (bookingBusy || (bookingId == null && (!primaryEnabled || (!canRepeatOriginal && rideCategoryClosed(ride.category))))) return@BookingDecisionBar
-                        if (bookingId == null && !canRepeatOriginal && !baggageFareForm.selectionCurrent()) return@BookingDecisionBar
+                        if (bookingId == null && !roadwayActive && !canRepeatOriginal && !baggageFareForm.selectionCurrent()) return@BookingDecisionBar
                         if (bookingId == null && recovery?.retry != true) {
                             val currentMode = timing?.mode(personalReview)
                             if (currentMode != bookingMode) {
@@ -660,6 +643,7 @@ internal fun BookingScreen(
                             bookingPending -> if (passengerCancellation != null) passengerCancellation.open()
                                 else showCancelConfirmation = true
                             bookingCancelled -> onFindAnotherRide()
+                            roadwayActive -> roadwayConsent?.let { onConfirmRoadwayRide?.invoke(it) }
                             onGuestBooking != null -> onGuestBooking(minorPassenger, forAnother, payMethod)
                             baggageFareForm.selected && !canRepeatOriginal -> baggageFareForm.consent?.let {
                                 onConfirmBaggageRide?.invoke(it, minorPassenger, guardianName.trim(), guardianPhone.trim())
@@ -830,21 +814,24 @@ internal fun BookingScreen(
                 BookingRecoveryActions(recovery, bookingBusy, onOpenRecoveredBooking,
                     isCurrent = ::isBookingDisplayCurrent, onRefreshTerms = onRefreshBookingTerms, showGuardianPhoneError = false)
             }
-            if (!canRepeatOriginal) {
+            if (!canRepeatOriginal && !roadwayActive) {
                 pickupStopItem(ride, bookingId, details, pickupStop, onPickupStopChange, dropoffStop, onDropoffStopChange)
                 bookingSeatCountItem(ride, bookingId, selectedSeats, bookingBusy, pickupStop, dropoffStop, onSeatsChange, onFindAnotherRide)
             }
             // RS-03 А: точное место по желанию — только при создании брони (смена потом — RS-03 Б).
-            if (ride != null && bookingId == null && !canRepeatOriginal && onGuestBooking == null) {
+            if (bookingId == null && !roadwayActive && !canRepeatOriginal && onGuestBooking == null) {
                 item {
                     BookingMeetingPoints(displayRide, pickupStop, dropoffStop,
                         meetPickup, onMeetPickupChange, meetDropoff, onMeetDropoffChange,
                         enabled = !bookingBusy)
                 }
             }
+            if ((roadway.available || roadwayActive) && !canRepeatOriginal && recovery?.retry != true)
+                item(key = "roadway-pin-booking") { RoadwayPinBookingCard(roadway, ride, detailsSession, !bookingBusy,
+                    selectedSeats, payMethod, frontSeat, bookingMode, onSeatsChange, ::isBookingDisplayCurrent) }
             item {
                 // RS-03 А: своя точка встречи важнее общего пина поездки (её пассажир и ставил).
-                if (!hasOwnPickup(details) && !pickupPaused) BookingMeetingCard(
+                if (!roadwayActive && !hasOwnPickup(details) && !pickupPaused) BookingMeetingCard(
                     contactUnlocked = contactUnlocked,
                     bookingExists = bookingId != null,
                     exactPickup = exactPickup,
@@ -913,7 +900,7 @@ internal fun BookingScreen(
                     onAmount = { payAmountText = it },
                     options = payChoices,
                     enabled = !bookingBusy,
-                    showAmount = onGuestBooking == null && !baggageFareForm.selected,
+                    showAmount = onGuestBooking == null && !baggageFareForm.selected && !roadwayActive,
                     tripRecord = (details?.routeDetour == true || details?.baggageSurchargeRequested == true) && bookingId != null,
                 )
             }
@@ -931,6 +918,8 @@ internal fun BookingScreen(
                     }
                     BookingTimingStatus.Ready -> Unit
                 }
+            }
+            if (bookingId == null && !canRepeatOriginal && !roadwayActive) {
                 if (ride.directBookingPolicyV52 && recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
                     ManualBookingOptions(largeBaggage, onLargeBaggageChange, routeDetour, onRouteDetourChange, !bookingBusy,
                         showManualNotice = !boardingAssistance && !forAnotherDetourBlocked && (bookingMode == "manual" || personalReview),
@@ -2106,7 +2095,9 @@ internal fun ActiveTripContent(
                     if (bookingId != null && !OfflineTripSnapshots.allowsLive(bookingId)) onRefreshUnverifiedTrip()
                     else voiceScope.launch { loadTripDetails() }
                 }
-                ActiveTripDriverDetourNotices(currentTripPrivateDetails(bookingId))
+                val driverDetails = currentTripPrivateDetails(bookingId)
+                if (driverDetails?.role == "driver") driverDetails.roadwayPin?.let { RoadwayConfirmedPoints(it, driverDetails.pausedMeetingPoints) }
+                ActiveTripDriverDetourNotices(driverDetails)
                 detourUi?.driverCard?.invoke()
                 driverRefusal?.content?.invoke()
             }

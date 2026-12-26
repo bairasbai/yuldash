@@ -38,6 +38,8 @@ internal class CommandIntent(
         val expectedCodriverVersion: Long? = null,
         val baggageSurcharge: Boolean = false,
         val childRestraintMode: BookingChildRestraintMode? = null,
+        val roadwayPin: Boolean = false,
+        val publicRoadwayWire: String? = null,
     )
     data class DetourOwnerTerms(val outcome: DetourOwnerOutcome, val replyVersion: Int)
     data class Slot(
@@ -71,6 +73,7 @@ internal class CommandIntent(
                 (prior.bookingTerms?.boardingAssistance == true) != (bookingTerms?.boardingAssistance == true) ||
                 (prior.bookingTerms?.hasComposition == true) != (bookingTerms?.hasComposition == true) ||
                 prior.bookingTerms?.childRestraintMode != bookingTerms?.childRestraintMode ||
+                (prior.bookingTerms?.roadwayPin == true) != (bookingTerms?.roadwayPin == true) ||
                 prior.detourOwnerTerms != detourOwnerTerms || prior.detourCoverTermsKey != detourCoverTermsKey) {
                 throw Failure(Problem.Changed, prior)
             }
@@ -103,7 +106,8 @@ internal class CommandIntent(
         if (index < 0) return false
         val current = rows[index]
         if (current.state != State.Unknown) return current.state == state
-        rows[index] = current.copy(state = state, bookingTerms = current.bookingTerms?.copy(publicCompositionWire = null))
+        rows[index] = current.copy(state = state,
+            bookingTerms = current.bookingTerms?.copy(publicCompositionWire = null, publicRoadwayWire = null))
         save(account, rows)
         return true
     }
@@ -126,7 +130,9 @@ internal class CommandIntent(
                     baggageSurcharge = item.opt("baggage_surcharge") == true,
                     childRestraintMode = if (item.has("child_restraint_mode")) {
                         checkNotNull(BookingChildRestraintMode.fromWire(item.opt("child_restraint_mode")))
-                    } else null)
+                    } else null,
+                    roadwayPin = item.opt("roadway_pin") == true,
+                    publicRoadwayWire = item.opt("public_roadway_wire") as? String)
             } else null
             val detourOwnerTerms = if (item.has("detour_owner_outcome") || item.has("detour_owner_reply_version")) {
                 val outcome = DetourOwnerOutcome.entries.single { it.wire == item.get("detour_owner_outcome") }
@@ -160,6 +166,8 @@ internal class CommandIntent(
                 if (it.baggageSurcharge) item.put("baggage_surcharge", true)
                 it.childRestraintMode?.let { mode -> item.put("child_restraint_mode", mode.wire) }
                 it.publicCompositionWire?.let { wire -> item.put("public_composition_wire", wire) }
+                if (it.roadwayPin) item.put("roadway_pin", true)
+                it.publicRoadwayWire?.let { wire -> item.put("public_roadway_wire", wire) }
                 it.expectedMode?.let { mode -> item.put("expected_booking_mode", mode) }
                 it.expectedCodriverVersion?.let { version -> item.put("expected_codriver_version", version) }
             }

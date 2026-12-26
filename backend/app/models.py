@@ -754,6 +754,8 @@ class Booking(SQLModel, table=True):
     meet_landmark_id: Optional[int] = None    # ориентир из PickupPoint (только is_seed), без FK
     alight_landmark_id: Optional[int] = None
     meet_version: int = 0              # версия точек/предложения; каждая запись — CAS по ней
+    # Accepted catalog terms. Coordinates stay in meet/alight and follow their retention rules.
+    roadway_pin: Optional[dict] = Field(default=None, exclude=True, sa_column=Column(JSON(none_as_null=True)))
     # Активное предложение смены места (RS-03 Б): канонический JSON
     # {proposal_id UUID, kind, point={lat,lng,note,landmark_id,clear}, created_at, author_id}.
     # Пусто — предложения нет. Публично — только безопасные поля (без author_id).

@@ -88,11 +88,15 @@ internal fun OwnMeetingPoints(
 private fun OwnMeetingPoint(
     d: com.yuldash.app.data.BookingDetailsDto, pickup: Boolean, isCurrent: () -> Boolean, onChanged: () -> Unit,
 ) {
+    val kind = if (pickup) "pickup" else "dropoff"
+    if (kind in d.pausedMeetingPoints) return
     val ru = if (pickup) d.meetLandmarkRu else d.alightLandmarkRu
     val ba = if (pickup) d.meetLandmarkBa else d.alightLandmarkBa
     val note = if (pickup) d.meetNote else d.alightNote
-    val text = listOf(if (LocalAppLanguageSafe()) ba.ifBlank { ru } else ru, note)
-        .filter { it.isNotBlank() }.joinToString(" · ")
+    val roadway = d.roadwayPin?.let { if (pickup) it.pickup else it.dropoff }
+    val text = if (roadway != null) roadwayPointLabel(roadway)
+        else listOf(if (LocalAppLanguageSafe()) ba.ifBlank { ru } else ru, note)
+            .filter { it.isNotBlank() }.joinToString(" · ")
     val lat = if (pickup) d.meetLat else d.alightLat
     val lng = if (pickup) d.meetLng else d.alightLng
     if (text.isBlank() && (lat == null || lng == null)) return
@@ -103,7 +107,7 @@ private fun OwnMeetingPoint(
             Text(text.ifBlank { appText("Точка на карте", "Карталағы нөктә") }, style = CanonBody, color = CanonText)
             if (lat != null && lng != null) {
                 MeetingMapButton(
-                    d.bookingId, d.role, d.meetingVersion, if (pickup) "pickup" else "dropoff", lat, lng,
+                    d.bookingId, d.role, d.meetingVersion, kind, lat, lng,
                     label = if (pickup) appText("Маршрут к месту посадки", "Ултырыу урынына маршрут")
                            else appText("Маршрут к месту высадки", "Төшөү урынына маршрут"),
                     title = title, isCurrent = isCurrent, onChanged = onChanged,
@@ -152,6 +156,7 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
         d.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
         OwnMeetingPoints(d, ::current, onChanged)
         detourActions?.invoke()
+        if (d.roadwayPin != null) return@Column
         BookingMeetingActions(d, busy = busy, error = error, isCurrent = ::current,
             onPropose = { kind, point, onSaved -> submit(onSaved) {
                 com.yuldash.app.data.ApiClient.proposeMeetingPoint(d.bookingId, kind, point, d.meetingVersion, owner = session)

@@ -5,7 +5,7 @@
 // «в пути» не принимает (409). С 18.10.2026 «Не пришёл» — это DriverNoShow (срок от сервера и вопрос
 // «Точно?»; его проверяет driver-noshow-wait-test.mjs): здесь видно, КОМУ он достаётся и что в него
 // уходит. Исполняем настоящий компонент; заменены только хуки React, язык, сеть, DriverBoarding
-// (driver-marks-boarding-test.mjs), DriverNoShow и отдельные карточки отказов.
+// (driver-marks-boarding-test.mjs), DriverNoShow и отдельные карточки поездки.
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
@@ -30,7 +30,15 @@ const modules = {
   client: `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} }; globalThis.__drvPax.ApiError=ApiError; export const getSessionGeneration=()=>"fixture";
     export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
     export const getAccountSession=()=>null,isAccountSession=()=>false,apiCommand=async()=>{throw new Error("unexpected detour request")};`,
-  bookings: `const h=globalThis.__drvPax; export const fetchDriverBookings=()=>{h.fetches++;return Promise.resolve(h.rows)}; export const markArriving=id=>{h.arrivings.push(id);return Promise.resolve({ok:true,driver_phase:'arriving'})}; export const rateBooking=()=>Promise.resolve(); export const answerMeetingPoint=async()=>({}); export const fetchBookingDetails=async()=>({});`,
+  bookings: `const h=globalThis.__drvPax;
+    export const fetchDriverBookings=async()=>{
+      h.fetches++;
+      if (h.rows === null) throw new Error("synthetic driver bookings failure");
+      return h.rows;
+    };
+    export const markArriving=id=>{h.arrivings.push(id);return Promise.resolve({ok:true,driver_phase:'arriving'})};
+    export const rateBooking=()=>Promise.resolve(); export const answerMeetingPoint=async()=>({});
+    export const fetchBookingDetails=async()=>({});`,
   states: `export const LoadingList='loading';`,
   icons: `export const IconProfile='icon'; export const IconStar='icon';`,
   card: `export default 'FileIncidentCard';`,
@@ -38,6 +46,7 @@ const modules = {
   noshow: `export default 'DriverNoShow';`,
   driverDetourRefusal: `export const DriverDetourRefusal=()=>null;`,
   childRestraintRefusal: `export const ChildRestraintRefusal=()=>null;`,
+  roadway: `export const RoadwayBookingSummary='RoadwayBookingSummary';`,
   cabinet: `export const SectionHeader='SectionHeader';`,
 };
 
@@ -65,6 +74,7 @@ const result = await build({
           : p.endsWith("/DriverNoShow") ? "noshow"
           : p.endsWith("/DriverDetourRefusal") ? "driverDetourRefusal"
           : p.endsWith("/ChildRestraintRefusal") ? "childRestraintRefusal"
+          : p.endsWith("/RoadwayPinChoice") ? "roadway"
           : p.endsWith("/cabinetUi") ? "cabinet"
           : null;
         return key ? { path: key, namespace: "mock" } : null;
@@ -83,7 +93,18 @@ const text = (n) => (n == null || n === false) ? "" : typeof n !== "object" ? St
   : [n.props?.children].flat(Infinity).map(text).join("");
 const rowOf = (tree, id) => all(tree).find((n) => n.key === id && String(n.props.className).includes("list-row"));
 const buttonIn = (node, label) => all(node).find((n) => n.type === "button" && text(n).includes(label));
-const tick = () => new Promise((r) => setTimeout(r, 0));
+const tick = () => new Promise(setImmediate);
+const notices = (tree) => all(tree).filter((node) => node.props?.className === "notice" && node.props.role === "status").map(text);
+
+async function mountRows(rows) {
+  h.rows = rows;
+  h.states = [];
+  h.refs = [];
+  render();
+  for (const effect of h.effects) effect();
+  await tick();
+  return render();
+}
 
 const OPENS = "2030-01-01T05:15:00";   // выезд + 15 минут: момент, который прислал сервер
 const rows = [
@@ -93,12 +114,7 @@ const rows = [
 const boardingOf = (row) => all(row).find((n) => n.type === "DriverBoarding");
 const noShowOf = (row) => all(row).find((n) => n.type === "DriverNoShow");
 const DISPUTE = /Если пассажир на самом деле не садился — сообщи о проблеме/;
-h.rows = rows;
-// Состояния загрузки и списка заданы фикстурой. Остальные хуки берут обычные начальные значения.
-const seedRows = (rows, boot = "ready") => { h.states = [boot, { session: "fixture", rows }]; };
-seedRows(rows);
-
-let tree = render();
+let tree = await mountRows(rows);
 const confirmedRow = rowOf(tree, 1);
 const onboardRow = rowOf(tree, 2);
 assert.ok(confirmedRow && onboardRow, "обе брони видны в «Едут с тобой»");
@@ -168,13 +184,13 @@ const beforeReload = h.fetches;
 boardingOf(rowOf(tree, 1)).props.onChanged({ ok: true, status: "onboard", boarding_undo_sec: 300 });
 assert.equal(h.fetches, beforeReload + 1, "после «Сел» список перечитан");
 boardingOf(rowOf(tree, 1)).props.onError("Посадку можно отметить за 30 минут до выезда — не раньше");
-assert.match(text(render()), /Посадку можно отметить за 30 минут до выезда — не раньше/);
+await tick();
+assert.ok(notices(render()).includes("Посадку можно отметить за 30 минут до выезда — не раньше"));
 
 // Поездка с остановками (18.10.2026): признак из строки уходит в «Не пришёл», а «Подъезжаю» с карточки —
 // тот же driver-status, что на экране поездки; после него список перечитан (придёт новый срок).
-seedRows([{ ...rows[0], booking_id: 4, no_show_at: null, no_show_needs_arriving: true,
+tree = await mountRows([{ ...rows[0], booking_id: 4, no_show_at: null, no_show_needs_arriving: true,
   arriving_opens_at: "2030-01-01T04:30:00", arriving_wait_sec: 120, no_show_wait_sec: 0 }]);
-tree = render();
 const stopCtl = noShowOf(rowOf(tree, 4));
 assert.equal(stopCtl.props.needsArriving, true, "признак «сначала Подъезжаю» — из строки брони");
 assert.equal(stopCtl.props.arrivingOpensAt, "2030-01-01T04:30:00", "срок «Подъезжаю» — из строки брони (приёмка PR184)");
@@ -185,19 +201,17 @@ stopCtl.props.onArriving();
 await tick(); await tick();
 assert.deepEqual(h.arrivings, [4], "«Подъезжаю» ушла по этой брони");
 assert.equal(h.fetches, beforeArriving + 1, "после «Подъезжаю» список перечитан");
-assert.match(text(render()), /Пассажир уведомлён/, "водитель видит, что уведомление ушло");
+assert.ok(notices(render()).includes("Пассажир уведомлён"), "как тост в приложении: водитель видит, что уведомление ушло");
 assert.deepEqual(h.noShows, [[1, "no_show"], [1, "no_show"], [1, "no_show"]], "«Подъезжаю» не отправляет неявку");
 
 // Старый сервер без passenger_id и без boarding_undo_sec: объяснение есть, «Не пришёл» по-прежнему нет.
-seedRows([{ ...rows[1], booking_id: 3, passenger_id: undefined, boarding_undo_sec: undefined }]);
-tree = render();
+tree = await mountRows([{ ...rows[1], booking_id: 3, passenger_id: undefined, boarding_undo_sec: undefined }]);
 assert.equal(noShowOf(rowOf(tree, 3)), undefined);
 assert.equal(boardingOf(rowOf(tree, 3)).props.undoSec, 0, "старый сервер — отменять нечего");
 assert.match(text(rowOf(tree, 3)), DISPUTE);
 
-seedRows([], "hidden");
 h.pendingStages = [{ stage: "no_show", bookingId: 1, key: "synthetic", state: "unknown" }];
-const hiddenRecovery = all(render()).find(node => node.type === "DriverStageRecovery");
+const hiddenRecovery = all(await mountRows(null)).find(node => node.type === "DriverStageRecovery");
 assert.equal(hiddenRecovery?.props.stages.pending[0].bookingId, 1, "сверка доступна без ответа списка броней");
 
 console.log("✓ подтверждённый пассажир: «Сел» перед «Не пришёл», срок «Не пришёл» — из строки брони");

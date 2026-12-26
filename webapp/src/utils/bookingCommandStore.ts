@@ -3,6 +3,7 @@ import { COMMAND_KEY_PREFIX } from "./commandFingerprint";
 import type { DetourKind } from "../api/bookingDetour";
 import type { TripStatus } from "../api/family";
 import type { BookingMode, ChildRestraintCount, ChildRestraintMode } from "../api/bookings";
+import type { RoadwayBookingInput } from "../api/roadwayPin";
 import { purgePassengerTripStatusActions } from "./outboxStore";
 import type { DetourOwnerOutcome } from "../api/detourOwnerAnswers";
 import type { RefusalCommand, RefusalIdentity, RefusalRole } from "../api/driverDetourRefusal";
@@ -44,6 +45,8 @@ export interface BookingCommand extends CommandSlot {
   childRestraintMode?: ChildRestraintMode;
   childRestraintRequest?: ChildRestraintCount;
   publicSelection?: PublicBookingSelection;
+  withRoadwayPin?: true;
+  roadwaySelection?: RoadwayBookingInput;
 }
 export interface RidePublication extends CommandSlot {
   draftHash: string;
@@ -142,6 +145,7 @@ export function reserveBookingCommand(
   withBaggageSurcharge = false,
   childRestraintMode?: ChildRestraintMode,
   childRestraintRequest?: ChildRestraintCount,
+  roadwaySelection?: RoadwayBookingInput,
 ): Promise<Reservation> {
   return transaction<Reservation>(owner, rows => {
     const prior = rows.find(row => row.rideId === rideId);
@@ -166,6 +170,7 @@ export function reserveBookingCommand(
       ...(childRestraintMode === undefined ? {} : { childRestraintMode }),
       ...(childRestraintRequest === undefined ? {} : { childRestraintRequest }),
       ...(publicSelection ? { publicSelection } : {}),
+      ...(roadwaySelection ? { withRoadwayPin: true as const, roadwaySelection } : {}),
     };
     updated.push(command);
     return { result: { status: "reserved", command }, updated };
@@ -179,8 +184,8 @@ export function resolveBookingCommand(
     const current = rows.find(row => row.rideId === command.rideId);
     if (current?.key !== command.key) return { result: false };
     if (current.state !== "unknown" && current.state !== state) return { result: false };
-    if (current.state === state && !current.publicSelection) return { result: true };
-    const { publicSelection: _selection, ...metadata } = current;
+    if (current.state === state && !current.publicSelection && !current.roadwaySelection) return { result: true };
+    const { publicSelection: _selection, roadwaySelection: _roadwaySelection, ...metadata } = current;
     return { result: true, updated: rows.map(row => row === current ? { ...metadata, state } : row) };
   });
 }

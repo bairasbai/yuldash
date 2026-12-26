@@ -52,6 +52,8 @@ internal data class ChildRestraintSelection(
     val request get() = count.takeIf { mode == BookingChildRestraintMode.Driver }
     val visible get() = available != false || mode != null
     val requiresDriver get() = mode == BookingChildRestraintMode.Driver
+    val canBookWithoutRestraint get() =
+        !mixed && (mode == null || mode == BookingChildRestraintMode.NotNeeded) && childRestraintReady(available, mode)
     fun canUseBaggageFare() = mode == null || mode == BookingChildRestraintMode.NotNeeded
     fun ready(travelers: Int, baggageFare: Boolean = false) = !mixed && (!baggageFare || canUseBaggageFare()) &&
         childRestraintReady(available, mode, request, stock, travelers)

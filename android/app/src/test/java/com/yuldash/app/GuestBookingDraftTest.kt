@@ -104,18 +104,27 @@ class GuestBookingDraftTest {
         assertTrue(restored.review?.frontUnavailable == true)
     }
 
-    @Test fun aMixedGroupCannotSubmitAndBaggageFareKeepsItsOwnBookingPath() {
+    @Test fun separateBookingCommandsDoNotDropRequestedRestraints() {
         val selection = ChildRestraintSelection(
             mode = null, count = ChildRestraintCount(0, 0), mixed = true,
             available = true, checkFailed = false, stock = ChildRestraintCount(1, 1),
             select = {}, selectMixed = {}, changeCount = {}, checkAgain = {},
         )
         assertFalse(selection.ready(travelers = 2))
+        assertFalse(selection.canBookWithoutRestraint)
         val own = selection.copy(mode = BookingChildRestraintMode.Own, mixed = false)
         assertTrue(own.ready(travelers = 2))
         assertFalse(own.ready(travelers = 2, baggageFare = true))
+        assertFalse(own.canBookWithoutRestraint)
+        val driver = own.copy(mode = BookingChildRestraintMode.Driver, count = ChildRestraintCount(1, 0))
+        assertTrue(driver.ready(travelers = 2))
+        assertFalse(driver.canBookWithoutRestraint)
+        assertFalse(own.copy(mode = null).canBookWithoutRestraint)
         val noRestraint = own.copy(mode = BookingChildRestraintMode.NotNeeded)
         assertTrue(noRestraint.ready(travelers = 2, baggageFare = true))
+        assertTrue(noRestraint.canBookWithoutRestraint)
+        assertFalse(noRestraint.copy(available = null).canBookWithoutRestraint)
+        assertTrue(noRestraint.copy(available = false, mode = null).canBookWithoutRestraint)
     }
 
 }

@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Optional
+from decimal import Decimal
+from typing import Literal, Optional
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 from datetime import datetime
 
-from . import ride_booking_policy, ride_stops, rideshare_child_restraint_stock
+from . import ride_booking_policy, ride_stops, ride_timetable, rideshare_child_restraint_stock
 from .ride_control_call import require_no_review, review_hides_trip
 from . import rideshare_detour_seasonal as seasonal
 from .antifraud import moderate_open_text
@@ -175,7 +176,7 @@ def validate_meeting(session, ride: Ride, kind: str,
 
 def gps_target(ride: Ride, booking: Booking, entry=None) -> Optional[tuple[float, float]]:
     """Цель «Подъезжаю»: своя точка встречи брони, иначе None (прежний путь по остановке/пину)."""
-    if not settings.arrival_verify_meeting_enabled:
+    if not settings.arrival_verify_meeting_enabled and not ride_timetable.roadway_has_pin(booking, "pickup"):
         return None
     if booking is None or booking.meet_lat is None or booking.meet_lng is None:
         return None
@@ -300,6 +301,8 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
             "meeting_version": booking.meet_version,
             "meeting_proposal": proposal,
         })
+        if booking.roadway_pin is not None and status in ("pending", "confirmed", "onboard"):
+            out.update(roadway_pin=booking.roadway_pin)
     else:
         # До подтверждения и после закрытия — только факты «указано/есть предложение» (§3.6:
         # водителю при pending/terminal — булевы, формы предложения нет даже без координат).
@@ -368,6 +371,8 @@ def details_meeting_fields(session, booking: Booking, ride: Ride, viewer_id: int
         "meeting_version": booking.meet_version,
         "meeting_proposal": proposal,
     }
+    if booking.roadway_pin is not None and status in ("pending", "confirmed", "onboard"):
+        out["roadway_pin"] = booking.roadway_pin
     _project_seasonal_availability(session, booking, ride, out, "meet", "alight")
     return out
 
@@ -395,6 +400,8 @@ def driver_row_meeting_fields(session, booking: Booking, ride: Optional[Ride]) -
             "alight_lat": booking.alight_lat, "alight_lng": booking.alight_lng,
             "alight_note": booking.alight_note, "alight_landmark_ru": a_ru, "alight_landmark_ba": a_ba,
         })
+        if booking.roadway_pin is not None:
+            out["roadway_pin"] = booking.roadway_pin
     _project_seasonal_availability(session, booking, ride, out, "meet", "alight")
     return out
 
@@ -431,6 +438,25 @@ def same_point(stored: tuple, validated: Optional[tuple]) -> bool:
     lat, lng, note, landmark_id = validated
     return (stored[0] == lat and stored[1] == lng
             and (stored[2] or "") == (note or "") and stored[3] == landmark_id)
+
+
+class RoadwayBookingPointOut(BaseModel):
+    id: str
+    kind: Literal["anchor", "roadway_stop"]
+    name_ru: str
+    name_ba: str
+    scheduled_at: datetime | None
+    time_source: Literal["driver_schedule", "roadway_catalog"] | None
+
+
+class RoadwayBookingOut(BaseModel):
+    catalog_version: str
+    ride_terms_version: int
+    pickup: RoadwayBookingPointOut
+    dropoff: RoadwayBookingPointOut
+    price_rub: int
+    surcharge_rub: Literal[0]
+    extra_m: Decimal
 
 
 class BookingPublicOut(BaseModel):
@@ -505,3 +531,4 @@ class BookingPublicOut(BaseModel):
     paused_points: list[str] = Field(default_factory=list)
     meeting_point_set: bool = False
     meeting_proposal_pending: bool = False
+    roadway_pin: RoadwayBookingOut | None = None

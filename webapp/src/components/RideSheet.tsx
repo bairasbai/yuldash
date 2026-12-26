@@ -18,15 +18,16 @@ import { useOwnBooking, useRefreshOwnBookings } from "../booking/OwnBookingsProv
 import type { BookingRow, ChildRestraintCount, CreateBookingInput, MeetingPointInput, PayMethod } from "../api/bookings";
 import { MAX_BAGGAGE_SURCHARGE_RUBLES, readBaggageSurchargeCapability } from "../api/baggageFareAgreement";
 import { BookingCommandProblem, CHILD_RESTRAINT_BOOKING_UNAVAILABLE, bookingCommandOwner, createBooking,
-  fetchChildRestraintCapability, readBookingCommand,
-  reconcileBookingCommand, restorePublicBookingInput, type BookingCommand } from "../api/bookingCommands";
+  createRoadwayBooking, fetchChildRestraintCapability, readBookingCommand, reconcileBookingCommand,
+  restorePublicBookingInput, restoreRoadwayBookingInput, type BookingCommand } from "../api/bookingCommands";
+import { readRoadwayCapability, type RoadwayBookingInput, type RoadwayQuote } from "../api/roadwayPin";
 import { BOOKING_TRAVELER_DETOUR_UNAVAILABLE, bookingRefusalMessage } from "../utils/bookingCommandLabels";
 import { BOOKING_TRAVELER_COUNT_UNAVAILABLE } from "../utils/bookingComposition";
 import { rememberGuestBookingDraft, type GuestBookingOptions, type GuestBookingSelection } from "../utils/guestBookingDraft";
 import { track } from "../analytics";
 import type { Ride } from "../api/rides";
 import { fetchRide } from "../api/rides";
-import { formatWhen, payMethodLabel, pluralRu, priceLabel } from "../utils/format";
+import { formatWhen, payMethodLabel, pluralRu, priceLabel, rideshareFareLabel } from "../utils/format";
 import { IconArrow, IconCheck } from "./Icons";
 import { YuStar, YuWomenOnly, YuLuggage, YuChildSeat } from "./BrandIcons";
 import { FrontSeatChoice, SeatBadges } from "./SeatOptions";
@@ -36,6 +37,7 @@ import { frontSeatState } from "../utils/seatOptions";
 import { initialSegment, keepDropoffAfterPickup, routePlaces, segmentReady, withoutRideMatch, seatsOnSpan, segmentPriceRub } from "../utils/pickupStops";
 import { DropoffStopChoice, PickupStopChoice, BookingSegmentNote } from "./PickupStopChoice";
 import { MeetingPointPicker } from "./MeetingPointPicker";
+import { RoadwayBookingSummary, RoadwayPinChoice } from "./RoadwayPinChoice";
 import { BookingScamTip, BookingTerms } from "./BookingTerms";
 import { BookingCompositionChoice, BookingCompositionSummary } from "./BookingComposition";
 import { BaggageFareRows } from "./BaggageFareAgreement";
@@ -84,6 +86,12 @@ export default function RideSheet({
   const [recoveredBooking, setRecoveredBooking] = useState<BookingRow | null>(null);
   const [conflictBookingId, setConflictBookingId] = useState<number>();
   const [restoringCommand, setRestoringCommand] = useState(false);
+  const [roadwayCapability, setRoadwayCapability] = useState("");
+  const [roadwayMode, setRoadwayMode] = useState(false);
+  const [roadwayQuote, setRoadwayQuote] = useState<RoadwayQuote | null>(null);
+  const [roadwayConsent, setRoadwayConsent] = useState<string | null>(null);
+  const [roadwayReview, setRoadwayReview] = useState(0);
+  const [roadwayRetry, setRoadwayRetry] = useState<RoadwayBookingInput>();
   const owner = isAuthed ? bookingCommandOwner(user, ownerGeneration) : null;
   const unresolved = command?.state === "unknown";
   const retryInput = unresolved && isAuthed && originalRequest?.key === command.key &&
@@ -197,9 +205,33 @@ export default function RideSheet({
   const travelerConflict = forAnother && eff.women_only === true;
   const travelerDetourConflict = !parcelCategory && !ownBooking && (!recoveredBooking || canRebook) && forAnother && routeDetour;
   const choiceConflict = frontSeatConflict || minorConflict || travelerConflict;
-  const canRetry = !(command?.forAnother || command?.boardingAssistance || command?.withTravelerCount ||
-    command?.withBaggageSurcharge || command?.childRestraintMode !== undefined) || retryInput !== null;
-  const available = eff.boarding_closed ? 0 : (seatsOnSpan(eff, pickupStop, dropoffStop) ?? eff.seats_left);
+  const canRetry = command?.withRoadwayPin ? roadwayRetry !== undefined
+    : !(command?.forAnother || command?.boardingAssistance || command?.withTravelerCount ||
+        command?.withBaggageSurcharge || command?.childRestraintMode !== undefined) || retryInput !== null;
+  const roadwayForm = roadwayMode && !ownBooking && !unresolved && (!recoveredBooking || canRebook);
+  const roadwayPending = unresolved && command?.withRoadwayPin === true;
+  const roadwayScope = JSON.stringify([owner?.namespace, ownerGeneration, ride.id]);
+  const canLookUpRoadway = !!owner && owner.userId !== ride.driver_id && !parcelCategory && newBookingOpen;
+  const roadwayIncompatible = Boolean(minor || forAnother || largeBaggage || baggageSeats > 0 ||
+    routeDetour || boardingAssistance || useSurcharge || payAmount ||
+    (childRestraintMode !== undefined && childRestraintMode !== "not_needed") ||
+    meetPickup && !meetPickup.clear || meetDropoff && !meetDropoff.clear);
+  const roadwayInput: RoadwayBookingInput | null = roadwayForm && roadwayQuote &&
+    roadwayQuote.ride_terms_version === eff.terms_version ? {
+      ride_id: ride.id, seats,
+      catalog_version: roadwayQuote.catalog_version, ride_terms_version: roadwayQuote.ride_terms_version,
+      pickup_id: roadwayQuote.pickup.id, dropoff_id: roadwayQuote.dropoff.id,
+      expected_price_rub: roadwayQuote.price_rub,
+      ...(bookingMode && { expected_booking_mode: bookingMode }),
+      ...(expectedCodriverVersion !== undefined && { expected_codriver_version: expectedCodriverVersion }),
+      ...(payMethod !== "negotiate" && { pay_method: payMethod }),
+      ...(frontSeat && { front_seat: true }),
+    } : null;
+  const roadwayTerms = roadwayInput ? JSON.stringify(roadwayInput) : null;
+  const roadwayAccepted = roadwayTerms !== null && roadwayConsent === roadwayTerms;
+  const available = eff.boarding_closed ? 0 : roadwayForm
+    ? Math.min(roadwayQuote?.available_seats ?? Math.max(eff.seats_left, ...(eff.seats_by_leg ?? [])), 8)
+    : (seatsOnSpan(eff, pickupStop, dropoffStop) ?? eff.seats_left);
   const showBookingTerms = !parcelCategory && !ownBooking && !unresolved && !conflictBookingId &&
     (!recoveredBooking || canRebook) && available > 0;
   const perSeat = segmentPriceRub(eff, pickupStop, dropoffStop) ?? eff.price;
@@ -224,6 +256,21 @@ export default function RideSheet({
   useEffect(() => {
     setSurchargeConsent(current => current === surchargeTerms ? current : null);
   }, [surchargeTerms]);
+
+  useEffect(() => {
+    if (!owner || !canLookUpRoadway) return;
+    const controller = new AbortController();
+    void readRoadwayCapability(owner, controller.signal).then(available => {
+      if (!controller.signal.aborted && ownerGeneration === getSessionGeneration()) {
+        setRoadwayCapability(available ? roadwayScope : "");
+      }
+    }).catch(() => { /* Ordinary booking is available without a capability read. */ });
+    return () => controller.abort();
+  }, [roadwayScope, canLookUpRoadway]);
+
+  useEffect(() => {
+    setRoadwayConsent(current => current === roadwayTerms ? current : null);
+  }, [roadwayTerms]);
 
   useEffect(() => {
     if (!owner || !largeBaggage || !canCheckSurcharge) return;
@@ -259,6 +306,7 @@ export default function RideSheet({
       setReviewedRoute(JSON.stringify(routePlaces(ride)));
       setCommand(undefined); setRecoveredBooking(null); setRestoringCommand(false);
       setOriginalRequest(null);
+      setRoadwayMode(false); setRoadwayQuote(null); setRoadwayConsent(null); setRoadwayRetry(undefined);
     }
     return () => { mounted.current = false; bookingAbort.current?.abort(); };
   }, [ownerGeneration, ride.id]);
@@ -285,11 +333,17 @@ export default function RideSheet({
     void readBookingCommand(owner, ride.id).then(async value => {
       if (!active() || !value) return;
       if (value.state === "unknown") {
-        const input = await restorePublicBookingInput(value).catch(() => undefined);
-        if (!active()) return;
-        if (value.childRestraintMode !== undefined) setChildRestraintMode(value.childRestraintMode);
-        if (validChildRestraintCount(value.childRestraintRequest)) setChildRestraintRequest(value.childRestraintRequest);
-        if (input) setOriginalRequest(current => current ?? { key: value.key, input, generation: ownerGeneration });
+        if (value.withRoadwayPin) {
+          const input = await restoreRoadwayBookingInput(value).catch(() => undefined);
+          if (!active()) return;
+          setRoadwayRetry(input);
+        } else {
+          const input = await restorePublicBookingInput(value).catch(() => undefined);
+          if (!active()) return;
+          if (value.childRestraintMode !== undefined) setChildRestraintMode(value.childRestraintMode);
+          if (validChildRestraintCount(value.childRestraintRequest)) setChildRestraintRequest(value.childRestraintRequest);
+          if (input) setOriginalRequest(current => current ?? { key: value.key, input, generation: ownerGeneration });
+        }
       }
       setCommand(current => current ?? value);
       if (value.state === "closed_no_effect") return;
@@ -298,6 +352,7 @@ export default function RideSheet({
       const state = result.state;
       setCommand(current => current?.key === value.key ? { ...value, state } : current);
       setOriginalRequest(current => current?.key === value.key ? null : current);
+      setRoadwayRetry(undefined);
       if (result.booking) setRecoveredBooking(result.booking);
       else if (result.state === "applied") setError(commandMessage("gone"));
       else if (result.state === "rejected") {
@@ -316,6 +371,12 @@ export default function RideSheet({
     refreshOwnBookings();
     onClose();
     navigate(`${booking.status === "pending" ? "/booking" : "/trip"}/${booking.id}`);
+  }
+
+  function reviewRoadwayAgain() {
+    setRoadwayQuote(null);
+    setRoadwayConsent(null);
+    setRoadwayReview(current => current + 1);
   }
 
   useEffect(() => {
@@ -352,7 +413,8 @@ export default function RideSheet({
     }
     const paymentChanged = code === "pay_method_not_accepted";
     const termsChanged = ["booking_mode_changed", "ride_terms_changed", "codriver_confirmation_required",
-      "codriver_booking_unavailable"].includes(code ?? "");
+      "codriver_booking_unavailable", "roadway_pin_terms_changed", "roadway_pin_price_changed",
+      "roadway_pin_boarding_closed"].includes(code ?? "");
     const modeAttempt = termsChanged ? ++modeRead.current : undefined;
     if (!["pay_method_not_accepted", "price_changed", "ride_terms_changed", "seats_not_enough", "front_seat_taken", "booking_traveler_women_only",
       "booking_traveler_no_minors", "ride_boarding_closed", "child_restraint_stock_unavailable",
@@ -429,6 +491,8 @@ export default function RideSheet({
       const state = result.state;
       setCommand(current => current?.key === command.key ? { ...command, state } : current);
       setOriginalRequest(null);
+      setRoadwayRetry(undefined);
+      if (command.withRoadwayPin && state !== "applied") reviewRoadwayAgain();
       if (state === "closed_no_effect") setTravelerName("");
       if (result.booking) openBooking(result.booking);
       else if (result.state === "rejected") {
@@ -486,16 +550,20 @@ export default function RideSheet({
     if (recoveredBooking && !canRebook) { openBooking(recoveredBooking); return; }
     if ((!retry && (choiceConflict || routeReviewRequired)) || (parcelCategory && !getFeatures().parcels)) return;
     const originalInput = retry ? retryInput : null;
+    const roadwayRequest = retry ? (roadwayPending ? roadwayRetry : undefined) : roadwayInput;
+    if (retry && roadwayPending && !roadwayRequest) return;
+    if (!retry && roadwayForm && (!roadwayRequest || !roadwayAccepted || roadwayIncompatible ||
+        roadwayCapability !== roadwayScope)) return;
     if (!retry && readMode() !== bookingMode) return;
     if (!originalInput && forAnother && (!/\p{L}/u.test(travelerName) || /[\p{N}\p{C}]/u.test(travelerName))) {
       setError(appText("Укажи имя пассажира без цифр.", "Юлсының исемен һандарһыҙ күрһәт."));
       return;
     }
-    if (!originalInput && !pickupReady) {
+    if (!originalInput && !roadwayRequest && !pickupReady) {
       setError(appText("Выбери места посадки и высадки, чтобы забронировать.", "Бронлау өсөн ултырыу һәм төшөү урындарын һайла."));
       return;
     }
-    if (!originalInput && (!Number.isInteger(seats) || seats < 1 || seats > available)) {
+    if (!originalInput && !(retry && roadwayRequest) && (!Number.isInteger(seats) || seats < 1 || seats > available)) {
       setError(available < 1
         ? appText("Мест больше нет. Посмотри другие поездки.", "Буш урындар ҡалманы. Башҡа сәфәрҙәрҙе ҡара.")
         : appText(`Осталось мест на твоём участке: ${available}. Выбери меньше.`, `Һинең участкаңда ҡалған урындар: ${available}. Әҙерәк һайла.`));
@@ -521,7 +589,9 @@ export default function RideSheet({
     // and only when this send was bound to the exact unresolved key.
     let prepared: { key: string; input: CreateBookingInput } | undefined;
     try {
-      const b = await createBooking(originalInput ?? {
+      const b = roadwayRequest
+        ? await createRoadwayBooking(roadwayRequest, ac.signal, owner, command, retry)
+        : await createBooking(originalInput ?? {
         ride_id: ride.id,
         seats,
         ...(!parcelCategory && payMethod !== "negotiate" ? { pay_method: payMethod } : {}),
@@ -555,12 +625,20 @@ export default function RideSheet({
       }, ac.signal, owner, command, retry, (key, input) => { prepared = { key, input }; }, parcelCategory ? undefined : routePlaces(eff));
       if (!mounted.current || ac.signal.aborted || ownerGeneration !== getSessionGeneration()) return;
       setOriginalRequest(null);
+      setRoadwayRetry(undefined);
       setTravelerName("");
       track("booking_done");
       openBooking(b);
     } catch (failure) {
       if (!mounted.current || ac.signal.aborted || ownerGeneration !== getSessionGeneration()) return;
-      if (failure instanceof BookingCommandProblem && failure.command) setCommand(failure.command);
+      if (failure instanceof BookingCommandProblem && failure.command) {
+        setCommand(failure.command);
+        if (failure.command.withRoadwayPin) {
+          const input = await restoreRoadwayBookingInput(failure.command).catch(() => undefined);
+          if (!mounted.current || ac.signal.aborted || ownerGeneration !== getSessionGeneration()) return;
+          setRoadwayRetry(input);
+        }
+      }
       if (failure instanceof BookingCommandProblem) setConflictBookingId(failure.conflictBookingId);
       setOriginalRequest(failure instanceof BookingCommandProblem && ["unknown", "unsupported"].includes(failure.kind) &&
         prepared && failure.command?.key === prepared.key ? { ...prepared, generation: ownerGeneration } : null);
@@ -571,6 +649,7 @@ export default function RideSheet({
       // Условия уехали (цена/места/маршрут): перечитываем поездку — следующее нажатие уже
       // подтверждает НОВЫЕ условия, а серверный текст объясняет, что именно поменялось (RS-02 В).
       const rejectionCode = failure instanceof BookingCommandProblem ? failure.code : e instanceof ApiError ? e.code : null;
+      if (roadwayRequest && failure instanceof BookingCommandProblem && failure.kind === "rejected") reviewRoadwayAgain();
       updateRideTerms(rejectionCode, ac.signal);
       if (rejectionCode === CHILD_RESTRAINT_BOOKING_UNAVAILABLE) {
         setChildRestraintResult({ key: childRestraintKey, status: "off" });
@@ -616,9 +695,9 @@ export default function RideSheet({
 
         <div className="ride-card__meta" style={{ marginTop: 12 }}>
           <span>{formatWhen(eff.depart_at, ru)}</span>
-          <span>
+          {!roadwayForm && !roadwayPending && <span>
             <b>{available}</b> {appText("мест", "урын")}
-          </span>
+          </span>}
           {ride.women_only && (
             <span className="badge badge--woman">
               <YuWomenOnly size={13} className="amenity-ic" />
@@ -641,7 +720,33 @@ export default function RideSheet({
         </div>
 
         {ride.comment && <p className="sheet__comment">{ride.comment}</p>}
-        {ownBooking
+        {canLookUpRoadway && roadwayCapability === roadwayScope && !ownBooking && !unresolved && !conflictBookingId &&
+          (!recoveredBooking || canRebook) && (roadwayForm || !eff.boarding_closed) && (
+          <>
+            <button type="button" className="btn-ghost" style={{ minHeight: 48 }} aria-pressed={roadwayForm}
+              disabled={busy || restoringCommand || (!roadwayForm && (roadwayIncompatible || routeReviewRequired || childRestraintBlocked))}
+              onClick={() => {
+                setRoadwayMode(current => !current);
+                setRoadwayQuote(null);
+                setRoadwayConsent(null);
+                setError(null);
+              }}>
+              {roadwayForm ? appText("Вернуться к остановкам рейса", "Рейс туҡталыштарына ҡайтыу")
+                : appText("Найти безопасную точку на трассе", "Трассала хәүефһеҙ нөктә табыу")}
+            </button>
+            {roadwayIncompatible && <p className="sheet__note">
+              {appText("Для брони с безопасной точкой убери дополнительные условия и отметки на карте.",
+                "Хәүефһеҙ нөктә менән бронлау өсөн өҫтәмә шарттарҙы һәм карталағы тамғаларҙы алып ташла.")}
+            </p>}
+          </>
+        )}
+        {roadwayForm && owner && <RoadwayPinChoice key={`${roadwayScope}:${roadwayReview}`} owner={owner} rideId={ride.id}
+          disabled={busy || eff.boarding_closed === true} onQuote={quote => {
+            setRoadwayQuote(quote);
+            setRoadwayConsent(null);
+            setError(null);
+          }} />}
+        {!roadwayForm && !roadwayPending && (ownBooking
           ? <BookingSegmentNote pickupStop={ownBooking.pickup_stop} dropoffStop={ownBooking.dropoff_stop} rideHasStops={ownBooking.ride_has_stops} from={ride.from_city} to={ride.to_city} />
           : retryInput
           ? <BookingSegmentNote pickupStop={retryInput.pickup_stop} dropoffStop={retryInput.dropoff_stop} />
@@ -679,7 +784,7 @@ export default function RideSheet({
               value={meetDropoff} disabled={busy} onChange={setMeetDropoff} />
             <p className="sheet__note">{appText("Водитель увидит, где тебя забрать и высадить.", "Йөрөтөүсе һине ҡайҙан алырға һәм ҡайҙа төшөрөргә икәнен күрер.")}</p>
             </>}
-          </>}
+          </>)}
 
         <div className={eff.codriver ? "sheet__driver sheet__driver--crew" : "sheet__driver"}>
           <button
@@ -711,19 +816,19 @@ export default function RideSheet({
             </div>
           </button>
           {eff.codriver && <CodriverName codriver={eff.codriver} />}
-          <div className="ride-card__price">
+          {!roadwayForm && !roadwayPending && <div className="ride-card__price">
             {priceLabel(retryInput?.expected_price ?? perSeat, ru)}
             {(eff.stop_prices?.length ?? 0) > 0 && (
               <div className="sheet__note">{appText("за место на твоём участке", "бер урын — һинең участкаңда")}</div>
             )}
-          </div>
+          </div>}
         </div>
 
         {showBookingTerms && expectedCodriverVersion !== undefined && <p className="sheet__note">
           {appText("Подтверждая бронь, ты соглашаешься с указанными водителями.",
             "Бронде раҫлап, күрһәтелгән йөрөтөүселәргә ризалашаһың.")}
         </p>}
-        {!ownBooking && !retryInput && <>
+        {!ownBooking && !retryInput && !roadwayPending && <>
           {seats > available && available >= 1 ? (
             // RS-02 В: мест стало меньше выбранного — отправка заблокирована (не clamp молча);
             // человек сам решает: уменьшить или посмотреть другие поездки.
@@ -754,7 +859,7 @@ export default function RideSheet({
               {appText("Найти другую поездку", "Башҡа сәфәр табыу")}
             </button>
           )}
-          {!useSurcharge && <p className="sheet__note" aria-live="polite">
+          {(!roadwayForm || available === 0) && !useSurcharge && <p className="sheet__note" aria-live="polite">
             {available > 0
               ? appText("Итого: ", "Бөтәһе: ") + priceLabel(perSeat * seats, ru)
               : appText("На твоём участке мест нет. Посмотри другие поездки.", "Һинең участкаңда урын юҡ. Башҡа сәфәрҙәрҙе ҡара.")}
@@ -770,7 +875,7 @@ export default function RideSheet({
               {payMethods.map((method) => <option key={method} value={method}>{payMethodLabel(method, ru)}</option>)}
             </select>
           </label>
-          {isAuthed && !useSurcharge && <label className="field">
+          {isAuthed && !useSurcharge && !roadwayForm && <label className="field">
             <span className="field__label">{appText("Сумма, ₽ (необязательно)", "Сумма, ₽ (мотлаҡ түгел)")}</span>
             <input className="field__input" inputMode="numeric" value={payAmount} maxLength={6}
               disabled={busy || payMethodsStatus !== "ready"}
@@ -783,7 +888,7 @@ export default function RideSheet({
           </button>}
         </>}
 
-        {!retryInput && <FrontSeatChoice
+        {!retryInput && !roadwayPending && <FrontSeatChoice
           ride={eff}
           ownBooking={ownBooking}
           checked={frontSeat}
@@ -798,7 +903,7 @@ export default function RideSheet({
           </button>
         )}
 
-        {(eff.direct_booking_policy_v52 || blockedComposition) && !ownBooking && !unresolved && !conflictBookingId && (
+        {!roadwayForm && (eff.direct_booking_policy_v52 || blockedComposition) && !ownBooking && !unresolved && !conflictBookingId && (
           <fieldset style={{ border: 0, padding: 0 }}>
             <legend className="field__label">{appText("Условия поездки", "Сәфәр шарттары")}</legend>
             <label className="list-row list-row--check">
@@ -869,7 +974,7 @@ export default function RideSheet({
           </fieldset>
         )}
 
-        {(eff.boarding_assistance_available || boardingAssistance) && !ownBooking && !unresolved && !conflictBookingId && (
+        {!roadwayForm && (eff.boarding_assistance_available || boardingAssistance) && !ownBooking && !unresolved && !conflictBookingId && (
           <>
             <label className="list-row list-row--check">
               <span className="list-row__title">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</span>
@@ -919,7 +1024,7 @@ export default function RideSheet({
           </>
         )}
 
-        {!parcelCategory && !ownBooking && !unresolved && !conflictBookingId && (
+        {!roadwayForm && !parcelCategory && !ownBooking && !unresolved && !conflictBookingId && (
           eff.women_only && !forAnother ? null : <>
             <label className="list-row list-row--check">
               <span className="list-row__title">{appText("Еду не я", "Мин бармайым")}</span>
@@ -969,7 +1074,7 @@ export default function RideSheet({
         {/* Подросток за рулём чужой машины — отдельный разговор, а не галочка мелким шрифтом.
             Водитель, который таких не берёт, сказал это заранее: тогда мы не предлагаем
             отметку вовсе и объясняем почему — иначе бронь отлетит уже после нажатия. */}
-        {!retryInput && (eff.no_minors ? (
+        {!roadwayForm && !roadwayPending && !retryInput && (eff.no_minors ? (
           <>
             <p className="sheet__note">
               {appText(
@@ -1051,6 +1156,27 @@ export default function RideSheet({
           </>
         ))}
 
+        {roadwayForm && roadwayQuote && (roadwayInput ? <>
+          <RoadwayBookingSummary booking={roadwayQuote} />
+          <p className="sheet__note" aria-live="polite">
+            {appText("Итого", "Бөтәһе")}{" · "}{rideshareFareLabel(roadwayQuote.price_rub * seats)}
+          </p>
+          <label className="list-row list-row--check" style={{ minHeight: 48 }}>
+            <span className="list-row__title">{appText("Согласен с точками и ценой", "Нөктәләр һәм хаҡ менән ризамын")}</span>
+            <input type="checkbox" className="checkbox" checked={roadwayAccepted}
+              disabled={busy || crewTermsMissing || bookingModeStatus !== "ready" || freshTermsPending}
+              onChange={event => setRoadwayConsent(event.currentTarget.checked ? roadwayTerms : null)} />
+          </label>
+        </> : <div className="sheet__note">
+          <p role="status">{bookingRefusalMessage(appText, "roadway_pin_terms_changed")}</p>
+          <button type="button" className="btn-ghost" style={{ minHeight: 48 }} disabled={busy} onClick={() => {
+            reviewRoadwayAgain();
+            updateRideTerms("roadway_pin_terms_changed");
+          }}>
+            {appText("Выбрать точки заново", "Нөктәләрҙе яңынан һайлау")}
+          </button>
+        </div>)}
+
         {error && (!blockedComposition || error !== compositionWarning) && <div className="auth__error" role="status">{error}</div>}
         {conflictBookingId && <button type="button" className="btn-ghost" onClick={() => {
           if (ownerGeneration !== getSessionGeneration()) return;
@@ -1067,6 +1193,10 @@ export default function RideSheet({
             <p role="status">{commandMessage("unknown")}</p>
             <p>{appText("Если бронь уже создана, покажем её.", "Бронь яһалған булһа, уны күрһәтербеҙ.")}</p>
             <BookingChildRestraintSummary mode={command.childRestraintMode} request={command.childRestraintRequest} status="selected" />
+            {roadwayPending && roadwayRetry && <p>
+              {appText("Безопасная точка на трассе", "Трассалағы хәүефһеҙ нөктә")}{" · "}
+              {appText("Итого", "Бөтәһе")}{" · "}{rideshareFareLabel(roadwayRetry.expected_price_rub * roadwayRetry.seats)}
+            </p>}
             {retryInput && !ownBooking && <>
               <p>{appText("Количество мест", "Урындар һаны")}: {retryInput.seats}</p>
               {retryInput.seats !== undefined && <BookingCompositionSummary seats={retryInput.seats}
@@ -1101,8 +1231,10 @@ export default function RideSheet({
           onClick={() => book(unresolved && !ownBooking)}
           disabled={busy || (!unresolved && travelerDetourConflict) ||
             (!unresolved && !ownBooking && (!recoveredBooking || canRebook) && (blockedComposition || surchargeBlocked || childRestraintBlocked)) ||
+            (roadwayForm && (!roadwayAccepted || roadwayIncompatible || roadwayCapability !== roadwayScope || seats > available)) ||
             (!isAuthed && (travelerConflict || seats > available)) || (isAuthed && !ownBooking && (restoringCommand ||
-            ((!recoveredBooking || canRebook) && ((!retryInput && (!pickupReady || seats < 1 || seats > available)) ||
+            ((!recoveredBooking || canRebook) && ((!retryInput && !roadwayPending &&
+              ((!roadwayForm && !pickupReady) || seats < 1 || seats > available)) ||
               (unresolved && parcelCategory && !features.parcels) ||
               (!unresolved && (choiceConflict || routeReviewRequired || payMethodsStatus !== "ready" ||
                 bookingModeStatus !== "ready" || freshTermsPending || crewTermsMissing))))))}
@@ -1116,6 +1248,10 @@ export default function RideSheet({
                   ? appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау")
                   : eff.boarding_closed
                     ? appText("Посадка закрыта", "Ултыртыу ябылған")
+                  : roadwayForm
+                    ? bookingMode === "manual"
+                      ? appText("Отправить заявку с безопасной точкой", "Хәүефһеҙ нөктә менән заявка ебәреү")
+                      : appText("Забронировать с безопасной точкой", "Хәүефһеҙ нөктә менән бронлау")
                   : bookingMode === "manual"
                     ? appText("Отправить заявку", "Заявка ебәреү")
                   : canRebook

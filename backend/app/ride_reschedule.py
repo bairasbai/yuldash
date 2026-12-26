@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 from sqlmodel import Session, select, update
 
-from . import meeting_points, ride_control_call, ride_seats, ride_timetable, trip_wake
+from . import meeting_points, ride_booking_policy, ride_control_call, ride_seats, ride_timetable, trip_wake
 from .booking_payment import check_direct_payment_allowed
 from .config import settings
 from .driver_pay_settings import passenger_ride
@@ -123,6 +123,8 @@ def propose(session: Session, ride: Ride, depart_at: datetime, minutes: list[int
     if any(row.status == BookingStatus.onboard for row in rows):
         raise herr(409, "Посадка уже отмечена. Перенести выезд нельзя.",
                    "Ултырыу билдәләнгән инде. Сығыу ваҡытын үҙгәртеп булмай.", code="schedule_change_already_boarded")
+    for booking in rows:
+        ride_booking_policy.require_unchanged_roadway_pin(booking)
     if saved_offsets and minutes is not None and minutes != saved_offsets:
         raise herr(409, "При переносе сохраняется время в пути между остановками.",
                    "Ваҡыт үҙгәргәндә туҡталыштар араһындағы юл ваҡыты һаҡлана.", code="schedule_change_offsets_fixed")

@@ -1444,13 +1444,14 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     }
                 }
                 val bookingFormKey = if (displayedBookingId == null) displayedRide?.id else displayedRide
-                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?) -> Unit =
-                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge ->
-                        val pickupStop = meetingDraft.pickup
-                        val dropoffStop = meetingDraft.dropoff
+                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?, RoadwayBookingConsent?) -> Unit =
+                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge, roadwayPin ->
+                        val (pickupStop, dropoffStop) = meetingDraft.pickup to meetingDraft.dropoff
                         val (meetPickup, meetDropoff) = meetingDraft.meeting to meetingDraft.alighting
                         fun canSubmitShownTerms() = isDisplayedBookingCurrent() && baggageSurcharge?.matches(displayedRide,
-                            selectedSeats, meetingDraft, largeBaggage, routeDetour, boardingAssistance, selectedBaggageSeats) != false
+                            selectedSeats, meetingDraft, largeBaggage, routeDetour, boardingAssistance, selectedBaggageSeats) != false &&
+                            (roadwayPin == null || roadwayPin.seats == selectedSeats && roadwayPin.frontSeat == frontSeat &&
+                                childRestraint.canBookWithoutRestraint)
                         if (needsGuestReview || !canSubmitShownTerms()) return@submitBooking
                         if (displayedBookingId != null) {
                             ApiClient.runIfCurrentSession(displayedSession) {
@@ -1468,8 +1469,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                                     (!routeDetour || travelerName == null) &&
                                     (!boardingAssistanceForBooking || displayedRide.boardingAssistanceAvailable || recovery.retry) &&
                                     (travelerName != null || baggageSeats == 0 || displayedRide.travelerCountAvailable) &&
-                                    selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&
-                                        segmentReady(displayedRide, pickupStop, dropoffStop)))) {
+                                    (roadwayPin?.let { selectedSeats in 1..roadwaySeatLimit(displayedRide, it.quote) } ?:
+                                        (selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) && segmentReady(displayedRide, pickupStop, dropoffStop)))))) {
                                 bookingInFlight = true
                                 appScope.launch {
                                     try {
@@ -1478,7 +1479,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                                         val result = submitDisplayedBooking(displayedRide, rid, displayedSession, recovery, original,
                                             selectedSeats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat,
                                             pickupStop, dropoffStop, meetPickup, meetDropoff, travelerName, largeBaggage,
-                                            routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode, baggageSurcharge, ::canSubmitShownTerms,
+                                            routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode, baggageSurcharge,
+                                            roadwayPin, ::canSubmitShownTerms,
                                             childRestraintMode = childRestraint.mode.takeUnless { recovery.retry },
                                             childRestraintRequest = childRestraint.request.takeUnless { recovery.retry },
                                         ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
@@ -1560,10 +1562,11 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                         }
                     } else null,
                     onConfirmBaggageRide = { consent, minor, guardianName, guardianPhone ->
-                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent)
+                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent, null)
                     },
+                    onConfirmRoadwayRide = { consent -> submitBooking(consent.payMethod, null, false, "", "", null, consent.mode, null, consent) },
                     onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode ->
-                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null)
+                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null, null)
                     },
                 )
                 }

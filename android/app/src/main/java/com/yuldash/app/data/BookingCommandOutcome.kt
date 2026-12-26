@@ -14,17 +14,20 @@ internal data class BookingCommandOutcome(
         const val FOR_ANOTHER_PATH = "/bookings/for-another/commands/v1"
         const val BOARDING_ASSISTANCE_PATH = "/bookings/with-boarding-assistance/commands/v1"
 
-        fun booking(response: JSONObject, rideId: Int, userId: Int, baggageSurcharge: Boolean = false): BookingCreatedDto {
+        fun booking(response: JSONObject, rideId: Int, userId: Int, baggageSurcharge: Boolean = false,
+                    roadwayPin: Boolean = false): BookingCreatedDto {
             val id = response.getInt("id")
             val status = response.getString("status")
             require(id > 0 && status in setOf("pending", "confirmed", "onboard", "done", "cancelled"))
             require(response.getInt("ride_id") == rideId && response.getInt("passenger_id") == userId)
             if (baggageSurcharge) require(response.opt("baggage_surcharge_requested") == true)
+            if (roadwayPin && status in setOf("pending", "confirmed", "onboard")) require(response.optJSONObject("roadway_pin") != null)
             return BookingCreatedDto(id, status)
         }
 
         fun fromReceipt(
             response: JSONObject, rideId: Int, userId: Int, close: Boolean, baggageSurcharge: Boolean = false,
+            roadwayPin: Boolean = false,
         ): BookingCommandOutcome {
             val state = response.getString("state")
             if (state == "unseen" && !close && response.isNull("scope")) {
@@ -33,7 +36,7 @@ internal data class BookingCommandOutcome(
             require(response.getString("scope") == SCOPE)
             return when (state) {
                 "applied" -> {
-                    val current = response.optJSONObject("current")?.let { booking(it, rideId, userId, baggageSurcharge) }
+                    val current = response.optJSONObject("current")?.let { booking(it, rideId, userId, baggageSurcharge, roadwayPin) }
                     if (current != null) require(response.getInt("ref_id") == current.id)
                     else require(response.isNull("current") && response.optString("result_code") == "idempotency_result_gone")
                     BookingCommandOutcome(CommandIntent.State.Applied, current)

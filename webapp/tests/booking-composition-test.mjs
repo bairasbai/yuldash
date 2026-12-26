@@ -207,7 +207,7 @@ for (const [body, expectedPath] of [
       "/features": "export const useFeatures = () => ({ rides: true, ready: true }); export const getFeatures = useFeatures;",
       "/AuthProvider": "export const useAuth = () => ({ isAuthed: true });",
       "/OwnBookingsProvider": "export const useOwnBooking = () => null; export const useRefreshOwnBookings = () => () => {};",
-      "/utils/format": "export const formatWhen = () => ''; export const priceLabel = String; export const payMethodLabel = String; export const pluralRu = (_n,_a,b) => b;",
+      "/utils/format": "export const formatWhen = () => ''; export const priceLabel = String; export const rideshareFareLabel = String; export const payMethodLabel = String; export const pluralRu = (_n,_a,b) => b;",
       "/api/bookingCommands": bookingCommandStub(`export const createBooking = async input => {
         const form = globalThis.__bookingPartyForm;
         form.sent.push(input);

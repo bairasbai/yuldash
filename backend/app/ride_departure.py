@@ -6,7 +6,7 @@ from datetime import datetime
 from sqlalchemy import and_, or_
 from sqlmodel import Session, select
 
-from . import ride_control_call, rideshare_detour_snapshot
+from . import ride_control_call, ride_timetable, rideshare_detour_snapshot
 from .rideshare_detour_contribution_freeze import freeze_group_contribution_under_ride_lock
 from .rideshare_detour_departure_preparation import (
     departure_preparation_enabled, require_early_departure_choice_under_ride_lock,
@@ -34,7 +34,8 @@ def prepare_departure_under_ride_lock(
         if booking.status == BookingStatus.pending:
             pending.append(booking)
             continue
-        if not booking.control_call_review_continued and pickup_of(ride, booking).kind == "start":
+        if (not booking.control_call_review_continued and not ride_timetable.roadway_has_pin(booking, "pickup")
+                and pickup_of(ride, booking).kind == "start"):
             ride_control_call.require_resolved(booking)
         if needs_detours and booking.route_detour:
             detours.append(booking)

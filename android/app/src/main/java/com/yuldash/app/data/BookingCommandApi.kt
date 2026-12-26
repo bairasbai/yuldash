@@ -43,6 +43,10 @@ internal object BookingCommandApi {
             !validChildRestraintRequest(body, childRestraint)) {
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected, rejectionCode = BOOKING_CHILD_RESTRAINT_UNAVAILABLE))
         }
+        val roadwayPin = isRoadwayPinBooking(body)
+        if (roadwayPin && !validRoadwayBookingBody(rideId, body)) {
+            return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
+        }
         if (baggageSurcharge && !validBaggageSurchargeBody(body)) {
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
         }
@@ -94,12 +98,15 @@ internal object BookingCommandApi {
                 expectedCodriverVersion = body.readExpectedCodriverVersion(),
                 baggageSurcharge = baggageSurcharge,
                 childRestraintMode = childRestraint,
+                roadwayPin = roadwayPin,
+                publicRoadwayWire = snapshot.wireBody.takeIf { roadwayPin && !retry },
             )
             snapshot to prepare(owner.account, rideId, snapshot.payloadHash, previousKey, retry, currentTerms)
         }.getOrElse { return Result.failure(it) }
         val wireBody = checkNotNull(snapshot.wireBody)
         onPrepared?.invoke(slot.key, wireBody)
         val path = when {
+            slot.bookingTerms?.roadwayPin == true -> ROADWAY_PIN_BOOKING_PATH
             slot.bookingTerms?.baggageSurcharge == true -> BOOKING_BAGGAGE_PATH
             slot.bookingTerms?.childRestraintMode != null -> BOOKING_CHILD_RESTRAINT_PATH
             slot.bookingTerms?.hasComposition == true && slot.bookingTerms.boardingAssistance -> ASSISTED_BOOKING_COMPOSITION_PATH
@@ -109,9 +116,12 @@ internal object BookingCommandApi {
             else -> BookingCommandOutcome.PATH
         }
         val response = ApiClient.bookingCommandRequest("POST", path, wireBody,
-            owner.generation, owner.base, slot.key, blockDuringDeletion = baggageSurcharge,
-            withoutAuthReplay = baggageSurcharge, canSend = canSend)
-            .mapCatching { BookingCommandOutcome.booking(it, rideId, owner.userId, baggageSurcharge) }
+            owner.generation, owner.base, slot.key, blockDuringDeletion = baggageSurcharge || roadwayPin,
+            withoutAuthReplay = baggageSurcharge || roadwayPin, canSend = canSend)
+            .mapCatching {
+                if (roadwayPin) requireRoadwayBookingMatches(it, wireBody)
+                BookingCommandOutcome.booking(it, rideId, owner.userId, baggageSurcharge, roadwayPin)
+            }
         val booking = response.getOrNull()
         if (booking != null) {
             val accepted = withBookingCommands(owner) { settle(owner.account, slot, CommandIntent.State.Applied) }
@@ -122,8 +132,11 @@ internal object BookingCommandApi {
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Unknown, slot))
         }
         val refusal = response.exceptionOrNull() as? ApiException
-        if ((forAnother || boardingAssistance || hasComposition || baggageSurcharge || childRestraint != null) && refusal?.status in setOf(404, 405)) {
+        val knownRoadwayDisabled = roadwayPin && (refusal?.detail?.opt("code") == ROADWAY_PIN_UNAVAILABLE)
+        if ((forAnother || boardingAssistance || hasComposition || baggageSurcharge || childRestraint != null || roadwayPin) &&
+            refusal?.status in setOf(404, 405) && !knownRoadwayDisabled) {
             val code = when {
+                roadwayPin -> ROADWAY_PIN_UNAVAILABLE
                 baggageSurcharge -> BOOKING_BAGGAGE_UNAVAILABLE
                 childRestraint != null -> BOOKING_CHILD_RESTRAINT_UNAVAILABLE
                 hasComposition -> BOOKING_COMPOSITION_UNAVAILABLE
@@ -132,7 +145,7 @@ internal object BookingCommandApi {
             }
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Unknown, slot, rejectionCode = code))
         }
-        if (refusal != null && refusal.status in 400..499 && refusal.status !in setOf(401, 404, 405, 408, 429)) {
+        if (refusal != null && refusal.status in 400..499 && (knownRoadwayDisabled || refusal.status !in setOf(401, 404, 405, 408, 429))) {
             val receipt = reconcileBookingCommand(owner, slot, close = false).getOrNull()
             if (receipt != null) {
                 val terminalSlot = slot.copy(state = receipt.state)
@@ -275,13 +288,19 @@ internal object BookingCommandApi {
         val body = if (close) JSONObject().put("scope", BookingCommandOutcome.SCOPE)
             .put("target_id", slot.rideId).put("payload_hash", slot.hash) else null
         val response = ApiClient.bookingCommandRequest(if (close) "POST" else "GET", "/command-intents/${slot.key}" + if (close) "/close" else "",
-            body?.toString(), owner.generation, owner.base, withoutAuthReplay = close && slot.bookingTerms?.baggageSurcharge == true)
+            body?.toString(), owner.generation, owner.base,
+            withoutAuthReplay = close && slot.bookingTerms?.let { it.baggageSurcharge || it.roadwayPin } == true)
             .getOrElse { return Result.failure(it) }
         val parsed = runCatching {
-            BookingCommandOutcome.fromReceipt(response, slot.rideId, owner.userId, close, slot.bookingTerms?.baggageSurcharge == true)
+            slot.bookingTerms?.publicRoadwayWire?.let { wire ->
+                response.optJSONObject("current")?.let { requireRoadwayBookingMatches(it, wire) }
+            }
+            BookingCommandOutcome.fromReceipt(response, slot.rideId, owner.userId, close,
+                slot.bookingTerms?.baggageSurcharge == true, slot.bookingTerms?.roadwayPin == true)
         }
             .getOrElse { return Result.failure(it) }
-        val conflictId = response.optInt("booking_id").takeIf { it > 0 && parsed.rejectionCode == "booking_traveler_conflict" }
+        val conflictId = response.optInt("booking_id").takeIf { it > 0 &&
+            parsed.rejectionCode in setOf("booking_traveler_conflict", "roadway_pin_booking_conflict") }
         val existing = conflictId?.let { id ->
             ApiClient.bookingCommandRequest("GET", "/bookings/$id/details", null, owner.generation, owner.base)
                 .mapCatching {

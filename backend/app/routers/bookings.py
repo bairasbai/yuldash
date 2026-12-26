@@ -2,7 +2,8 @@
 отмена, список своих, список броней водителя для оценки пассажиров."""
 import math
 import secrets
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
@@ -15,7 +16,7 @@ from sqlmodel import Session, select
 from .. import baggage_fare, idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
-from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
+from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, ride_timetable, rideshare_overbooking
 from .. import rideshare_child_restraint, rideshare_child_restraint_stock
 from .. import rideshare_detour, rideshare_detour_cases, rideshare_disruption
 from .. import rideshare_pilot_route, rideshare_replacement
@@ -47,6 +48,9 @@ from ..rideshare_participation import (
 )
 from ..rideshare_codriver_views import private_crew_cards
 from ..rideshare_detour_fare import saved_receipt as saved_detour_fare_receipt
+from ..rideshare_roadway_catalog import NamedAnchor, NonnegativeInt, RoadwayKey
+from ..rideshare_roadway_pin import RoadwayAnchor, RoadwayStop
+from ..rideshare_roadway_preview import RoadwayPreviewQuote, verify_roadway_quote
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
 from ..schemas import ChildRestraintCount
@@ -158,6 +162,9 @@ def arriving_opens_at(ride: Ride, booking: Optional[Booking] = None, entry=None)
 
     Бронь на известной справочнику остановке — позже на время пути до неё по прямой на
     `stop_fast_kmh` (18.10.2026): у дома в начале маршрута «Подъезжаю» к селу за 40 км — вранье."""
+    agreed_pickup_at = ride_timetable.roadway_pickup_at(booking)
+    if agreed_pickup_at is not None:
+        return agreed_pickup_at - DONE_EARLY_GRACE
     if not ride.depart_at:
         return None
     base = ride.depart_at - DONE_EARLY_GRACE
@@ -197,7 +204,7 @@ def no_show_needs_arriving(ride: Ride, booking: Optional[Booking], entry=None) -
     брони без места на поездке с остановками (PR184). Пассажиру начала маршрута «Подъезжаю» не нужно."""
     if booking is None or booking.arriving_at is not None:
         return False
-    return pickup_of(ride, booking, entry).kind != "start"
+    return ride_timetable.roadway_has_pin(booking, "pickup") or pickup_of(ride, booking, entry).kind != "start"
 
 
 def _legacy_no_show_available_at(ride: Ride, booking: Optional[Booking] = None, entry=None):
@@ -209,8 +216,9 @@ def _legacy_no_show_available_at(ride: Ride, booking: Optional[Booking] = None, 
     «Подъезжаю» ([no_show_needs_arriving] — тогда неявки нет, а не «можно»)."""
     if no_show_needs_arriving(ride, booking, entry):
         return None
-    marks = [t for t in (ride.depart_at, booking.arriving_at if booking else None) if t]
-    if booking is not None and ride.depart_at:
+    agreed_pickup_at = ride_timetable.roadway_pickup_at(booking)
+    marks = [t for t in (agreed_pickup_at or ride.depart_at, booking.arriving_at if booking else None) if t]
+    if agreed_pickup_at is None and booking is not None and ride.depart_at:
         p = pickup_of(ride, booking, entry)
         if p.kind == "stop" and p.travel_km:
             marks.append(ride.depart_at + timedelta(hours=p.travel_km / settings.stop_expected_kmh))
@@ -248,7 +256,14 @@ def stop_live_window(ride: Ride, booking: Optional[Booking], entry=None):
     (`stop_expected_kmh`; у неизвестной справочнику — по оценке пути). Иначе проехал мимо, ничего не
     нажав, — и пассажирка часами видит машину, а водитель её точку (приёмка PR186, S1). Позднее
     «Подъезжаю» сдвигает срок неявки, а с ним и закрытие — окно открывается снова."""
-    if booking is None or not getattr(booking, "pickup_stop", None) or ride is None or ride.depart_at is None:
+    if ride is None or booking is None or ride.depart_at is None:
+        return None
+    agreed_pickup_at = ride_timetable.roadway_pickup_at(booking)
+    if agreed_pickup_at is not None and (booking.pickup_stop or ride_timetable.roadway_has_pin(booking, "pickup")):
+        opens = agreed_pickup_at - timedelta(hours=LIVE_GEO_LEAD_HOURS)
+        deadline = _legacy_no_show_available_at(ride, booking, entry) or agreed_pickup_at + NO_SHOW_WAIT
+        return opens, deadline + LIVE_AFTER_NO_SHOW
+    if not getattr(booking, "pickup_stop", None):
         return None
     p = pickup_of(ride, booking, entry)
     if p.kind != "stop":
@@ -381,6 +396,16 @@ class BookIn(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
+    def reject_roadway_pin_on_ordinary_booking(cls, values):
+        if (isinstance(values, dict) and "catalog_version" not in cls.model_fields
+                and values.keys() & {"roadway_pin", "catalog_version", "ride_terms_version", "pickup_id",
+                                     "dropoff_id", "expected_price_rub"}):
+            raise herr(422, "Для безопасной точки нужна отдельная команда брони.",
+                       "Хәүефһеҙ нөктә өсөн айырым бронлау әмере кәрәк.", code="roadway_pin_command_required")
+        return values
+
+    @model_validator(mode="before")
+    @classmethod
     def reject_surcharge_on_ordinary_booking(cls, values):
         if (isinstance(values, dict) and ("baggage_surcharge_rubles" in values or "baggage_fare_accepted" in values)
                 and "baggage_surcharge_rubles" not in cls.model_fields):
@@ -455,6 +480,23 @@ class BookingWithChildRestraintIn(BookIn):
 
 def _boarding_assistance_requested(body: BookIn) -> bool:
     return isinstance(body, (AssistedBookIn, BookingWithChildRestraintIn)) and body.boarding_assistance is True
+
+
+class RoadwayPinBookIn(BookIn):
+    model_config = ConfigDict(extra="forbid")
+    catalog_version: RoadwayKey
+    ride_terms_version: NonnegativeInt
+    pickup_id: RoadwayKey
+    dropoff_id: RoadwayKey
+    expected_price_rub: NonnegativeInt
+    pickup_stop: None = None
+    dropoff_stop: None = None
+    expected_terms_version: None = None
+    expected_price: None = None
+    meeting: None = None
+    alighting: None = None
+    route_detour: Literal[False] = False
+    pay_amount: None = None
 
 
 # Отказ, когда переднее уже обещано другому пассажиру. Один текст на проверку и на барьер базы.
@@ -628,9 +670,18 @@ class BookingDetailsOut(BaseModel):
     meeting_version: int = 0
     meeting_proposal: Optional[dict] = None
     paused_points: list[str] = Field(default_factory=list)
+    roadway_pin: meeting_points.RoadwayBookingOut | None = None
+
+
+def _roadway_booking_conflict(existing: Booking) -> HTTPException:
+    return herr(409, "У тебя уже есть действующая бронь на эту поездку. Открой её, чтобы проверить условия.",
+                "Һинең был сәфәргә ғәмәлдәге бронең бар инде. Шарттарҙы тикшереү өсөн уны ас.",
+                code="roadway_pin_booking_conflict", booking_id=existing.id)
 
 
 def _booking_retry(existing, body, pickup_stop, dropoff_stop, meet=None, alight=None, *, surcharge_rubles=None):
+    if isinstance(body, RoadwayPinBookIn) or existing.roadway_pin is not None:
+        raise _roadway_booking_conflict(existing)
     if (existing.baggage_surcharge_rubles != surcharge_rubles
             or (surcharge_rubles is not None and (body.expected_price is None
                 or body.expected_price * body.seats != existing.price or body.route_detour != existing.route_detour))):
@@ -728,6 +779,50 @@ def _retry_after_booking_race(session, ride, user, body, pickup_stop, entry, mee
     return None
 
 
+def _checked_roadway_quote(session: Session, user: User, ride: Ride | None, body: RoadwayPinBookIn, *,
+                           version: int) -> RoadwayPreviewQuote:
+    result = verify_roadway_quote(session, user, ride, catalog_version=body.catalog_version,
+                                 ride_terms_version=version, pickup_id=body.pickup_id, dropoff_id=body.dropoff_id)
+    price = result.quote.price_rub
+    if price != body.expected_price_rub:
+        raise herr(409, f"Цена за место изменилась: теперь {price} ₽. Проверь условия и забронируй ещё раз.",
+                   f"Урын хаҡы үҙгәрҙе: хәҙер {price} ₽. Шарттарҙы тикшер ҙә яңынан бронла.",
+                   code="roadway_pin_price_changed", price=price)
+    return result
+
+
+def _roadway_point(quote_point: RoadwayStop | NamedAnchor, when: datetime | None) -> meeting_points.RoadwayBookingPointOut:
+    is_catalog_stop = isinstance(quote_point, RoadwayStop)
+    return meeting_points.RoadwayBookingPointOut(
+        id=quote_point.id, kind="roadway_stop" if is_catalog_stop else "anchor",
+        name_ru=quote_point.name_ru, name_ba=quote_point.name_ba,
+        scheduled_at=when.replace(tzinfo=timezone.utc) if when is not None else None,
+        time_source=("roadway_catalog" if is_catalog_stop else "driver_schedule") if when is not None else None,
+    )
+
+
+def _roadway_snapshot(result: RoadwayPreviewQuote) -> dict:
+    quote = result.quote
+    pickup = quote.pickup if isinstance(quote.pickup, RoadwayStop) else result.capacity_from
+    dropoff = quote.dropoff if isinstance(quote.dropoff, RoadwayStop) else result.capacity_to
+    return meeting_points.RoadwayBookingOut(
+        catalog_version=quote.axis_version, ride_terms_version=result.ride_terms_version,
+        pickup=_roadway_point(pickup, result.pickup_at), dropoff=_roadway_point(dropoff, result.dropoff_at),
+        price_rub=quote.price_rub, surcharge_rub=quote.surcharge_rub, extra_m=quote.extra_m,
+    ).model_dump(mode="json")
+
+
+def _roadway_meeting_values(point: RoadwayStop | RoadwayAnchor) -> tuple[float, float, str, None] | None:
+    return (point.latitude, point.longitude, "", None) if isinstance(point, RoadwayStop) else None
+
+
+def _require_same_roadway_quote(original: RoadwayPreviewQuote, fresh: RoadwayPreviewQuote) -> None:
+    # Seat CAS increments the ride version without changing the agreed point, timetable or price.
+    if replace(fresh, ride_terms_version=original.ride_terms_version) != original:
+        raise herr(409, "Условия безопасной точки изменились. Проверь их и забронируй ещё раз.",
+                   "Хәүефһеҙ нөктә шарттары үҙгәрҙе. Уларҙы тикшер ҙә яңынан бронла.",
+                   code="roadway_pin_terms_changed")
+
 
 @router.get("/bookings/capabilities")
 def booking_capabilities(response: Response):
@@ -788,6 +883,14 @@ def book_for_another(body: BookIn, user: User = Depends(current_user), session: 
     return book(body, user, session, keyed_body)
 
 
+@router.post("/bookings/with-roadway-pin/commands/v1", response_model=meeting_points.BookingPublicOut,
+             dependencies=[Depends(idempotency.require_wire_command)])
+def book_with_roadway_pin(body: RoadwayPinBookIn, response: Response, user: User = Depends(current_user),
+                         session: Session = Depends(get_session), keyed_body: idempotency.KeyedBody = None):
+    response.headers["Cache-Control"] = "private, no-store"
+    return book(body, user, session, keyed_body)
+
+
 @router.post("/bookings/commands/v1", response_model=meeting_points.BookingPublicOut,
              dependencies=[Depends(idempotency.require_wire_command)])
 @router.post("/bookings", response_model=meeting_points.BookingPublicOut)
@@ -839,11 +942,16 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     if body.seats < 1:
         raise herr(400, "Количество мест должно быть больше 0", "Урын һаны 0-дан күберәк булырға тейеш")
     # FOR UPDATE: блокируем строку поездки на время транзакции → нет овербукинга при гонке.
-    lock_sqlite = settings.rideshare_codriver_enabled or bool(settings.rideshare_detour_seasonal_branches)
+    roadway_request = body if isinstance(body, RoadwayPinBookIn) else None
+    lock_sqlite = (roadway_request is not None or settings.rideshare_codriver_enabled
+                   or bool(settings.rideshare_detour_seasonal_branches))
     if lock_sqlite:
         ride_reschedule.lock_sqlite_ride(session, body.ride_id)
     ride = session.exec(select(Ride).where(Ride.id == body.ride_id).with_for_update()
                         .execution_options(populate_existing=True)).first()
+    roadway = None
+    if roadway_request is not None:
+        roadway = _checked_roadway_quote(session, user, ride, roadway_request, version=roadway_request.ride_terms_version)
     if not ride or ride.status != RideStatus.active:
         # Тут скрывать нечего (в отличие от отказа по блокировке — см. test_block_stays_a_secret):
         # поездку отменили или она уже уехала. Человек смотрит на карточку, которую открыл
@@ -895,6 +1003,8 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     # A new keyed request for an old route must leave a final refusal, even when
     # its former stops cannot be resolved against the current route.
     existing = _active_booking(session, ride.id, user.id)
+    if existing is not None and (roadway_request is not None or existing.roadway_pin is not None):
+        raise _roadway_booking_conflict(existing)
     if existing is None:
         guard_rideshare(ride.category)
         rideshare_pilot_route.require_new_route(ride.from_city, ride.to_city, ride.category, ride.waypoints)
@@ -913,20 +1023,24 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     # Где садится — разбираем ДО списания мест и до повтора (18.10.2026): незнакомое место — 400,
     # мест не тронули.
     entry = snapshot_cached()
-    pickup_stop = _resolve_pickup_stop(ride, body.pickup_stop, entry)
-    # Защита от дубля: один пассажир не бронирует одну поездку повторно (двойной тап / повторный заход).
-    # Идемпотентно — возвращаем существующую активную бронь, мест не списываем заново.
-    effective_pickup = existing.pickup_stop if existing and body.pickup_stop is None else pickup_stop
-    dropoff_stop = _resolve_dropoff_stop(ride, body.dropoff_stop, effective_pickup, entry)
-    # RS-03 А: точное место встречи/высадки — после разбора остановок, до списания мест.
-    # Модерация пояснения может закоммитить сессию и снять FOR UPDATE (antifraud): тогда
-    # перечитываем рейс под замком и повторяем ключевые проверки, прежде чем трогать места.
-    meet = meeting_points.validate_meeting(session, ride, "pickup", body.meeting,
-                                           stop_name=effective_pickup or "", user_id=user.id, entry=entry,
-                                           skip_moderation=keyed)
-    alight = meeting_points.validate_meeting(session, ride, "dropoff", body.alighting,
-                                             stop_name=dropoff_stop or "", user_id=user.id, entry=entry,
-                                             skip_moderation=keyed)
+    if roadway is not None:
+        # The surrounding named stops are the seat ledger boundaries; only the catalog supplies the exact point.
+        pickup_stop = _resolve_pickup_stop(ride, roadway.capacity_from.ride_name, entry)
+        dropoff_stop = _resolve_dropoff_stop(ride, roadway.capacity_to.ride_name, pickup_stop, entry)
+        meet = _roadway_meeting_values(roadway.quote.pickup)
+        alight = _roadway_meeting_values(roadway.quote.dropoff)
+    else:
+        pickup_stop = _resolve_pickup_stop(ride, body.pickup_stop, entry)
+        # Защита от дубля: возвращаем существующую активную бронь без повторного списания мест.
+        effective_pickup = existing.pickup_stop if existing and body.pickup_stop is None else pickup_stop
+        dropoff_stop = _resolve_dropoff_stop(ride, body.dropoff_stop, effective_pickup, entry)
+        # Модерация пояснения может снять FOR UPDATE: после неё проверим свежий рейс под замком.
+        meet = meeting_points.validate_meeting(session, ride, "pickup", body.meeting,
+                                               stop_name=effective_pickup or "", user_id=user.id, entry=entry,
+                                               skip_moderation=keyed)
+        alight = meeting_points.validate_meeting(session, ride, "dropoff", body.alighting,
+                                                 stop_name=dropoff_stop or "", user_id=user.id, entry=entry,
+                                                 skip_moderation=keyed)
     if not keyed and (body.meeting is not None or body.alighting is not None):
         if lock_sqlite:
             ride_reschedule.lock_sqlite_ride(session, body.ride_id)
@@ -992,7 +1106,10 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     requires_manual = policy_enabled and ride_booking_policy.needs_manual_confirmation(
         ride, booking_time, passenger_needs_review=passenger_needs_review,
     )
-    manual_until = ride_booking_policy.manual_request_deadline(ride, pickup_stop, booking_time, entry) if requires_manual else None
+    agreed_pickup_at = roadway.pickup_at if roadway is not None else None
+    manual_until = ride_booking_policy.manual_request_deadline(
+        ride, pickup_stop, booking_time, entry, agreed_pickup_at=agreed_pickup_at,
+    ) if requires_manual else None
     if surcharge_rubles is not None and manual_until is None:
         raise baggage_fare.changed()
     personal_reservation = manual_until is None and body.traveler_name is None
@@ -1002,7 +1119,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     instant = policy_enabled and not requires_manual
     # RS-02 Б: цена за место на СВОЁМ участке, которую человек видел перед бронью, — сверяем
     # с актуальной под тем же замком, до любого списания мест.
-    seg_price = ride_seats.segment_price(ride, pickup_stop, dropoff_stop)
+    seg_price = roadway.quote.price_rub if roadway is not None else ride_seats.segment_price(ride, pickup_stop, dropoff_stop)
     if body.expected_price is not None and body.expected_price != seg_price:
         raise herr(409,
                    f"Водитель изменил цену: теперь {seg_price} ₽ за место. Проверь и забронируй ещё раз",
@@ -1084,6 +1201,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
         front_seat=bool(body.front_seat),
         pickup_stop=pickup_stop,
         dropoff_stop=dropoff_stop,
+        roadway_pin=_roadway_snapshot(roadway) if roadway is not None else None,
         # RS-03 А: точки встречи/высадки уже проверены (радиус от опоры, ориентир курируемый).
         meet_lat=meet[0] if meet else None, meet_lng=meet[1] if meet else None,
         meet_note=meet[2] if meet else "", meet_landmark_id=meet[3] if meet else None,
@@ -1171,7 +1289,12 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
         if body.expected_terms_version is not None or body.traveler_name is not None:
             # The client approved this contract. The prepared booking belongs to the same version.
             _require_current_booking_terms(ride, checked_version)
-        fresh_seg = ride_seats.segment_price(ride, pickup_stop, dropoff_stop)
+        if roadway is not None:
+            fresh_roadway = _checked_roadway_quote(session, user, ride, roadway_request, version=checked_version)
+            _require_same_roadway_quote(roadway, fresh_roadway)
+            fresh_seg = fresh_roadway.quote.price_rub
+        else:
+            fresh_seg = ride_seats.segment_price(ride, pickup_stop, dropoff_stop)
         if fresh_seg != seg_price:
             raise herr(409,
                        f"Водитель изменил цену: теперь {fresh_seg} ₽ за место. Проверь и забронируй ещё раз",
@@ -1187,13 +1310,18 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
                 ride, booking_time, passenger_needs_review=passenger_needs_review,
             )
             fresh_deadline = ride_booking_policy.manual_request_deadline(
-                ride, pickup_stop, booking_time, entry,
+                ride, pickup_stop, booking_time, entry, agreed_pickup_at=agreed_pickup_at,
             ) if fresh_manual else None
             if fresh_manual != requires_manual or fresh_deadline != manual_until:
                 raise herr(409, "Условия поездки изменились — обнови и попробуй ещё раз",
                            "Сәфәр шарттары үҙгәрҙе — яңырт та тағы ҡабатла", code="ride_terms_changed")
         if ride_seats.free_on(ride, span_here) < body.seats:
             raise herr(409, "Места только что разобрали", "Урындар хәҙер генә алынды")
+    if roadway is not None:
+        session.refresh(ride)
+        fresh_roadway = _checked_roadway_quote(session, user, ride, roadway_request,
+                                               version=checked_version + int(not requires_manual))
+        _require_same_roadway_quote(roadway, fresh_roadway)
     if manual_until is not None and utcnow() >= manual_until:
         raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
     session.add(booking)
@@ -1367,6 +1495,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # Бронь на остановке: место встречи — сама остановка, пин начала маршрута ей не отдаём (он про
     # другую точку, часто у дома водителя).
     on_stop = has_stops and bool(booking.pickup_stop)
+    roadway_pickup = ride_timetable.roadway_has_pin(booking, "pickup")
     # Оценка (решение 24.10.2026): у отменённой в пути пассажир оценивает водителя прямо на экране
     # «Поездку отменили в пути» — квитанции у отменённой нет. Та же проверка, что у /rate (кто, срок,
     # пауза). Живую бронь не считаем вовсе — её детали опрашивают по ходу поездки, лишние запросы ни к чему.
@@ -1443,9 +1572,9 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "pickup_stop": pickup_stop,
         "dropoff_stop": dropoff_stop,
         "ride_has_stops": has_stops,
-        "pickup": ((booking.pickup_stop if on_stop else ride.pickup) if unlocked else ""),
-        "pickup_lat": (ride.pickup_lat if unlocked and not on_stop else None),
-        "pickup_lng": (ride.pickup_lng if unlocked and not on_stop else None),
+        "pickup": ((booking.pickup_stop if on_stop else ride.pickup) if unlocked and not roadway_pickup else ""),
+        "pickup_lat": ride.pickup_lat if unlocked and not on_stop and not roadway_pickup else None,
+        "pickup_lng": ride.pickup_lng if unlocked and not on_stop and not roadway_pickup else None,
         # Координаты концов маршрута не раскрывают точную встречу: это город/маршрут,
         # нужен Android-клиенту для настоящей карты вместо мок-превью.
         "from_lat": ride.from_lat,
@@ -1819,7 +1948,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         if not review_unanswered:
             rideshare_detour.require_completion(booking)
         # Только начавшаяся поездка, иначе поддельное завершение рисовало бы бейдж доверия.
-        if ride.depart_at and utcnow() < ride.depart_at - DONE_EARLY_GRACE:
+        if pickup_window_not_open(ride, booking):
             raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
                        "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                        code="trip_not_started" if keyed else None)
@@ -1884,15 +2013,19 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
             raise _arriving_too_early_refusal(ride, booking=booking, entry=entry)
         place = pickup_of(ride, booking, entry)
         verified = False
+        roadway_pickup = ride_timetable.roadway_has_pin(booking, "pickup")
         # RS-03 В: у брони есть ТОЧНАЯ точка встречи — сверяем машину с ней (булавка на глаз —
         # ложный отказ дороже: отказ только дальше stop_refuse_km, «подтверждено» ближе 800 м).
         meet_target = meeting_points.gps_target(ride, booking, entry)
         if meet_target is not None:
             meters = _verify_arrival(session, booking, ride, target_override=meet_target)
             if meters is not None and meters > settings.stop_refuse_km * 1000:
+                if roadway_pickup:
+                    raise herr(409, "Ты ещё далеко от согласованной безопасной точки.",
+                               "Һин килешелгән хәүефһеҙ нөктәнән әле алыҫһың.", code="arriving_too_far")
                 raise _arriving_too_far_refusal(place.stop or ride.from_city, meters / 1000.0)
             verified = meters is not None and meters <= settings.arrival_verify_radius_m
-        elif place.kind == "start":
+        elif not roadway_pickup and place.kind == "start":
             meters = _verify_arrival(session, booking, ride)
             if meters is not None and meters > settings.arrival_verify_radius_m:
                 km = meters / 1000.0
@@ -1905,7 +2038,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
                     code="arriving_too_far" if keyed else None,
                 )
             verified = meters is not None
-        elif place.kind == "stop":
+        elif not roadway_pickup and place.kind == "stop":
             km = _distance_to_stop_km(session, ride, place)
             if km is not None and km > settings.stop_refuse_km:
                 raise _arriving_too_far_refusal(place.stop, km)
@@ -1994,6 +2127,10 @@ def _no_show_fields(ride: Ride, booking: Booking, now=None) -> dict:
         "arriving_opens_at": arriving_at.isoformat() if arriving_at else None,
         "arriving_wait_sec": arriving_wait_left(ride, now, booking, entry),
     }
+    if booking.roadway_pin is not None and (booking.status not in (BookingStatus.confirmed, BookingStatus.onboard)
+                                            or ride_control_call.review_hides_trip(booking, ride)):
+        terms.update(no_show_at=None, no_show_wait_sec=0, no_show_needs_arriving=False,
+                     arriving_opens_at=None, arriving_wait_sec=0)
     if not ride_control_call.applies(ride, booking):
         return terms
     needs_call = (not booking.control_call_review_pending and booking.status == BookingStatus.confirmed
@@ -2032,7 +2169,11 @@ def _arriving_too_early_refusal(ride: Ride, now=None, booking: Optional[Booking]
     at = arriving_opens_at(ride, booking, entry)
     base = arriving_opens_at(ride)
     place = pickup_of(ride, booking, entry) if booking is not None else None
-    if place is not None and place.kind == "stop" and at is not None and base is not None and at > base \
+    if ride_timetable.roadway_has_pin(booking, "pickup"):
+        hhmm = _local_hhmm(at)
+        ru = f"Для согласованной безопасной точки «Подъезжаю» можно нажать с {hhmm}."
+        ba = f"Килешелгән хәүефһеҙ нөктә өсөн «Яҡынлашам»ға {hhmm} үткәс баҫып була."
+    elif place is not None and place.kind == "stop" and at is not None and base is not None and at > base \
             and (now or utcnow()) >= base:
         hhmm = _local_hhmm(at)
         ru = (f"Рано: до остановки «{place.stop}» ещё ехать. «Подъезжаю» можно с {hhmm}. "
@@ -2100,6 +2241,11 @@ def _boarding_out(booking: Booking) -> dict:
             "boarding_undo_sec": _boarding_undo_request_left(booking), **_boarding_undo_fields(booking)}
 
 
+def pickup_window_not_open(ride: Ride, booking: Booking) -> bool:
+    pickup_at = ride_timetable.roadway_pickup_at(booking) or ride.depart_at
+    return pickup_at is not None and utcnow() < pickup_at - DONE_EARLY_GRACE
+
+
 def _lock_meeting_transition(session: Session, booking: Booking, ride: Ride) -> tuple[Booking, Ride]:
     """Свежие строки до снятия предложения; общий порядок замков Ride → Booking."""
     ride = session.exec(select(Ride).where(Ride.id == ride.id).with_for_update()
@@ -2137,7 +2283,11 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
     if session.exec(select(Block.id).where(
             Block.user_id == ride.driver_id, Block.blocked_user_id == booking.passenger_id)).first() is not None:
         raise _driver_blocked_passenger_refusal()   # только СВОЙ блок водителя — её блок не выдаём
-    if ride.depart_at and utcnow() < ride.depart_at - DONE_EARLY_GRACE:
+    if pickup_window_not_open(ride, booking):
+        if ride_timetable.roadway_has_pin(booking, "pickup"):
+            hhmm = _local_hhmm(arriving_opens_at(ride, booking))
+            raise herr(409, f"На безопасной точке посадку можно отметить с {hhmm}.",
+                       f"Хәүефһеҙ нөктәлә ултырыуҙы {hhmm} үткәс билдәләп була.", code="boarding_too_early")
         minutes = int(DONE_EARLY_GRACE.total_seconds() // 60)
         raise herr(409, f"Посадку можно отметить за {minutes} минут до выезда — не раньше",
                    f"Ултырыуҙы сығыуға {minutes} минут ҡалғас ҡына билдәләп була",
@@ -2994,10 +3144,13 @@ def _no_show_too_early_refusal(ride: Ride, booking: Optional[Booking] = None, no
     minutes = int((ride_control_call.WAIT if control_mode else NO_SHOW_WAIT).total_seconds() // 60)
     at = no_show_available_at(ride, booking)
     arriving = booking.arriving_at if booking else None
+    agreed_pickup_at = ride_timetable.roadway_pickup_at(booking)
     if control_mode:
         since_ru, since_ba = "после контрольного звонка", "тикшереү шылтыратыуынан"
-    elif arriving and (ride.depart_at is None or arriving > ride.depart_at):
+    elif arriving and (not (agreed_pickup_at or ride.depart_at) or arriving > (agreed_pickup_at or ride.depart_at)):
         since_ru, since_ba = "после «Подъезжаю»", "«Яҡынлашам»дан һуң"
+    elif agreed_pickup_at is not None:
+        since_ru, since_ba = "после согласованного времени посадки", "килешелгән ултырыу ваҡытынан һуң"
     else:
         since_ru, since_ba = "после времени выезда", "сығыу ваҡытынан"   # слово в слово как в PR182
     return HTTPException(status_code=409, detail={

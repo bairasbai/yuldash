@@ -29,6 +29,7 @@ import RideshareReplacement from "../components/RideshareReplacement";
 import NotificationRating from "../components/NotificationRating";
 import { useLang } from "../i18n/lang";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
+import { RoadwayBookingSummary } from "../components/RoadwayPinChoice";
 import BookingDriverRows from "../components/BookingDriverRows";
 import CodriverName from "../components/CodriverName";
 import { MeetingActions } from "../components/MeetingActions";
@@ -937,8 +938,10 @@ export default function ActiveTripScreen() {
       {header}
       {callRecovery}
 
-      {!driverSegmentHidden && <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop}
-        rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} pausedMeetingPoints={details.paused_points} />}
+      {!driverSegmentHidden && (details.roadway_pin && (st === "pending" || st === "confirmed" || st === "onboard")
+        ? <RoadwayBookingSummary booking={details.roadway_pin} pausedPoints={details.paused_points} />
+        : <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop}
+          rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} pausedMeetingPoints={details.paused_points} />)}
       {details.role === "passenger" && <BookingCompositionSummary seats={details.seats}
         travelerCount={details.traveler_count} baggageSeats={details.baggage_seats} />}
       <BookingChildRestraintSummary mode={details.child_restraint_mode} status={st ?? details.status}
@@ -1112,7 +1115,7 @@ export default function ActiveTripScreen() {
           </a>
         )}
 
-        {details.role === "driver" && st !== "cancelled" && contactUnlocked && details.pickup &&
+        {details.role === "driver" && st !== "cancelled" && contactUnlocked && details.pickup && !details.roadway_pin &&
           !details.paused_points?.includes("pickup") && (
           <div className="info-row">
             <span className="info-row__k">{appText("Точка", "Нөктә")}</span>
@@ -1124,6 +1127,7 @@ export default function ActiveTripScreen() {
           const pickup = kind === "pickup";
           const lat = pickup ? details.meet_lat : details.alight_lat;
           const lng = pickup ? details.meet_lng : details.alight_lng;
+          if (details.roadway_pin && (lat == null || lng == null)) return null;
           const ru = pickup ? details.meet_landmark_ru : details.alight_landmark_ru;
           const ba = pickup ? details.meet_landmark_ba : details.alight_landmark_ba;
           const note = pickup ? details.meet_note : details.alight_note;
@@ -1134,7 +1138,7 @@ export default function ActiveTripScreen() {
           return <div className="info-row" key={kind}>
             <span className="info-row__k">{pickup ? appText("Место посадки", "Ултырыу урыны") : appText("Место высадки", "Төшөү урыны")}</span>
             <span className="info-row__v">
-              {label}
+              {!details.roadway_pin && label}
               {lat != null && lng != null && <MeetingMapButton bookingId={bookingId} role="passenger"
                 version={details.meeting_version ?? 0} kind={kind} lat={lat} lng={lng}
                 label={appText("На карте →", "Картала →")} onChanged={() => void syncBookingDetails(true)} />}
@@ -1155,8 +1159,8 @@ export default function ActiveTripScreen() {
 
       {/* RS-03 А/Б: своё точное место встречи — пассажир меняет/предлагает и отзывает. */}
       {details.role === "passenger" && trip?.role !== "driver" && <>
-        <MeetingActions key={`meeting:${sessionGeneration}:${bookingId}`} details={{ ...details, status: st ?? details.status }}
-          onChanged={syncBookingDetails} />
+        {!details.roadway_pin && <MeetingActions key={`meeting:${sessionGeneration}:${bookingId}`}
+          details={{ ...details, status: st ?? details.status }} onChanged={syncBookingDetails} />}
         {details.route_detour && (st === "confirmed" || st === "onboard") &&
           <PassengerDetourActions key={`detour:${sessionGeneration}:${bookingId}`} details={details} status={st}
             phase={trip?.driver_phase} onChanged={syncBookingDetails}

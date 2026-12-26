@@ -102,6 +102,7 @@ interface ManualBookingFields {
 }
 
 export interface BookingRow extends ManualBookingFields {
+  roadway_pin?: import("./roadwayPin").RoadwayBooking | null;
   id: number;
   ride_id: number;
   pickup_stop?: string | null;
@@ -136,6 +137,7 @@ export function answerBookingSchedule(id: number, version: number, accept: boole
 }
 
 export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
+  roadway_pin?: import("./roadwayPin").RoadwayBooking | null;
   codriver?: CodriverSummary | null;
   codriver_crew_version?: number | null;
   overbooking_report_driver_id?: number | null;
@@ -533,6 +535,7 @@ export async function fetchReceipt(id: number, signal?: AbortSignal): Promise<Tr
  */
 export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields, ControlCallTerms {
   child_restraint_refusal_available?: boolean;
+  roadway_pin?: import("./roadwayPin").RoadwayBooking | null;
   from_city?: string;
   to_city?: string;
   pickup_stop?: string | null;
