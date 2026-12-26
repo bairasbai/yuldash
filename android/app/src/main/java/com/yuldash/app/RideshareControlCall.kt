@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ internal fun ControlCallAction(
     expectedOwner: Long? = null,
     onHoldNoShow: (Boolean) -> Unit = {},
     resumeContinuationOnly: Boolean = false,
+    openedDialEpoch: MutableState<Int?>? = null,
 ) {
     val call = terms?.controlCall
     val scope = rememberCoroutineScope()
@@ -72,7 +74,8 @@ internal fun ControlCallAction(
     }
     val epoch = call?.epoch
     val opens = rememberControlCallOpen(call?.eligibleAtElapsedMs)
-    var dialed by remember(bookingId, epoch, owner, server) { mutableStateOf(false) }
+    val dialedEpoch = openedDialEpoch ?: remember(bookingId, epoch, owner, server) { mutableStateOf<Int?>(null) }
+    val dialed = epoch != null && dialedEpoch.value == epoch
     var working by remember(recovery, epoch) { mutableStateOf(false) }
     var inspected by remember(recovery, epoch) { mutableStateOf(false) }
     var local by remember(recovery, epoch) { mutableStateOf<ControlCallAttempt?>(null) }
@@ -93,6 +96,11 @@ internal fun ControlCallAction(
     }
     suspend fun apply(result: ControlCallRecoveryResult) {
         if (!inspect()) return
+        if (local != null || result.resolved || result.terms?.controlCall?.started == true ||
+            result.terms?.controlCall?.reviewPending == true
+        ) {
+            dialedEpoch.value = null
+        }
         problem = result.problem
         resolved = result.resolved
         result.terms?.let(updateTerms)
@@ -184,10 +192,11 @@ internal fun ControlCallAction(
                                 contactFailure = true
                                 return@launch
                             }
-                            dialed = launchDialer?.invoke(number) ?: runCatching {
+                            val opened = launchDialer?.invoke(number) ?: runCatching {
                                 context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
                             }.isSuccess
-                            if (!dialed) contactFailure = true
+                            dialedEpoch.value = epoch.takeIf { opened }
+                            if (!opened) contactFailure = true
                         } finally {
                             working = false
                         }
@@ -249,6 +258,7 @@ internal fun LazyListScope.activeControlCallItem(
     decisions: DriverDecisionUi?,
     isCurrent: () -> Boolean,
     owner: Long,
+    openedDialEpoch: MutableState<Int?>,
     onNoShow: () -> Unit,
 ) {
     val id = bookingId ?: return
@@ -265,7 +275,8 @@ internal fun LazyListScope.activeControlCallItem(
         var holdNoShow by remember(id, owner, control?.epoch) { mutableStateOf(true) }
         val blocked = decisions?.blocked?.invoke(id) == true
         ControlCallAction(id, currentTerms, blocked || currentTerms?.needsArriving == true, { terms = it },
-            isCurrent, canDial = isCurrent, expectedOwner = owner, onHoldNoShow = { holdNoShow = it })
+            isCurrent, canDial = isCurrent, expectedOwner = owner, onHoldNoShow = { holdNoShow = it },
+            openedDialEpoch = openedDialEpoch)
         if (decisions != null && isCurrent() && currentTerms?.needsArriving == false &&
             control?.started == true && !control.reviewPending && !holdNoShow) {
             val open = rememberControlCallOpen(control.eligibleAtElapsedMs)

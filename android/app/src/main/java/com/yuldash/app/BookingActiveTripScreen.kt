@@ -1404,6 +1404,9 @@ internal fun ActiveTripContent(
     // Роль в этой брони: водитель видит «Я выехал/Подъезжаю» (push пассажиру), пассажир — «сел/доехал/завершить».
     var role by remember(bookingId) { mutableStateOf(terminalHint?.role.orEmpty()) }
     var controlNoShow by remember(bookingId, tripSession) { mutableStateOf<com.yuldash.app.data.NoShowTerms?>(null) }
+    val openedControlCallEpoch = remember(bookingId, tripSession, role, ApiClient.apiBase()) {
+        mutableStateOf<Int?>(null)
+    }
     var driverPhase by remember(bookingId) { mutableStateOf("") }   // ""/departed/arriving — для live-баннера пассажиру
     // Сервер сверил «подъезжаю» с GPS водителя → пассажир видит «подтверждено по GPS» и знает,
     // что машина правда рядом, а не «уже почти» на словах (разбор конкурентов 2026-08-07).
@@ -2048,7 +2051,8 @@ internal fun ActiveTripContent(
             passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
             activeControlCallItem(bookingId.takeIf { role == "driver" &&
                 (bookingStatus == "onboard" || (bookingStatus == "confirmed" && !driverPickupPaused)) },
-                bookingStatus, controlNoShow, driverDecisions, ::isTripChatActive, tripSession) { acceptBookingStatus("cancelled") }
+                bookingStatus, controlNoShow, driverDecisions, ::isTripChatActive, tripSession,
+                openedControlCallEpoch) { acceptBookingStatus("cancelled") }
             if (bookingId != null && role == "driver" && bookingStatus == "confirmed" && liveTripAccess && !driverPickupPaused && !offline) {
                 item(key = "child-restraint-refusal") {
                     ChildRestraintRefusal(bookingId, childRestraintRefusalAvailable, driverDecisions,
