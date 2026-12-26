@@ -208,7 +208,7 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
         await observe("/instant/presence", 200, () => page.clock.fastForward(9000));
         assert.equal(await pill.innerText(), paused);
         assert.equal(await exit.isEnabled(), true);
-        await observe("/instant/presence", 200, () => page.clock.fastForward(12000));
+        await observe("/instant/presence", 200, () => page.clock.fastForward(15100));
         await pill.getByText(searching, { exact: true }).waitFor();
         assert.equal(await strip.count(), 0);
         assert.deepEqual(polls.slice(0, 4), ["GET", "POST", "GET", "GET"]);

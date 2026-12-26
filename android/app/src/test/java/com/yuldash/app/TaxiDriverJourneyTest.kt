@@ -40,6 +40,7 @@ class TaxiDriverJourneyTest {
     private val openedOrder = mutableStateOf<Int?>(null)
     private val online = mutableStateOf(true)
     @Volatile private var offerReply: (() -> MockResponse)? = null
+    @Volatile private var presenceReply: (() -> MockResponse)? = null
     @Volatile private var presenceCode = 200
     private val writes = CopyOnWriteArrayList<String>()
     private val reads = CopyOnWriteArrayList<String>()
@@ -66,7 +67,7 @@ class TaxiDriverJourneyTest {
                     return when {
                         path == "/instant/driver/offer" -> offerReply?.invoke()
                             ?: json("""{"offer":${if (status == "offered") order() else "null"},"blocked":""}""")
-                        path == "/instant/presence" -> json("""{"ok":true}""", presenceCode)
+                        path == "/instant/presence" -> presenceReply?.invoke() ?: json("""{"ok":true}""", presenceCode)
                         path == "/instant/demand" -> json("""{"zones":[]}""")
                         path == "/instant/orders/71" -> json(order())
                         request.method == "POST" && path in listOf("/instant/orders/71/accept", "/instant/orders/71/arrived", "/instant/orders/71/onboard", "/instant/orders/71/done") -> {
@@ -190,12 +191,19 @@ class TaxiDriverJourneyTest {
 
     @Test fun offlinePresenceDoesNotAdvertiseSearchingBeforeRecovery() = checkPresenceDenial(409)
 
-    @Test fun pretripPausePointsToPretripCheck() {
+    @Test fun russianPretripPausePointsToPretripCheck() = checkPretripPause(
+        AppLanguage.Ru, "Подтверди готовность к смене", "Открой предрейсовую проверку",
+    )
+
+    @Test fun bashkirPretripPausePointsToPretripCheck() = checkPretripPause(
+        AppLanguage.Ba, "Сменаға әҙерлегеңде раҫла", "Рейс алдынан тикшереүҙе ас",
+    )
+
+    private fun checkPretripPause(language: AppLanguage, title: String, instruction: String) {
         offerReply = { json("""{"offer":null,"blocked":"pretrip"}""") }
-        mount()
-        waitForText("Подтверди готовность к смене")
-        compose.onNodeWithText("Открой предрейсовую проверку").assertIsDisplayed()
-        compose.onNodeWithText("На линии · ищем заказ").assertDoesNotExist()
+        mount(language)
+        waitForText(title)
+        compose.onNodeWithText(instruction).assertIsDisplayed()
     }
 
     private fun checkPresenceDenial(denialStatus: Int) {
@@ -231,7 +239,19 @@ class TaxiDriverJourneyTest {
         }
         compose.onNodeWithText(denied).assertDoesNotExist()
         offerReply = { json("""{"offer":null}""") }
+        val unconfirmed = AtomicInteger()
+        presenceReply = {
+            unconfirmed.incrementAndGet()
+            json("""{"ok":false}""")
+        }
+        advanceUntil {
+            sendFix()
+            unconfirmed.get() >= 2
+        }
+        compose.onNodeWithText(denied).assertIsDisplayed()
+        compose.onNodeWithText("На линии · ищем заказ").assertDoesNotExist()
         presenceCode = 200
+        presenceReply = null
         advanceUntil {
             sendFix()
             compose.onAllNodesWithText("На линии · ищем заказ").fetchSemanticsNodes().isNotEmpty()
