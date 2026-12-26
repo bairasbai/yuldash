@@ -53,11 +53,15 @@ const pickupDisclosure = {
 };
 
 async function run(browser, lang, theme, code, message, priceCase, offerHeight = 750, withStopsAndInset = false) {
-  const heartbeat = code === "presence_denied";
+  const heartbeat = code === "presence_denied" || code === "presence_offline";
+  const denialStatus = code === "presence_offline" ? 409 : 403;
   const debtBlocked = code === "blocked_debt";
-  const waiting = debtBlocked || heartbeat || code === "waiting";
+  const pretripBlocked = code === "blocked_pretrip";
+  const blocked = debtBlocked ? "debt" : pretripBlocked ? "pretrip" : null;
+  const waiting = blocked !== null || heartbeat || code === "waiting";
   const offlineError = { ru: "Не удалось уйти с линии", ba: "Линиянан сығып булманы" };
   const polls = [];
+  let heartbeatReplies = 0;
   let statusChecked = false;
   const context = await browser.newContext({
     serviceWorkers: "block", colorScheme: theme, reducedMotion: "reduce",
@@ -130,12 +134,16 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
           if (polls.length === 3) return route.fulfill({ status: 503, json: {} });
           return route.fulfill({ json: polls.length === 1 ? { offer: null, blocked: "debt" } : { offer: null } });
         }
-        return route.fulfill({ json: { offer, blocked: debtBlocked ? "debt" : null } });
+        return route.fulfill({ json: { offer, blocked } });
       }
       if (method === "POST" && path === "/instant/presence") {
         if (heartbeat) {
           polls.push("POST");
-          if (polls.length === 2) return route.fulfill({ status: 403, json: {} });
+          heartbeatReplies++;
+          if (heartbeatReplies === 1) return route.fulfill({ status: denialStatus, json: {} });
+          if (heartbeatReplies === 2) {
+            return route.fulfill({ json: { ok: false, shift_seconds_online: 120, shift_remaining_sec: 3600 } });
+          }
         }
         return route.fulfill({ json: { ok: true, shift_seconds_online: 120, shift_remaining_sec: 3600 } });
       }
@@ -171,6 +179,15 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
       const exit = page.getByRole("button", { name: ru ? "Уйти с линии" : "Линиянан сығыу" });
       const searching = ru ? "На линии · ищем заказ" : "Линияла · заказ эҙләйбеҙ";
       const paused = ru ? "На паузе" : "Паузала";
+      if (pretripBlocked) {
+        await strip.getByText(ru ? "Подтверди готовность к смене" : "Сменаға әҙерлегеңде раҫла").waitFor();
+        assert.equal(await strip.locator("span").innerText(), ru ? "Открой предрейсовую проверку" : "Рейс алдынан тикшереүҙе ас");
+        assert.equal(await pill.innerText(), paused);
+        assert.equal(await exit.isEnabled(), true);
+        assert.deepEqual(writes, []);
+        console.log(lang, theme, code, "pretrip pause explained");
+        return;
+      }
       if (heartbeat) {
         const debt = strip.getByText(ru ? "Линия на паузе из-за комиссии" : "Комиссия арҡаһында линия паузала");
         const observe = async (path, status, trigger) => {
@@ -181,7 +198,7 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
           await response.finished();
         };
         await debt.waitFor();
-        await observe("/instant/presence", 403, () => page.evaluate(() => window.firstFix()));
+        await observe("/instant/presence", denialStatus, () => page.evaluate(() => window.firstFix()));
         await observe("/instant/driver/offer", 503, () => page.clock.fastForward(3100));
         assert.equal(await debt.isVisible(), true);
         assert.equal(await pill.innerText(), paused);
@@ -189,6 +206,9 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
         await strip.getByText(ru ? "Новые заказы недоступны" : "Яңы заказдар алып булмай").waitFor();
         assert.equal(await pill.innerText(), paused);
         await observe("/instant/presence", 200, () => page.clock.fastForward(9000));
+        assert.equal(await pill.innerText(), paused);
+        assert.equal(await exit.isEnabled(), true);
+        await observe("/instant/presence", 200, () => page.clock.fastForward(12000));
         await pill.getByText(searching, { exact: true }).waitFor();
         assert.equal(await strip.count(), 0);
         assert.deepEqual(polls.slice(0, 4), ["GET", "POST", "GET", "GET"]);
@@ -318,7 +338,9 @@ try {
     if (!process.env.TAXI_PENDING_ONLY && !process.env.TAXI_COMBINED_ONLY) {
       await run(browser, lang, theme, "waiting", null);
       await run(browser, lang, theme, "blocked_debt", null);
+      await run(browser, lang, theme, "blocked_pretrip", null);
       await run(browser, lang, theme, "presence_denied", null);
+      await run(browser, lang, theme, "presence_offline", null);
     }
     for (const offerHeight of [568, 480]) {
       if (!process.env.TAXI_COMBINED_ONLY) {

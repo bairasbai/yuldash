@@ -186,7 +186,19 @@ class TaxiDriverJourneyTest {
         compose.onNodeWithText(debt).assertDoesNotExist()
     }
 
-    @Test fun presenceDenialDoesNotOverrideDebtOrPretendNetworkLoss() {
+    @Test fun presenceDenialDoesNotOverrideDebtOrPretendNetworkLoss() = checkPresenceDenial(403)
+
+    @Test fun offlinePresenceDoesNotAdvertiseSearchingBeforeRecovery() = checkPresenceDenial(409)
+
+    @Test fun pretripPausePointsToPretripCheck() {
+        offerReply = { json("""{"offer":null,"blocked":"pretrip"}""") }
+        mount()
+        waitForText("Подтверди готовность к смене")
+        compose.onNodeWithText("Открой предрейсовую проверку").assertIsDisplayed()
+        compose.onNodeWithText("На линии · ищем заказ").assertDoesNotExist()
+    }
+
+    private fun checkPresenceDenial(denialStatus: Int) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val gps = Shadows.shadowOf(requireNotNull(app.getSystemService(LocationManager::class.java)))
         Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
@@ -202,7 +214,7 @@ class TaxiDriverJourneyTest {
         }
         val debt = "Линия на паузе из-за комиссии"
         val denied = "Новые заказы недоступны"
-        presenceCode = 403
+        presenceCode = denialStatus
         offerReply = { json("""{"offer":null,"blocked":"debt"}""") }
         mount()
         waitForText(debt)

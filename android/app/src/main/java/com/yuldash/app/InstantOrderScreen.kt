@@ -5758,7 +5758,8 @@ internal fun InstantDriverOnlineController(
                     ApiClient.isCurrentSession(offerSession) && ctx.canSendTaxiPresence(fix.measuredNanos)
                 }
                 if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@LaunchedEffect
-                val denied = (result.exceptionOrNull() as? ApiException)?.status == 403
+                val presenceStatus = (result.exceptionOrNull() as? ApiException)?.status
+                val denied = presenceStatus == 403 || presenceStatus == 409
                 if (denied || result.isSuccess) {
                     if (denied || result.getOrNull() == true) presenceDenied = denied
                     presenceFails = 0
@@ -6116,6 +6117,8 @@ private fun DriverBlockedStrip(code: String) {
     val (что, где) = when (code) {
         "presence_denied" -> appText("Новые заказы недоступны", "Яңы заказдар алып булмай") to
             appText("Проверим ещё раз автоматически", "Үҙебеҙ ҡабатлап тикшерербеҙ")
+        "pretrip" -> appText("Подтверди готовность к смене", "Сменаға әҙерлегеңде раҫла") to
+            appText("Открой предрейсовую проверку", "Рейс алдынан тикшереүҙе ас")
         "debt" -> appText("Линия на паузе из-за комиссии",
                           "Комиссия арҡаһында линия паузала") to
             appText("Проверь статус комиссии в кабинете", "Кабинетта комиссияның торошон тикшер")

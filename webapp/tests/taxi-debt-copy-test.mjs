@@ -15,7 +15,7 @@ for (const lang of ["ru", "ba"]) {
     real: ["/utils/format"],
     mocks: {
       "/i18n/lang": langMock(lang),
-      "/api/driver": "export const fetchDriverDebt = async () => globalThis.__taxiDebtCard; export const declareDebtPaid = () => { throw Error('unexpected write'); };",
+      "/api/driver": "export const fetchDriverDebt = async () => globalThis.__taxiDebtCard; export const declareDebtPaid = () => globalThis.__taxiDebtPay();",
     },
   });
 
@@ -23,7 +23,7 @@ for (const lang of ["ru", "ba"]) {
     globalThis.__taxiDebtCard = data;
     const view = mount(Card);
     try {
-      await inspect(await view.settle());
+      await inspect(await view.settle(), view);
     } finally {
       view.unmount();
       delete globalThis.__taxiDebtCard;
@@ -38,6 +38,7 @@ for (const lang of ["ru", "ba"]) {
         assert.ok(body.includes(ru ? "Напиши в поддержку и приложи чек" : "Ярҙам хеҙмәтенә яҙ һәм чекты ебәр"), body);
         assert.ok(body.includes("150,50 ₽"));
         assert.ok(!body.includes(ru ? "Оплати долг" : "бурысты түлә"));
+        assert.ok(!body.includes(ru ? "вернём такси" : "таксины кире ҡайтарабыҙ"));
         assert.equal(button(tree, ru ? "Я оплатил" : "Түләнем"), undefined);
       });
     });
@@ -59,14 +60,39 @@ for (const lang of ["ru", "ba"]) {
       assert.ok(button(tree, ru ? "Я оплатил" : "Түләнем"));
     });
   });
-  await t.test("Свежее заявление не блокирует такси и не предлагает оплату (" + lang + ")", async () => {
+  await t.test("Свежее заявление показывает проверку перевода без обещания допуска (" + lang + ")", async () => {
     await check(state(), tree => {
       const body = text(tree);
-      assert.ok(body.includes(ru ? "Такси уже работает" : "Такси эшләй инде"));
+      assert.ok(body.includes(ru ? "Александр проверит перевод." : "Александр күсереүҙе тикшерәсәк."));
+      assert.ok(!body.includes(ru ? "Такси уже работает" : "Такси эшләй инде"));
       assert.ok(body.includes("150,50 ₽"));
       assert.equal(button(tree, ru ? "Я оплатил" : "Түләнем"), undefined);
     });
   });
+  for (const status of ["pending", "succeeded", "error"]) {
+    await t.test("Ответ на отметку оплаты не обещает допуск (" + lang + " " + status + ")", async () => {
+      let requests = 0;
+      globalThis.__taxiDebtPay = async () => {
+        requests++;
+        if (status === "error") throw Error("test only");
+        return { method: "yookassa", status, confirmation_url: "" };
+      };
+      try {
+        await check(state({ unpaid_kop: 12075 }), async (tree, view) => {
+          await button(tree, ru ? "Я оплатил" : "Түләнем").props.onClick();
+          const body = text(await view.settle());
+          const expected = status === "error"
+            ? (ru ? "Не получилось. Проверь сеть и повтори." : "Булманы. Селтәрҙе тикшереп ҡабатла.")
+            : (ru ? "Проверь статус комиссии." : "Комиссияның торошон тикшер.");
+          assert.ok(body.includes(expected), body);
+          assert.ok(!body.includes(ru ? "такси разблокируется" : "такси асыла"));
+          assert.equal(requests, 1);
+        });
+      } finally {
+        delete globalThis.__taxiDebtPay;
+      }
+    });
+  }
 }
 
 t.done();

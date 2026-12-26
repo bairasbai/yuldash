@@ -419,7 +419,7 @@ export default function InstantDriverTripScreen() {
           // Отказ в приёме координат не меняет флаг линии. Оставляем водителю
           // возможность выключить её отдельным запросом.
           if (!current() || heartbeat !== lastHeartbeat) return;
-          if (e instanceof ApiError && e.status === 403) {
+          if (e instanceof ApiError && (e.status === 403 || e.status === 409)) {
             setPresenceFails(0);
             setPresenceDenied(true);
           } else {
