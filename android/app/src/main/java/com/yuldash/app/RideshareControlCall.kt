@@ -258,7 +258,7 @@ internal fun LazyListScope.activeControlCallItem(
     decisions: DriverDecisionUi?,
     isCurrent: () -> Boolean,
     owner: Long,
-    openedDialEpoch: MutableState<Int?>,
+    openedDialEpoch: MutableState<Int?>? = null,
     onNoShow: () -> Unit,
 ) {
     val id = bookingId ?: return
