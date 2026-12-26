@@ -9,7 +9,10 @@ import java.io.File
 import java.io.FileNotFoundException
 import java.security.MessageDigest
 
-internal data class ControlCallRead(val confirmedDriver: Boolean, val epoch: Int?, val terms: NoShowTerms)
+internal data class ControlCallRead(val role: String, val status: String, val epoch: Int?, val terms: NoShowTerms) {
+    val confirmedDriver get() = role == "driver" && status == "confirmed"
+    val driverReviewAfterBoarding get() = role == "driver" && status == "onboard" && terms.controlCall?.reviewPending == true
+}
 internal data class ControlCallReview(val pending: Boolean, val continued: Boolean)
 internal data class ControlCallAttempt(val epoch: Int, val continued: Boolean = false, val resolved: Boolean = false)
 
@@ -75,14 +78,19 @@ internal class ControlCallRecovery(
             return ControlCallRecoveryResult(problem = ControlCallProblem.Connection)
         }
         if (!current(isCurrent)) return ControlCallRecoveryResult()
-        if (!read.confirmedDriver) return finish(null, resolved = true, problem = ControlCallProblem.Changed)
-        if (read.epoch != null && read.epoch != epoch) return finish(read.terms, problem = ControlCallProblem.Changed)
-        val call = read.terms.controlCall ?: return ControlCallRecoveryResult(problem = ControlCallProblem.Connection)
-        if (read.epoch == null) return ControlCallRecoveryResult(problem = ControlCallProblem.Connection)
         val continued = local?.resolved != true && (continueTrip || local?.continued == true)
-        if (!continued && call.started && !call.reviewPending && call.eligibleAtElapsedMs != null) return finish(read.terms)
-        if (local?.resolved == true) return ControlCallRecoveryResult(read.terms, resolved = true)
-        if (call.reviewPending && (!continued || call.reviewContinued)) return ControlCallRecoveryResult(read.terms)
+        val afterBoarding = continued && read.driverReviewAfterBoarding
+        if (!read.confirmedDriver && !afterBoarding) return finish(null, resolved = true, problem = ControlCallProblem.Changed)
+        if (read.epoch != null && read.epoch != epoch) {
+            return finish(read.terms.takeUnless { afterBoarding }, problem = ControlCallProblem.Changed)
+        }
+        val serverCall = read.terms.controlCall ?: return ControlCallRecoveryResult(problem = ControlCallProblem.Connection)
+        if (read.epoch == null) return ControlCallRecoveryResult(problem = ControlCallProblem.Connection)
+        val call = if (afterBoarding) serverCall.copy(started = false, opensAt = null, eligibleAtElapsedMs = null) else serverCall
+        val terms = if (afterBoarding) NoShowTerms(noShowAt = null, controlCall = call) else read.terms
+        if (!continued && call.started && !call.reviewPending && call.eligibleAtElapsedMs != null) return finish(terms)
+        if (local?.resolved == true) return ControlCallRecoveryResult(terms, resolved = true)
+        if (call.reviewPending && (!continued || call.reviewContinued)) return ControlCallRecoveryResult(terms)
         val review = BoardingApi.reconcileControlCall(bookingId, epoch, continued, owner).getOrElse {
             return ControlCallRecoveryResult(problem = ControlCallProblem.Connection)
         }
@@ -101,7 +109,7 @@ internal class ControlCallRecovery(
             val saved = change(ControlCallAttempt(epoch, resolved = true))
             return ControlCallRecoveryResult(latest.terms, if (saved) null else ControlCallProblem.Storage, resolved = saved)
         }
-        return ControlCallRecoveryResult(read.terms.copy(controlCall = call.copy(
+        return ControlCallRecoveryResult(terms.copy(controlCall = call.copy(
             reviewPending = true, reviewContinued = review.continued,
         )))
     }

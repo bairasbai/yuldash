@@ -12,6 +12,7 @@ interface Props {
   bookingId: number; terms: ControlCallTerms; busy: boolean;
   onStarted: (result: ControlCallTerms) => void; onRefresh: () => void;
   recoveryOnly?: boolean;
+  afterBoarding?: boolean;
 }
 
 export function OfflineControlCallAction({ bookingId, onRefresh }: { bookingId: number; onRefresh: () => void }) {
@@ -51,7 +52,7 @@ export default function ControlCallAction(props: Props) {
   return <CallAction key={`${generation}:${props.bookingId}:${epoch}`} {...props} epoch={epoch} owner={owner} />;
 }
 
-function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch, recoveryOnly }: Props & {
+function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch, recoveryOnly, afterBoarding }: Props & {
   owner: TripPassOwner; epoch: number;
 }) {
   const { appText } = useLang();
@@ -170,7 +171,7 @@ function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch
       <div className="act-card">
         <p className="act-card__text" role="status">{status}</p>
         <div className="act-card__actions">
-          {(displayed === "pending" || displayed === "review") &&
+          {!afterBoarding && (displayed === "pending" || displayed === "review") &&
             <button className="btn-primary" type="button" disabled={busy || working} onClick={() => void recover("continue")}>
               {appText("Продолжить с остальными", "Башҡа юлсылар менән дауам итеү")}
             </button>}
@@ -184,7 +185,7 @@ function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch
     );
   }
 
-  if (recoveryOnly) return null;
+  if (recoveryOnly || afterBoarding) return null;
   const locked = busy || working || waiting;
   return (
     <div className="act-card">

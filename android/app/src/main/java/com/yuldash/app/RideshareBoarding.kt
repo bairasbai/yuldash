@@ -169,17 +169,21 @@ internal fun DriverBoardingControls(
                 onNoShowSent = { shown = "no_show" },
                 onBoarded = { sec -> applyBoarding(BoardingResult("onboard", sec)) },
             )
-            "onboard" -> BoardingInCarRow(
-                bookingId = bookingId,
-                undoSec = undoSec,
-                onUndone = ::applyBoarding,
-                undoTerms = boardingUndo,
-                boardingScope = boardingScope,
-                boardingOwner = boardingOwner,
-                boardingActions = stageActions,
-                boardingUndoDeadlineElapsedMs = boardingUndoDeadlineElapsedMs,
-                afterWindow = { BoardedDisputeBlock(bookingId, passengerId, passengerName) },
-            )
+            "onboard" -> Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+                BoardingInCarRow(
+                    bookingId = bookingId,
+                    undoSec = undoSec,
+                    onUndone = ::applyBoarding,
+                    undoTerms = boardingUndo,
+                    boardingScope = boardingScope,
+                    boardingOwner = boardingOwner,
+                    boardingActions = stageActions,
+                    boardingUndoDeadlineElapsedMs = boardingUndoDeadlineElapsedMs,
+                    afterWindow = { BoardedDisputeBlock(bookingId, passengerId, passengerName) },
+                )
+                OfflineControlCallRecovery(bookingId, boardingOwner, { shown == "onboard" }, onServerReached = {},
+                    resumeContinuationOnly = true)
+            }
             "no_show" -> NoShowSentNote()
             else -> Box(Modifier)   // ждёт ответа / закрыта — ни посадке, ни неявке не место
         }

@@ -2,7 +2,8 @@ import { API_BASE, ApiError, apiCommand, isAccountSession } from "./client";
 import type { ControlCallTerms, TripState } from "./bookings";
 import type { TripPassOwner } from "../utils/tripPass";
 import {
-  acceptCallAttempt, claimCallAttempt, closeCallAttempt, continueCallAttempt, controlCallKey, readCallAttempt, releaseRefusedAttempt,
+  acceptCallAttempt, claimCallAttempt, closeCallAttempt, continueCallAttempt, controlCallKey, readCallAttempt,
+  readUnresolvedCallEpoch, releaseRefusedAttempt, retireCallAttempt,
   type CallAttemptScope,
 } from "../utils/controlCallStore";
 
@@ -22,7 +23,24 @@ export function controlCallScope(bookingId: number, epoch: number, owner: TripPa
   return { origin: new URL(API_BASE, document.baseURI).origin, bookingId, epoch, userId: owner.userId };
 }
 
-export function settleControlCall(
+function invalidatesEpoch(terms: TripState, epoch: number): boolean {
+  const current = terms.control_call_epoch;
+  const terminal = terms.status === "done" || terms.status === "cancelled";
+  return terms.role === "driver" && (current == null ? terminal :
+    Number.isSafeInteger(current) && (current > epoch || (terminal && current === epoch)));
+}
+
+export async function retireInvalidControlCall(bookingId: number, terms: TripState, owner: TripPassOwner, signal?: AbortSignal) {
+  if (signal?.aborted || !isAccountSession(owner) || terms.role !== "driver" ||
+      (terms.control_call_epoch == null && terms.status !== "done" && terms.status !== "cancelled")) return;
+  const scope = controlCallScope(bookingId, 0, owner);
+  const epoch = await readUnresolvedCallEpoch(scope);
+  if (!signal?.aborted && isAccountSession(owner) && epoch != null && invalidatesEpoch(terms, epoch)) {
+    await retireCallAttempt({ ...scope, epoch });
+  }
+}
+
+export async function settleControlCall(
   scope: CallAttemptScope,
   owner: TripPassOwner,
   signal: AbortSignal,
@@ -76,10 +94,10 @@ export function settleControlCall(
       } catch (cause) {
         checkOwner();
         if (cause instanceof ApiError && cause.code === "control_call_stale") {
-          await closeCallAttempt(scope);
+          await retireCallAttempt(scope);
           return { phase: "changed" };
         }
-        if (cause instanceof ApiError && ([403, 404, 422].includes(cause.status) || CALL_REFUSALS.has(cause.code))) {
+        if (cause instanceof ApiError && (cause.status === 422 || CALL_REFUSALS.has(cause.code))) {
           const previous = await releaseRefusedAttempt(scope);
           if (previous === "attempted") return { phase: "ready", refusal: cause.message };
         }
@@ -97,10 +115,12 @@ export function settleControlCall(
     try {
       const terms = await request<TripState>("role");
       checkOwner();
-      if (terms.role !== "driver" || terms.status !== "confirmed" || terms.control_call_epoch !== scope.epoch) {
+      const boardedReview = terms.status === "onboard" && terms.control_call_review_pending;
+      if (terms.role !== "driver" || (terms.status !== "confirmed" && !boardedReview) || terms.control_call_epoch !== scope.epoch) {
+        if (invalidatesEpoch(terms, scope.epoch)) await retireCallAttempt(scope);
         return { phase: "changed" };
       }
-      if (terms.control_call_started && !terms.control_call_review_pending && saved !== "continued") {
+      if (!boardedReview && terms.control_call_started && !terms.control_call_review_pending && saved !== "continued") {
         const result = await accepted(terms);
         if (result) return result;
         saved = "continued";
@@ -126,13 +146,14 @@ export function settleControlCall(
       // A review can resolve through a concurrent accepted call or without any accepted call.
       const current = await request<TripState>("role");
       checkOwner();
+      if (current.role !== "driver") return { phase: "changed" };
       if (current.role === "driver" && current.status === "confirmed" &&
           current.control_call_epoch === scope.epoch && current.control_call_started &&
           !current.control_call_review_pending) {
         await closeCallAttempt(scope);
         return { phase: "closed", terms: current };
       }
-      await closeCallAttempt(scope);
+      await retireCallAttempt(scope);
       return { phase: "closed" };
     } catch {
       checkOwner();
@@ -141,5 +162,5 @@ export function settleControlCall(
   }
 
   const locks = navigator.locks;
-  return locks ? locks.request(`yuldash-control-call:${controlCallKey(scope)}`, { signal }, () => run(true)) : run(false);
+  return locks ? await locks.request(`yuldash-control-call:${controlCallKey(scope)}`, { signal }, () => run(true)) : run(false);
 }

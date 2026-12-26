@@ -149,8 +149,53 @@ globalThis.controlFixture.request = path => {
   return { ...callable, control_call_epoch: 4 };
 };
 assert.equal((await run("restore", secondTab, freshOwner)).phase, "changed");
+assert.equal(await api.readUnresolvedCallEpoch(scope), null);
 assert.equal((await run("restore", secondTab, freshOwner, { ...scope, epoch: 4 })).phase, "ready");
 console.log("✓ a rescheduled pickup creates a clean call cycle without replaying an old request");
+
+reset(offline);
+await run("confirm");
+await run("continue");
+sent.length = 0;
+globalThis.controlFixture.request = (path, _, opts) => {
+  sent.push(path);
+  if (path === read) return { ...accepted, status: "onboard", control_call_review_pending: true };
+  assert.equal(path, review);
+  assert.deepEqual(JSON.parse(opts.body), { epoch: 3, continued: true });
+  return { state: "pending", continued: true };
+};
+assert.deepEqual(await run("restore", secondTab, owner, scope, true), { phase: "continued" });
+assert.deepEqual(sent, [read, review]);
+console.log("✓ saved continuation reaches the same pending review after another device boards the passenger");
+
+reset(offline);
+await run("confirm");
+globalThis.controlFixture.request = path => {
+  assert.equal(path, read);
+  return { role: "passenger", status: "cancelled", control_call_epoch: 9 };
+};
+assert.equal((await run("restore")).phase, "changed");
+assert.equal(await api.readUnresolvedCallEpoch(scope), 3);
+await assert.rejects(run("restore", api, freshOwner), { name: "AbortError" });
+assert.equal(await api.readUnresolvedCallEpoch(scope), 3);
+globalThis.controlFixture.request = path => {
+  assert.equal(path, read);
+  return { role: "driver", status: "done" };
+};
+assert.equal((await run("restore")).phase, "changed");
+assert.equal(await api.readUnresolvedCallEpoch(scope), null);
+console.log("✓ only an authorized terminal read retires the exact saved attempt and prevents offline revival");
+
+reset(() => assert.fail("applying an already read role snapshot does not send a request"));
+globalThis.document = { baseURI: "https://web.test/" };
+const newer = { ...scope, epoch: 4 };
+assert.equal(await api.claimCallAttempt(newer), true);
+await api.retireInvalidControlCall(scope.bookingId, { role: "driver", status: "done", control_call_epoch: 3 }, owner);
+assert.equal(await api.readUnresolvedCallEpoch(scope), 4, "delayed old snapshot leaves the new cycle intact");
+await api.retireInvalidControlCall(scope.bookingId, { role: "driver", status: "confirmed", control_call_epoch: 5 }, owner);
+assert.equal(await api.readUnresolvedCallEpoch(scope), null);
+delete globalThis.document;
+console.log("✓ a fresh role snapshot retires old epochs without touching a newer saved cycle");
 
 reset((path) => {
   if (path === ordinary) return offline();

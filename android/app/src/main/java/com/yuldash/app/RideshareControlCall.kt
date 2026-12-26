@@ -54,6 +54,7 @@ internal fun ControlCallAction(
     canDial: () -> Boolean = { true },
     expectedOwner: Long? = null,
     onHoldNoShow: (Boolean) -> Unit = {},
+    resumeContinuationOnly: Boolean = false,
 ) {
     val call = terms?.controlCall
     val scope = rememberCoroutineScope()
@@ -106,12 +107,16 @@ internal fun ControlCallAction(
             working = false
         }
     }
-    LaunchedEffect(recovery, epoch, call?.reviewPending, call?.started) {
-        if (inspect() && (local != null || call?.reviewPending == true)) checkOnServer(false)
+    LaunchedEffect(recovery, epoch, call?.reviewPending, call?.started, resumeContinuationOnly) {
+        if (!inspect()) return@LaunchedEffect
+        val savedContinuation = local?.continued == true
+        val ordinaryRecovery = !resumeContinuationOnly && (local != null || call?.reviewPending == true)
+        if (savedContinuation || ordinaryRecovery) checkOnServer(false)
     }
     SideEffect { onHoldNoShow(!inspected || working || resolved || call?.reviewPending == true || local?.continued == true) }
 
     if (!stillCurrent() || (call == null && local == null && !resolved)) return
+    if (resumeContinuationOnly && local?.continued != true) return
     val reviewResolved = resolved || local?.resolved == true
     if (call?.started == true && !call.reviewPending && problem == null && local?.continued != true) return
     val waitingForReview = local != null || call?.reviewPending == true
@@ -121,6 +126,14 @@ internal fun ControlCallAction(
             Text(
                 when {
                     reviewResolved -> appText("Сверка контрольного звонка завершена.", "Шылтыратыуҙы тикшереү тамамланды.")
+                    resumeContinuationOnly && call?.reviewContinued == true -> appText(
+                        "Продолжение записано в дело о посадке.",
+                        "Юлды дауам итеү ултырыу эшенә теркәлде.",
+                    )
+                    resumeContinuationOnly -> appText(
+                        "Отметка о продолжении сохранена на телефоне и ждёт связи.",
+                        "Юлды дауам итеү билдәһе телефонда һаҡланды һәм селтәр көтә.",
+                    )
                     call?.reviewContinued == true -> appText(
                         "Поездку можно продолжить с остальными. Место пассажира сохранено, звонок на сверке.",
                         "Башҡа юлсылар менән юлды дауам итергә була. Юлсының урыны һаҡланды, шылтыратыу тикшерелә.",
@@ -140,7 +153,7 @@ internal fun ControlCallAction(
                 },
                 style = CanonBody, color = CanonText,
             )
-            if (!reviewResolved && call?.reviewContinued != true && local?.continued != true) AppButton(
+            if (!resumeContinuationOnly && !reviewResolved && call?.reviewContinued != true && local?.continued != true) AppButton(
                 text = appText("Продолжить с остальными", "Башҡа юлсылар менән дауам итергә"),
                 onClick = { if (!working) scope.launch { checkOnServer(true) } },
                 modifier = Modifier.testTag("rideshareContinueControlCall"), enabled = inspected && !working,
@@ -231,6 +244,7 @@ internal fun ControlCallAction(
 
 internal fun LazyListScope.activeControlCallItem(
     bookingId: Int?,
+    bookingStatus: String,
     initial: NoShowTerms?,
     decisions: DriverDecisionUi?,
     isCurrent: () -> Boolean,
@@ -239,6 +253,10 @@ internal fun LazyListScope.activeControlCallItem(
 ) {
     val id = bookingId ?: return
     item(key = "trip-control-call") {
+        if (bookingStatus == "onboard") {
+            OfflineControlCallRecovery(id, owner, isCurrent, onServerReached = {}, resumeContinuationOnly = true)
+            return@item
+        }
         val initialCall = initial?.controlCall
         var terms by remember(id, owner, initialCall?.epoch, initialCall?.started, initialCall?.reviewPending,
             initialCall?.reviewContinued, initial?.noShowAt, initial?.needsArriving) { mutableStateOf(initial) }
@@ -268,10 +286,16 @@ internal fun LazyListScope.activeControlCallItem(
 
 /** A local, account-scoped attempt is required before this can render or ask the server. */
 @Composable
-internal fun OfflineControlCallRecovery(bookingId: Int, owner: Long, isCurrent: () -> Boolean, onServerReached: () -> Unit) {
+internal fun OfflineControlCallRecovery(
+    bookingId: Int,
+    owner: Long,
+    isCurrent: () -> Boolean,
+    onServerReached: () -> Unit,
+    resumeContinuationOnly: Boolean = false,
+) {
     var terms by remember(bookingId, owner) { mutableStateOf<NoShowTerms?>(null) }
     ControlCallAction(bookingId, terms, blocked = true, onTerms = {
         terms = it
         if (it.controlCall?.let { call -> call.started && !call.reviewPending } == true) onServerReached()
-    }, isCurrent = isCurrent, canDial = { false }, expectedOwner = owner)
+    }, isCurrent = isCurrent, canDial = { false }, expectedOwner = owner, resumeContinuationOnly = resumeContinuationOnly)
 }

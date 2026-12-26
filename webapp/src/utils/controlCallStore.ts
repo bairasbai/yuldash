@@ -24,7 +24,7 @@ function openStore(): Promise<IDBDatabase> {
   });
 }
 
-async function access(scope: CallAttemptScope, next?: CallAttempt | "release" | "accept"): Promise<CallAttempt | null> {
+async function access(scope: CallAttemptScope, next?: CallAttempt | "release" | "accept" | "retire"): Promise<CallAttempt | null> {
   const db = await openStore();
   try {
     return await new Promise((resolve, reject) => {
@@ -46,6 +46,8 @@ async function access(scope: CallAttemptScope, next?: CallAttempt | "release" | 
           if (previous === "attempted") store.delete(key);
         } else if (next === "accept") {
           if (previous !== "continued" && previous !== "closed") store.put({ epoch: scope.epoch, attempt: "closed" } satisfies StoredCall, key);
+        } else if (next === "retire") {
+          if (previous && previous !== "closed") store.put({ epoch: scope.epoch, attempt: "closed" } satisfies StoredCall, key);
         } else if (next && previous !== "closed" && (next !== "attempted" || previous === null)) {
           store.put({ epoch: scope.epoch, attempt: next } satisfies StoredCall, key);
         }
@@ -60,6 +62,7 @@ export const readCallAttempt = (scope: CallAttemptScope) => access(scope);
 export const claimCallAttempt = async (scope: CallAttemptScope) => await access(scope, "attempted") === null;
 export const continueCallAttempt = async (scope: CallAttemptScope) => await access(scope, "continued") !== "closed";
 export const closeCallAttempt = (scope: CallAttemptScope) => access(scope, "closed");
+export const retireCallAttempt = (scope: CallAttemptScope) => access(scope, "retire");
 export const acceptCallAttempt = (scope: CallAttemptScope) => access(scope, "accept");
 export const releaseRefusedAttempt = (scope: CallAttemptScope) => access(scope, "release");
 

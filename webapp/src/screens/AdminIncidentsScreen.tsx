@@ -58,6 +58,7 @@ const DETOUR_EMERGENCIES: Record<string, [string, string]> = {
 };
 
 function reviewRevision(incident: AdminIncident): number | null {
+  if (incident.type === CALL_REVIEW_TYPE) return incident.control_call_review_revision ?? null;
   return (incident.type === DETOUR_TYPE ? incident.detour_revision : incident.disruption_revision) ?? null;
 }
 
@@ -334,8 +335,9 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
     if (busyId !== null || openFor?.id !== i.id || !noteText) return;
     const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
     const decision = callReview
-      ? i.status === "under_review" && callReviewChoice && !staleDecision && {
+      ? i.status === "under_review" && callReviewChoice && revision != null && !staleDecision && revision === reviewRevision(i) && {
           resolution: callReviewChoice.key, fault: "none", note: noteText,
+          expected_control_call_review_revision: revision,
         }
       : reviewed
       ? reviewChoice && revision != null && !staleDecision && revision === reviewRevision(i) && {
@@ -446,7 +448,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
             const canResolve = callReview ? i.status === "under_review" : detour
               ? i.status === "under_review" || i.status === "appealed"
               : i.status !== "closed" && !(disruption && i.status === "resolved");
-            const requiresReload = staleDecision || (reviewed && (openFor?.revision == null || openFor.revision !== reviewRevision(i)));
+            const requiresReload = staleDecision || ((reviewed || callReview) && (openFor?.revision == null || openFor.revision !== reviewRevision(i)));
             const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
             const choices = callReview ? CALL_REVIEW_RESOLUTIONS : detour ? DETOUR_RESOLUTIONS : disruption ? LATE_DISRUPTION_RESOLUTIONS : RESOLUTIONS;
             const canSave = busyId === null && !!note.trim() &&

@@ -85,7 +85,7 @@ import { BookingTraveler } from "../components/BookingTraveler";
 import { BookingCompositionSummary } from "../components/BookingComposition";
 import DriverBoarding from "../components/DriverBoarding";
 import DriverNoShow from "../components/DriverNoShow";
-import { OfflineControlCallAction } from "../components/ControlCallAction";
+import ControlCallAction, { OfflineControlCallAction } from "../components/ControlCallAction";
 import { DriverStageRecovery } from "../components/DriverStageRecovery";
 import { useDriverStages } from "../utils/useDriverStages";
 import BoardingWait from "../components/BoardingWait";
@@ -1327,6 +1327,10 @@ export default function ActiveTripScreen() {
           )}
           {!trip && st === "confirmed" && !details.paused_points?.includes("pickup") && (
             <OfflineControlCallAction bookingId={bookingId} onRefresh={() => void tickTrip()} />
+          )}
+          {trip?.role === "driver" && st === "onboard" && trip.control_call_review_pending && (
+            <ControlCallAction bookingId={bookingId} terms={trip} busy={phaseBusy || driverStageBlocked} afterBoarding
+              onRefresh={() => void tickTrip()} onStarted={() => void tickTrip()} />
           )}
           {phaseNote && <p className="demand__quiet">{phaseNote}</p>}
           {/* Точка для пассажира: до «Выехал» — зачем, в пути — отправка и её состояние. */}

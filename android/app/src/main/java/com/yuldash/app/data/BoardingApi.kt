@@ -155,7 +155,7 @@ internal object BoardingApi {
                 val role = body.getString("role")
                 val status = body.getString("status")
                 require(role in setOf("driver", "passenger") && status in setOf("pending", "confirmed", "onboard", "done", "cancelled"))
-                ControlCallRead(role == "driver" && status == "confirmed",
+                ControlCallRead(role, status,
                     body.optInt("control_call_epoch", -1).takeIf { it >= 0 }, parseNoShowTerms(body))
             }
 

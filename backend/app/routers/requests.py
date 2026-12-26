@@ -1208,8 +1208,7 @@ def _response_booking_context(session, responses, requests, viewer):
             else:
                 links[r.id] = booking.id
         if viewer.id == r.driver_id and r.ride_id is not None:
-            if (row is None or row[0].status == BookingStatus.cancelled or
-                    (row[0].status == BookingStatus.done and not booking_contacts_open(*row))):
+            if row is None or not booking_contacts_open(*row):
                 closed_segments.add(r.id)
     return links, closed_segments
 

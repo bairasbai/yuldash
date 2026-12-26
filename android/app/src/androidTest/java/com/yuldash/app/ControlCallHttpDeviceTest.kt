@@ -1,5 +1,6 @@
 package com.yuldash.app
 
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,7 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     @Volatile private var roleUnavailable = false
     @Volatile private var serverAccepted = false
     @Volatile private var serverEpoch = 3
+    @Volatile private var serverStatus = "confirmed"
     @Volatile private var recordedReview: Pair<Int, Boolean>? = null
 
     @Before fun authenticateDriver() {
@@ -113,8 +115,36 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
         compose.onNodeWithText("Не пришёл").assertDoesNotExist()
     }
 
+    @Test fun offlineContinuationReachesTheSameReviewAfterAnotherDeviceBoardsPassenger() {
+        loseConfirmationResponse = true
+        mount()
+        dialAndConfirm()
+        compose.waitUntil(10_000) { requests.count { it == "GET /bookings/47/role" } >= 2 }
+        waitForButton("rideshareContinueControlCall")
+        assertEquals(3 to false, recordedReview)
+
+        roleUnavailable = true
+        compose.onNodeWithTag("rideshareContinueControlCall").performClick()
+        compose.waitUntil(10_000) {
+            compose.onNodeWithText("Можно продолжить с остальными. Отметка ждёт связи, место за пассажиром.").isDisplayed()
+        }
+        assertEquals(3 to false, recordedReview)
+
+        serverStatus = "onboard"
+        remount(onboard = true)
+        compose.waitUntil(10_000) { compose.onNodeWithText("Продолжение записано в дело о посадке.").isDisplayed() }
+        assertEquals(3 to true, recordedReview)
+        assertEquals(2, requests.count { it == "POST /bookings/47/control-call/reconciliation" })
+        assertEquals(1, requests.count { it == "POST /bookings/47/control-call" })
+        assertEquals(1, requests.count { it == "GET /bookings/47/details" })
+        compose.onNodeWithTag("rideshareContinueControlCall").assertDoesNotExist()
+        compose.onNodeWithTag("rideshareControlCall").assertDoesNotExist()
+        compose.onNodeWithText("Не пришёл").assertDoesNotExist()
+    }
+
     @Volatile private var shownTerms: NoShowTerms? = null
     private val coldTerms = mutableStateOf(false)
+    private val onboardTrip = mutableStateOf(false)
 
     private fun verify(lang: AppLanguage, dark: Boolean) {
         val ru = lang == AppLanguage.Ru
@@ -132,6 +162,14 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
         compose.setContent {
             if (mounted.value) YuldashTheme(darkTheme = dark) {
                 CompositionLocalProvider(LocalAppLanguage provides lang) {
+                    if (onboardTrip.value) {
+                        LazyColumn {
+                            activeControlCallItem(47, "onboard", null, null, { true }, ApiClient.queueSessionGeneration()) {
+                                error("No-show must be disabled")
+                            }
+                        }
+                        return@CompositionLocalProvider
+                    }
                     var terms by remember { mutableStateOf<NoShowTerms?>(initial.takeUnless { coldTerms.value }) }
                     val call = terms?.controlCall
                     var holdNoShow by remember { mutableStateOf(true) }
@@ -163,12 +201,13 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
         compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private fun remount() {
+    private fun remount(onboard: Boolean = false) {
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
         roleUnavailable = false
         compose.runOnIdle {
             coldTerms.value = true
+            onboardTrip.value = onboard
             mounted.value = true
         }
     }
@@ -182,7 +221,7 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
             serverAccepted -> accepted()
             else -> required(serverEpoch)
         }
-        return MockResponse().setBody(terms.put("role", "driver").put("status", "confirmed").toString())
+        return MockResponse().setBody(terms.put("role", "driver").put("status", serverStatus).toString())
     }
 
     private fun required(epoch: Int) = JSONObject().put("control_call_required", true)

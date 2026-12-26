@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from .. import idempotency, meeting_points, ride_reschedule, rideshare_detour_cases, trip_wake
+from .. import idempotency, meeting_points, ride_control_call, ride_reschedule, rideshare_detour_cases, trip_wake
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -510,7 +510,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
     # Очередь могла прочитать «в пути» до отмены/исправления посадки. Перечитываем под теми
     # же локами Ride→Booking, что у отмены: закрытая поездка не сообщает близким «доехал».
     if not keyed:
-        if body.status == "done" and booking.traveler_name:
+        if body.status == "done":
             ride_reschedule.lock_sqlite_ride(session, booking.ride_id)
         ride = session.exec(select(Ride).where(Ride.id == booking.ride_id)
                             .with_for_update().execution_options(populate_existing=True)).first()
@@ -533,6 +533,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
     moved = 0
     case_notices = []
     if body.status == "done" and booking.status != BookingStatus.done:
+        ride_control_call.require_no_review(booking)
         # Пассажир завершает только ПОСЛЕ «Сел» водителя (решение лида по PR #174, 17.10.2026).
         # Иначе та же неявка другой дверью: не пришёл, а после времени выезда сам «завершил»
         # подтверждённую бронь прямым запросом — и «Не пришёл» водителю уже не поставить.
@@ -561,6 +562,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
         now = utcnow()
         moved = session.execute(update(Booking).where(
             Booking.id == booking.id, Booking.status == BookingStatus.onboard,
+            Booking.control_call_review_pending.is_(False),
         ).values(status=BookingStatus.done, done_at=now,
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
         if moved and review_unanswered:

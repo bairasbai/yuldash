@@ -51,6 +51,7 @@ data class IncidentDto(
     val detourOwnerAnswerTarget: DetourOwnerAnswerTarget? = null,
     val detourDutyFollowup: DetourDutyFollowup? = null,
     val detourDutyAdmin: DetourDutyAdmin? = null,
+    val controlCallReviewRevision: Int? = null,
 ) {
     /** Спор ещё живой — по нему можно что-то сделать. */
     val isActive: Boolean get() = status == "open" || status == "awaiting_response" ||
@@ -110,5 +111,6 @@ internal fun JSONObject.toIncidentDto(): IncidentDto {
         detourOwnerAnswerTarget = optJSONObject("detour_owner_answer_target")?.detourOwnerAnswerTarget(),
         detourDutyFollowup = optJSONObject("detour_followup")?.let { runCatching { it.detourDutyFollowup() }.getOrNull() },
         detourDutyAdmin = optJSONObject("detour_followup_admin")?.let { runCatching { it.detourDutyAdmin() }.getOrNull() },
+        controlCallReviewRevision = (opt("control_call_review_revision") as? Int)?.takeIf { it >= 0 },
     )
 }

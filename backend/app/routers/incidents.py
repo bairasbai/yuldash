@@ -14,7 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field, model_serializer
 from sqlalchemy import or_
-from sqlmodel import Session, select
+from sqlmodel import Session, select, update
 
 from .. import ride_control_call, ride_reschedule, ride_seats, rideshare_detour_cases, rideshare_disruption, rideshare_overbooking
 from .. import rideshare_detour_duty, rideshare_detour_owner_response
@@ -77,6 +77,7 @@ class ResolveIn(BaseModel):
     suspend_days: Optional[int] = Field(None, ge=1, le=3650)
     exclude_rating: bool = False
     shield: bool = False
+    expected_control_call_review_revision: Optional[int] = Field(None, ge=0, strict=True)
     expected_disruption_revision: Optional[int] = Field(None, ge=0)
     expected_detour_revision: Optional[int] = Field(None, ge=0)
 
@@ -155,6 +156,7 @@ class AdminIncidentOut(BaseModel):
     evidence_urls: List[str] = []
     respondent_evidence_urls: List[str] = []
     booking_route: Optional[str] = None
+    control_call_review_revision: Optional[int] = None
     disruption_revision: Optional[int] = None
     disruption_at: Optional[datetime] = None
     disruption_pickup_at: Optional[datetime] = None
@@ -529,8 +531,15 @@ def respond_incident(incident_id: int, body: RespondIn,
     if user.id != inc.respondent_id:
         raise herr(403, "Объясниться может только вторая сторона", "Аңлатманы тик икенсе яҡ бирә ала")
     if inc.type == ride_control_call.REVIEW:
-        inc = session.exec(select(Incident).where(Incident.id == incident_id)
-                           .with_for_update().execution_options(populate_existing=True)).one()
+        # SQLite игнорирует FOR UPDATE. Версию и ответ фиксируем одной транзакцией
+        # только пока решение ещё не принято. Ошибка проверки откатывает обе записи.
+        changed = session.execute(update(Incident).where(
+            Incident.id == incident_id, Incident.respondent_id == user.id,
+            Incident.status == "under_review",
+        ).values(control_call_review_revision=Incident.control_call_review_revision + 1)).rowcount
+        if not changed:
+            raise herr(409, "Спор уже закрыт", "Бәхәс ябылған инде")
+        session.refresh(inc)
     if inc.type == rideshare_detour_cases.INCIDENT_TYPE:
         return _respond_to_detour(session, incident_id, body, user)
     if inc.type == rideshare_disruption.INCIDENT_TYPE:
@@ -823,6 +832,8 @@ def admin_incidents(
             respondent_evidence_urls=urls_from_csv(inc.respondent_evidence_urls),
             booking_route=_context_route(session, inc),
             **_detour_fields(session, inc, admin_id=user.id),
+            **({"control_call_review_revision": inc.control_call_review_revision}
+               if inc.type == ride_control_call.REVIEW else {}),
             **({
                 "disruption_revision": inc.disruption_revision,
                 "disruption_at": inc.disruption_at,
@@ -877,12 +888,19 @@ def _resolve_call_review(session: Session, incident_id: int, body: ResolveIn, mo
     inc = session.exec(select(Incident).where(Incident.id == incident_id).with_for_update()).one()
     if moderator.id in (inc.reporter_id, inc.respondent_id):
         raise herr(403, "Нужен другой модератор.", "Икенсе модератор кәрәк.")
+    if body.expected_control_call_review_revision != inc.control_call_review_revision:
+        raise herr(409, "Появились новые сведения. Обнови обращение.",
+                   "Яңы мәғлүмәт бар. Мөрәжәғәтте яңырт.", code="control_call_review_revision_changed")
     if (inc.status != "under_review" or not booking.control_call_review_pending
             or booking.status not in (BookingStatus.confirmed, BookingStatus.onboard)
             or ride.status not in (RideStatus.active, RideStatus.done)):
         raise herr(409, "Статус изменился. Обнови обращение.", "Хәл үҙгәрҙе. Мөрәжәғәтте яңырт.")
     now = utcnow()
     booking.control_call_review_pending = False
+    booking.boarding_undo_request_id = None
+    booking.boarding_undo_requested_at = None
+    booking.boarding_undo_answer = None
+    booking.control_call_boarding_final = body.resolution == "boarded"
     booking.control_call_at = None
     booking.control_call_epoch += 1
     if body.resolution == "boarded":
@@ -893,6 +911,7 @@ def _resolve_call_review(session: Session, incident_id: int, body: ResolveIn, mo
     else:
         booking.status = BookingStatus.cancelled
         booking.cancelled_at = now
+        booking.onboard_at = None
         booking.cancel_reason = "control_call_review"
         session.flush()
         ride_seats.release(session, ride.id, ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop),

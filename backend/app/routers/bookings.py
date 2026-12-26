@@ -261,7 +261,7 @@ def boarding_undo_left(booking: Booking, now=None) -> int:
 
     Секунды, а не время отметки: часы телефона врут на минуты, а обратный отсчёт от сервера —
     нет. Посадка без `onboard_at` поставлена старым «Я сел» пассажира — её водитель не отменяет."""
-    if booking.status != BookingStatus.onboard or booking.onboard_at is None:
+    if booking.status != BookingStatus.onboard or booking.onboard_at is None or booking.control_call_boarding_final:
         return 0
     left = (booking.onboard_at + BOARDING_UNDO_WINDOW - (now or utcnow())).total_seconds()
     return max(0, int(left))
@@ -2025,6 +2025,7 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
     DONE_EARLY_GRACE до выезда — та же планка, что была у «Я сел». Повтор — тот же ответ без побочек.
     """
     if not keyed:
+        ride_reschedule.lock_sqlite_ride(session, ride.id)
         booking, ride = _lock_meeting_transition(session, booking, ride)
     if booking.status == BookingStatus.onboard:
         if keyed:
@@ -2047,7 +2048,7 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
     if booking.control_call_review_pending:
         if ride.status != RideStatus.active:
             ride_control_call.require_no_review(booking)
-        ride_control_call.record_boarding(session, booking)
+        ride_control_call.record_boarding(session, booking, utcnow())
     # Условный UPDATE: параллельная отмена или неявка не превратится обратно в «в пути».
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.status == BookingStatus.confirmed,
@@ -2144,7 +2145,7 @@ def undo_boarded(booking_id: int, user: User = Depends(current_user), session: S
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.status == BookingStatus.onboard,
         Booking.onboard_at == booking.onboard_at, Booking.onboard_at > now - BOARDING_UNDO_WINDOW,
-        Booking.boarding_undo_request_id.is_(None),
+        Booking.boarding_undo_request_id.is_(None), Booking.control_call_boarding_final.is_(False),
     ).values(boarding_undo_request_id=request_id, boarding_undo_requested_at=now,
              boarding_undo_answer=None).execution_options(synchronize_session=False)).rowcount
     session.commit()
@@ -2199,7 +2200,10 @@ def respond_boarding_undo(booking_id: int, body: BoardingUndoAnswerIn,
         Booking.id == booking.id, Booking.passenger_id == user.id, Booking.status == BookingStatus.onboard,
         Booking.onboard_at == booking.onboard_at, Booking.onboard_at > now - BOARDING_UNDO_WINDOW,
         Booking.boarding_undo_request_id == body.request_id, Booking.boarding_undo_answer.is_(None),
+        Booking.control_call_boarding_final.is_(False),
     ).values(**values).execution_options(synchronize_session=False)).rowcount
+    if moved and body.confirm and booking.control_call_review_pending:
+        ride_control_call.record_boarding(session, booking, now, corrected=True)
     session.commit()
     session.refresh(booking)
     if not moved:

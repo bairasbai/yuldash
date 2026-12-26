@@ -146,8 +146,10 @@ internal suspend fun readBookingNavigation(bookingId: Int, navigation: TripNavig
             }
             Text(appText("Показываем последнее сохранённое состояние. Оно могло измениться.",
                 "Һуңғы һаҡланған хәлде күрһәтәбеҙ. Ул үҙгәргән булыуы мөмкин."), style = CanonBody, color = CanonMutedStrong)
-            if (resumed && mode.snapshot.state.role == "driver" && mode.snapshot.state.status == "confirmed") {
-                OfflineControlCallRecovery(bookingId, owner.generation, ::mayRestore, onRetry)
+            val savedStatus = mode.snapshot.state.status
+            if (resumed && mode.snapshot.state.role == "driver" && savedStatus in setOf("confirmed", "onboard")) {
+                OfflineControlCallRecovery(bookingId, owner.generation, ::mayRestore, onRetry,
+                    resumeContinuationOnly = savedStatus == "onboard")
             }
             if (visible()) TripAuthorityContent(::visible) {
                 val value = requireNotNull(displayed)

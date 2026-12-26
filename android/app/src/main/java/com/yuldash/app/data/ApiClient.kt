@@ -5638,6 +5638,7 @@ object ApiClient {
         compensationKop: Int = 0, strike: Boolean = false, suspendDays: Int? = null,
         excludeRating: Boolean = false, shield: Boolean = false,
         expectedDisruptionRevision: Int? = null, expectedDetourRevision: Int? = null, expectedGeneration: Long? = null,
+        expectedControlCallReviewRevision: Int? = null,
     ): Result<IncidentDto> {
         val body = JSONObject()
             .put("resolution", resolution).put("fault", fault).put("note", note.take(2000))
@@ -5646,9 +5647,10 @@ object ApiClient {
         if (suspendDays != null) body.put("suspend_days", suspendDays)
         if (expectedDisruptionRevision != null) body.put("expected_disruption_revision", expectedDisruptionRevision)
         if (expectedDetourRevision != null) body.put("expected_detour_revision", expectedDetourRevision)
+        if (expectedControlCallReviewRevision != null) body.put("expected_control_call_review_revision", expectedControlCallReviewRevision)
+        val versioned = expectedDetourRevision != null || expectedControlCallReviewRevision != null
         return call("POST", "/admin/incidents/$id/resolve", body, auth = true, expectedGeneration = expectedGeneration,
-            singleAttemptMutation = expectedDetourRevision != null, retryOnNetwork = expectedDetourRevision == null,
-            withoutAuthReplay = expectedDetourRevision != null).map { it.toIncidentDto() }
+            singleAttemptMutation = versioned, retryOnNetwork = !versioned, withoutAuthReplay = versioned).map { it.toIncidentDto() }
     }
 
     /** Админ: закрыть посылку вручную (разобрали спор офлайн).

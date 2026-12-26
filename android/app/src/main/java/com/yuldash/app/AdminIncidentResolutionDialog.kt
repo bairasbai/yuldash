@@ -99,8 +99,9 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
 
     val detour = inc.type == AGREED_DETOUR_INCIDENT_TYPE
     val controlCallReview = inc.type == CONTROL_CALL_REVIEW_TYPE
+    val callRevision = inc.controlCallReviewRevision.takeIf { controlCallReview }
     val refresh = (inc.isDriverDisruption && inc.disruptionRevision == null) ||
-        (detour && inc.detourRevision == null) || stale
+        (detour && inc.detourRevision == null) || (controlCallReview && callRevision == null) || stale
     val refreshHint = appText("Обнови материалы перед решением.", "Ҡарар алдынан мәғлүмәтте яңырт.")
     val errFallback = appText("Не получилось сохранить решение. Проверь сеть.", "Ҡарарҙы һаҡлап булманы. Селтәрҙе тикшер.")
     val chosen = resolutionOptions.firstOrNull { it.key == resolution }
@@ -270,6 +271,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                             expectedDisruptionRevision = inc.disruptionRevision.takeIf { inc.isDriverDisruption },
                             expectedDetourRevision = inc.detourRevision.takeIf { detour },
                             expectedGeneration = session,
+                            expectedControlCallReviewRevision = callRevision,
                         )
                         if (!isActive || !ApiClient.isCurrentSession(session)) return@launch
                         result.onSuccess { onReload() }.onFailure {
@@ -284,8 +286,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                                     onReload()
                                     return@launch
                                 }
-                                stale = fresh == null || if (controlCallReview) fresh.status != "under_review"
-                                else fresh.detourRevision != inc.detourRevision
+                                stale = controlCallReview || fresh == null || fresh.detourRevision != inc.detourRevision
                             }
                             err = refusal?.message ?: errFallback
                         }

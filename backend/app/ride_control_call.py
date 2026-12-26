@@ -99,6 +99,7 @@ def reconcile(session: Session, booking: Booking, ride: Ride, case: Incident | N
         )
     if continued and not booking.control_call_review_continued:
         booking.control_call_review_continued = True
+        case.control_call_review_revision += 1
         case.description += " Водитель продолжил путь. / Йөрөтөүсе юлын дауам итте."
         case.updated_at = now
     result = {"state": "pending", "continued": booking.control_call_review_continued}
@@ -108,10 +109,13 @@ def reconcile(session: Session, booking: Booking, ride: Ride, case: Incident | N
     return result
 
 
-def record_boarding(session: Session, booking: Booking) -> None:
+def record_boarding(session: Session, booking: Booking, now: datetime, *, corrected: bool = False) -> None:
     case = find_case(session, booking, booking.control_call_epoch)
     if case is None or case.status != "under_review":
         require_no_review(booking)
-    message = " Водитель отметил посадку. / Йөрөтөүсе ултырыуҙы билдәләне."
-    if message not in case.description:
-        case.description += message
+    case.control_call_review_revision += 1
+    case.updated_at = now
+    seated = " Водитель отметил посадку. / Йөрөтөүсе ултырыуҙы билдәләне."
+    undone = " Пассажир подтвердил исправление посадки. / Пассажир ултырыуҙы төҙәтеүҙе раҫланы."
+    # Ограниченный объём карточки. Сохраняем только последнее состояние отметки.
+    case.description = case.description.replace(seated, "").replace(undone, "") + (undone if corrected else seated)
