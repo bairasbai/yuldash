@@ -1,18 +1,23 @@
 package com.yuldash.app
 
+import android.os.SystemClock
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.printToString
 import com.yuldash.app.data.parseNoShowTerms
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.NoShowTerms
@@ -24,8 +29,20 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 
 class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
+    private data class RoleReply(
+        val code: Int,
+        val status: String? = null,
+        val epoch: Int? = null,
+        val started: Boolean = false,
+        val waitSeconds: Int? = null,
+    )
+
+    private val roleReplies = CopyOnWriteArrayList<RoleReply>()
+    @Volatile private var coldMountObserved = false
+    @Volatile private var coldHoldNoShow: Boolean? = null
     @Volatile private var confirmedEpoch: Int? = null
     @Volatile private var dialed: String? = null
     @Volatile private var loseConfirmationResponse = false
@@ -72,9 +89,24 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
         mount()
         dialAndConfirm()
         waitForButton("rideshareRetryControlCall")
+        assertEquals(3, confirmedEpoch)
+        assertEquals(RoleReply(503), roleReplies.lastOrNull())
         compose.onNodeWithText("Не пришёл").assertDoesNotExist()
+        val repliesBeforeRemount = roleReplies.size
         remount()
-        compose.waitUntil(10_000) { compose.onNodeWithText("Не пришёл").isDisplayed() }
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        recoveryStage("cold mount", deadline) { coldMountObserved }
+        recoveryStage("fresh role response", deadline) { roleReplies.size > repliesBeforeRemount }
+        assertEquals("First role response after remount", RoleReply(200, "confirmed", 3, true, 600),
+            roleReplies[repliesBeforeRemount])
+        recoveryStage("server deadline published", deadline) {
+            val terms = shownTerms
+            val call = terms?.controlCall
+            terms?.noShowAt == "2090-04-10T07:10:00" && call?.epoch == 3 &&
+                call.started && !call.reviewPending && call.eligibleAtElapsedMs != null
+        }
+        recoveryStage("no-show released by local gate", deadline) { coldHoldNoShow == false }
+        recoveryStage("no-show semantics", deadline) { compose.onNodeWithText("Не пришёл").isDisplayed() }
         compose.onNodeWithText("Не пришёл").assertIsNotEnabled()
         assertEquals(1, requests.count { it == "POST /bookings/47/control-call" })
         assertEquals(null, recordedReview)
@@ -173,6 +205,12 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
                     var terms by remember { mutableStateOf<NoShowTerms?>(initial.takeUnless { coldTerms.value }) }
                     val call = terms?.controlCall
                     var holdNoShow by remember { mutableStateOf(true) }
+                    SideEffect {
+                        if (coldTerms.value) {
+                            coldMountObserved = true
+                            coldHoldNoShow = holdNoShow
+                        }
+                    }
                     ControlCallAction(47, terms, false, { result ->
                         shownTerms = result
                         terms = result
@@ -201,6 +239,19 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
         compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
     }
 
+    private fun recoveryStage(stage: String, deadline: Long, ready: () -> Boolean) {
+        try {
+            compose.waitUntil((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L)) { ready() }
+        } catch (failure: ComposeTimeoutException) {
+            val tree = runCatching { compose.onRoot().printToString() }.getOrDefault("<no semantics root>")
+            throw AssertionError(
+                "$stage; coldMount=$coldMountObserved; roleReplies=$roleReplies; terms=$shownTerms; " +
+                    "hold=$coldHoldNoShow; review=$recordedReview; requests=$requests\n$tree",
+                failure,
+            )
+        }
+    }
+
     private fun remount(onboard: Boolean = false) {
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
@@ -213,7 +264,10 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     }
 
     private fun role(): MockResponse {
-        if (roleUnavailable) return MockResponse().setResponseCode(503)
+        if (roleUnavailable) {
+            roleReplies += RoleReply(503)
+            return MockResponse().setResponseCode(503)
+        }
         val review = recordedReview
         val terms = when {
             review != null -> JSONObject().put("control_call_epoch", review.first)
@@ -221,7 +275,11 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
             serverAccepted -> accepted()
             else -> required(serverEpoch)
         }
-        return MockResponse().setBody(terms.put("role", "driver").put("status", serverStatus).toString())
+        val body = terms.put("role", "driver").put("status", serverStatus)
+        roleReplies += RoleReply(200, body.getString("status"),
+            body.optInt("control_call_epoch", -1).takeIf { it >= 0 }, body.optBoolean("control_call_started"),
+            body.optInt("no_show_wait_sec", -1).takeIf { it >= 0 })
+        return MockResponse().setBody(body.toString())
     }
 
     private fun required(epoch: Int) = JSONObject().put("control_call_required", true)
