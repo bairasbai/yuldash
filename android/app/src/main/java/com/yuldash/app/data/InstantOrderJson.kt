@@ -43,11 +43,15 @@ internal fun JSONObject.toInstantOrderSnapshot(): InstantOrderDto {
 }
 
 private fun JSONObject.hasValidRoutePoints(): Boolean =
-    hasValidOptionalCoordinate("from_lat", 90.0) && hasValidOptionalCoordinate("to_lat", 90.0) &&
-        hasValidOptionalCoordinate("from_lng", 180.0) && hasValidOptionalCoordinate("to_lng", 180.0)
+    hasValidPoint("from_lat", "from_lng") && hasValidPoint("to_lat", "to_lng")
 
-private fun JSONObject.hasValidOptionalCoordinate(key: String, limit: Double): Boolean =
-    !has(key) || (opt(key) as? Number)?.toDouble()?.let { it in -limit..limit } == true
+private fun JSONObject.hasValidPoint(lat: String, lng: String): Boolean {
+    // Старый ответ мог не содержать точку целиком. Одну ось нельзя достраивать нулём.
+    if (!has(lat) && !has(lng)) return true
+    val latitude = (opt(lat) as? Number)?.toDouble() ?: return false
+    val longitude = (opt(lng) as? Number)?.toDouble() ?: return false
+    return latitude in -90.0..90.0 && longitude in -180.0..180.0
+}
 
 private fun JSONObject.pendingVersion() =
     (optJSONObject("pending_destination")?.opt("asked_at") as? String)?.ifBlank { null }

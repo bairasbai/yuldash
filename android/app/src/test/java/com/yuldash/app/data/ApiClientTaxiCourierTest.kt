@@ -108,6 +108,34 @@ class ApiClientTaxiCourierTest {
     }
 
     @Test
+    fun taxiRoutePointsRequireCompletePairsForRecoveryAndDetail() {
+        fun row() = JSONObject().put("id", 91).put("role", "passenger").put("status", "accepted")
+        fun recover(order: JSONObject) = JSONObject().put("items", org.json.JSONArray().put(order))
+            .toMyInstantOrders(activeFirst = true, ownerId = 11).single()
+        fun reject(order: JSONObject) {
+            assertTrue("Recovery accepted $order", runCatching { recover(order) }.exceptionOrNull() is java.io.IOException)
+            assertTrue("Detail accepted $order", runCatching { order.toInstantOrderSnapshot() }.exceptionOrNull() is java.io.IOException)
+        }
+        for (point in listOf("from", "to")) {
+            val lat = "${point}_lat"
+            val lng = "${point}_lng"
+            reject(row().put(lat, 54.735))
+            reject(row().put(lng, 55.958))
+            reject(row().put(lat, JSONObject.NULL).put(lng, 55.958))
+            reject(row().put(lat, 54.735).put(lng, JSONObject.NULL))
+            reject(row().put(lat, -90.1).put(lng, 55.958))
+            reject(row().put(lat, 54.735).put(lng, 180.1))
+            val valid = row().put(lat, -90.0).put(lng, 180.0)
+            for (order in listOf(recover(valid), valid.toInstantOrderSnapshot())) {
+                val pair = if (point == "from") order.fromLat to order.fromLng else order.toLat to order.toLng
+                assertEquals(-90.0 to 180.0, pair)
+            }
+        }
+        assertEquals(91, recover(row()).id)
+        assertEquals(91, row().toInstantOrderSnapshot().id)
+    }
+
+    @Test
     fun unreadableTaxiDetailsCannotSupplyActionOrRoute() = runBlocking {
         for (badFields in listOf(""""id":91.9""", """"id":91,"driver_id":11.9""", """"id":91,"from_lat":null""")) {
             server.enqueue(json("""{$badFields,"status":"accepted","role":"driver"}"""))
