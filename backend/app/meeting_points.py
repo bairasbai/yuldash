@@ -265,7 +265,8 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     if is_passenger or is_driver:
         out.update(booking_party_fields(booking))
         out["baggage_surcharge_requested"] = booking.baggage_surcharge_rubles is not None
-    open_for_driver = is_driver and status in ("confirmed", "onboard") and not review_hides_trip(booking, ride)
+    hidden_for_review = is_driver and review_hides_trip(booking, ride)
+    open_for_driver = is_driver and status in ("confirmed", "onboard") and not hidden_for_review
     see_points = is_passenger or open_for_driver
 
     has_meet = booking.meet_lat is not None or booking.meet_note or booking.meet_landmark_id is not None
@@ -301,8 +302,8 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     out["meeting_proposal_pending"] = proposal is not None
     if is_passenger or is_driver:
         _project_seasonal_availability(session, booking, ride, out, "pickup", "dropoff")
-    if status in (BookingStatus.cancelled.value, BookingStatus.done.value):
-        # Сделки больше нет: контакты взрослого не читаются повторами закрытой брони (PR150),
+    if hidden_for_review or status in (BookingStatus.cancelled.value, BookingStatus.done.value):
+        # Спорное место и закрытая бронь не дают водителю контакты взрослого при повторе,
         # а водитель теряет и остановки, и точные точки сразу (RS-03 §3.6) — независимо от окна связи.
         out["minor_guardian_name"] = ""
         out["minor_guardian_phone"] = ""

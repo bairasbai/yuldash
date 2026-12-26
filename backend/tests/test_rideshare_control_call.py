@@ -570,3 +570,54 @@ def test_support_must_see_latest_events_and_its_decision_ends_undo(client, user_
             assert booking.status == BookingStatus.cancelled and booking.onboard_at is None
             assert not visibility.cancelled_in_transit(booking)
             assert not visibility.transit_cancel_car_open(booking, clock[0])
+
+
+@pytest.mark.parametrize("minor", [True, False])
+def test_continued_review_hides_driver_fields_on_confirm_and_receipt(client, user_factory, clock, monkeypatch, minor):
+    from uuid import uuid4
+    from app.models import CommandReceipt
+
+    driver, passenger, _, bid = fixture(user_factory, clock, stop=True)
+    monkeypatch.setattr(bookings, "_ensure_route_coords", lambda *_: None)
+    clock[0] += timedelta(minutes=25)
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.arriving_at = clock[0]
+        booking.dropoff_stop = "Акъяр"
+        if minor:
+            booking.minor_passenger = True
+            booking.minor_guardian_name = "Тестовый опекун"
+            booking.minor_guardian_phone = "+70000000000"
+        else:
+            booking.traveler_name = "Тестовый пассажир"
+        session.commit()
+    url = f"/bookings/{bid}"
+    key = "cmd1_" + uuid4().hex
+
+    def keyed(request_key):
+        return client.post(url + "/commands/v1/confirm",
+                           headers={**driver["auth"], "Idempotency-Key": request_key})
+
+    before = keyed(key)
+    assert before.status_code == 200, before.text
+    assert before.json()["pickup_stop"] == "Ургаза" and before.json()["dropoff_stop"] == "Акъяр"
+    if minor:
+        assert before.json()["minor_guardian_name"] and before.json()["minor_guardian_phone"]
+    with Session(engine) as session:
+        receipt = session.exec(select(CommandReceipt).where(CommandReceipt.request_key == key)).one()
+        assert receipt.state == "applied" and receipt.ref_id == bid
+    assert reconcile(client, driver, bid).status_code == 200
+    if not minor:
+        assert client.get(url + "/details", headers=driver["auth"]).json()["traveler_name"] == "Тестовый пассажир"
+    assert reconcile(client, driver, bid, True).status_code == 200
+    details = client.get(url + "/details", headers=driver["auth"]).json()
+    assert details["traveler_name"] is None and details["traveler_name_remaining_ms"] is None
+    mine = client.get(url + "/details", headers=passenger["auth"]).json()
+    assert mine["pickup_stop"] == "Ургаза" and mine["dropoff_stop"] == "Акъяр"
+    if not minor:
+        assert mine["traveler_name"] == "Тестовый пассажир"
+    for response in (client.post(url + "/confirm", headers=driver["auth"]), keyed(key), keyed("cmd1_" + uuid4().hex)):
+        assert response.status_code == 200, response.text
+        dto = response.json()
+        assert dto["minor_guardian_name"] == dto["minor_guardian_phone"] == ""
+        assert dto["pickup_stop"] is dto["dropoff_stop"] is None

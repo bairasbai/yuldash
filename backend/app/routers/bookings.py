@@ -1265,11 +1265,12 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # и видел телефон мамы. Она в приложении не зарегистрирована, согласия не давала и удалить
     # свой номер не может никак. После поездки держим то же окно, что и для телефона самого
     # пассажира: пока идёт разбор и связь ещё нужна — открыто, дальше закрыто.
-    guardian_visible = (
-        is_driver and not ride_control_call.review_hides_trip(booking, ride)
-        and booking.status != BookingStatus.cancelled
+    traveler_visible = (
+        booking.status != BookingStatus.cancelled
         and (booking.status != BookingStatus.done or unlocked)
+        and not (is_driver and ride_control_call.review_hides_trip(booking, ride))
     )
+    guardian_visible = is_driver and traveler_visible
     # Место посадки: пассажиру — своё всегда; водителю — по правилу контактов взрослого (живая бронь
     # и недавно завершённая), как в `/driver/bookings` (P3).
     entry = snapshot_cached()
@@ -1314,8 +1315,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "driver_pay_methods": methods_for_driver(session, ride.driver_id) if passenger_ride(ride) else [],
         "driver_name": (driver.name if driver and driver.name else "Водитель"),
         "passenger_name": (passenger.name if passenger and passenger.name else "Пассажир"),
-        **_traveler_details(booking, ride, booking.status != BookingStatus.cancelled and
-                            (booking.status != BookingStatus.done or unlocked)),
+        **_traveler_details(booking, ride, traveler_visible),
         # Подросток — нет: у водителя прямая связь со взрослым (minor_guardian_phone), а не с ребёнком
         # (правило Q14, decisions.md; ревью Opus 23.10, P1-2).
         "passenger_phone": (passenger.phone if (unlocked and is_driver and passenger and not booking.minor_passenger) else ""),
