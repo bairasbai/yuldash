@@ -187,7 +187,7 @@ private fun TaxiRidesTotalsCard(d: DriverTaxiRidesDto, modifier: Modifier = Modi
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 MoneyLine(
                     Icons.Default.Payments, CanonMint, CanonGreen2,
-                    appText("Пассажиры заплатили", "Юлаусылар түләне"),
+                    appText("Стоимость поездок", "Сәфәрҙәр хаҡы"),
                     "${fmtRub(d.totalPriceRub)} ₽",
                     CanonText,
                 )
@@ -256,20 +256,44 @@ private fun TaxiRideRow(r: DriverTaxiRideDto, modifier: Modifier = Modifier, onC
             // Проверяемая арифметика: две колонки, чтобы длинный башкирский переносился,
             // а не выдавливал сумму за край.
             Surface(color = CanonBg, shape = CanonItemShape) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    TaxiLedgerCell(
-                        label = appText("Цена", "Хаҡ"),
-                        value = "${fmtRub(r.priceRub)} ₽",
-                        valueColor = CanonMutedStrong,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    TaxiLedgerCell(
-                        label = appText("Комиссия", "Комиссия"),
-                        value = "− " + kopToRub(r.feeKop),
-                        valueColor = CanonWarn,
-                        modifier = Modifier.weight(1f),
-                    )
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = CanonSpace.lg, vertical = CanonSpace.md),
+                    verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
+                        TaxiLedgerCell(
+                            label = appText("Цена", "Хаҡ"),
+                            value = "${fmtRub(r.priceRub)} ₽",
+                            valueColor = CanonMutedStrong,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TaxiLedgerCell(
+                            label = appText("Комиссия", "Комиссия"),
+                            value = "− " + kopToRub(r.feeKop),
+                            valueColor = CanonWarn,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    if (r.promoDiscountKop > 0 || r.promoCompKop > 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
+                            if (r.promoDiscountKop > 0) {
+                                TaxiLedgerCell(
+                                    label = appText("Промокод", "Ташлама коды"),
+                                    value = "− " + kopToRub(r.promoDiscountKop),
+                                    valueColor = CanonMutedStrong,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (r.promoCompKop > 0) {
+                                TaxiLedgerCell(
+                                    label = appText("Возврат Юлдаша", "Юлдаш ҡайтарыуы"),
+                                    value = "+ " + kopToRub(r.promoCompKop),
+                                    valueColor = CanonMutedStrong,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

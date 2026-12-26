@@ -5272,6 +5272,8 @@ object ApiClient {
                         priceRub = r.optInt("price"),
                         feeKop = r.optInt("fee_kop"),
                         netKop = r.optInt("net_kop"),
+                        promoDiscountKop = (r.opt("promo_discount_kop") as? Int) ?: 0,
+                        promoCompKop = (r.opt("promo_comp_kop") as? Int) ?: 0,
                         paid = r.optBoolean("paid"),
                         unpaidConfirmed = r.optBoolean("unpaid_confirmed"),
                         paymentMethod = r.optString("payment_method"),
@@ -7111,6 +7113,8 @@ data class DriverTaxiRideDto(
     // Разбор подтвердил: по этой поездке пассажир не заплатил (волна 190). Старый сервер
     // поля не присылает → false, и строка выглядит как прежде.
     val unpaidConfirmed: Boolean = false,
+    val promoDiscountKop: Int = 0,
+    val promoCompKop: Int = 0,
 )
 
 /** Список поездок водителя + итоги (GET /driver/taxi-rides). */
