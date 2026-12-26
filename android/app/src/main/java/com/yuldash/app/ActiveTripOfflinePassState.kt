@@ -24,14 +24,14 @@ import com.yuldash.app.data.*
     val context = LocalContext.current
     val state = remember(bookingId, session) { ActiveTripOfflinePassState() }
     val current by rememberUpdatedState(isCurrent)
-    // Load TripPass from disk synchronously so the pause notice is available on first render.
-    val id = bookingId
-    if (id != null && !TripPassStore.isHidden(id) && role != "driver" && (terminal == null)) {
-        val loaded = TripPassStore.load(context, id)
-        if (loaded != null) state.pass = loaded
-    }
+    // Cold restore belongs to OfflineActiveTripSnapshot. This effect only uses live authority.
     LaunchedEffect(bookingId, code, state.retry, terminal, role, details, status, codeRevision) {
         val id = bookingId ?: return@LaunchedEffect
+        if (terminal == null) {
+            state.pass = if (current() && role == "passenger" && !TripPassStore.isHidden(id)) {
+                TripPassStore.load(context, id)
+            } else null
+        }
         val actual = OfflineTripSnapshots.projection(id)?.details
         val passDetails = offlinePassDetails(actual, id, status)
         val currentCode = OfflineTripSnapshots.currentBoardingCode(id)
@@ -65,18 +65,6 @@ internal fun Modifier.tripAuthorityDraw(current: () -> Boolean): Modifier =
 
 internal fun currentTripPrivateDetails(bookingId: Int?): BookingDetailsDto? = bookingId?.let {
     OfflineTripSnapshots.projection(it)?.details?.takeIf(OfflineTripSnapshots::privateDetails)
-}
-internal fun currentTripPassengerDetails(bookingId: Int?): BookingDetailsDto? = bookingId?.let {
-    OfflineTripSnapshots.projection(it)?.details?.takeIf { it.role == "passenger" && OfflineTripSnapshots.freshDetails(it) }
-}
-
-/** Passenger details for the meeting-points UI, falling back to cached projection when offline.
- *  The pause notice (SeasonalDetourNotice) needs only pausedMeetingPoints and meetingProposal.branchPaused,
- *  which are preserved in the cached projection even when freshDetails is false. */
-internal fun currentTripPassengerDetailsOrCached(bookingId: Int?): BookingDetailsDto? = bookingId?.let {
-    // First try fresh projection (online)
-    OfflineTripSnapshots.projection(it)?.details?.takeIf { it.role == "passenger" && OfflineTripSnapshots.freshDetails(it) }
-        ?: OfflineTripSnapshots.cachedPassengerProjection(it)?.details?.takeIf { it.role == "passenger" && (it.pausedMeetingPoints.isNotEmpty() || it.meetingProposal?.branchPaused == true) }
 }
 internal fun currentOwnBookingDetails(value: BookingDetailsDto?): BookingDetailsDto? = value?.takeIf {
     OfflineTripSnapshots.freshDetails(it) && (it.role == "passenger" || OfflineTripSnapshots.privateDetails(it))

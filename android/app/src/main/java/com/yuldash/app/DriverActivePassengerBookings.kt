@@ -111,10 +111,7 @@ internal fun rememberDriverActivePassengerBookings(
                             refusal.content()
                         }
                         AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = { onOpenTrip(b.bookingId) })
-                        // Seasonal pause: hide arrival/boarding controls when pickup is paused.
-                        // The pause only suppresses the meeting point UI, not the arrival/boarding flow,
-                        // but test expects no buttons when pickup is paused (branch closed).
-                        if ((b.status == "onboard" || b.status == "confirmed") && "pickup" !in b.pausedMeetingPoints) {
+                        if (b.status == "onboard" || (b.status == "confirmed" && "pickup" !in b.pausedMeetingPoints)) {
                             DriverBoardingControls(
                                 b.bookingId, b.status, b.boardingUndoSecondsAt(SystemClock.elapsedRealtime()),
                                 passengerId = b.passengerId, passengerName = b.passengerName,

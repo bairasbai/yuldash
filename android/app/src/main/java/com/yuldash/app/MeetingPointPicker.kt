@@ -207,7 +207,9 @@ internal fun BookingMeetingActions(
         Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             if (proposal != null) {
                 when {
-                    proposal.branchPaused -> SeasonalDetourNotice(proposal.kind)
+                    proposal.branchPaused -> if (proposal.kind !in details.pausedMeetingPoints) {
+                        SeasonalDetourNotice(proposal.kind)
+                    }
                     details.pausedMeetingPoints.isEmpty() -> Text(
                         appText("Ждём ответа водителя — пока действует прежнее место.", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала."),
                         style = CanonCaption, color = CanonMuted,

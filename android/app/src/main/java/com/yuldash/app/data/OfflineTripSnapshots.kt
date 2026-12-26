@@ -242,11 +242,11 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     }
     @Synchronized fun projection(bookingId: Int): TripPrivateProjection? = details[bookingId]?.takeIf { freshDetails(it.details) }
 
-    /** Cached passenger projection for offline pause notice.
-     *  Returns the projection even when not fresh, if it's a passenger booking with pause data.
-     *  Used by active trip screen to show SeasonalDetourNotice when API is blocked. */
-    @Synchronized fun cachedPassengerProjection(bookingId: Int): TripPrivateProjection? = details[bookingId]?.takeIf {
-        it.details.role == "passenger" && (it.details.pausedMeetingPoints.isNotEmpty() || it.details.meetingProposal?.branchPaused == true)
+    @Synchronized fun cachedPassengerPauseKinds(bookingId: Int): List<String> {
+        val value = details[bookingId]?.takeIf { current(it.owner) && it.details.role == "passenger" }?.details
+            ?: return emptyList()
+        val proposalKind = value.meetingProposal?.takeIf { it.branchPaused }?.kind
+        return (value.pausedMeetingPoints + listOfNotNull(proposalKind)).distinct()
     }
 
     @Synchronized fun forgetDetails(bookingId: Int) { details.remove(bookingId); driverCodes.remove(bookingId); changed() }

@@ -887,10 +887,6 @@ internal fun BookingScreen(
                             }
                         }
                     }
-                    currentOwnBookingDetails(details)?.let { fareDetails ->
-                        fareDetails.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
-                        fareDetails.meetingProposal?.takeIf { it.branchPaused }?.let { SeasonalDetourNotice(it.kind) }
-                    }
                     PassengerMeetingPoints(currentOwnBookingDetails(details), isCurrentParent = ::isBookingDisplayCurrent,
                         completionScope = bookingScope, detourActions = detourUi?.card) { detailsReload++ }
                     if (!bookingCancelled) driverRefusal?.content?.invoke()
@@ -1458,7 +1454,6 @@ internal fun ActiveTripContent(
         if (undoSec != null) boardingUndoSec = undoSec
         return true
     }
-    // F11: офлайн-паспорт брони. Читаем СРАЗУ из локального (secure) хранилища — данные видны без сети.
     val authorityRevision by OfflineTripSnapshots.version.collectAsState()
     fun isTripSessionCurrent() = voiceScope.isActive && ApiClient.isCurrentSession(tripSession) && OfflineTripSnapshots.currentOwner() == tripOwner && (isCurrentParent?.invoke() != false)
     // Only receipt navigation can use the lifetime of its explicit, stronger parent.
@@ -1466,10 +1461,10 @@ internal fun ActiveTripContent(
         OfflineTripSnapshots.currentOwner() == tripOwner &&
         (isCurrentReceiptParent?.invoke() ?: (voiceScope.isActive && isCurrentParent?.invoke() != false))
     val codeRevision = bookingId?.let { OfflineTripSnapshots.projection(it)?.codeProof?.request?.ticket?.sequence }
-    // Load TripPass unconditionally for passengers so pause notice works on cold restart.
-    // The CODE loading logic inside only runs when allowsLive is true.
-    val offlinePassState = rememberActiveTripOfflinePass(bookingId, tripSession, boardingCode, bookingStatus.takeIf { it in setOf("done", "cancelled") }, role, pickupDetails, bookingStatus, codeRevision) { isTripSessionCurrent() }
-    var tripPass by offlinePassState::pass
+    val offlinePassState = rememberActiveTripOfflinePass(bookingId, tripSession, boardingCode, bookingStatus.takeIf { it in setOf("done", "cancelled") }, role, pickupDetails, bookingStatus, codeRevision) {
+        isTripSessionCurrent() && bookingId?.let(OfflineTripSnapshots::allowsLive) == true
+    }
+    val tripPass = authorityRevision.let { offlinePassState.pass?.takeIf(OfflineTripSnapshots::matchesPass) }
     fun isTripDetailsCurrent() = voiceScope.isActive && isTripSessionCurrent() && bookingStatus != "done" && bookingStatus != "cancelled"
     fun isTripChatActive() = isTripDetailsCurrent() && (bookingId == null || OfflineTripSnapshots.allowsLive(bookingId))
     val verifiedCancellation = authorityRevision.let { bookingId?.let(OfflineTripSnapshots::terminal) }?.takeIf {
@@ -1750,8 +1745,8 @@ internal fun ActiveTripContent(
     } else null
     ActiveTripTerminalCleanup(bookingId, terminalBooking, tripSession, role, inTransit,
         onPassDropped = {
-            inTransit.keep(tripPass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
-            tripPass = null
+            inTransit.keep(offlinePassState.pass)   // машина и госномер из паспорта остаются на экране помощи, телефон — нет
+            offlinePassState.pass = null
         },
         onFinish = onTripEnd, keepCancelledScreen = replacement?.keepCancelledScreen == true ||
             (role == "passenger" && (detourReport?.keepCancelledScreen == true ||
@@ -2103,10 +2098,12 @@ internal fun ActiveTripContent(
                         if (showChat || !isTripChatActive()) null else currentFareDetails()
                     }
                 }
-                // On cold restart the in-memory projection is empty, but the offline TripPass
-                // (loaded from disk) still has pausedMeetingPoints. Use it for the pause notice.
-                tripPass?.pausedMeetingPoints?.forEach { SeasonalDetourNotice(it) }
-                PassengerMeetingPoints(currentTripPassengerDetailsOrCached(bookingId), isCurrentParent = ::isTripChatActive,
+                val passengerDetails = currentTripPrivateDetails(bookingId)?.takeIf { it.role == "passenger" }
+                if (passengerDetails == null && role == "passenger" && isTripChatActive()) {
+                    bookingId?.let(OfflineTripSnapshots::cachedPassengerPauseKinds)
+                        ?.forEach { SeasonalDetourNotice(it) }
+                }
+                PassengerMeetingPoints(passengerDetails, isCurrentParent = ::isTripChatActive,
                     completionScope = voiceScope, detourActions = detourUi?.passengerCard) { voiceScope.launch { loadTripDetails() } }
                 currentTripPrivateDetails(bookingId)?.takeIf { it.role == "driver" }?.let { details ->
                     details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
@@ -2118,12 +2115,7 @@ internal fun ActiveTripContent(
             // F11: офлайн-режим — сервер недоступен, но паспорт поездки сохранён локально.
             if (offline && tripPass != null) {
                 item { OfflineTripBanner(modifier = Modifier.appearIn(0)) }
-                item {
-                    // A known newer server code must not be contradicted by the old offline copy.
-                    val stored = tripPass!!
-                    val shown = stored
-                    TripPassCard(pass = shown, modifier = Modifier.appearIn(1))
-                }
+                item { TripPassCard(pass = tripPass, modifier = Modifier.appearIn(1)) }
             }
             // F12 «Зимний протокол»: спокойное напоминание в морозную ночь (ноя–мар + ночь).
             if (frostyNight) {
