@@ -179,11 +179,22 @@ def test_price_only_edit_keeps_device_request_and_explicit_null_clears_it(client
     assert clear.json()["child_restraint_request"] is None and not clear.json()["child_seat"]
 
 
+def test_full_route_review_returns_both_displayable_endpoints(client, opportunity):
+    driver, passenger, rid = opportunity
+    reqid = add_request(client, passenger, frm="Сибай", to="Акъяр", child_restraint_request=SEAT)["id"]
+    result = review(client, driver, reqid, rid)
+    assert result.status_code == 200, result.text
+    assert (result.json()["pickup_stop"], result.json()["dropoff_stop"]) == ("Сибай", "Акъяр")
+    assert_no_booking(rid, reqid)
+
+
 def test_offer_requests_do_not_reserve_and_disjoint_legs_can_reuse_the_device(client, opportunity, user_factory):
     driver, first, rid = opportunity
     second = user_factory("Второй синтетический пассажир")
     first_request = add_request(client, first, frm="Сибай", to="Ургаза", child_restraint_request=SEAT)["id"]
     second_request = add_request(client, second, frm="Бурибай", to="Акъяр", child_restraint_request=SEAT)["id"]
+    assert review(client, driver, first_request, rid).json()["pickup_stop"] == "Сибай"
+    assert review(client, driver, second_request, rid).json()["dropoff_stop"] == "Акъяр"
     first_offer = displayed_offer(client, driver, first, rid, first_request)
     second_offer = displayed_offer(client, driver, second, rid, second_request)
     assert_no_booking(rid, first_request)

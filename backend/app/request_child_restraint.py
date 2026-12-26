@@ -100,4 +100,5 @@ def review(session: Session, req: RideRequest, ride: Ride, profile: DriverProfil
     stock.require_offer_stock(session, ride, profile, count, ride_seats.span(ride, *section))
     make, model, _plate = stock.vehicle_identity(profile)
     return OfferReview(version=version, ride_id=ride.id, child_restraint_request=count,
-                       pickup_stop=section[0], dropoff_stop=section[1], vehicle=f"{make} {model}", price=price)
+                       pickup_stop=section[0] or ride.from_city, dropoff_stop=section[1] or ride.to_city,
+                       vehicle=f"{make} {model}", price=price)
