@@ -1,6 +1,7 @@
-import type { MeetingPointInput, PayMethod } from "../api/bookings";
+import type { ChildRestraintCount, ChildRestraintMode, MeetingPointInput, PayMethod } from "../api/bookings";
 import { getSessionGeneration } from "../api/client";
 import { validBaggageSeats } from "./bookingComposition";
+import { validChildRestraintSelection } from "./childRestraint";
 
 // A tab-local, one-use handoff. No guardian identity, token or automatic booking.
 const PREFIX = "yuldash.guestBooking.";
@@ -17,6 +18,8 @@ export interface GuestBookingOptions {
   baggageSeats?: number;
   routeDetour?: boolean;
   boardingAssistance?: boolean;
+  childRestraintMode?: ChildRestraintMode;
+  childRestraintRequest?: ChildRestraintCount;
 }
 
 export interface GuestBookingSelection extends GuestBookingOptions {
@@ -75,6 +78,8 @@ function validate(raw: unknown): GuestBookingDraft | null {
         (v.forAnother !== undefined && typeof v.forAnother !== "boolean") ||
         (v.baggageSeats !== undefined && (v.forAnother || !validBaggageSeats(v.baggageSeats, v.seats, v.largeBaggage === true))) ||
         [v.largeBaggage, v.routeDetour, v.boardingAssistance].some(value => value !== undefined && typeof value !== "boolean")) return null;
+    if (!validChildRestraintSelection(v.childRestraintMode, v.childRestraintRequest,
+        v.forAnother ? 1 : v.seats - (v.baggageSeats ?? 0))) return null;
     return { rideId: v.rideId, nonce: v.nonce, sourceGeneration: v.sourceGeneration, at: v.at,
       seats: v.seats, pickupStop: stop(v.pickupStop), dropoffStop: stop(v.dropoffStop),
       meeting: point(v.meeting), alighting: point(v.alighting),
@@ -82,6 +87,8 @@ function validate(raw: unknown): GuestBookingDraft | null {
       ...(v.forAnother && { forAnother: true }), ...(v.payMethod && { payMethod: v.payMethod }),
       ...(v.largeBaggage && { largeBaggage: true }), ...(v.routeDetour && { routeDetour: true }),
       ...(v.baggageSeats !== undefined && { baggageSeats: v.baggageSeats }),
+      ...(v.childRestraintMode !== undefined && { childRestraintMode: v.childRestraintMode }),
+      ...(v.childRestraintRequest !== undefined && { childRestraintRequest: v.childRestraintRequest }),
       ...(v.boardingAssistance && { boardingAssistance: true }) };
   } catch { return null; }
 }
@@ -139,6 +146,8 @@ export function consumeGuestBookingDraft(nonce: unknown, rideId: number, owner: 
       ...(draft.forAnother && { forAnother: true }), ...(draft.payMethod && { payMethod: draft.payMethod }),
       ...(draft.largeBaggage && { largeBaggage: true }), ...(draft.routeDetour && { routeDetour: true }),
       ...(draft.baggageSeats !== undefined && { baggageSeats: draft.baggageSeats }),
+      ...(draft.childRestraintMode !== undefined && { childRestraintMode: draft.childRestraintMode }),
+      ...(draft.childRestraintRequest !== undefined && { childRestraintRequest: draft.childRestraintRequest }),
       ...(draft.boardingAssistance && { boardingAssistance: true }) };
   } catch { return null; }
 }

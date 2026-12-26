@@ -2,7 +2,7 @@ import { API_BASE, isAccountSession } from "../api/client";
 import { COMMAND_KEY_PREFIX } from "./commandFingerprint";
 import type { DetourKind } from "../api/bookingDetour";
 import type { TripStatus } from "../api/family";
-import type { BookingMode } from "../api/bookings";
+import type { BookingMode, ChildRestraintCount, ChildRestraintMode } from "../api/bookings";
 import { purgePassengerTripStatusActions } from "./outboxStore";
 import type { DetourOwnerOutcome } from "../api/detourOwnerAnswers";
 import type { RefusalCommand, RefusalIdentity, RefusalRole } from "../api/driverDetourRefusal";
@@ -41,6 +41,8 @@ export interface BookingCommand extends CommandSlot {
   boardingAssistance?: true;
   withTravelerCount?: true;
   withBaggageSurcharge?: true;
+  childRestraintMode?: ChildRestraintMode;
+  childRestraintRequest?: ChildRestraintCount;
   publicSelection?: PublicBookingSelection;
 }
 export interface RidePublication extends CommandSlot {
@@ -71,14 +73,14 @@ export function isCurrentBookingOwner(owner: BookingCommandOwner): boolean {
 
 type Edit<T, Row> = { result: T; updated?: Row[] | null };
 function transaction<T, Row = BookingCommand>(
-  owner: BookingCommandOwner, edit: (rows: Row[]) => Edit<T, Row>,
-  requireCurrent = true, storageKey = owner.namespace,
+  owner: BookingCommandOwner, edit: (rows: Row[], related: unknown) => Edit<T, Row>,
+  requireCurrent = true, storageKey = owner.namespace, relatedKey?: string,
 ): Promise<T> {
-  return commandStoreTransaction(storageKey, () => !requireCurrent || isCurrentBookingOwner(owner), edit);
+  return commandStoreTransaction(storageKey, () => !requireCurrent || isCurrentBookingOwner(owner), edit, relatedKey);
 }
 
 async function commandStoreTransaction<T, Row>(
-  storageKey: string, active: () => boolean, edit: (rows: Row[]) => Edit<T, Row>,
+  storageKey: string, active: () => boolean, edit: (rows: Row[], related: unknown) => Edit<T, Row>, relatedKey?: string,
 ): Promise<T> {
   if (!active()) throw new Error("Booking session changed");
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -101,14 +103,21 @@ async function commandStoreTransaction<T, Row>(
       tx.onabort = () => reject(tx.error ?? new Error("Booking storage aborted"));
       tx.oncomplete = () => active() ? resolve(result) : reject(new Error("Booking session changed"));
       const request = store.get(storageKey);
-      request.onsuccess = () => {
+      const apply = (related?: unknown) => {
         try {
           if (!active()) throw new Error("Booking session changed");
-          const { updated, result: value } = edit(request.result ?? []);
+          const { updated, result: value } = edit(request.result ?? [], related);
           result = value;
           if (updated === null) store.delete(storageKey);
           else if (updated !== undefined) store.put(updated, storageKey);
         } catch (error) { tx.abort(); reject(error); }
+      };
+      request.onsuccess = () => {
+        if (relatedKey === undefined) apply();
+        else {
+          const related = store.get(relatedKey);
+          related.onsuccess = () => apply(related.result ?? []);
+        }
       };
     });
   } finally {
@@ -131,6 +140,8 @@ export function reserveBookingCommand(
   expectedMode?: BookingMode,
   expectedCodriverVersion?: number,
   withBaggageSurcharge = false,
+  childRestraintMode?: ChildRestraintMode,
+  childRestraintRequest?: ChildRestraintCount,
 ): Promise<Reservation> {
   return transaction<Reservation>(owner, rows => {
     const prior = rows.find(row => row.rideId === rideId);
@@ -152,6 +163,8 @@ export function reserveBookingCommand(
       ...(boardingAssistance ? { boardingAssistance: true as const } : {}),
       ...(withTravelerCount ? { withTravelerCount: true as const } : {}),
       ...(withBaggageSurcharge ? { withBaggageSurcharge: true as const } : {}),
+      ...(childRestraintMode === undefined ? {} : { childRestraintMode }),
+      ...(childRestraintRequest === undefined ? {} : { childRestraintRequest }),
       ...(publicSelection ? { publicSelection } : {}),
     };
     updated.push(command);
@@ -286,13 +299,22 @@ export function releaseRideSeries(owner: BookingCommandOwner, series: RideSeries
 
 
 export type PassengerBookingDecisionAction = "passenger_cancel" | "passenger_cancel_shortfall" | "passenger_shortfall_junction";
-export type DriverBookingDecisionAction = "confirm" | "confirm_assisted" | "confirm_baggage_surcharge" | "decline";
+export type DriverBookingDecisionAction = "confirm" | "confirm_assisted" | "confirm_baggage_surcharge" |
+  "confirm_child_restraint" | "child_restraint_refusal" | "decline";
 export type BookingDecisionAction = DriverBookingDecisionAction | PassengerBookingDecisionAction;
 
 export function isPassengerBookingDecision(action: BookingDecisionAction): action is PassengerBookingDecisionAction {
   return action === "passenger_cancel" || action === "passenger_cancel_shortfall" || action === "passenger_shortfall_junction";
 }
-export interface BookingDecision extends CommandSlot {
+export interface ChildRestraintAcknowledgement {
+  termsVersion: number;
+  boardingAssistance: boolean;
+}
+interface ChildRestraintDecisionTerms {
+  meetingVersion?: number;
+  childRestraintAcknowledgement?: ChildRestraintAcknowledgement;
+}
+export interface BookingDecision extends CommandSlot, ChildRestraintDecisionTerms {
   bookingId: number;
   action: BookingDecisionAction;
   termsKey?: string;
@@ -300,11 +322,32 @@ export interface BookingDecision extends CommandSlot {
   side?: DetourKind;
 }
 
+const DRIVER_DECISION_SCOPE = "booking.driver_decision";
+const DRIVER_STAGE_SCOPE = "booking.driver_status";
+const bookingDecisionActions: BookingDecisionAction[] = [
+  "confirm", "confirm_assisted", "confirm_baggage_surcharge", "confirm_child_restraint", "child_restraint_refusal",
+  "decline", "passenger_cancel", "passenger_cancel_shortfall", "passenger_shortfall_junction",
+];
+const driverStageNames: DriverStage[] = ["boarded", "done", "no_show"];
+
+/** Read adjacent commands in the same IndexedDB transaction when reserving a conflicting action. */
+export function relatedCommandBlocks(rows: unknown, bookingId: number, related: "decisions" | "stages"): boolean {
+  if (!Array.isArray(rows)) return true;
+  return Array.from(rows).some(row => {
+    if (!row || !Number.isSafeInteger(row.bookingId) || row.bookingId <= 0 ||
+        !["unknown", "applied", "rejected", "closed_no_effect"].includes(row.state) ||
+        typeof row.key !== "string" || typeof row.hash !== "string") return true;
+    if (related === "decisions" ? !bookingDecisionActions.includes(row.action) : !driverStageNames.includes(row.stage)) return true;
+    return row.bookingId === bookingId && row.state === "unknown" &&
+      (related === "stages" || row.action === "child_restraint_refusal");
+  });
+}
+
 function driverDecisionTransaction<T>(
-  owner: BookingCommandOwner, edit: (rows: BookingDecision[]) => Edit<T, BookingDecision>,
-  requireCurrent = true,
+  owner: BookingCommandOwner, edit: (rows: BookingDecision[], related: unknown) => Edit<T, BookingDecision>,
+  requireCurrent = true, relatedKey?: string,
 ): Promise<T> {
-  return transaction(owner, edit, requireCurrent, JSON.stringify(["booking.driver_decision", owner.namespace]));
+  return transaction(owner, edit, requireCurrent, JSON.stringify([DRIVER_DECISION_SCOPE, owner.namespace]), relatedKey);
 }
 
 export function readDriverDecisions(owner: BookingCommandOwner) {
@@ -314,8 +357,11 @@ export function readDriverDecisions(owner: BookingCommandOwner) {
 export function reserveDriverDecision(
   owner: BookingCommandOwner, bookingId: number, action: BookingDecisionAction, hash: string,
   previousKey: string | undefined, termsKey?: string, reason?: string, side?: DetourKind,
+  restraint?: ChildRestraintDecisionTerms,
 ): Promise<BookingDecision | undefined> {
-  return driverDecisionTransaction(owner, rows => {
+  const refusal = action === "child_restraint_refusal";
+  return driverDecisionTransaction(owner, (rows, stages) => {
+    if (refusal && relatedCommandBlocks(stages, bookingId, "stages")) return { result: undefined };
     const prior = rows.find(row => row.bookingId === bookingId);
     if (prior?.state === "unknown" || prior?.key !== previousKey) return { result: undefined };
     const updated = rows.filter(row => row !== prior);
@@ -328,9 +374,10 @@ export function reserveDriverDecision(
       key: COMMAND_KEY_PREFIX + crypto.randomUUID(), hash, createdAt: Date.now(), state: "unknown",
       bookingId, action, ...(termsKey === undefined ? {} : { termsKey }), ...(reason === undefined ? {} : { reason }),
       ...(side === undefined ? {} : { side }),
+      ...restraint,
     };
     return { result: decision, updated: [...updated, decision] };
-  });
+  }, true, refusal ? JSON.stringify([DRIVER_STAGE_SCOPE, owner.namespace]) : undefined);
 }
 
 export function resolveDriverDecision(owner: BookingCommandOwner, decision: BookingDecision, state: State) {
@@ -356,14 +403,17 @@ export const PASSENGER_TRIP_STATUS_SCOPE = "booking.trip_status";
 function bookingStageStore<Stage extends string>(scope: string) {
   type Row = BookingStageCommand<Stage>;
   function stageTransaction<T>(
-    owner: BookingCommandOwner, edit: (rows: Row[]) => Edit<T, Row>, requireCurrent = true,
+    owner: BookingCommandOwner, edit: (rows: Row[], related: unknown) => Edit<T, Row>, requireCurrent = true,
+    relatedKey?: string,
   ): Promise<T> {
-    return transaction(owner, edit, requireCurrent, JSON.stringify([scope, owner.namespace]));
+    return transaction(owner, edit, requireCurrent, JSON.stringify([scope, owner.namespace]), relatedKey);
   }
   return {
     read: (owner: BookingCommandOwner) => stageTransaction(owner, rows => ({ result: rows })),
     reserve(owner: BookingCommandOwner, bookingId: number, stage: Stage, hash: string, previousKey: string | undefined) {
-      return stageTransaction<Row | undefined>(owner, rows => {
+      const driverStage = scope === DRIVER_STAGE_SCOPE;
+      return stageTransaction<Row | undefined>(owner, (rows, decisions) => {
+        if (driverStage && relatedCommandBlocks(decisions, bookingId, "decisions")) return { result: undefined };
         const prior = rows.find(row => row.bookingId === bookingId);
         if (prior?.state === "unknown" || prior?.key !== previousKey) return { result: undefined };
         const updated = rows.filter(row => row !== prior);
@@ -376,7 +426,7 @@ function bookingStageStore<Stage extends string>(scope: string) {
           bookingId, stage, hash, key: COMMAND_KEY_PREFIX + crypto.randomUUID(), createdAt: Date.now(), state: "unknown",
         };
         return { result: command, updated: [...updated, command] };
-      });
+      }, true, driverStage ? JSON.stringify([DRIVER_DECISION_SCOPE, owner.namespace]) : undefined);
     },
     resolve(owner: BookingCommandOwner, command: Row, state: State) {
       return stageTransaction(owner, rows => {
@@ -390,7 +440,7 @@ function bookingStageStore<Stage extends string>(scope: string) {
   };
 }
 
-const driverStages = bookingStageStore<DriverStage>("booking.driver_status");
+const driverStages = bookingStageStore<DriverStage>(DRIVER_STAGE_SCOPE);
 export const readDriverStageCommands = driverStages.read;
 export const reserveDriverStageCommand = driverStages.reserve;
 export const resolveDriverStageCommand = driverStages.resolve;

@@ -25,11 +25,18 @@ import type { DriverPayMethod } from "./driverPaySettings";
 
 export type PayMethod = "cash" | "sbp" | "negotiate";
 export type BookingMode = "instant" | "manual";
+export type ChildRestraintMode = "not_needed" | "own" | "driver";
+export interface ChildRestraintCount {
+  seats: number;
+  boosters: number;
+}
 /** Фаза водителя внутри активной поездки. */
 export type DriverPhase = "" | "departed" | "arriving";
 
 export interface CreateBookingInput {
   ride_id: number;
+  child_restraint_mode?: ChildRestraintMode;
+  child_restraint_request?: ChildRestraintCount;
   traveler_count?: number;
   baggage_seats?: number;
   boarding_assistance?: true;
@@ -81,6 +88,10 @@ export interface MeetingPointInput {
 
 /** Полная строка брони (ответ POST /bookings). */
 interface ManualBookingFields {
+  child_restraint_mode?: ChildRestraintMode | null;
+  child_restraint_request?: ChildRestraintCount | null;
+  child_restraint_confirmed?: boolean | null;
+  child_restraint_terms_version?: number | null;
   traveler_count?: number | null;
   baggage_seats?: number | null;
   manual_request_expires_at?: string | null;
@@ -235,6 +246,8 @@ export interface BoardingUndoTerms {
 }
 
 export interface TripState extends BoardingUndoTerms, ControlCallTerms {
+  child_restraint_refusal_available?: boolean;
+  meeting_version?: number;
   detour_report_options?: DetourReference[];
   role: "driver" | "passenger";
   status: BookingStatus;
@@ -519,6 +532,7 @@ export async function fetchReceipt(id: number, signal?: AbortSignal): Promise<Tr
  * молчал бы при живых бронях.
  */
 export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields, ControlCallTerms {
+  child_restraint_refusal_available?: boolean;
   from_city?: string;
   to_city?: string;
   pickup_stop?: string | null;

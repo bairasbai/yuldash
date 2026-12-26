@@ -1,5 +1,5 @@
 // Existing screen checks exercise form and navigation, with the command adapter replaced at its boundary.
-export function bookingCommandStub(createBooking) {
+export function bookingCommandStub(createBooking, readChildRestraint = "async () => ({ enabled: false, driver: false })") {
   return createBooking + `
     export class BookingCommandProblem extends Error {
       constructor(kind, command) { super(kind); this.kind=kind; this.command=command; }
@@ -7,6 +7,8 @@ export function bookingCommandStub(createBooking) {
     export const bookingCommandOwner = () => null;
     export const readBookingCommand = async () => undefined;
     export const restorePublicBookingInput = async () => undefined;
+    export const CHILD_RESTRAINT_BOOKING_UNAVAILABLE = "child_restraint_booking_unavailable";
+    export const fetchChildRestraintCapability = ${readChildRestraint};
     export const reconcileBookingCommand = async () => { throw new Error("Unexpected command reconciliation"); };
   `;
 }
@@ -25,6 +27,7 @@ export function passengerDecisionStub(submit) {
       ({owner,bookingId,status,consequence:"early",termsKey:"a".repeat(64)});
     export const checkDriverDecision = async () => { throw new Error("Unexpected cancellation reconciliation"); };
     export const repeatDriverDecision = checkDriverDecision;
+    export const decideDriverBooking = async () => { throw new Error("Unexpected driver decision"); };
     export const chooseShortfallJunction=async()=>{throw new Error("Unexpected junction choice");};
     export const previewShortfallJunction=async()=>null;
     const submit = ${submit};

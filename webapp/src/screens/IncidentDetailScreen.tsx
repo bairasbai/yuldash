@@ -32,6 +32,7 @@ import {
   lateDisruptionAppealSuffix,
   lateDisruptionResolutionLabel,
 } from "../utils/lateDisruption";
+import { CHILD_RESTRAINT_TYPE, CHILD_RESTRAINT_TITLE, CHILD_RESTRAINT_EXPLANATION, PROMISED_CHILD_RESTRAINT_EXPLANATION } from "../utils/childRestraint";
 import { incidentStatusLabel } from "./FairnessCenterScreen";
 import { DETOUR_TITLE, DETOUR_TYPE, canAppealDetour, canRespondToDetour, detourKindLabel, detourOwnerOutcomeLabel, detourResolutionLabel } from "../utils/detourIncident";
 
@@ -74,7 +75,7 @@ export default function IncidentDetailScreen() {
 
   function openEditor(kind: DetourAction) {
     setSheet(kind);
-    setDraft("");
+    setDraft(kind === "respond" && inc?.type === CHILD_RESTRAINT_TYPE ? inc.respondent_statement : "");
     setErr("");
     setDetourForm(inc && detour ? { id: inc.id, kind, revision: inc.detour_revision ?? null } : null);
   }
@@ -185,7 +186,10 @@ export default function IncidentDetailScreen() {
   }
 
   const disruption = inc?.type === LATE_DISRUPTION_TYPE;
-  const canRespond = inc && (detour ? canRespondToDetour(inc) : inc.status === "awaiting_response" && inc.my_role === "respondent");
+  const childRestraint = inc?.type === CHILD_RESTRAINT_TYPE;
+  const canRespond = inc && (detour ? canRespondToDetour(inc)
+    : inc.my_role === "respondent" && (inc.status === "awaiting_response" ||
+      (childRestraint && (inc.status === "open" || inc.status === "under_review"))));
   const canPeace =
     inc != null && !disruption && !detour && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
   const canAppeal = inc && (detour ? canAppealDetour(inc) : inc.status === "resolved" && !inc.appeal_text &&
@@ -195,7 +199,8 @@ export default function IncidentDetailScreen() {
   return (
     <>
       <SubHeader
-        title={status === "ready" && detour ? appText(...DETOUR_TITLE)
+        title={status === "ready" && childRestraint ? appText(...CHILD_RESTRAINT_TITLE)
+          : status === "ready" && detour ? appText(...DETOUR_TITLE)
           : status === "ready" && disruption ? appText(...LATE_DISRUPTION_TITLE)
           : appText("Разбор спора", "Бәхәсте ҡарау")}
         onBack={() => navigate(-1)}
@@ -216,6 +221,7 @@ export default function IncidentDetailScreen() {
         </div>
       )}
 
+      {status === "ready" && childRestraint && <p className="demand__quiet">{inc?.reporter_role === "passenger" ? appText(...PROMISED_CHILD_RESTRAINT_EXPLANATION) : appText(...CHILD_RESTRAINT_EXPLANATION)}</p>}
       {status === "ready" && inc?.id === incidentId && (
         <>
           <div className="act-card">
@@ -377,7 +383,8 @@ export default function IncidentDetailScreen() {
               {canRespond && (
                 <div className="act-card act-card--warn">
                   <div className="act-card__title">
-                    <IconWarn size={18} /> {appText("Твоя очередь", "Һинең сират")}
+                    <IconWarn size={18} /> {childRestraint && inc.responded_at
+                      ? appText("Объяснение отправлено", "Аңлатма ебәрелде") : appText("Твоя очередь", "Һинең сират")}
                   </div>
                   <p className="act-card__text">
                     {appText(
@@ -391,7 +398,8 @@ export default function IncidentDetailScreen() {
                     style={{ width: "100%" }}
                     onClick={() => openEditor("respond")}
                   >
-                    {appText("Отправить объяснение", "Аңлатманы ебәреү")}
+                    {childRestraint && inc.responded_at
+                      ? appText("Уточнить объяснение", "Аңлатманы аныҡлау") : appText("Отправить объяснение", "Аңлатманы ебәреү")}
                   </button>
                 </div>
               )}
@@ -402,7 +410,10 @@ export default function IncidentDetailScreen() {
                     <IconHeart size={18} /> {appText("Договорились сами?", "Үҙегеҙ килештегеҙме?")}
                   </div>
                   <p className="act-card__text">
-                    {appText(
+                    {childRestraint ? appText(
+                      "Сообщи, если договорились. Решение по безопасности примет Юлдаш.",
+                      "Килешкән булһағыҙ, хәбәр ит. Хәүефһеҙлек буйынса ҡарарҙы Юлдаш ҡабул итә."
+                    ) : appText(
                       "Если вопрос решён между вами — закрой разбор. Никаких последствий для второй стороны не будет.",
                       "Мәсьәлә үҙегеҙ араһында хәл ителһә — бәхәсте яп. Икенсе яҡҡа бер ниндәй ҙә эҙемтә булмаясаҡ."
                     )}
@@ -500,10 +511,14 @@ export default function IncidentDetailScreen() {
           {sheet === "peace" && (
             <div className="act-card act-card--mint">
               <div className="act-card__title">
-                <IconCheck size={18} /> {appText("Закрыть спор миром?", "Бәхәсте тыныслыҡ менән ябырғамы?")}
+                <IconCheck size={18} /> {childRestraint ? appText("Мы решили миром", "Тыныслыҡ менән хәл иттек")
+                  : appText("Закрыть спор миром?", "Бәхәсте тыныслыҡ менән ябырғамы?")}
               </div>
               <p className="act-card__text">
-                {appText(
+                {childRestraint ? appText(
+                  "Спасибо. По таким обращениям решение всё равно принимает Юлдаш: речь о безопасности других людей в дороге.",
+                  "Рәхмәт. Бындай мөрәжәғәттәр буйынса ҡарарҙы барыбер Юлдаш ҡабул итә: һүҙ юлдағы башҡа кешеләрҙең хәүефһеҙлеге тураһында."
+                ) : appText(
                   "Разбор закроется, страйков и предупреждений не будет. Отменить это решение нельзя.",
                   "Бәхәс ябыла, страйк та, иҫкәртеү ҙә булмай. Был ҡарарҙы кире ҡайтарып булмай."
                 )}
@@ -516,7 +531,8 @@ export default function IncidentDetailScreen() {
                   onClick={() => submit("peace")}
                   disabled={busy}
                 >
-                  {busy ? appText("Закрываем…", "Ябабыҙ…") : appText("Да, решили миром", "Эйе, килештек")}
+                  {busy ? (childRestraint ? appText("Отправляем…", "Ебәрәбеҙ…") : appText("Закрываем…", "Ябабыҙ…"))
+                    : appText("Да, решили миром", "Эйе, килештек")}
                 </button>
                 <button type="button" className="btn-ghost" onClick={() => setSheet("none")}>
                   {appText("Отмена", "Баш тартыу")}

@@ -1,3 +1,4 @@
+import { CHILD_RESTRAINT_TYPE, CHILD_RESTRAINT_TITLE } from "../utils/childRestraint";
 // ================================================================
 //  Разбор споров → /admin/incidents (RequireAdmin).
 //  GET /admin/incidents?status= + POST /admin/incidents/{id}/resolve.
@@ -59,6 +60,7 @@ const DETOUR_EMERGENCIES: Record<string, [string, string]> = {
 
 function reviewRevision(incident: AdminIncident): number | null {
   if (incident.type === CALL_REVIEW_TYPE) return incident.control_call_review_revision ?? null;
+  if (incident.type === CHILD_RESTRAINT_TYPE) return incident.child_restraint_revision ?? null;
   return (incident.type === DETOUR_TYPE ? incident.detour_revision : incident.disruption_revision) ?? null;
 }
 
@@ -277,6 +279,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
   }
 
   function typeLabel(t: string): string {
+    if (t === CHILD_RESTRAINT_TYPE) return appText(...CHILD_RESTRAINT_TITLE);
     if (t === DETOUR_TYPE) return appText(...DETOUR_TITLE);
     const l = TYPE_LABEL[t];
     return l ? appText(l[0], l[1]) : appText("Спор", "Бәхәс");
@@ -329,6 +332,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
   async function decide(i: AdminIncident) {
     const detour = i.type === DETOUR_TYPE;
     const callReview = i.type === CALL_REVIEW_TYPE;
+    const childRestraint = i.type === CHILD_RESTRAINT_TYPE;
     const reviewed = detour || i.type === LATE_DISRUPTION_TYPE;
     const noteText = note.trim();
     const revision = openFor?.revision;
@@ -346,7 +350,11 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
           note: noteText,
           ...(detour ? { expected_detour_revision: revision } : { expected_disruption_revision: revision }),
         }
-      : chosen && !conflict && {
+      : childRestraint ? revision != null && !staleDecision && revision === reviewRevision(i) &&
+        ["dismissed", "warning", "strike"].includes(resolution) && {
+          resolution, fault: resolution === "dismissed" ? "none" : "respondent", note: noteText,
+          expected_child_restraint_revision: revision,
+        } : chosen && !conflict && {
           resolution,
           fault,
           note: noteText,
@@ -376,7 +384,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
       } else load(filter, dutyQueue);
     } catch (e) {
       const status = e instanceof ApiError ? e.status : 0;
-      if (((reviewed || callReview) && status === 409) || (callReview && (status === 0 || status >= 500))) {
+      if (((reviewed || callReview || childRestraint) && status === 409) || (callReview && (status === 0 || status >= 500))) {
         setStaleDecision(true);
       }
       setErr(
@@ -444,16 +452,20 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
             const disruption = i.type === LATE_DISRUPTION_TYPE;
             const detour = i.type === DETOUR_TYPE;
             const callReview = i.type === CALL_REVIEW_TYPE;
+            const childRestraint = i.type === CHILD_RESTRAINT_TYPE;
             const reviewed = disruption || detour;
             const canResolve = callReview ? i.status === "under_review" : detour
               ? i.status === "under_review" || i.status === "appealed"
-              : i.status !== "closed" && !(disruption && i.status === "resolved");
-            const requiresReload = staleDecision || ((reviewed || callReview) && (openFor?.revision == null || openFor.revision !== reviewRevision(i)));
+              : i.status !== "closed" && !((disruption || childRestraint) && i.status === "resolved");
+            const needsRevision = reviewed || callReview || childRestraint;
+            const requiresReload = staleDecision || (needsRevision && (openFor?.revision == null || openFor.revision !== reviewRevision(i)));
             const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
-            const choices = callReview ? CALL_REVIEW_RESOLUTIONS : detour ? DETOUR_RESOLUTIONS : disruption ? LATE_DISRUPTION_RESOLUTIONS : RESOLUTIONS;
+            const choices = callReview ? CALL_REVIEW_RESOLUTIONS : detour ? DETOUR_RESOLUTIONS : disruption ? LATE_DISRUPTION_RESOLUTIONS
+              : childRestraint ? RESOLUTIONS.filter(row => ["dismissed", "warning", "strike"].includes(row.key)) : RESOLUTIONS;
             const canSave = busyId === null && !!note.trim() &&
-              (callReview ? !!callReviewChoice && !requiresReload : reviewed ? !!reviewChoice && !requiresReload : !!chosen && !conflict);
-            const showSanctions = !reviewed && !callReview;
+              (callReview ? !!callReviewChoice && !requiresReload : reviewed ? !!reviewChoice && !requiresReload : childRestraint
+                ? !requiresReload && ["dismissed", "warning", "strike"].includes(resolution) : !!chosen && !conflict);
+            const showSanctions = !reviewed && !callReview && !childRestraint;
             const cancelledAt = disruption ? dayMonthClock(i.disruption_at) : "";
             const plannedPickup = disruption ? dayMonthClock(i.disruption_pickup_at) : "";
             const respondent = (disruption ? appText("Водитель: ", "Йөрөтөүсе: ") : appText("Вторая сторона: ", "Икенсе яҡ: ")) + i.respondent_name;
@@ -643,7 +655,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                         </p>
                       )}
                       {err && <div className="auth__error" role="alert">{err}</div>}
-                      {(reviewed || callReview) && requiresReload && (
+                      {needsRevision && requiresReload && (
                         <p className="dl-hint">
                           {appText("Обнови разбор и проверь материалы перед решением.", "Ҡарауҙы яңырт һәм ҡарар алдынан материалдарҙы тикшер.")}
                         </p>
@@ -652,7 +664,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                         <button type="button" className="btn-ghost settings-confirm__muted" onClick={() => setOpenFor(null)} disabled={busyId === i.id}>
                           {appText("Отмена", "Кире алыу")}
                         </button>
-                        {(reviewed || callReview) && requiresReload ? (
+                        {needsRevision && requiresReload ? (
                           <button type="button" className="btn-ghost inc-resolve__save" disabled={busyId !== null} onClick={() => {
                             setOpenFor(null);
                             load(filter, dutyQueue);

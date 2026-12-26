@@ -300,6 +300,8 @@ await t.test("Пассажир видит стоимость с багажом �
           return result;
         };`,
       "/api/bookingCommands": `export class BookingCommandProblem extends Error {};
+        export const CHILD_RESTRAINT_BOOKING_UNAVAILABLE = "child_restraint_booking_unavailable";
+        export const fetchChildRestraintCapability = async () => ({ enabled: false, driver: false });
         export const bookingCommandOwner = () => ({ userId: 7, generation: "baggage" });
         export const readBookingCommand = async () => undefined;
         export const reconcileBookingCommand = async () => undefined;

@@ -1,3 +1,4 @@
+import { CHILD_RESTRAINT_TYPE, CHILD_RESTRAINT_TITLE } from "../utils/childRestraint";
 // ================================================================
 //  «Центр справедливости» — GET /me/standing + GET /incidents/mine.
 //  Зеркало Android FairnessScreens.kt (часть FairnessCenter).
@@ -404,8 +405,8 @@ function FairnessCenterForUser({ user }: { user: FairnessUser }) {
                       </span>
                     </div>
                     <div className="money-row__date">
-                      {disruption
-                        ? appText(...LATE_DISRUPTION_TITLE)
+                      {i.type === CHILD_RESTRAINT_TYPE ? appText(...CHILD_RESTRAINT_TITLE)
+                        : disruption ? appText(...LATE_DISRUPTION_TITLE)
                         : i.type === DETOUR_TYPE
                           ? i.detour_context ? detourKindLabel(i.detour_context.kind, appText) : appText(...DETOUR_TITLE)
                         : i.my_role === "reporter"

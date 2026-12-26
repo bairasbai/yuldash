@@ -49,6 +49,20 @@ await test("G10-boarding-assistance-survives-login-once",()=>{
   assert.deepEqual(draft.consumeGuestBookingDraft(nonce,42,"login-B"),options);
   assert.equal(draft.consumeGuestBookingDraft(nonce,42,"login-B"),null);
 });
+await test("V52-05 equipment count survives login once", () => {
+  const options = { ...selection, childRestraintMode: "driver", childRestraintRequest: { seats: 1, boosters: 1 } };
+  const nonce = remember(options);
+  assert(nonce);
+  assert.equal(publish(nonce), nonce);
+  assert.deepEqual(draft.consumeGuestBookingDraft(nonce, 42, "login-B"), options);
+  assert.equal(draft.consumeGuestBookingDraft(nonce, 42, "login-B"), null);
+});
+await test("V52-05 mixed equipment and capacity beyond passenger seats are blocked", () => {
+  assert.equal(remember({ ...selection, childRestraintMode: "mixed" }), undefined);
+  assert.equal(remember({ ...selection, childRestraintMode: "driver", largeBaggage: true, baggageSeats: 1,
+    childRestraintRequest: { seats: 1, boosters: 1 } }), undefined);
+  assert.equal(remember({ ...selection, childRestraintMode: "own", childRestraintRequest: { seats: 1, boosters: 0 } }), undefined);
+});
 for(const flags of [{frontSeat:"true"},{minor:1},{minor:null},{forAnother:"true"},{boardingAssistance:"true"}])await test(
   "G10-invalid-option-flags-"+JSON.stringify(flags),
   ()=>assert.equal(remember({...selection,...flags}),undefined)
