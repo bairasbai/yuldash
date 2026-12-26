@@ -136,6 +136,77 @@ class ApiClientTaxiCourierTest {
     }
 
     @Test
+    fun compatibleTaxiDecoderDropsOnlyTheInvalidPoint() {
+        val order = JSONObject("""
+            {"id":91,"role":"driver","status":"arriving","from_lat":52.51,"to_lat":0.0,"to_lng":58.12}
+        """.trimIndent()).toInstantOrderDto()
+        assertEquals(0.0 to 0.0, order.fromLat to order.fromLng)
+        assertEquals(0.0 to 58.12, order.toLat to order.toLng)
+
+        val invalid = JSONObject("""
+            {"from_lat":52.51,"from_lng":"invalid","to_lat":-91.0,"to_lng":58.12}
+        """.trimIndent()).toInstantOrderDto()
+        assertEquals(0.0 to 0.0, invalid.fromLat to invalid.fromLng)
+        assertEquals(0.0 to 0.0, invalid.toLat to invalid.toLng)
+    }
+
+    @Test
+    fun partialTaxiCreateReplyRecoversCommittedOrderWithoutRepeatingCreate() = runBlocking {
+        server.enqueue(json("""
+            {"id":41,"role":"passenger","status":"searching","to_lat":52.6}
+        """.trimIndent()))
+        server.enqueue(json("""{"status":"committed","order_id":41}"""))
+        server.enqueue(json("""
+            {"id":41,"role":"passenger","status":"searching","to_lat":52.6,"to_lng":58.4}
+        """.trimIndent()))
+
+        val delivery = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).getOrThrow()
+        assertEquals(41, delivery.order.id)
+        assertEquals(52.6 to 58.4, delivery.order.toLat to delivery.order.toLng)
+        assertEquals(3, server.requestCount)
+        val create = server.takeRequest()
+        assertEquals("POST", create.method)
+        assertEquals("/instant/orders/attempt/v2", create.path)
+        val key = JSONObject(create.body.readUtf8()).getString("request_key")
+        val resolve = server.takeRequest()
+        assertEquals("POST", resolve.method)
+        assertEquals("/instant/orders/close-attempt/v1", resolve.path)
+        assertEquals(key, JSONObject(resolve.body.readUtf8()).getString("request_key"))
+        val details = server.takeRequest()
+        assertEquals("GET", details.method)
+        assertEquals("/instant/orders/41", details.path)
+    }
+
+    @Test
+    fun partialDriverTransitionRepliesFailAndReadbackKeepsTheServerStage() = runBlocking {
+        val transitions = listOf(
+            Triple("arrived", "arriving", ApiClient::instantArrived),
+            Triple("onboard", "onboard", ApiClient::instantOnboard),
+            Triple("done", "done", ApiClient::instantDone),
+        )
+        for ((path, status, send) in transitions) {
+            server.enqueue(json("""
+                {"id":91,"role":"driver","driver_id":11,"status":"$status","to_lng":58.4}
+            """.trimIndent()))
+            assertTrue("The $path reply cannot confirm the route", send(91).exceptionOrNull() is java.io.IOException)
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/instant/orders/91/$path", post.path)
+
+            server.enqueue(json("""
+                {"id":91,"role":"driver","driver_id":11,"status":"$status","to_lat":52.6,"to_lng":58.4}
+            """.trimIndent()))
+            val confirmed = ApiClient.getInstantOrder(91).getOrThrow()
+            assertEquals(status, confirmed.status)
+            assertEquals(52.6 to 58.4, confirmed.toLat to confirmed.toLng)
+            val details = server.takeRequest()
+            assertEquals("GET", details.method)
+            assertEquals("/instant/orders/91", details.path)
+        }
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
     fun unreadableTaxiDetailsCannotSupplyActionOrRoute() = runBlocking {
         for (badFields in listOf(""""id":91.9""", """"id":91,"driver_id":11.9""", """"id":91,"from_lat":null""")) {
             server.enqueue(json("""{$badFields,"status":"accepted","role":"driver"}"""))

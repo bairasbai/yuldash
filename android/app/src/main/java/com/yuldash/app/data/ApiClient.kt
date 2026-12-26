@@ -3092,15 +3092,18 @@ object ApiClient {
 
     /** Водитель поехал к пассажиру: accepted → arriving. */
     suspend fun instantArrived(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Пассажир сел: arriving → onboard. */
     suspend fun instantOnboard(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/onboard", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/onboard", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Поездка завершена: onboard → done. */
     suspend fun instantDone(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/done", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/done", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Пассажир отзывает свой вопрос про новый адрес: едем по старому. */
     suspend fun withdrawDestination(id: Int, expectedGeneration: Long? = null): Result<Unit> =
