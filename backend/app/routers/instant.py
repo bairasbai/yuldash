@@ -46,7 +46,14 @@ router = APIRouter(tags=["instant"])
 def _guard_taxi_not_blocked(session: Session, driver_id: int) -> None:
     """Долг по комиссии просрочен / выше порога → водитель НЕ может возить такси.
     ПОПУТКА (плановые Ride/Booking) этим не затрагивается — там своего долга нет."""
-    if debt_mod.taxi_block_reason(session, driver_id) is not None:
+    reason = debt_mod.taxi_block_reason(session, driver_id)
+    if reason in {"declare_stale", "declare_abuse"}:
+        raise herr(
+            403,
+            "Перевод комиссии не подтверждён. Напиши в поддержку.",
+            "Комиссия өсөн күсереү раҫланмаған. Ярҙам хеҙмәтенә яҙ.",
+        )
+    if reason is not None:
         raise herr(403, debt_mod.TAXI_BLOCKED_MSG, debt_mod.TAXI_BLOCKED_MSG_BA)
 
 

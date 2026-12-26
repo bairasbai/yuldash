@@ -5734,12 +5734,13 @@ internal fun InstantDriverOnlineController(
     val offerSession = ApiClient.sessionChanges.collectAsState().value
     var offer by remember(offerSession) { mutableStateOf<InstantOrderDto?>(null) }
     var accepting by remember(offerSession) { mutableStateOf(false) }
-    var presenceFails by remember { mutableIntStateOf(0) }   // подряд-неудачи heartbeat → «нет связи»
+    var presenceFails by remember(offerSession, online) { mutableIntStateOf(0) }
+    var presenceDenied by remember(offerSession, online) { mutableStateOf(false) }
     var demandZones by remember { mutableStateOf<List<com.yuldash.app.data.DemandZoneDto>>(emptyList()) }
     var demandLoading by remember { mutableStateOf(false) }
     var demandError by remember { mutableStateOf(false) }
-// пять причин молчали, и экран обещал заказ, которого не будет (аудит сценариев 30.08).
-    var offerBlocked by remember { mutableStateOf<String?>(null) }
+    // Причину меняет только подтверждённый ответ текущей смены, не сбой опроса.
+    var offerBlocked by remember(offerSession, online) { mutableStateOf<String?>(null) }
     // Заказ, от которого водитель ТОЛЬКО ЧТО отказался и по которому мы необязательным шагом
     // спрашиваем «почему». Отказ уже ушёл на сервер — тут остался один вопрос, не блокирующий.
     var declineAskFor by remember { mutableStateOf<Int?>(null) }
@@ -5748,16 +5749,21 @@ internal fun InstantDriverOnlineController(
 
     // Дублируем сервис линии в фоне. Читаем текущий фикс на каждом тике,
     // даже если карта показывает сохранённую точку или меняется только компас.
-    LaunchedEffect(online) {
-        if (!online) { presenceFails = 0; return@LaunchedEffect }
-        while (isActive) {
+    LaunchedEffect(online, offerSession) {
+        if (!online) return@LaunchedEffect
+        while (isActive && ApiClient.isCurrentSession(offerSession)) {
             val fix = locationFix
             if (fix != null && ctx.canSendTaxiPresence(fix.measuredNanos)) {
-                ApiClient.instantPresence(fix.point.latitude, fix.point.longitude) {
-                    ctx.canSendTaxiPresence(fix.measuredNanos)
+                val result = ApiClient.instantPresence(fix.point.latitude, fix.point.longitude) {
+                    ApiClient.isCurrentSession(offerSession) && ctx.canSendTaxiPresence(fix.measuredNanos)
                 }
-                    .onSuccess { presenceFails = 0 }
-                    .onFailure { presenceFails = (presenceFails + 1).coerceAtMost(99) }
+                if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@LaunchedEffect
+                val presenceStatus = (result.exceptionOrNull() as? ApiException)?.status
+                val denied = presenceStatus == 403 || presenceStatus == 409
+                if (denied || result.isSuccess) {
+                    if (denied || result.getOrNull() == true) presenceDenied = denied
+                    presenceFails = 0
+                } else presenceFails = (presenceFails + 1).coerceAtMost(99)
             } else presenceFails = (presenceFails + 1).coerceAtMost(99)
             delay(12_000)
         }
@@ -5776,8 +5782,10 @@ internal fun InstantDriverOnlineController(
                 val состояние = ApiClient.getDriverOfferState(offerSession).getOrNull()
                 if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@RepeatWhileVisible
                 if (previous !== offer) continue
-                if (состояние != null && previous != null) offer = null
-                offerBlocked = состояние?.blocked
+                if (состояние != null) {
+                    if (previous != null) offer = null
+                    offerBlocked = состояние.blocked
+                }
                 val incoming = состояние?.offer
                 if (incoming != null && incoming.status == "offered") {
                     if (instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L) {
@@ -5820,7 +5828,7 @@ internal fun InstantDriverOnlineController(
             workday = workday,
             zone = zone,
             connectionLost = presenceFails >= 2,
-            blockedReason = offerBlocked,
+            blockedReason = offerBlocked ?: "presence_denied".takeIf { presenceDenied },
             onGoOffline = onGoOffline,
             mapContent = mapContent,
         )
@@ -5944,7 +5952,9 @@ internal fun InstantDriverWaitingScreen(
         },
         halfBodyFraction = 0.43f,
         header = {
-            AnimatedContent(
+            if (blockedReason != null) {
+                DriverBlockedStrip(blockedReason)
+            } else AnimatedContent(
                 targetState = stop == TaxiSheetStop.Peek,
                 transitionSpec = {
                     fadeIn(tween(CanonMotion.NORMAL))
@@ -5960,20 +5970,12 @@ internal fun InstantDriverWaitingScreen(
             }
         },
         body = {
-            // Стоит ПЕРВОЙ: молчащий сервер — временно, а закрытая линия
-            // не рассосётся сама.
-            AnimatedVisibility(
-                visible = blockedReason != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                DriverBlockedStrip(blockedReason)
-            }
             InstantWaitingDemandCard(
                 zones = demandZones,
                 loading = demandLoading,
                 error = demandError,
                 connectionLost = connectionLost,
+                paused = blockedReason != null,
             )
             if (workday == null) SkeletonCard(lines = 2) else InstantWaitingMetrics(workday)
             InstantWaitingZoneRow(zone)
@@ -5991,6 +5993,7 @@ internal fun InstantDriverWaitingScreen(
             InstantWaitingOnlinePill(
                 connectionLost = connectionLost,
                 locationReady = locationFix != null,
+                paused = blockedReason != null,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -6025,6 +6028,7 @@ internal fun InstantDriverWaitingScreen(
 private fun InstantWaitingOnlinePill(
     connectionLost: Boolean,
     locationReady: Boolean,
+    paused: Boolean,
     modifier: Modifier = Modifier,
 ) {
     // rest = 1f, а не край хода: покой этой пульсации лежит ПОСЕРЕДИНЕ (кружок нормального
@@ -6033,10 +6037,11 @@ private fun InstantWaitingOnlinePill(
     val pulse by canonBreath(label = "driverOnlinePulseScale", from = 0.82f, to = 1.18f, rest = 1f)
     val text = when {
         connectionLost -> appText("Нет связи · переподключаемся", "Бәйләнеш юҡ · ҡабат тоташабыҙ")
+        paused -> appText("На паузе", "Паузала")
         !locationReady -> appText("Уточняем геолокацию", "Геолокацияны асыҡлайбыҙ")
         else -> appText("На линии · ищем заказ", "Линияла · заказ эҙләйбеҙ")
     }
-    val accent = if (connectionLost || !locationReady) CanonGold else CanonGreen2
+    val accent = if (connectionLost || paused || !locationReady) CanonGold else CanonGreen2
     Surface(
         color = CanonSurface,
         shape = CircleShape,
@@ -6108,11 +6113,15 @@ private fun InstantWaitingCompactHeader(
  * и где это чинится.
  */
 @Composable
-private fun DriverBlockedStrip(code: String?) {
+private fun DriverBlockedStrip(code: String) {
     val (что, где) = when (code) {
-        "debt" -> appText("Линия закрыта из-за долга по комиссии",
-                          "Комиссия бурысы арҡаһында линия ябыҡ") to
-            appText("Оплати в кабинете — вернёшься сразу", "Кабинетта түлә — шунда уҡ ҡайтаһың")
+        "presence_denied" -> appText("Новые заказы недоступны", "Яңы заказдар алып булмай") to
+            appText("Проверим ещё раз автоматически", "Үҙебеҙ ҡабатлап тикшерербеҙ")
+        "pretrip" -> appText("Подтверди готовность к смене", "Сменаға әҙерлегеңде раҫла") to
+            appText("Открой предрейсовую проверку", "Рейс алдынан тикшереүҙе ас")
+        "debt" -> appText("Линия на паузе из-за комиссии",
+                          "Комиссия арҡаһында линия паузала") to
+            appText("Проверь статус комиссии в кабинете", "Кабинетта комиссияның торошон тикшер")
         "rest" -> appText("Сейчас время отдыха", "Хәҙер ял ваҡыты") to
             appText("Линия откроется, когда отдых закончится",
                     "Ял бөткәс линия асыла")
@@ -6163,7 +6172,9 @@ private fun InstantWaitingDemandCard(
     loading: Boolean,
     error: Boolean,
     connectionLost: Boolean,
+    paused: Boolean,
 ) {
+    if (paused && zones.isEmpty() && !loading && !error && !connectionLost) return
     val requests = zones.sumOf { it.requests }
     val headline = when {
         connectionLost -> appText("Нет связи", "Бәйләнеш юҡ")
