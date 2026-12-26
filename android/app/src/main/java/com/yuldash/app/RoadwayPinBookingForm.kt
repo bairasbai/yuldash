@@ -297,8 +297,12 @@ private fun RoadwayPriceReview(quote: RoadwayPinQuote, seats: Int) {
     Text(roadwayRoleLabel(RoadwayPinRole.Dropoff) + " · " + roadwayPointLabel(quote.dropoff), style = CanonBodyStrong, color = CanonText)
     Text(appText("Цена за место", "Урын хаҡы") + " · " + fareAmount(quote.priceRub.toLong()), style = CanonBody, color = CanonText)
     Text(appText("Доплата за точку", "Нөктә өсөн өҫтәмә хаҡ") + " · " + fareAmount(quote.surchargeRub.toLong()), style = CanonBody, color = CanonText)
-    Text(appText("Дополнительное расстояние", "Өҫтәмә ара") + " · " + quote.extraMeters.replace('.', ',') + " м",
-        style = CanonBody, color = CanonText)
+    val extraMeters = quote.extraMeters.replace('.', ',')
+    Text(
+        appText("Дополнительное расстояние · $extraMeters м", "Өҫтәмә ара · $extraMeters м"),
+        style = CanonBody,
+        color = CanonText,
+    )
     Text(appText("Итого за места", "Урындарҙың дөйөм хаҡы") + " · " + fareAmount(quote.priceRub.toLong() * seats),
         style = CanonBodyStrong, color = CanonText)
 }
