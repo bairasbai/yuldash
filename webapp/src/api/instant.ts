@@ -144,6 +144,8 @@ export interface InstantOrder {
   stops?: TaxiStop[];
   /** Водитель нажал «Стоим»: счётчик ожидания на остановке идёт. */
   standing?: boolean;
+  /** Версия состояния остановки. Старые серверы могли не присылать её. */
+  stop_revision?: number;
 
   /** Из чего сложилась бы платная отмена ПРЯМО СЕЙЧАС (показываем ДО тапа). */
   cancel_fee_parts?: Record<string, number>;
@@ -1086,10 +1088,19 @@ export function setWaypoints(orderId: number, stops: RouteStop[], maxPriceKop: n
  * Кнопкой, а не автоматом по координатам: машина в пробке у светофора рядом с остановкой
  * начала бы «зарабатывать» сама, а разбираться пришлось бы пассажиру.
  */
-export function toggleStop(
-  orderId: number
-): Promise<{ ok: boolean; standing: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/stop`);
+export function setStop(
+  orderId: number,
+  standing: boolean,
+  expectedRevision: number,
+  owner: Parameters<typeof apiCommand>[1],
+  signal: AbortSignal,
+): Promise<{ ok: boolean; standing: boolean; order: InstantOrder }> {
+  return apiCommand(`/instant/orders/${orderId}/stop`, owner, {
+    method: "PUT",
+    signal,
+    oneShot: true,
+    body: JSON.stringify({ standing, expected_stop_revision: expectedRevision }),
+  });
 }
 
 /** Способы расчёта, которые сервер принимает. Карты и счёт заведены, но выключены. */

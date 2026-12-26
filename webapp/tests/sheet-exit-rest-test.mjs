@@ -204,13 +204,23 @@ const Driver = await load(
   autoStubs(
     "components/TaxiDriverTripActions.tsx",
     [
-      [/\/api\/client$/, `export class ApiError extends Error {}`],
-      [/\/api\/instant$/, `const call = (n) => (...a) => globalThis.__restExit.api(n, ...a); export const acceptDestination = call("accept"), ackPaymentMethod = call("ackPay"), ackDestination = call("ack"), declineDestination = call("decline"), toggleStop = call("stop");`],
+      [/\/api\/client$/, `export class ApiError extends Error {}
+        export const getAccountSession = () => globalThis.__restExit.owner;
+        export const isAccountSession = (owner) => owner === globalThis.__restExit.owner;`],
+      [/\/api\/instant$/, `const call = (n) => (...a) => globalThis.__restExit.api(n, ...a); export const acceptDestination = call("accept"), ackPaymentMethod = call("ackPay"), ackDestination = call("ack"), declineDestination = call("decline"), setStop = (...args) => globalThis.__restExit.setStop(...args);`],
       [/\/PayMethodPicker$/, `export const PAY_METHODS_OPEN = [{ code: "cash", ru: "Наличные", ba: "Наличный" }, { code: "sbp", ru: "СБП", ba: "СБП" }, { code: "negotiate", ru: "Договоримся", ba: "Килешәбеҙ" }];`],
     ],
     SHEET_EXIT
   )
 );
+
+const Instant = await load('export * from "./src/api/instant";', [
+  [/^\.\/client$/, `const call = (name) => (...args) => globalThis.__restExit.api(name, ...args);
+    export const apiCommand = call("command"), apiPost = call("post"), apiGet = call("get");
+    export const getAccountSession = () => globalThis.__restExit.owner;
+    export const isAccountSession = (owner) => owner === globalThis.__restExit.owner;`],
+]);
+h.setStop = Instant.setStop;
 
 // ---------------------------------------------------------------- 4. причина отмены заказа (такси)
 
@@ -256,6 +266,7 @@ const reset = (reply = async () => ({ id: 1 })) => {
   h.reply = reply;
   h.lang = "ru";
   h.feed = null;
+  h.owner = { generation: "driver-session", userId: 8 };
   browser.reduced = false;
 };
 const called = (name) => h.calls.filter((c) => c[0] === name);
@@ -657,6 +668,146 @@ await test("Оба ответа на новый адрес привязаны к
   flat(d.tree).find(n => n.type === "button" && /Обновить предложение/.test(text(n))).props.onClick();
   assert.equal(called("changed").length, previous + 1);
 });
+
+function stopButton(orderPatch = {}, onChanged = () => h.calls.push(["changed"])) {
+  const order = { id: 77, status: "onboard", driver_id: 8, standing: false, stop_revision: 0, ...orderPatch };
+  const parent = mount(Driver.default, { order, onChanged });
+  const node = flat(parent.tree).find((n) => n.type?.name === "StandingToggle");
+  const view = mount(node.type, node.props);
+  return { view, node, order };
+}
+
+await test("Остановка: явный PUT с видимой ревизией, два быстрых нажатия дают один запрос", async () => {
+  let complete;
+  reset(() => new Promise((resolve) => { complete = resolve; }));
+  const { view, node, order } = stopButton();
+  const tap = view.tree.props.onClick;
+  assert.match(text(view.tree), /Стоим на остановке/);
+  tap();
+  tap();
+  view.render();
+  assert.equal(view.tree.props.disabled, true);
+  const [[, path, owner, options]] = called("command");
+  assert.equal(called("command").length, 1);
+  assert.equal(path, "/instant/orders/77/stop");
+  assert.equal(owner, h.owner);
+  assert.equal(options.method, "PUT");
+  assert.deepEqual(JSON.parse(options.body), { standing: true, expected_stop_revision: 0 });
+  assert.deepEqual(called("post"), []);
+  const confirmed = { ...order, standing: true, stop_revision: 1 };
+  complete({ ok: true, standing: true, order: confirmed });
+  await settle(view);
+  assert.deepEqual(called("changed"), [["changed"]]);
+  h.lang = "ba";
+  view.render({ ...node.props, order: confirmed });
+  assert.match(text(view.tree), /Киттек/);
+  view.tree.props.onClick();
+  assert.deepEqual(JSON.parse(called("command")[1][3].body), { standing: false, expected_stop_revision: 1 });
+  view.unmount();
+});
+
+await test("Остановка: подтверждённый PUT позволяет поехать при потере обновления и старом снимке", async () => {
+  let complete;
+  reset((name) => name === "refresh"
+    ? Promise.reject(new Error("lost GET"))
+    : new Promise((resolve) => { complete = resolve; }));
+  const { view, node, order } = stopButton({}, () => { void h.api("refresh").catch(() => {}); });
+
+  try {
+    view.tree.props.onClick();
+    const stopped = { ...order, standing: true, stop_revision: 1 };
+    complete({ ok: true, standing: true, order: stopped });
+    await settle(view);
+    assert.equal(called("refresh").length, 1);
+    assert.match(text(view.tree), /Поехали/);
+    assert.equal(view.tree.props.disabled, false);
+
+    view.render({ ...node.props, order: { ...order } });
+    assert.match(text(view.tree), /Поехали/);
+    assert.equal(view.tree.props.disabled, false);
+    view.tree.props.onClick();
+    assert.deepEqual(JSON.parse(called("command")[1][3].body), { standing: false, expected_stop_revision: 1 });
+    const resumed = { ...order, standing: false, stop_revision: 2 };
+    complete({ ok: true, standing: false, order: resumed });
+    await settle(view);
+    assert.equal(called("refresh").length, 2);
+    assert.match(text(view.tree), /Стоим на остановке/);
+
+    view.render({ ...node.props, order: { ...stopped, stop_revision: 3 } });
+    assert.match(text(view.tree), /Поехали/);
+    view.render({ ...node.props, order: resumed });
+    assert.match(text(view.tree), /Поехали/);
+    assert.equal(view.tree.props.disabled, false);
+  } finally {
+    view.unmount();
+  }
+});
+
+for (const [reason, fields, standing = true] of [
+  ["другой заказ", { id: 99 }],
+  ["другой водитель", { driver_id: 9 }],
+  ["завершённый заказ", { status: "done" }],
+  ["старая ревизия", { stop_revision: 1 }],
+  ["та же ревизия", { stop_revision: 2 }],
+  ["пропуск ревизии", { stop_revision: 4 }],
+  ["некорректная ревизия", { stop_revision: NaN }],
+  ["разное состояние", { standing: false }],
+  ["состояние не совпадает с командой", { standing: false }, false],
+]) {
+  await test(`Остановка: противоречивый ответ PUT (${reason}) не меняет кнопку`, async () => {
+    const order = { id: 77, driver_id: 8, status: "onboard", standing: true, stop_revision: 3, ...fields };
+    reset(async () => ({ ok: true, standing, order }));
+    const { view } = stopButton({ stop_revision: 2 });
+    view.tree.props.onClick();
+    await settle(view);
+    assert.deepEqual(called("changed"), [["changed"]]);
+    assert.match(text(view.tree), /Стоим на остановке/);
+    assert.equal(view.tree.props.disabled, false);
+    view.unmount();
+  });
+}
+
+await test("Остановка: без версии кнопка выключена и прежний POST не вызывается", async () => {
+  reset();
+  for (const revision of [undefined, -1, 1.5]) {
+    const { view } = stopButton({ stop_revision: revision });
+    assert.equal(view.tree.props.disabled, true);
+    view.tree.props.onClick();
+    view.unmount();
+  }
+  assert.deepEqual(h.calls, []);
+});
+
+for (const status of [409, 0, 405]) {
+  await test(`Остановка: после ошибки ${status} перечитывается заказ, без повторной мутации`, async () => {
+    reset(async () => { throw Object.assign(new Error("stop rejected"), { status }); });
+    const { view } = stopButton();
+    view.tree.props.onClick();
+    await settle(view);
+    assert.deepEqual(h.calls.map(([name]) => name), ["command", "changed"]);
+    assert.match(text(view.tree), /Стоим на остановке/);
+    view.unmount();
+  });
+}
+
+for (const boundary of ["owner", "unmount"]) {
+  await test(`Остановка: поздний ответ за границей ${boundary} не обновляет заказ`, async () => {
+    let complete;
+    reset(() => new Promise((resolve) => { complete = resolve; }));
+    const { view, order } = stopButton();
+    view.tree.props.onClick();
+    const [[, , , { signal }]] = called("command");
+    if (boundary === "owner") h.owner = { generation: "next-session", userId: 9 };
+    else {
+      view.unmount();
+      assert.equal(signal.aborted, true);
+    }
+    complete({ ok: true, standing: true, order: { ...order, standing: true, stop_revision: 1 } });
+    await settle();
+    assert.deepEqual(called("changed"), []);
+    if (boundary === "owner") view.unmount();
+  });
+}
 
 await test("причина отмены заказа: «Не отменять» уводит шторку, а «Отменить» зовёт отмену один раз", async () => {
   reset();

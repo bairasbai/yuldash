@@ -6849,7 +6849,8 @@ internal fun InstantDriverTripScreen(
     val driverSession = remember(orderId) { ApiClient.queueSessionGeneration() }
     val latestOrder by rememberUpdatedState(order)
     var decidingRoute by remember(orderId) { mutableStateOf(false) }
-    var routeRevision by remember(orderId) { mutableIntStateOf(0) }
+    var changingStop by remember(orderId) { mutableStateOf(false) }
+    var orderReadRevision by remember(orderId) { mutableIntStateOf(0) }
     var loading by remember(orderId, initialOrder) { mutableStateOf(initialOrder == null) }
     var busy by remember { mutableStateOf(false) }
     var confirmNoShow by remember { mutableStateOf(false) }
@@ -6871,9 +6872,9 @@ internal fun InstantDriverTripScreen(
             return@LaunchedEffect
         }
         loading = true; loadError = false
-        val revision = routeRevision
+        val revision = orderReadRevision
         ApiClient.getInstantOrder(orderId, driverSession)
-            .onSuccess { if (revision == routeRevision && !decidingRoute) order = it }
+            .onSuccess { if (revision == orderReadRevision && !decidingRoute && !changingStop) order = it }
             .onFailure { e -> loadError = (e as? ApiException)?.status?.let { it >= 500 } ?: true }
         loading = false
     }
@@ -6886,10 +6887,10 @@ internal fun InstantDriverTripScreen(
     RepeatWhileVisible(orderId, reloadTick, observeRemote) {
         if (!observeRemote) return@RepeatWhileVisible
         while (isActive) {
-            if (!decidingRoute) {
-                val revision = routeRevision
+            if (!decidingRoute && !changingStop) {
+                val revision = orderReadRevision
                 ApiClient.getInstantOrder(orderId, driverSession).onSuccess {
-                    if (isActive && revision == routeRevision && !decidingRoute) order = it
+                    if (isActive && revision == orderReadRevision && !decidingRoute && !changingStop) order = it
                 }
             }
             if (order?.status == "done" || order?.status == "cancelled" || order?.status == "expired") break
@@ -6923,9 +6924,9 @@ internal fun InstantDriverTripScreen(
         fun current() = scope.isActive && ApiClient.isCurrentSession(driverSession) &&
             latestOrder?.id == shown.id && latestOrder?.destinationDeclineAskedAt() == askedAt &&
             order?.id == shown.id && order?.destinationDeclineAskedAt() == askedAt && order?.isActive == true
-        if (decidingRoute || !current()) return
+        if (decidingRoute || changingStop || !current()) return
         decidingRoute = true
-        routeRevision++
+        orderReadRevision++
         scope.launch {
             try {
                 if (!current()) return@launch
@@ -6948,8 +6949,28 @@ internal fun InstantDriverTripScreen(
     val acknowledgePayment: (InstantOrderDto) -> Unit = { ord ->
         scope.launch { ApiClient.ackPaymentMethod(ord.id) }
     }
-    val toggleStop: (InstantOrderDto) -> Unit = { ord ->
-        scope.launch { ApiClient.toggleStop(ord.id) }
+    fun changeStop(shown: InstantOrderDto) {
+        val expectedRevision = shown.stopRevision
+        fun current() = scope.isActive && ApiClient.isCurrentSession(driverSession) &&
+            latestOrder?.id == shown.id && order?.id == shown.id && order?.status == "onboard"
+        if (busy || decidingRoute || changingStop || !current() ||
+            order?.stopRevision != expectedRevision || order?.standing != shown.standing
+        ) return
+        changingStop = true
+        orderReadRevision++
+        scope.launch {
+            try {
+                submitDriverTaxiStop(
+                    shown, driverSession, ::current,
+                    onOrder = { order = it },
+                    invalidateRevision = { order = order?.copy(stopRevision = null) },
+                    onError = { actionError = it },
+                    fallbackError = actionFailMsg,
+                )
+            } finally {
+                changingStop = false
+            }
+        }
     }
 
     Scaffold(
@@ -7018,7 +7039,7 @@ internal fun InstantDriverTripScreen(
                             onDestinationAccept = { decideDestination(current) },
                             onDestinationDecline = { reason -> decideDestination(current, reason) },
                             onPaymentAck = { acknowledgePayment(current) },
-                            onStopToggle = { toggleStop(current) },
+                            onStopToggle = { changeStop(current) },
                         )
                     },
                     mapContent = mapContent,
@@ -7060,7 +7081,7 @@ internal fun InstantDriverTripScreen(
                                 onDestinationAccept = { decideDestination(current) },
                                 onDestinationDecline = { reason -> decideDestination(current, reason) },
                                 onPaymentAck = { acknowledgePayment(current) },
-                                onStopToggle = { toggleStop(current) },
+                                onStopToggle = { changeStop(current) },
                             )
                             // Пассажир + телефон (после accept)
                             Row(verticalAlignment = Alignment.CenterVertically) {
