@@ -1,6 +1,8 @@
 import { apiGet, apiPost, getAccountSession, isAccountSession } from "./client";
 import type { InstantOrder, OrderInput } from "./instant";
 import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
+import { taxiRequest } from "../utils/taxiRequest";
+import { validTaxiPoints } from "../utils/taxiPoints";
 
 type Owner = NonNullable<ReturnType<typeof getAccountSession>>;
 const marker = (owner: Owner) => TAXI_ATTEMPT_PREFIX + owner.userId;
@@ -15,16 +17,19 @@ function check(owner: Owner) {
 function validate(order: InstantOrder, owner: Owner, id?: number) {
   check(owner);
   if (!Number.isSafeInteger(order?.id) || order.id <= 0 || (id !== undefined && order.id !== id)
-    || order.role !== "passenger" || (order.passenger_id != null && order.passenger_id !== owner.userId)
+    || order.role !== "passenger" || !validTaxiPoints(order) || (order.passenger_id != null && order.passenger_id !== owner.userId)
     || !["created", "searching", "offered", "accepted", "arriving", "onboard", "done", "cancelled", "expired"].includes(order.status)) {
     throw new TaxiAttemptUnknown();
   }
   return order;
 }
 
+let confirmed: { generation: string; key: string; id: number } | null = null;
+
 function clear(owner: Owner, key: string) {
   check(owner);
   if (localStorage.getItem(marker(owner)) === key) localStorage.removeItem(marker(owner));
+  if (confirmed?.key === key) confirmed = null;
 }
 
 // Ответ мог прийти после ухода со страницы. Удаляем ровно его маркер,
@@ -43,19 +48,27 @@ export function acknowledgeTaxiAttempt(order: InstantOrder) {
 async function resolveAttempt(owner: Owner, key: string): Promise<InstantOrder | null> {
   check(owner);
   if (!uuid.test(key)) throw new TaxiAttemptUnknown();
-  const opts = { _generation: owner.generation };
-  const result = await apiPost<{status: string; order_id: number | null}>(
-    "/instant/orders/close-attempt/v1", { request_key: key }, opts);
-  check(owner);
-  let order: InstantOrder | null = null;
-  if (result.status === "committed" && result.order_id && Number.isSafeInteger(result.order_id) && result.order_id > 0) {
-    const id = result.order_id;
-    order = validate(await apiGet<InstantOrder>("/instant/orders/" + id, opts), owner, id);
-  } else if (result.status !== "closed" || result.order_id !== null) {
-    throw new TaxiAttemptUnknown();
+  const generation = owner.generation;
+  // После подтверждения номера повторяем только чтение. Таймер внутри Web Lock:
+  // зависшая сеть не удерживает блокировку, а опоздавший ответ не очищает маркер.
+  let id = confirmed?.generation === generation && confirmed.key === key ? confirmed.id : null;
+  if (id === null) {
+    const result = await taxiRequest(signal => apiPost<{status: string; order_id: number | null}>(
+      "/instant/orders/close-attempt/v1", { request_key: key }, { signal, _generation: generation }));
+    check(owner);
+    if (localStorage.getItem(marker(owner)) !== key) throw new TaxiAttemptUnknown();
+    if (result.status === "closed" && result.order_id === null) {
+      clear(owner, key);
+      return null;
+    }
+    id = result.order_id;
+    if (result.status !== "committed" || !id || !Number.isSafeInteger(id) || id <= 0) throw new TaxiAttemptUnknown();
+    confirmed = { generation, key, id };
   }
-  if (order) deliveries.set(order, { owner, key });
-  else clear(owner, key);
+  const order = validate(await taxiRequest(signal => apiGet<InstantOrder>(
+    "/instant/orders/" + id, { signal, _generation: generation, cache: "no-store" })), owner, id);
+  if (localStorage.getItem(marker(owner)) !== key) throw new TaxiAttemptUnknown();
+  deliveries.set(order, { owner, key });
   return order;
 }
 
@@ -123,8 +136,8 @@ export async function createInstantOrder(body: OrderInput): Promise<InstantOrder
     await reserve(owner, key);
     check(owner);
     try {
-      const order = validate(await apiPost<InstantOrder>("/instant/orders/attempt/v2",
-        { ...body, request_key: key }, { _generation: owner.generation, oneShot: true }), owner);
+      const order = validate(await taxiRequest(signal => apiPost<InstantOrder>("/instant/orders/attempt/v2",
+        { ...body, request_key: key }, { signal, _generation: owner.generation, oneShot: true }), undefined, 30_000), owner);
       deliveries.set(order, { owner, key });
       return order;
     } catch (failure) {

@@ -67,6 +67,10 @@ check(canRestoreDriverOrder(17, 17), "повторный ответ того ж�
 check(!canRestoreDriverOrder(18, 17), "поздний restore заказа 17 не заменяет новый заказ 18");
 
 const assigned = { id: 17, driver_id: 4, role: "driver", status: "onboard" };
+for (const point of [{from_lat:54.735}, {from_lng:55,from_lat:null}, {from_lat:null}, {to_lat:52,to_lng:null}, {to_lng:59}, {to_lng:null}, {to_lat:92,to_lng:10}]) {
+  check(driverOrderState({...assigned, ...point}, 17, 4) === "unknown", "повреждённая пара не заменяет маршрут: " + JSON.stringify(point));
+}
+check(driverOrderState({...assigned, from_lat:0, from_lng:57, to_lat:null, to_lng:null}, 17, 4) === "active", "полная пара и отсутствие второй точки допустимы");
 for (const status of ["accepted", "arriving", "onboard", "done", "cancelled", "expired"]) {
   const valid = { ...assigned, status };
   const expected = ["done", "cancelled", "expired"].includes(status) ? "released" : "active";

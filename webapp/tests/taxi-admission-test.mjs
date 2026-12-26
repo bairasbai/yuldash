@@ -54,6 +54,7 @@ async function loadScreen(relative) {
   delete stubs["../utils/taxiAdmission"];
   delete stubs["../utils/driverActiveOrder"];
   delete stubs["../utils/privacy"];
+  delete stubs["../utils/taxiRequest"];
   const runtime = {
     ...stubs,
     react,

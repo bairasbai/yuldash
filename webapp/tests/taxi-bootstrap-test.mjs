@@ -29,6 +29,8 @@ export class ApiError extends Error{constructor(status,message){super(message);t
 delete mocks['../utils/sosLink'];
 delete mocks['../utils/driverActiveOrder'];
 delete mocks['../utils/privacy'];
+delete mocks['../utils/taxiRequest'];
+delete mocks['../utils/taxiPoints'];
 mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked=()=>null;',
   "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
 mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
@@ -41,7 +43,7 @@ if(file==='InstantDriverTripScreen.tsx'){
   }
 }else{
 mocks['../api/instant']+=`
-export const fetchMyOrders=(...args)=>{const h=globalThis.__taxiBoot;h.orderCalls++;h.activeFirst=args[2];return h.orders();};
+export const fetchMyOrders=(...args)=>{const h=globalThis.__taxiBoot;h.orderCalls++;h.activeFirst=args[2];h.signal=args[1];return h.orders();};
 export const fetchTaxiAvailability=()=>{const h=globalThis.__taxiBoot;h.availabilityCalls++;return h.availability();};`;
 // Replace the placeholder exports for controlled APIs, leaving other imports as fixtures.
 mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchMyOrders=()=>null;','').replace('export const fetchTaxiAvailability=()=>null;','').replace('export const ACTIVE_PASSENGER_STATUSES=()=>null;',`export const ACTIVE_PASSENGER_STATUSES=['searching','accepted','arriving','onboard'];`);
@@ -116,6 +118,40 @@ await check('orders outage does not offer a duplicate new order',async h=>{h.ord
 await check('availability outage is a retryable error, not a closed city',async h=>{h.availability=async()=>{throw Error('offline');};await start(h);assert.doesNotMatch(text(h.tree),/Такси скоро/);assert.match(text(h.tree),/Не получилось/);});
 await check('retry restores the existing trip instead of creating another',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);h.orders=async()=>[{id:42,status:'accepted'}];const retry=nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить');assert.ok(retry);retry.props.onClick();await settle(h);h.gps.no();await settle(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
 await check('an active order is restored before availability',async h=>{h.orders=async()=>[{id:42,status:'onboard'}];await start(h);assert.equal(h.activeFirst,true);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
+await check('silent mine permits retry and late empty result cannot replace the recovered trip',async h=>{
+  const held=deferred(), timers=new Set();
+  const original=[globalThis.setTimeout,globalThis.clearTimeout];
+  globalThis.setTimeout=fn=>{timers.add(fn);return fn;};
+  globalThis.clearTimeout=fn=>timers.delete(fn);
+  try {
+    h.orders=()=>held.promise;
+    await start(h);
+    const signal=h.signal;
+    assert.equal(timers.size,1);
+    [...timers][0]();
+    await settle(h);
+    assert.equal(signal.aborted,true);
+    assert.equal(screen(h,'ComposeView'),undefined);
+    const trip={id:91,role:'passenger',status:'onboard',from_lat:54,from_lng:55};
+    h.orders=async()=>[trip];
+    nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить').props.onClick();
+    await settle(h);h.gps.no();await settle(h);
+    held.resolve([]);await settle(h);
+    assert.deepEqual(screen(h,'TrackingView').props.order,trip);
+    assert.equal(h.availabilityCalls,0);
+    assert.equal(timers.size,0);
+  } finally { [globalThis.setTimeout,globalThis.clearTimeout]=original; }
+});
+
+await check('incomplete coordinates cannot replace a known passenger trip',async h=>{
+  const trip={id:91,role:'passenger',status:'arriving',from_lat:54,from_lng:55};
+  h.orders=async()=>[trip];await start(h);
+  h.pending=deferred();
+  screen(h,'TrackingView').props.onRefresh();
+  h.pending.resolve({...trip,status:'onboard',from_lng:null});await settle(h);
+  assert.deepEqual(screen(h,'TrackingView').props.order,trip);
+});
+
 await check('late refresh cannot replace the paid cancellation receipt', async h=>{
   const order={id:42,status:'arriving',role:'passenger'};
   h.orders=async()=>[order];

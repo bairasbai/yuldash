@@ -25,7 +25,7 @@ const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAtte
     }
   `]]);
 const payload = { max_price_kop: 30000, comment: "private" };
-const created = { role: "passenger", id: 8, status: "expired" };
+const created = { role: "passenger", id: 8, status: "expired", wait_until:null };
 const lost = () => { throw Error("offline"); };
 h.create = () => {
   const [key] = store.values();
@@ -44,8 +44,30 @@ assert.deepEqual(calls[1][1], { request_key: key });
 h.owner = { generation: "other", userId: 9 };
 assert.equal(pendingTaxiAttempt(), null);
 h.owner = owner;
+const timers = new Set(), originalTimers = [globalThis.setTimeout,globalThis.clearTimeout];
+globalThis.setTimeout = fn => { timers.add(fn); return fn; };
+globalThis.clearTimeout = fn => timers.delete(fn);
+try {
+  for (const phase of ["close","detail"]) {
+    const delayed = Promise.withResolvers();
+    h.close = () => phase === "close" ? delayed.promise : {status:"committed", order_id:8};
+    h.get = () => delayed.promise;
+    const result = pendingTaxiAttempt();
+    await new Promise(resolve => setImmediate(resolve));
+    const signal = calls.at(-1)[2].signal;
+    assert.equal(timers.size, 1, phase);
+    [...timers][0]();
+    await assert.rejects(result);
+    assert.equal(signal.aborted, true);
+    await assert.rejects(createInstantOrder(payload), TaxiAttemptUnknown);
+    delayed.resolve(phase === "close" ? {status:"closed",order_id:null} : created);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(store.size,1);
+  }
+} finally { [globalThis.setTimeout,globalThis.clearTimeout] = originalTimers; }
+const readsFrom = calls.length;
 h.close = () => ({ status: "committed", order_id: 8 });
-for (const bad of [{ ...created, id: 10 }, { ...created, role: "driver" }, { ...created, passenger_id: 9 }]) {
+for (const bad of [{ ...created, id: 10 }, { ...created, role: "driver" }, { ...created, passenger_id: 9 }, {...created,from_lat:54}]) {
   h.get = () => bad;
   await assert.rejects(pendingTaxiAttempt());
   assert.equal(store.size, 1);
@@ -54,6 +76,7 @@ h.get = () => created;
 const restored = pendingTaxiAttempt();
 assert.equal(pendingTaxiAttempt(), restored);
 assert.deepEqual(await restored, created);
+assert.ok(calls.slice(readsFrom).every(([path])=>path==="/instant/orders/8"),"known ID retries only GET");
 assert.equal(calls.at(-1)[0], "/instant/orders/8");
 assert.equal(store.size, 1);
 acknowledgeTaxiAttempt({ ...created });
@@ -101,7 +124,7 @@ for (const wait_until of ["garbage", "", 42]) {
   h.rows = [{...ride, status:"expired", wait_until}];
   await assert.rejects(() => commands.fetchMyOrders(5, undefined, true));
 }
-for (const point of [{from_lat:"broken"}, {from_lng:181}, {to_lat:91}, {to_lng:"58.317"}]) {
+for (const point of [{from_lat:"broken"}, {from_lng:181}, {to_lat:91}, {to_lng:"58.317"}, {from_lat:54.735}, {to_lat:null,to_lng:58}]) {
   h.rows = [{...ride,...point}];
   await assert.rejects(() => commands.fetchMyOrders(5, undefined, true), "Unreadable route point must not replace the order");
 }

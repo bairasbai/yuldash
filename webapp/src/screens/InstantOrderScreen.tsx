@@ -67,6 +67,8 @@ import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, Ic
 import { YuMoon, YuWomenOnly } from "../components/BrandIcons";
 import { priceLabel, kopExactLabel } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
+import { taxiRequest } from "../utils/taxiRequest";
+import { validTaxiPoints } from "../utils/taxiPoints";
 import { minDateTimeNow, maxDateTimeInDays } from "../utils/dateInput";
 import { setActiveTaxiOrder, setTaxiOrderOnScreen } from "../navSignals";
 import TaxiTripProgress from "../components/TaxiTripProgress";
@@ -212,12 +214,17 @@ export default function InstantOrderScreen() {
   }, [order]);
 
   // ---------------- boot: гео → доступность → восстановление активного ----------------
+  const bootController = useRef<AbortController | null>(null);
   const boot = useCallback(() => {
     if (getSessionGeneration() !== ownerGeneration) return;
+    bootController.current?.abort();
+    const controller = new AbortController();
+    bootController.current = controller;
+    const current = () => !controller.signal.aborted && getSessionGeneration() === ownerGeneration;
     setView("boot");
     const bootRevision = loadTaxiRoute(ownerGeneration)?.revision ?? null;
     const proceed = (pt: GeoPoint | null) => {
-      if (getSessionGeneration() !== ownerGeneration) return;
+      if (!current()) return;
       if (pt && !manualPickup.current) {
         const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
         setFrom(origin);
@@ -228,14 +235,14 @@ export default function InstantOrderScreen() {
         reverseGeocode(pt.lat, pt.lng)
           .then((r) => {
             // Ручной выбор мог произойти, пока геокодер отвечал.
-            if (r.title) setFrom((current) => current === origin ? { ...origin, text: r.title } : current);
+            if (current() && r.title) setFrom((point) => point === origin ? { ...origin, text: r.title } : point);
           })
           .catch(() => {});
       }
       // Сначала — есть ли уже живой заказ (восстановление экрана).
-      fetchMyOrders(5, undefined, true)
+      taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
         .then((list) => {
-          if (getSessionGeneration() !== ownerGeneration) return;
+          if (!current()) return;
           const live = list.find(passengerOrderIsActive);
           if (live) {
             discardTaxiRoute(ownerGeneration, bootRevision);
@@ -255,12 +262,12 @@ export default function InstantOrderScreen() {
           checkAvailability(saved?.from ?? pt);
         })
         // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
-        .catch(() => setView("error"));
+        .catch(() => { if (current()) setView("error"); });
     };
     const checkAvailability = (pt: GeoPoint | null) => {
-      fetchTaxiAvailability(pt?.lat, pt?.lng)
+      taxiRequest(signal => fetchTaxiAvailability(pt?.lat, pt?.lng, signal), controller.signal)
         .then((av) => {
-          if (getSessionGeneration() !== ownerGeneration) return;
+          if (!current()) return;
           if (av.enabled) setView("compose");
           else {
             setGateMsg(av.message);
@@ -269,6 +276,7 @@ export default function InstantOrderScreen() {
           }
         })
         .catch((e) => {
+          if (!current()) return;
           // Старый сервер без функции — гейт; временный отказ — повтор загрузки.
           if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
             setGateMsg(null);
@@ -280,14 +288,14 @@ export default function InstantOrderScreen() {
     const pending = pendingTaxiAttempt();
     if (pending) {
       pending.then(restored => {
-        if (ownerGeneration !== getSessionGeneration()) return;
+        if (!current()) return;
         if (restored) {
           discardTaxiRoute(ownerGeneration, bootRevision);
           setOrder(restored);
           setView("tracking");
         } else proceed(null);
       }).catch(() => {
-        if (ownerGeneration === getSessionGeneration()) setView("error");
+        if (current()) setView("error");
       });
       return;
     }
@@ -304,13 +312,14 @@ export default function InstantOrderScreen() {
 
   useEffect(() => {
     boot();
+    return () => bootController.current?.abort();
   }, [boot]);
 
   // Поллинг и ручное обновление могут ответить в обратном порядке.
   const requested = useRef(0);
   const applied = useRef(0);
   const applyRefresh = useCallback((next: InstantOrder, sequence = ++requested.current) => {
-    if (next?.role !== "passenger" || getSessionGeneration() !== ownerGeneration) return;
+    if (next?.role !== "passenger" || getSessionGeneration() !== ownerGeneration || !validTaxiPoints(next)) return;
     if (sequence <= applied.current) return;
     applied.current = sequence;
     setOrder(current => {
@@ -1491,8 +1500,8 @@ export function TrackingView({
   const unlocked = isUnlocked(s);
 
   const fromPt: GeoPoint | null =
-    order.from_lat != null ? { lat: order.from_lat, lng: order.from_lng ?? 0 } : from;
-  const toPt: GeoPoint | null = order.to_lat != null ? { lat: order.to_lat, lng: order.to_lng ?? 0 } : null;
+    order.from_lat != null && order.from_lng != null ? { lat: order.from_lat, lng: order.from_lng } : from;
+  const toPt: GeoPoint | null = order.to_lat != null && order.to_lng != null ? { lat: order.to_lat, lng: order.to_lng } : null;
 
   // Пока ищем — спрашиваем сервер, есть ли что предложить в соседнем класcе.
   // Сервер сам решает, когда пора (after_sec); молчаливой подмены класса нет.

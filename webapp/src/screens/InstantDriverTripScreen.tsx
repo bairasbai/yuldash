@@ -80,6 +80,7 @@ import DebtCard from "../components/DebtCard";
 import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
 import { serverMs } from "../utils/serverTime";
+import { taxiRequest as assignmentRequest } from "../utils/taxiRequest";
 import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
 import { track } from "../analytics";
 import {
@@ -100,26 +101,6 @@ const PRESENCE_MS = 15000;
 const OFFER_POLL_MS = 3000;
 const DEMAND_MS = 60000; // карта спроса — авто-обновление раз в минуту на линии
 const ACTIVE_KEY = "yuldash.taxi.activeOrder";
-
-// Как при загрузке предзаказов, ограничиваем и fetch, и ожидание ответа.
-// Приём предложения может занять дольше чтения, в том числе пережить таймер карточки.
-async function assignmentRequest<T>(
-  request: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal, timeoutMs = 12_000,
-): Promise<T> {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  parent?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(abort, timeoutMs);
-  try {
-    const deadline = new Promise<never>((_, reject) => {
-      controller.signal.addEventListener("abort", () => reject(new Error("Assignment unavailable")), { once: true });
-    });
-    return await Promise.race([request(controller.signal), deadline]);
-  } finally {
-    clearTimeout(timer);
-    parent?.removeEventListener("abort", abort);
-  }
-}
 
 function pendingAssignment(key: string): number | null {
   const value = localStorage.getItem(key);
@@ -1492,8 +1473,8 @@ function OfferOverlay({
     if (remaining <= 0 && expiryRef.current.expire(order.id)) onSkipRef.current(true);
   }, [remaining <= 0, order.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fromPt: GeoPoint | null = order.from_lat != null && (order.from_lat !== 0 || order.from_lng !== 0) ? { lat: order.from_lat, lng: order.from_lng ?? 0 } : null;
-  const toPt: GeoPoint | null = order.to_lat != null && (order.to_lat !== 0 || order.to_lng !== 0) ? { lat: order.to_lat, lng: order.to_lng ?? 0 } : null;
+  const fromPt: GeoPoint | null = order.from_lat != null && order.from_lng != null && (order.from_lat !== 0 || order.from_lng !== 0) ? { lat: order.from_lat, lng: order.from_lng } : null;
+  const toPt: GeoPoint | null = order.to_lat != null && order.to_lng != null && (order.to_lat !== 0 || order.to_lng !== 0) ? { lat: order.to_lat, lng: order.to_lng } : null;
 
   const km = order.offer_pickup_km ?? null;
   const eta = order.offer_pickup_eta_min ?? null;
@@ -1779,8 +1760,8 @@ function DriverTrip({
     );
   }
 
-  const fromPt: GeoPoint | null = order.from_lat != null ? { lat: order.from_lat, lng: order.from_lng ?? 0 } : null;
-  const toPt: GeoPoint | null = order.to_lat != null ? { lat: order.to_lat, lng: order.to_lng ?? 0 } : null;
+  const fromPt: GeoPoint | null = order.from_lat != null && order.from_lng != null ? { lat: order.from_lat, lng: order.from_lng } : null;
+  const toPt: GeoPoint | null = order.to_lat != null && order.to_lng != null ? { lat: order.to_lat, lng: order.to_lng } : null;
   const primary =
     s === "accepted"
       ? { label: appText("Я на месте", "Мин урында"), next: "arrived" as const }

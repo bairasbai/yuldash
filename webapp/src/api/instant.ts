@@ -11,6 +11,7 @@
 // ================================================================
 import { apiCommand, apiGet, apiPost, getAccountSession } from "./client";
 import { serverMs } from "../utils/serverTime";
+import { validTaxiPoints } from "../utils/taxiPoints";
 
 // ------------------------------- Статусы -------------------------------
 /** InstantOrderStatus (models.py). scheduled — предзаказ «на время». */
@@ -654,15 +655,10 @@ const PASSENGER_ORDER_STATUSES = new Set<InstantStatus>([
   ...ACTIVE_PASSENGER_STATUSES, "scheduled", "done", "cancelled", "expired",
 ]);
 
-function validOptionalCoordinate(value: number | null | undefined, limit: number): boolean {
-  return value == null || (typeof value === "number" && Math.abs(value) <= limit);
-}
-
 export function isPassengerOrderSnapshot(order: InstantOrder, userId?: number): boolean {
   return Number.isSafeInteger(order?.id) && order.id > 0 && order.role === "passenger" &&
     (order.passenger_id == null || order.passenger_id === userId) && PASSENGER_ORDER_STATUSES.has(order.status) &&
-    validOptionalCoordinate(order.from_lat, 90) && validOptionalCoordinate(order.to_lat, 90) &&
-    validOptionalCoordinate(order.from_lng, 180) && validOptionalCoordinate(order.to_lng, 180) &&
+    validTaxiPoints(order) &&
     (order.status !== "expired" || order.wait_until === null ||
       (typeof order.wait_until === "string" && Number.isFinite(serverMs(order.wait_until))));
 }
