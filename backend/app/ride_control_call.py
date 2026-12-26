@@ -10,7 +10,7 @@ from .driver_pay_settings import passenger_ride
 from .errors import herr
 from .models import Booking, BookingStatus, Incident, Ride
 from .ride_stops import parse_stops, pickup_of
-from .ride_timetable import boarding_minutes
+from .ride_timetable import boarding_minutes, roadway_pickup_at
 from .services import send_recorded_notification, stage_notification
 
 
@@ -56,6 +56,9 @@ def deadline(booking: Booking) -> datetime | None:
 
 
 def planned_pickup(ride: Ride, booking: Booking, entry=None) -> datetime | None:
+    agreed_pickup_at = roadway_pickup_at(booking)
+    if agreed_pickup_at is not None:
+        return agreed_pickup_at
     if ride.depart_at is None:
         return None
     place = pickup_of(ride, booking, entry)

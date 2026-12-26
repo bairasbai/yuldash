@@ -55,6 +55,9 @@ class ReplacementOut(BaseModel):
 
 
 def agreed_pickup(ride: Ride, booking: Booking, entry: dict) -> datetime | None:
+    roadway_pickup_at = ride_timetable.roadway_pickup_at(booking)
+    if roadway_pickup_at is not None:
+        return roadway_pickup_at
     if ride_reschedule.pending(booking):
         # Старые предложения могли сохранить только согласованный выезд. Не переносим на него
         # новые промежуточные времена, которых пассажир ещё не видел.
@@ -90,8 +93,10 @@ def capture(booking: Booking, ride: Ride, now: datetime, *, same_day_only: bool 
             return None
     stops = parse_stops(ride, entry)
     return OriginalSegment(
-        from_city=None if booking.route_detour else _original_point(ride.from_city, booking.pickup_stop, stops, entry),
-        to_city=_original_point(ride.to_city, booking.dropoff_stop, stops, entry),
+        from_city=(None if booking.route_detour or ride_timetable.roadway_has_pin(booking, "pickup") else
+                   _original_point(ride.from_city, booking.pickup_stop, stops, entry)),
+        to_city=(None if ride_timetable.roadway_has_pin(booking, "dropoff") else
+                 _original_point(ride.to_city, booking.dropoff_stop, stops, entry)),
         pickup_at=pickup_at, seats=booking.seats, category=ride.category, women_only=ride.women_only,
         front_seat=booking.front_seat, large_baggage=booking.large_baggage,
         for_other=bool(booking.traveler_name), minor=booking.minor_passenger,

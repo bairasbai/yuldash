@@ -706,6 +706,10 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
                        "Актив брондар менән хаҡты кәметергә генә була — кемдеңдер хаҡы ҙураясаҡ",
                        code="price_up_with_bookings")
         for b in live:
+            if b.roadway_pin is not None:
+                if новая_полная != ride.price or новые_цены != ride_seats.parse_stop_prices(ride):
+                    ride_booking_policy.require_unchanged_roadway_pin(b)
+                continue
             старая = ride_seats.segment_price(ride, b.pickup_stop, b.dropoff_stop)
             новая = ride_seats._segment_price(parts, новая_полная, новые_цены, b.pickup_stop, b.dropoff_stop)
             if новая > старая and not price_for_new_bookings:

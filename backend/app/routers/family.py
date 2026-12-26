@@ -29,7 +29,7 @@ from ..services import (pick_lang, sms_lang_of, booking_and_ride_for_user,
 from ..timeutil import utcnow
 # Планку «завершить можно только начавшуюся поездку» держим одну на оба пути к переходу
 # (водительский в bookings.py и пассажирский здесь) — иначе они разъедутся при первой же правке.
-from .bookings import DONE_EARLY_GRACE, boarding_undo_left
+from .bookings import boarding_undo_left, pickup_window_not_open
 
 # Live-ссылка живёт 24ч (приватность): дольше любой реальной поездки, но не бессрочно —
 # если поездка «зависнет» в живом статусе, ссылка перестанет отдавать гео (см. _resolve_share).
@@ -552,7 +552,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
         # Реферальный бонус за водителя начисляется прямо отсюда, поэтому цена ошибки не только
         # в кривой статистике.
         ride = session.get(Ride, booking.ride_id)
-        if ride and ride.depart_at and utcnow() < ride.depart_at - DONE_EARLY_GRACE:
+        if ride and pickup_window_not_open(ride, booking):
             raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
                        "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                        code="trip_not_started" if keyed else None)
