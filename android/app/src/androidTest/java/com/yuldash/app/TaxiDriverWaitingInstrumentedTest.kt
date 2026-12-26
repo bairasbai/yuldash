@@ -1,11 +1,15 @@
 package com.yuldash.app
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -14,6 +18,8 @@ import com.yandex.mapkit.geometry.Point
 import com.yuldash.app.data.DemandZoneDto
 import com.yuldash.app.data.InstantZoneDto
 import com.yuldash.app.data.TaxiWorkdayDto
+import com.yuldash.app.ui.theme.YuldashTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -65,6 +71,82 @@ class TaxiDriverWaitingInstrumentedTest {
         composeRule.onNodeWithText("Смена 2 сәғ 18 мин · ялға тиклем 5 сәғ 42 мин").assertIsDisplayed()
         composeRule.onNodeWithText("Зона: Уфа").assertIsDisplayed()
         composeRule.onNodeWithText("Линиянан сығыу").assertIsDisplayed()
+    }
+
+    @Test
+    fun debt_ruLight() = checkCommissionPause(AppLanguage.Ru, dark = false)
+
+    @Test
+    fun debt_ruDark() = checkCommissionPause(AppLanguage.Ru, dark = true)
+
+    @Test
+    fun debt_baLight() = checkCommissionPause(AppLanguage.Ba, dark = false)
+
+    @Test
+    fun debt_baDark() = checkCommissionPause(AppLanguage.Ba, dark = true)
+
+    private fun checkCommissionPause(language: AppLanguage, dark: Boolean) {
+        val reason = mutableStateOf<String?>("debt")
+        var offlineRequests = 0
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                YuldashTheme(darkTheme = dark) {
+                    InstantDriverWaitingScreen(
+                        locationFix = TaxiLocationFix(Point(54.7351, 55.9587), 8f, null),
+                        demandZones = emptyList(),
+                        demandLoading = false,
+                        demandError = false,
+                        workday = null,
+                        zone = null,
+                        connectionLost = false,
+                        blockedReason = reason.value,
+                        onGoOffline = { offlineRequests++ },
+                        mapContent = { modifier -> Box(modifier) },
+                    )
+                }
+            }
+        }
+
+        val ru = language == AppLanguage.Ru
+        val exit = composeRule.onNodeWithText(if (ru) "Уйти с линии" else "Линиянан сығыу")
+        val searching = if (ru) "На линии · ищем заказ" else "Линияла · заказ эҙләйбеҙ"
+        val nearby = if (ru) "Ищем заказ рядом" else "Яҡында заказ эҙләйбеҙ"
+        val notify = if (ru) "Сообщим, когда появится заказ" else "Заказ барлыҡҡа килһә хәбәр итербеҙ"
+        val title = if (ru) "Линия на паузе из-за комиссии" else "Комиссия арҡаһында линия паузала"
+        fun assertPaused() {
+            composeRule.onNodeWithText(if (ru) "На паузе" else "Паузала").assertIsDisplayed()
+            composeRule.onNodeWithText(title).assertIsDisplayed()
+            composeRule.onNodeWithText(
+                if (ru) "Проверь статус комиссии в кабинете" else "Кабинетта комиссияның торошон тикшер"
+            ).assertIsDisplayed()
+            composeRule.onNodeWithText(searching).assertDoesNotExist()
+            composeRule.onNodeWithText(nearby).assertDoesNotExist()
+            composeRule.onNodeWithText(if (ru) "позовём" else "саҡырырбыҙ", substring = true).assertDoesNotExist()
+            composeRule.onNodeWithText(notify).assertDoesNotExist()
+            composeRule.onNodeWithText("Оплати в кабинете", substring = true).assertDoesNotExist()
+            composeRule.onNodeWithText("Кабинетта түлә", substring = true).assertDoesNotExist()
+            exit.assertIsDisplayed().assertIsEnabled()
+        }
+
+        assertPaused()
+        val zone = composeRule.onNodeWithText(if (ru) "Рабочая зона" else "Эш зонаһы")
+        zone.assertDoesNotExist()
+        composeRule.onNodeWithTag("taxiSheetDragArea").performTouchInput {
+            swipeUp(durationMillis = 700)
+        }
+        composeRule.waitForIdle()
+        holdIfRequested()
+        zone.assertExists()
+        assertPaused()
+        exit.performClick()
+        composeRule.runOnIdle {
+            assertEquals(1, offlineRequests)
+            reason.value = null
+        }
+        composeRule.onNodeWithText(title).assertDoesNotExist()
+        composeRule.onNodeWithText(searching).assertIsDisplayed()
+        composeRule.onNodeWithText(nearby).assertIsDisplayed()
+        composeRule.onNodeWithText(notify).assertIsDisplayed()
     }
 
     private fun render(language: AppLanguage = AppLanguage.Ru) {

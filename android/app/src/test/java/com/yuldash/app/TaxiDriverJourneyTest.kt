@@ -2,7 +2,10 @@ package com.yuldash.app
 
 import android.app.Application
 import android.content.Context
+import android.location.Location
+import android.location.LocationManager
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +26,9 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowToast
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class, qualifiers = "w411dp-h891dp")
@@ -32,6 +38,9 @@ class TaxiDriverJourneyTest {
     private lateinit var server: MockWebServer
     private val mounted = mutableStateOf(true)
     private val openedOrder = mutableStateOf<Int?>(null)
+    private val online = mutableStateOf(true)
+    @Volatile private var offerReply: (() -> MockResponse)? = null
+    @Volatile private var presenceCode = 200
     private val writes = CopyOnWriteArrayList<String>()
     private val reads = CopyOnWriteArrayList<String>()
     private var returnedToLine = 0
@@ -55,7 +64,9 @@ class TaxiDriverJourneyTest {
                     val path = request.requestUrl!!.encodedPath
                     if (request.method == "GET") reads.add(path)
                     return when {
-                        path == "/instant/driver/offer" -> json("""{"offer":${if (status == "offered") order() else "null"},"blocked":""}""")
+                        path == "/instant/driver/offer" -> offerReply?.invoke()
+                            ?: json("""{"offer":${if (status == "offered") order() else "null"},"blocked":""}""")
+                        path == "/instant/presence" -> json("""{"ok":true}""", presenceCode)
                         path == "/instant/demand" -> json("""{"zones":[]}""")
                         path == "/instant/orders/71" -> json(order())
                         request.method == "POST" && path in listOf("/instant/orders/71/accept", "/instant/orders/71/arrived", "/instant/orders/71/onboard", "/instant/orders/71/done") -> {
@@ -128,6 +139,102 @@ class TaxiDriverJourneyTest {
         assertTrue(writes.isEmpty())
     }
 
+    @Test fun debtSurvivesOneFailedPollUntilSuccessfulUnblockedReply() {
+        val polls = AtomicInteger()
+        val release = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        offerReply = {
+            when (polls.incrementAndGet()) {
+                1 -> json("""{"offer":null,"blocked":"debt"}""")
+                2 -> json("{}", 503)
+                else -> {
+                    release.await(15, TimeUnit.SECONDS)
+                    json("""{"offer":null}""")
+                }
+            }
+        }
+        mount()
+        try {
+            waitForText("Линия на паузе из-за комиссии")
+            // Третий запрос начинается только после обработки второго (503).
+            advanceUntil { polls.get() >= 3 }
+            compose.onNodeWithText("Проверь статус комиссии в кабинете").assertIsDisplayed()
+        } finally {
+            release.countDown()
+        }
+        waitForText("Сегодня —")
+        compose.onNodeWithText("Линия на паузе из-за комиссии").assertDoesNotExist()
+    }
+
+    @Test fun debtDoesNotCarryAcrossSessionOrOfflineBoundary() {
+        val debt = "Линия на паузе из-за комиссии"
+        offerReply = { json("""{"offer":null,"blocked":"debt"}""") }
+        mount()
+        waitForText(debt)
+        offerReply = { json("{}", 503) }
+        compose.runOnIdle { ApiClient.saveToken("local-second-driver") }
+        waitForText("Сегодня —")
+        compose.onNodeWithText(debt).assertDoesNotExist()
+
+        offerReply = { json("""{"offer":null,"blocked":"debt"}""") }
+        advanceUntil { compose.onAllNodesWithText(debt).fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { online.value = false }
+        compose.onNodeWithText("Уйти с линии").assertDoesNotExist()
+        offerReply = { json("{}", 503) }
+        compose.runOnIdle { online.value = true }
+        waitForText("Сегодня —")
+        compose.onNodeWithText(debt).assertDoesNotExist()
+    }
+
+    @Test fun presenceDenialDoesNotOverrideDebtOrPretendNetworkLoss() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val gps = Shadows.shadowOf(requireNotNull(app.getSystemService(LocationManager::class.java)))
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        gps.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        fun sendFix() {
+            gps.simulateLocation(Location(LocationManager.GPS_PROVIDER).apply {
+                latitude = 54.7351
+                longitude = 55.9587
+                accuracy = 8f
+                time = System.currentTimeMillis()
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            })
+        }
+        val debt = "Линия на паузе из-за комиссии"
+        val denied = "Новые заказы недоступны"
+        presenceCode = 403
+        offerReply = { json("""{"offer":null,"blocked":"debt"}""") }
+        mount()
+        waitForText(debt)
+        offerReply = { json("""{"offer":null}""") }
+        advanceUntil {
+            sendFix()
+            compose.onAllNodesWithText(denied).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Нет связи · переподключаемся").assertDoesNotExist()
+        offerReply = { json("""{"offer":null,"blocked":"debt"}""") }
+        advanceUntil {
+            sendFix()
+            compose.onAllNodesWithText(debt).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(denied).assertDoesNotExist()
+        offerReply = { json("""{"offer":null}""") }
+        presenceCode = 200
+        advanceUntil {
+            sendFix()
+            compose.onAllNodesWithText("На линии · ищем заказ").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(denied).assertDoesNotExist()
+    }
+
+    private fun advanceUntil(condition: () -> Boolean) {
+        compose.waitUntil(15_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(250, TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(250)
+            condition()
+        }
+    }
+
     private fun checkPendingOffer(language: AppLanguage, accept: String, notice: String) {
         pickupPending = true
         mount(language, fontScale = 1.3f)
@@ -155,7 +262,7 @@ class TaxiDriverJourneyTest {
             ) {
                 val id = openedOrder.value
                 if (id == null) {
-                    InstantDriverOnlineController(online = true, mapContent = { Box(it) },
+                    InstantDriverOnlineController(online = online.value, mapContent = { Box(it) },
                         onOpenTrip = { openedOrder.value = it })
                 } else {
                     InstantDriverTripScreen(orderId = id, onBack = {},

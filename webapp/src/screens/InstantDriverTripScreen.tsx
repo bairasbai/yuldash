@@ -102,6 +102,10 @@ const ACTIVE_KEY = "yuldash.taxi.activeOrder";
 
 /** DriverBlockedStrip: коды приходят с сервера, подписи живут здесь — язык переключается кнопкой. */
 const BLOCKED_COPY: Record<string, { title: [string, string]; detail: [string, string] }> = {
+  presence_denied: {
+    title: ["Новые заказы недоступны", "Яңы заказдар алып булмай"],
+    detail: ["Проверим ещё раз автоматически", "Үҙебеҙ ҡабатлап тикшерербеҙ"],
+  },
   pretrip: {
     title: ["Подтверди готовность к смене", "Сменаға әҙерлегеңде раҫла"],
     detail: ["Открой предрейсовую проверку", "Рейс алдынан тикшереүҙе ас"],
@@ -111,8 +115,8 @@ const BLOCKED_COPY: Record<string, { title: [string, string]; detail: [string, s
     detail: ["Проверь заявку и документы", "Ғаризаны һәм документтарҙы тикшер"],
   },
   debt: {
-    title: ["Линия закрыта из-за долга по комиссии", "Комиссия бурысы арҡаһында линия ябыҡ"],
-    detail: ["Оплати в кабинете — вернёшься сразу", "Кабинетта түлә — шунда уҡ ҡайтаһың"],
+    title: ["Линия на паузе из-за комиссии", "Комиссия арҡаһында линия паузала"],
+    detail: ["Проверь статус комиссии в кабинете", "Кабинетта комиссияның торошон тикшер"],
   },
   rest: {
     title: ["Сейчас время отдыха", "Хәҙер ял ваҡыты"],
@@ -268,7 +272,7 @@ export default function InstantDriverTripScreen() {
     return () => { sosTrip.current = null; };
   }, [active, account]);
   /** Почему прежний заказ исчез: сообщение остаётся на экране ожидания следующего. */
-  const [endedNote, setEndedNote] = useState("");
+  const [ended, setEnded] = useState<"cancelled" | "inactive" | null>(null);
   /** Действие по активной поездке не прошло — сказать словами, а не ждать поллинга. */
   const [tripNote, setTripNote] = useState("");
   /** Кнопка фазы уже отправлена — вторая отправка не нужна. */
@@ -279,6 +283,7 @@ export default function InstantDriverTripScreen() {
   const [geoNote, setGeoNote] = useState(false);
   /** Два подряд недошедших heartbeat: сервер уже может не видеть водителя. */
   const [presenceFails, setPresenceFails] = useState(0);
+  const [presenceDenied, setPresenceDenied] = useState(false);
   /** Серверная причина, по которой офферов не будет, хотя тумблер включён. */
   const [offerBlocked, setOfferBlocked] = useState<string | null>(null);
   // Спрос рядом: агрегированные круги районов, без адресов и людей. Старые данные при сбое не стираем.
@@ -361,12 +366,13 @@ export default function InstantDriverTripScreen() {
     return () => ac.abort();
   }, [boot]);
 
-  const online = !!driver?.online;
+  const online = !!driver?.online && getSessionGeneration() === generation;
 
   // ---------------- Presence-heartbeat пока на линии ----------------
   useEffect(() => {
     const geo = navigator.geolocation;
     if (!online || !geo) {
+      if (!online) setPresenceDenied(false);
       setPos(null);
       setGeoNote(online);
       setPresenceFails(0);
@@ -394,12 +400,15 @@ export default function InstantDriverTripScreen() {
       setPos({ lat: p.coords.latitude, lng: p.coords.longitude });
       setGeoNote(false);
     };
+    let lastHeartbeat = 0;
     const send = (p: GeolocationPosition) => {
+      const heartbeat = ++lastHeartbeat;
       lastSent = p.timestamp;
       const pos = p.coords;
       sendPresence(pos.latitude, pos.longitude)
         .then((r) => {
-          if (!alive) return;
+          if (!current() || heartbeat !== lastHeartbeat) return;
+          if (r.ok) setPresenceDenied(false);
           setPresenceFails(0);
           // Смена тикает на сервере — подтягиваем её в шапку без отдельного запроса.
           setWorkday((wd) =>
@@ -409,10 +418,10 @@ export default function InstantDriverTripScreen() {
         .catch((e) => {
           // Отказ в приёме координат не меняет флаг линии. Оставляем водителю
           // возможность выключить её отдельным запросом.
-          if (!alive) return;
+          if (!current() || heartbeat !== lastHeartbeat) return;
           if (e instanceof ApiError && e.status === 403) {
             setPresenceFails(0);
-            setOfferBlocked("not_approved");
+            setPresenceDenied(true);
           } else {
             setPresenceFails((count) => Math.min(99, count + 1));
           }
@@ -454,10 +463,11 @@ export default function InstantDriverTripScreen() {
     }
     let alive = true;
     const tick = () => {
+      if (getSessionGeneration() !== generation) return;
       const poll = ++offerPoll.current.requested;
       fetchDriverOffer()
         .then((r) => {
-          if (!alive || poll <= offerPoll.current.applied) return;
+          if (!alive || getSessionGeneration() !== generation || poll <= offerPoll.current.applied) return;
           offerPoll.current.applied = poll;
           // Пустой ответ при назначении не должен открыть кнопку ухода с линии под Enter.
           // Новую карточку при этом принимаем, поздние ошибки отделяет lastNew.
@@ -530,17 +540,7 @@ export default function InstantDriverTripScreen() {
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
             setTripNote("");
-            setEndedNote(
-              o.status === "cancelled"
-                ? appText(
-                    "Пассажир отменил заказ. Ищем следующий.",
-                    "Пассажир заказды кире алды. Киләһе заказды эҙләйбеҙ."
-                  )
-                : appText(
-                    "Заказ больше не активен. Ищем следующий.",
-                    "Заказ инде әүҙем түгел. Киләһе заказды эҙләйбеҙ."
-                  )
-            );
+            setEnded(o.status === "cancelled" ? "cancelled" : "inactive");
             // Отмену показываем экраном (TaxiDriverCancelledScreen) — с маршрутом, фактами и
             // платой за подачу; «Вернуться на линию» там же. Истёкший заказ просто отпускаем.
             if (o.status === "cancelled") setCurrentActive(o);
@@ -594,7 +594,7 @@ export default function InstantDriverTripScreen() {
     if (!offer || offer.price_consent_waiting || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed";
     pendingAccept.current = true;
     setAcceptNote("");
-    setEndedNote("");
+    setEnded(null);
     setAccepting(true);
     const startedFor = offerPoll.current.lastNew;
     try {
@@ -759,7 +759,7 @@ export default function InstantDriverTripScreen() {
     if (active) clearStoredDriverOrder(localStorage, ACTIVE_KEY, active.id);
     setCurrentActive(null);
     setTripNote("");
-    setEndedNote(""); // отмену человек уже видел экраном — повторять её строкой незачем
+    setEnded(null); // отмену человек уже видел экраном — повторять её строкой незачем
   }
   /** «Завершить смену» на финале: сервер уже выключил линию — отражаем тумблер. */
   function shiftFinished() {
@@ -770,6 +770,15 @@ export default function InstantDriverTripScreen() {
   // ---------------- Рендер ----------------
   const lineAllowed = canJoinTaxiLine(application) && driver?.verified === true &&
     ["none", "verified"].includes(driver.docs_status);
+  const blockedReason = !lineAllowed ? "not_approved" : offerBlocked || (presenceDenied ? "presence_denied" : null);
+  const searching = online && !blockedReason;
+  const endedNote = !ended ? "" : ended === "cancelled"
+    ? searching
+      ? appText("Пассажир отменил заказ. Ищем следующий.", "Пассажир заказды кире алды. Киләһе заказды эҙләйбеҙ.")
+      : appText("Пассажир отменил заказ.", "Пассажир заказды кире алды.")
+    : searching
+      ? appText("Заказ больше не активен. Ищем следующий.", "Заказ инде әүҙем түгел. Киләһе заказды эҙләйбеҙ.")
+      : appText("Заказ больше не активен.", "Заказ инде әүҙем түгел.");
 
   if (boot === "loading" && !active) {
     return (
@@ -855,7 +864,7 @@ export default function InstantDriverTripScreen() {
           workday={workday}
           zone={zone}
           connectionLost={presenceFails >= 2}
-          blockedReason={lineAllowed ? offerBlocked : "not_approved"}
+          blockedReason={blockedReason}
           endedNote={endedNote}
           acceptNote={!offer ? acceptNote : ""}
           lineError={lineError}
@@ -1071,9 +1080,11 @@ function DriverWaiting({
 
   const pillText = connectionLost
     ? appText("Нет связи · переподключаемся", "Бәйләнеш юҡ · ҡабат тоташабыҙ")
-    : !pos
-      ? appText("Уточняем геолокацию", "Геолокацияны асыҡлайбыҙ")
-      : appText("На линии · ищем заказ", "Линияла · заказ эҙләйбеҙ");
+    : blockedReason
+      ? appText("На паузе", "Паузала")
+      : !pos
+        ? appText("Уточняем геолокацию", "Геолокацияны асыҡлайбыҙ")
+        : appText("На линии · ищем заказ", "Линияла · заказ эҙләйбеҙ");
   const blocked = blockedReason
     ? BLOCKED_COPY[blockedReason] ?? {
         title: ["Допуск к такси сейчас закрыт", "Такси рөхсәте хәҙер ябыҡ"] as [string, string],
@@ -1090,7 +1101,7 @@ function DriverWaiting({
       map={<YandexMap from={pos} to={null} me={null} height="100%" zones={demandZones} recenterTick={recenterTick} />}
       overlay={
         <>
-          <div className={"tdw-pill" + (connectionLost || !pos ? " is-gold" : "")} role="status">
+          <div className={"tdw-pill" + (connectionLost || blocked || !pos ? " is-gold" : "")} role="status">
             <span className="tdw-pill__dot" aria-hidden><i /></span>
             <span>{pillText}</span>
           </div>
@@ -1106,7 +1117,12 @@ function DriverWaiting({
         </>
       }
       header={
-        stop === "peek" ? (
+        blocked ? (
+          <div className="tdw-blocked" role="status">
+            <strong>{appText(blocked.title[0], blocked.title[1])}</strong>
+            <span>{appText(blocked.detail[0], blocked.detail[1])}</span>
+          </div>
+        ) : stop === "peek" ? (
           <div className="tdw-head" key="compact">
             <h1>{todayLine}</h1>
             <p>{shiftLine}</p>
@@ -1125,13 +1141,6 @@ function DriverWaiting({
       }
       body={
         <>
-          {/* Стоит ПЕРВОЙ: молчащий сервер — временно, а закрытая линия не рассосётся сама. */}
-          {blocked && (
-            <div className="tdw-blocked" role="status">
-              <strong>{appText(blocked.title[0], blocked.title[1])}</strong>
-              <span>{appText(blocked.detail[0], blocked.detail[1])}</span>
-            </div>
-          )}
           {/* Веб: без разрешения на геолокацию сервер водителя не видит — говорим прямо. */}
           {geoNote && (
             <div className="tdw-blocked tdw-blocked--warn" role="status">
@@ -1139,15 +1148,16 @@ function DriverWaiting({
               <span>{appText("Разреши геолокацию в настройках браузера", "Браузер көйләүҙәрендә геолокацияға рөхсәт бир")}</span>
             </div>
           )}
-          {lineError && <p className="tdw-note" role="alert">{lineError}</p>}
           {endedNote && <p className="tdw-note" role="status">{endedNote}</p>}
-          <div className={"tdw-demand" + (problem ? " is-gold" : "")}>
-            <span className="tdw-demand__icon" aria-hidden>{problem ? <IconCloudOff size={24} /> : <IconSearch size={24} />}</span>
-            <span className="tdw-demand__text">
-              <strong>{demandHead}</strong>
-              <small>{demandDetail}</small>
-            </span>
-          </div>
+          {(!blocked || problem || demandLoading || demandZones.length > 0) && (
+            <div className={"tdw-demand" + (problem ? " is-gold" : "")}>
+              <span className="tdw-demand__icon" aria-hidden>{problem ? <IconCloudOff size={24} /> : <IconSearch size={24} />}</span>
+              <span className="tdw-demand__text">
+                <strong>{demandHead}</strong>
+                <small>{demandDetail}</small>
+              </span>
+            </div>
+          )}
           {workday ? (
             <div className="tdw-metrics">
               <Metric icon={<IconClock size={21} />} label={appText("Смена", "Смена")} value={durationLabel(workday.seconds_online, ru)} />
@@ -1172,6 +1182,7 @@ function DriverWaiting({
       }
       footer={
         <>
+          {lineError && <p className="tdw-note" role="alert">{lineError}</p>}
           {acceptNote && <p ref={acceptNoteRef} tabIndex={-1} className="tdw-note" role="status">{acceptNote}</p>}
           <button type="button" className="btn-soft tdw__off" disabled={onlineBusy} onClick={onGoOffline}>
             {appText("Уйти с линии", "Линиянан сығыу")}
