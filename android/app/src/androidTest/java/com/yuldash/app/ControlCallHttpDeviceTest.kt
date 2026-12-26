@@ -1,14 +1,20 @@
 package com.yuldash.app
 
 import android.os.SystemClock
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isEnabled
@@ -17,7 +23,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.printToString
+import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.parseNoShowTerms
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.NoShowTerms
@@ -81,6 +89,53 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     @Test fun russianDark() = verify(AppLanguage.Ru, true)
     @Test fun bashkirLight() = verify(AppLanguage.Ba, false)
     @Test fun bashkirDark() = verify(AppLanguage.Ba, true)
+
+    @Test fun activeTripRestoresNoShowAfterLiveAccessAndReopening() {
+        val liveAccess = mutableStateOf(false)
+        val reopened = mutableStateOf(false)
+        val generation = ApiClient.queueSessionGeneration()
+        val waiting = parseNoShowTerms(accepted().put("no_show_wait_sec", 600))
+        val eligible = parseNoShowTerms(accepted().put("no_show_wait_sec", 0))
+        val decisions = DriverDecisionUi(
+            blocked = { false }, confirm = {}, confirmAssisted = {}, confirmChildRestraint = { _, _ -> },
+            confirmBaggage = { _, _ -> }, decline = {}, noShow = { error("Unexpected no-show command") },
+            driverStatus = { _, _ -> error("Unexpected driver status command") }, hasPending = false, recovery = null,
+        )
+        compose.setContent {
+            YuldashTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                    key(reopened.value) {
+                        val content = rememberActiveControlCallContent(
+                            47, "confirmed", if (reopened.value) eligible else waiting, decisions,
+                            isCurrent = { liveAccess.value }, owner = generation, liveAccess = liveAccess.value,
+                        ) { error("Unexpected applied no-show") }
+                        LazyColumn(Modifier.testTag("activeTripControlCallList")) {
+                            items(12) { Text("Участок $it", Modifier.height(112.dp)) }
+                            item(key = "trip-control-call") { content?.invoke() }
+                            item { Text("Поделиться поездкой с близким") }
+                        }
+                    }
+                }
+            }
+        }
+        val list = compose.onNodeWithTag("activeTripControlCallList")
+        val noShow = compose.onNodeWithText("Не пришёл")
+        list.performScrollToIndex(12)
+        noShow.assertDoesNotExist()
+        compose.runOnIdle { liveAccess.value = true }
+        compose.waitUntil(10_000) { noShow.isDisplayed() }
+        noShow.assertIsNotEnabled()
+
+        list.performScrollToIndex(0)
+        compose.runOnIdle { reopened.value = true }
+        list.performScrollToIndex(12)
+        compose.waitUntil(10_000) { noShow.isDisplayed() }
+        noShow.assertIsEnabled()
+
+        compose.runOnIdle { liveAccess.value = false }
+        noShow.assertDoesNotExist()
+        assertEquals(0, requests.count { it == "POST /bookings/47/control-call" })
+    }
 
     @Test fun acceptedCallRecoversOriginalDeadlineAfterRemount() {
         loseConfirmationResponse = true
@@ -195,10 +250,11 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
             if (mounted.value) YuldashTheme(darkTheme = dark) {
                 CompositionLocalProvider(LocalAppLanguage provides lang) {
                     if (onboardTrip.value) {
+                        val content = rememberActiveControlCallContent(
+                            47, "onboard", null, null, { true }, ApiClient.queueSessionGeneration(), liveAccess = true,
+                        ) { error("No-show must be disabled") }
                         LazyColumn {
-                            activeControlCallItem(47, "onboard", null, null, { true }, ApiClient.queueSessionGeneration()) {
-                                error("No-show must be disabled")
-                            }
+                            item(key = "trip-control-call") { content?.invoke() }
                         }
                         return@CompositionLocalProvider
                     }

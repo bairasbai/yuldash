@@ -1758,6 +1758,12 @@ internal fun ActiveTripContent(
     val gpsAction = rememberDriverGpsAction(bookingId)
     val displayedPickup = pickupDetails
     val driverPickupPaused = role == "driver" && "pickup" in displayedPickup?.pausedMeetingPoints.orEmpty()
+    val controlCallContent = rememberActiveControlCallContent(
+        bookingId.takeIf { role == "driver" &&
+            (bookingStatus == "onboard" || (bookingStatus == "confirmed" && !driverPickupPaused)) },
+        bookingStatus, controlNoShow, driverDecisions, ::isTripChatActive, tripSession,
+        liveTripAccess && !showChat, openedControlCallEpoch,
+    ) { acceptBookingStatus("cancelled") }
     fun verifiedPickupForArrival() = displayedPickup?.takeIf { shown ->
         val fresh = currentTripPrivateDetails(bookingId)
         shown.role == "driver" && fresh != null && fresh.meetingVersion == shown.meetingVersion &&
@@ -2049,10 +2055,7 @@ internal fun ActiveTripContent(
                 TripBookingParticipants(authorityRevision.let { currentTripPrivateDetails(bookingId) }, role)
             }
             passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
-            activeControlCallItem(bookingId.takeIf { role == "driver" &&
-                (bookingStatus == "onboard" || (bookingStatus == "confirmed" && !driverPickupPaused)) },
-                bookingStatus, controlNoShow, driverDecisions, ::isTripChatActive, tripSession,
-                openedControlCallEpoch) { acceptBookingStatus("cancelled") }
+            controlCallContent?.let { content -> item(key = "trip-control-call") { content() } }
             if (bookingId != null && role == "driver" && bookingStatus == "confirmed" && liveTripAccess && !driverPickupPaused && !offline) {
                 item(key = "child-restraint-refusal") {
                     ChildRestraintRefusal(bookingId, childRestraintRefusalAvailable, driverDecisions,

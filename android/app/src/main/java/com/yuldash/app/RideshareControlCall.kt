@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -58,10 +57,38 @@ internal fun ControlCallAction(
     resumeContinuationOnly: Boolean = false,
     openedDialEpoch: MutableState<Int?>? = null,
 ) {
+    val presentation = rememberControlCallPresentation(
+        bookingId, terms, blocked, onTerms, isCurrent, launchDialer, canDial,
+        expectedOwner, resumeContinuationOnly, openedDialEpoch,
+    )
+    SideEffect { onHoldNoShow(presentation.holdNoShow) }
+    presentation.content()
+}
+
+private class ControlCallPresentation(
+    val holdNoShow: Boolean,
+    val content: @Composable () -> Unit,
+)
+
+@Composable
+private fun rememberControlCallPresentation(
+    bookingId: Int,
+    terms: NoShowTerms?,
+    blocked: Boolean,
+    onTerms: (NoShowTerms) -> Unit,
+    isCurrent: () -> Boolean,
+    launchDialer: ((String) -> Boolean)? = null,
+    canDial: () -> Boolean = { true },
+    expectedOwner: Long? = null,
+    resumeContinuationOnly: Boolean = false,
+    openedDialEpoch: MutableState<Int?>? = null,
+    liveAccess: Boolean = true,
+): ControlCallPresentation {
     val call = terms?.controlCall
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val owner by ApiClient.sessionChanges.collectAsState()
+    val hasLiveAccess by rememberUpdatedState(liveAccess)
     val currentScreen by rememberUpdatedState(isCurrent)
     val dialAllowed by rememberUpdatedState(canDial)
     val latestCall by rememberUpdatedState(call)
@@ -83,7 +110,7 @@ internal fun ControlCallAction(
     var problem by remember(recovery, epoch) { mutableStateOf<ControlCallProblem?>(null) }
     var contactFailure by remember(recovery, epoch) { mutableStateOf(false) }
     val contactError = appText("Не удалось открыть контакт. Попробуй ещё раз.", "Бәйләнеште асып булманы. Ҡабатлап ҡара.")
-    fun stillCurrent() = currentScreen() && ApiClient.isCurrentSession(owner) && ApiClient.apiBase() == server &&
+    fun stillCurrent() = hasLiveAccess && currentScreen() && ApiClient.isCurrentSession(owner) && ApiClient.apiBase() == server &&
         latestCall?.epoch == epoch && (expectedOwner == null || expectedOwner == owner)
     suspend fun inspect(): Boolean {
         if (!stillCurrent()) return false
@@ -115,170 +142,183 @@ internal fun ControlCallAction(
             working = false
         }
     }
-    LaunchedEffect(recovery, epoch, call?.reviewPending, call?.started, resumeContinuationOnly) {
+    val current = stillCurrent()
+    LaunchedEffect(recovery, epoch, call?.reviewPending, call?.started, resumeContinuationOnly, current) {
+        if (!current) {
+            inspected = false
+            return@LaunchedEffect
+        }
         if (!inspect()) return@LaunchedEffect
         val savedContinuation = local?.continued == true
         val ordinaryRecovery = !resumeContinuationOnly && (local != null || call?.reviewPending == true)
         if (savedContinuation || ordinaryRecovery) checkOnServer(false)
     }
-    SideEffect { onHoldNoShow(!inspected || working || resolved || call?.reviewPending == true || local?.continued == true) }
-
-    if (!stillCurrent() || (call == null && local == null && !resolved)) return
-    if (resumeContinuationOnly && local?.continued != true) return
-    val reviewResolved = resolved || local?.resolved == true
-    if (call?.started == true && !call.reviewPending && problem == null && local?.continued != true) return
-    val waitingForReview = local != null || call?.reviewPending == true
-    val callable = !reviewResolved && inspected && opens && !blocked && !working && epoch != null
-    Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-        if ((waitingForReview || reviewResolved) && !(reviewResolved && problem == ControlCallProblem.Changed)) {
-            Text(
-                when {
-                    reviewResolved -> appText("Сверка контрольного звонка завершена.", "Шылтыратыуҙы тикшереү тамамланды.")
-                    resumeContinuationOnly && call?.reviewContinued == true -> appText(
-                        "Продолжение записано в дело о посадке.",
-                        "Юлды дауам итеү ултырыу эшенә теркәлде.",
-                    )
-                    resumeContinuationOnly -> appText(
-                        "Отметка о продолжении сохранена на телефоне и ждёт связи.",
-                        "Юлды дауам итеү билдәһе телефонда һаҡланды һәм селтәр көтә.",
-                    )
-                    call?.reviewContinued == true -> appText(
-                        "Поездку можно продолжить с остальными. Место пассажира сохранено, звонок на сверке.",
-                        "Башҡа юлсылар менән юлды дауам итергә була. Юлсының урыны һаҡланды, шылтыратыу тикшерелә.",
-                    )
-                    local?.continued == true -> appText(
-                        "Можно продолжить с остальными. Отметка ждёт связи, место за пассажиром.",
-                        "Башҡа юлсылар менән юлды дауам итеп була. Билдә селтәр көтә, урын юлсыла ҡала.",
-                    )
-                    call?.reviewPending == true -> appText(
-                        "Звонок на сверке. Место пассажира сохраняется.",
-                        "Шылтыратыу тикшерелә. Юлсының урыны һаҡлана.",
-                    )
-                    else -> appText(
-                        "Попытка звонка сохранена на телефоне. Нужна сверка. Место пассажира сохраняется.",
-                        "Шылтыратырға тырышыу телефонда һаҡланды. Тикшереү кәрәк. Юлсының урыны һаҡлана.",
-                    )
-                },
-                style = CanonBody, color = CanonText,
-            )
-            if (!resumeContinuationOnly && !reviewResolved && call?.reviewContinued != true && local?.continued != true) AppButton(
-                text = appText("Продолжить с остальными", "Башҡа юлсылар менән дауам итергә"),
-                onClick = { if (!working) scope.launch { checkOnServer(true) } },
-                modifier = Modifier.testTag("rideshareContinueControlCall"), enabled = inspected && !working,
-            )
-        } else if (call != null && !call.started && (dialAllowed() || dialed)) {
-            val from = call.opensAt?.let(::formatDepart).orEmpty()
-            Text(
-                if (!opens && from.isNotBlank()) appText("Контрольный звонок с $from.", "Тикшереү шылтыратыуы $from ваҡытынан.")
-                else appText("Позвони пассажиру и подтверди попытку.", "Юлсыға шылтырат һәм шылтыратыуҙы раҫла."),
-                style = CanonBody, color = CanonText,
-            )
-            AppButton(
-                text = appText("Контрольный звонок", "Тикшереү шылтыратыуы"),
-                onClick = {
-                    if (!callable || working || !stillCurrent() || !dialAllowed()) return@AppButton
-                    working = true
-                    contactFailure = false
-                    scope.launch {
-                        try {
-                            val details = ApiClient.getBookingDetails(bookingId, owner).getOrElse {
-                                if (stillCurrent()) contactFailure = true
-                                return@launch
+    val holdNoShow = !current || !inspected || working || resolved || call?.reviewPending == true || local?.continued == true
+    val content: @Composable () -> Unit = render@{
+        if (!current || (call == null && local == null && !resolved)) return@render
+        if (resumeContinuationOnly && local?.continued != true) return@render
+        val reviewResolved = resolved || local?.resolved == true
+        if (call?.started == true && !call.reviewPending && problem == null && local?.continued != true) return@render
+        val waitingForReview = local != null || call?.reviewPending == true
+        val callable = !reviewResolved && inspected && opens && !blocked && !working && epoch != null
+        Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+            if ((waitingForReview || reviewResolved) && !(reviewResolved && problem == ControlCallProblem.Changed)) {
+                Text(
+                    when {
+                        reviewResolved -> appText("Сверка контрольного звонка завершена.", "Шылтыратыуҙы тикшереү тамамланды.")
+                        resumeContinuationOnly && call?.reviewContinued == true -> appText(
+                            "Продолжение записано в дело о посадке.",
+                            "Юлды дауам итеү ултырыу эшенә теркәлде.",
+                        )
+                        resumeContinuationOnly -> appText(
+                            "Отметка о продолжении сохранена на телефоне и ждёт связи.",
+                            "Юлды дауам итеү билдәһе телефонда һаҡланды һәм селтәр көтә.",
+                        )
+                        call?.reviewContinued == true -> appText(
+                            "Поездку можно продолжить с остальными. Место пассажира сохранено, звонок на сверке.",
+                            "Башҡа юлсылар менән юлды дауам итергә була. Юлсының урыны һаҡланды, шылтыратыу тикшерелә.",
+                        )
+                        local?.continued == true -> appText(
+                            "Можно продолжить с остальными. Отметка ждёт связи, место за пассажиром.",
+                            "Башҡа юлсылар менән юлды дауам итеп була. Билдә селтәр көтә, урын юлсыла ҡала.",
+                        )
+                        call?.reviewPending == true -> appText(
+                            "Звонок на сверке. Место пассажира сохраняется.",
+                            "Шылтыратыу тикшерелә. Юлсының урыны һаҡлана.",
+                        )
+                        else -> appText(
+                            "Попытка звонка сохранена на телефоне. Нужна сверка. Место пассажира сохраняется.",
+                            "Шылтыратырға тырышыу телефонда һаҡланды. Тикшереү кәрәк. Юлсының урыны һаҡлана.",
+                        )
+                    },
+                    style = CanonBody, color = CanonText,
+                )
+                if (!resumeContinuationOnly && !reviewResolved && call?.reviewContinued != true && local?.continued != true) AppButton(
+                    text = appText("Продолжить с остальными", "Башҡа юлсылар менән дауам итергә"),
+                    onClick = { if (!working) scope.launch { checkOnServer(true) } },
+                    modifier = Modifier.testTag("rideshareContinueControlCall"), enabled = inspected && !working,
+                )
+            } else if (call != null && !call.started && (dialAllowed() || dialed)) {
+                val from = call.opensAt?.let(::formatDepart).orEmpty()
+                Text(
+                    if (!opens && from.isNotBlank()) appText("Контрольный звонок с $from.", "Тикшереү шылтыратыуы $from ваҡытынан.")
+                    else appText("Позвони пассажиру и подтверди попытку.", "Юлсыға шылтырат һәм шылтыратыуҙы раҫла."),
+                    style = CanonBody, color = CanonText,
+                )
+                AppButton(
+                    text = appText("Контрольный звонок", "Тикшереү шылтыратыуы"),
+                    onClick = {
+                        if (!callable || working || !stillCurrent() || !dialAllowed()) return@AppButton
+                        working = true
+                        contactFailure = false
+                        scope.launch {
+                            try {
+                                val details = ApiClient.getBookingDetails(bookingId, owner).getOrElse {
+                                    if (stillCurrent()) contactFailure = true
+                                    return@launch
+                                }
+                                if (!stillCurrent() || !dialAllowed()) return@launch
+                                val number = details.passengerPhone.filter { it in '0'..'9' || it == '+' }
+                                if (details.role != "driver" || details.status != "confirmed" || !details.contactUnlocked ||
+                                    !number.matches(Regex("[+]?[0-9]{7,15}"))) {
+                                    contactFailure = true
+                                    return@launch
+                                }
+                                val opened = launchDialer?.invoke(number) ?: runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
+                                }.isSuccess
+                                dialedEpoch.value = epoch.takeIf { opened }
+                                if (!opened) contactFailure = true
+                            } finally {
+                                working = false
                             }
-                            if (!stillCurrent() || !dialAllowed()) return@launch
-                            val number = details.passengerPhone.filter { it in '0'..'9' || it == '+' }
-                            if (details.role != "driver" || details.status != "confirmed" || !details.contactUnlocked ||
-                                !number.matches(Regex("[+]?[0-9]{7,15}"))) {
-                                contactFailure = true
-                                return@launch
+                        }
+                    },
+                    modifier = Modifier.testTag("rideshareControlCall"), style = AppButtonStyle.Secondary, enabled = callable && dialAllowed(),
+                )
+                if (dialed) AppButton(
+                    text = appText("Подтвердить попытку звонка", "Шылтыратырға тырышыуҙы раҫлау"),
+                    onClick = {
+                        val capturedEpoch = epoch ?: return@AppButton
+                        val flow = recovery ?: return@AppButton
+                        if (!callable || working || !stillCurrent()) return@AppButton
+                        working = true
+                        problem = null
+                        contactFailure = false
+                        scope.launch {
+                            try {
+                                apply(flow.confirm(capturedEpoch, ::stillCurrent))
+                            } finally {
+                                working = false
                             }
-                            val opened = launchDialer?.invoke(number) ?: runCatching {
-                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
-                            }.isSuccess
-                            dialedEpoch.value = epoch.takeIf { opened }
-                            if (!opened) contactFailure = true
-                        } finally {
-                            working = false
                         }
-                    }
-                },
-                modifier = Modifier.testTag("rideshareControlCall"), style = AppButtonStyle.Secondary, enabled = callable && dialAllowed(),
-            )
-            if (dialed) AppButton(
-                text = appText("Подтвердить попытку звонка", "Шылтыратырға тырышыуҙы раҫлау"),
-                onClick = {
-                    val capturedEpoch = epoch ?: return@AppButton
-                    val flow = recovery ?: return@AppButton
-                    if (!callable || working || !stillCurrent()) return@AppButton
-                    working = true
-                    problem = null
-                    contactFailure = false
-                    scope.launch {
-                        try {
-                            apply(flow.confirm(capturedEpoch, ::stillCurrent))
-                        } finally {
-                            working = false
-                        }
-                    }
-                },
-                modifier = Modifier.testTag("rideshareConfirmControlCall"), enabled = callable, loading = working,
-            )
-        }
-        val message = when (problem) {
-            ControlCallProblem.Storage -> appText(
-                "Не удалось прочитать или сохранить отметку на телефоне. Попробуй ещё раз.",
-                "Телефондағы билдәне уҡып йәки һаҡлап булманы. Ҡабатлап ҡара.",
-            )
-            ControlCallProblem.Connection -> appText(
-                "Не удалось сверить звонок с сервером. Попробуй, когда появится связь.",
-                "Шылтыратыуҙы сервер аша тикшереп булманы. Бәйләнеш булғас, ҡабатлап ҡара.",
-            )
-            ControlCallProblem.Changed -> appText(
-                "Условия брони изменились. Проверь актуальный статус.",
-                "Бронь шарттары үҙгәрҙе. Хәҙерге торошон тикшер.",
-            )
-            null -> contactError.takeIf { contactFailure }
-        }
-        if (message != null) Text(message, style = CanonBody, color = CanonRed)
-        if (problem == ControlCallProblem.Storage || (waitingForReview && !reviewResolved && call?.reviewContinued != true)) {
-            AppButton(
-                text = appText("Проверить ещё раз", "Тағы бер тапҡыр тикшерергә"),
-                onClick = { if (!working) scope.launch { checkOnServer(false) } },
-                modifier = Modifier.testTag("rideshareRetryControlCall"), style = AppButtonStyle.Secondary,
-                enabled = !working && recovery != null, loading = working,
-            )
+                    },
+                    modifier = Modifier.testTag("rideshareConfirmControlCall"), enabled = callable, loading = working,
+                )
+            }
+            val message = when (problem) {
+                ControlCallProblem.Storage -> appText(
+                    "Не удалось прочитать или сохранить отметку на телефоне. Попробуй ещё раз.",
+                    "Телефондағы билдәне уҡып йәки һаҡлап булманы. Ҡабатлап ҡара.",
+                )
+                ControlCallProblem.Connection -> appText(
+                    "Не удалось сверить звонок с сервером. Попробуй, когда появится связь.",
+                    "Шылтыратыуҙы сервер аша тикшереп булманы. Бәйләнеш булғас, ҡабатлап ҡара.",
+                )
+                ControlCallProblem.Changed -> appText(
+                    "Условия брони изменились. Проверь актуальный статус.",
+                    "Бронь шарттары үҙгәрҙе. Хәҙерге торошон тикшер.",
+                )
+                null -> contactError.takeIf { contactFailure }
+            }
+            if (message != null) Text(message, style = CanonBody, color = CanonRed)
+            if (problem == ControlCallProblem.Storage || (waitingForReview && !reviewResolved && call?.reviewContinued != true)) {
+                AppButton(
+                    text = appText("Проверить ещё раз", "Тағы бер тапҡыр тикшерергә"),
+                    onClick = { if (!working) scope.launch { checkOnServer(false) } },
+                    modifier = Modifier.testTag("rideshareRetryControlCall"), style = AppButtonStyle.Secondary,
+                    enabled = !working && recovery != null, loading = working,
+                )
+            }
         }
     }
+    return ControlCallPresentation(holdNoShow, content)
 }
 
-internal fun LazyListScope.activeControlCallItem(
+// The active trip owns the journal inspection even when its lazy item is off screen.
+@Composable
+internal fun rememberActiveControlCallContent(
     bookingId: Int?,
     bookingStatus: String,
     initial: NoShowTerms?,
     decisions: DriverDecisionUi?,
     isCurrent: () -> Boolean,
     owner: Long,
+    liveAccess: Boolean,
     openedDialEpoch: MutableState<Int?>? = null,
     onNoShow: () -> Unit,
-) {
-    val id = bookingId ?: return
-    item(key = "trip-control-call") {
-        if (bookingStatus == "onboard") {
+): (@Composable () -> Unit)? {
+    val id = bookingId ?: return null
+    if (bookingStatus == "onboard") {
+        return {
             OfflineControlCallRecovery(id, owner, isCurrent, onServerReached = {}, resumeContinuationOnly = true)
-            return@item
         }
-        val initialCall = initial?.controlCall
-        var terms by remember(id, owner, initialCall?.epoch, initialCall?.started, initialCall?.reviewPending,
-            initialCall?.reviewContinued, initial?.noShowAt, initial?.needsArriving) { mutableStateOf(initial) }
-        val currentTerms = terms
-        val control = currentTerms?.controlCall
-        var holdNoShow by remember(id, owner, control?.epoch) { mutableStateOf(true) }
-        val blocked = decisions?.blocked?.invoke(id) == true
-        ControlCallAction(id, currentTerms, blocked || currentTerms?.needsArriving == true, { terms = it },
-            isCurrent, canDial = isCurrent, expectedOwner = owner, onHoldNoShow = { holdNoShow = it },
-            openedDialEpoch = openedDialEpoch)
-        if (decisions != null && isCurrent() && currentTerms?.needsArriving == false &&
-            control?.started == true && !control.reviewPending && !holdNoShow) {
+    }
+    val initialCall = initial?.controlCall
+    var terms by remember(id, owner, initialCall?.epoch, initialCall?.started, initialCall?.reviewPending,
+        initialCall?.reviewContinued, initial?.noShowAt, initial?.needsArriving) { mutableStateOf(initial) }
+    val currentTerms = terms
+    val control = currentTerms?.controlCall
+    val blocked = decisions?.blocked?.invoke(id) == true
+    val presentation = rememberControlCallPresentation(
+        id, currentTerms, blocked || currentTerms?.needsArriving == true, { terms = it },
+        isCurrent, canDial = isCurrent, expectedOwner = owner, openedDialEpoch = openedDialEpoch,
+        liveAccess = liveAccess,
+    )
+    return {
+        presentation.content()
+        if (decisions != null && liveAccess && isCurrent() && currentTerms?.needsArriving == false &&
+            control?.started == true && !control.reviewPending && !presentation.holdNoShow) {
             val open = rememberControlCallOpen(control.eligibleAtElapsedMs)
             Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                 NoShowButton(
