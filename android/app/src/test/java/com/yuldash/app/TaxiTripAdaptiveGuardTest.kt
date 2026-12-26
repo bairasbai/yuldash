@@ -1,5 +1,7 @@
 package com.yuldash.app
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -39,6 +41,21 @@ class TaxiTripAdaptiveGuardTest {
         assertTrue(trip.contains("AppButtonStyle.Primary"))
         assertTrue(trip.contains("TripMinimizeButton("))
         assertTrue(source("InstantOrderScreen.kt").contains("onMinimize = onBack"))
+    }
+
+    @Test
+    fun `missing saved taxi points are hidden without dropping a valid zero axis`() {
+        assertNull(taxiOrderMapPoint(0.0, 0.0))
+        assertNull(taxiOrderMapPoint(-0.0, 0.0))
+        assertNull(taxiOrderMapPoint(Double.NaN, 58.3))
+        assertNull(taxiOrderMapPoint(52.6, 180.1))
+
+        val onEquator = requireNotNull(taxiOrderMapPoint(0.0, 58.3))
+        assertEquals(0.0, onEquator.latitude, 0.0)
+        assertEquals(58.3, onEquator.longitude, 0.0)
+        val onMeridian = requireNotNull(taxiOrderMapPoint(52.6, 0.0))
+        assertEquals(52.6, onMeridian.latitude, 0.0)
+        assertEquals(0.0, onMeridian.longitude, 0.0)
     }
 
     @Test

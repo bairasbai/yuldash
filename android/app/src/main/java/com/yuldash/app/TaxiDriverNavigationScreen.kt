@@ -39,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.yandex.mapkit.geometry.Point
 import com.yuldash.app.data.InstantOrderDto
 
 /**
@@ -67,6 +66,7 @@ internal fun TaxiDriverOnboardNavigator(
     var stop by remember(order.id) { mutableStateOf(TaxiSheetStop.Half) }
     var following by rememberSaveable(order.id) { mutableStateOf(true) }
     var recenterTick by remember(order.id) { mutableIntStateOf(0) }
+    val destination = taxiOrderMapPoint(order.toLat, order.toLng)
 
     TaxiSheetScaffold(
         stop = stop,
@@ -76,8 +76,8 @@ internal fun TaxiDriverOnboardNavigator(
                 mapContent(modifier)
             } else {
                 InstantRouteMap(
-                    from = Point(order.fromLat, order.fromLng),
-                    to = Point(order.toLat, order.toLng),
+                    from = taxiOrderMapPoint(order.fromLat, order.fromLng),
+                    to = destination,
                     car = locationFix?.point,
                     carBearing = locationFix?.headingDegrees?.toDouble(),
                     followPoint = locationFix?.point,
@@ -107,6 +107,7 @@ internal fun TaxiDriverOnboardNavigator(
             DriverNavigatorPayment(order)
             OutlinedButton(
                 onClick = onOpenExternalNavigator,
+                enabled = destination != null,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = CanonFieldShape,
                 border = BorderStroke(1.dp, CanonBorder),

@@ -952,6 +952,12 @@ private fun fitRouteCamera(map: com.yandex.mapkit.map.Map, from: Point, to: Poin
     }
 }
 
+// Старые ответы такси без координат сохраняются в DTO как пара нулей.
+internal fun taxiOrderMapPoint(lat: Double, lng: Double): Point? {
+    if ((lat == 0.0 && lng == 0.0) || lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+    return Point(lat, lng)
+}
+
 @Composable
 internal fun InstantRouteMap(
     from: Point?,
@@ -4069,8 +4075,8 @@ internal fun InstantDriverEnRouteCard(
             mapContent(activeMapModifier)
         } else {
             InstantRouteMap(
-                from = Point(order.fromLat, order.fromLng),
-                to = Point(order.toLat, order.toLng),
+                from = taxiOrderMapPoint(order.fromLat, order.fromLng),
+                to = taxiOrderMapPoint(order.toLat, order.toLng),
                 modifier = activeMapModifier,
                 car = carPoint,
                 carBearing = carBearing,
@@ -6553,10 +6559,10 @@ internal fun InstantOfferOverlay(
     val timerProgress = (remainingMillis.toDouble() / initialWindowMillis.toDouble())
         .toFloat().coerceIn(0f, 1f)
     val from = remember(order.fromLat, order.fromLng) {
-        Point(order.fromLat, order.fromLng).takeIf { order.fromLat != 0.0 || order.fromLng != 0.0 }
+        taxiOrderMapPoint(order.fromLat, order.fromLng)
     }
     val to = remember(order.toLat, order.toLng) {
-        Point(order.toLat, order.toLng).takeIf { order.toLat != 0.0 || order.toLng != 0.0 }
+        taxiOrderMapPoint(order.toLat, order.toLng)
     }
     var sheetShown by remember(order.id) { mutableStateOf(false) }
     LaunchedEffect(order.id) { sheetShown = true }
@@ -7141,6 +7147,9 @@ internal fun InstantDriverTripScreen(
                     mapContent = mapContent,
                 )
                 else -> {
+                    val pickup = taxiOrderMapPoint(current.fromLat, current.fromLng)
+                    val destination = taxiOrderMapPoint(current.toLat, current.toLng)
+                    val navigatorPoint = if (current.status == "onboard") destination else pickup
                     val (primaryLabel, nextStatus) = when (current.status) {
                         "accepted" -> appText("Я на месте", "Мин урында") to "arriving"
                         "arriving" -> appText("Пассажир сел", "Пассажир ултырҙы") to "onboard"
@@ -7153,8 +7162,8 @@ internal fun InstantDriverTripScreen(
                         mapContent(tripMapModifier)
                     } else {
                         InstantRouteMap(
-                            from = Point(current.fromLat, current.fromLng),
-                            to = Point(current.toLat, current.toLng),
+                            from = pickup,
+                            to = destination,
                             modifier = tripMapModifier,
                         )
                     }
@@ -7259,14 +7268,8 @@ internal fun InstantDriverTripScreen(
                             // «Навигатор» (B7a-3): до посадки ведём к подаче (А), после — к назначению (Б).
                             // Яндекс Навигатор → Яндекс Карты → любое geo:-приложение.
                             OutlinedButton(
-                                onClick = {
-                                    val toDest = current.status == "onboard"
-                                    openNavigator(
-                                        ctx,
-                                        if (toDest) current.toLat else current.fromLat,
-                                        if (toDest) current.toLng else current.fromLng,
-                                    )
-                                },
+                                onClick = { navigatorPoint?.let { openNavigator(ctx, it.latitude, it.longitude) } },
+                                enabled = navigatorPoint != null,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(14.dp),
                             ) {
@@ -7450,6 +7453,7 @@ private fun InstantReceiptReminder() {
 /** Открыть внешний навигатор к точке (B7a-3): Яндекс Навигатор → Яндекс Карты → любое geo:-приложение.
  *  Ничего не установлено → тихо ничего (кнопка не роняет экран). */
 private fun openNavigator(ctx: Context, lat: Double, lng: Double) {
+    if (taxiOrderMapPoint(lat, lng) == null) return
     val uris = listOf(
         "yandexnavi://build_route_on_map?lat_to=$lat&lon_to=$lng",
         "yandexmaps://maps.yandex.ru/?rtext=~$lat,$lng&rtt=auto",

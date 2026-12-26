@@ -2,17 +2,23 @@ package com.yuldash.app
 
 import android.os.Build
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
+import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -126,6 +132,35 @@ class TaxiTripAdaptiveInstrumentedTest {
         composeRule.onNodeWithText("Завершить поездку").assertIsDisplayed()
         composeRule.waitForIdle()
         holdIfRequested()
+    }
+
+    @Test
+    fun onboardDriver_enablesExternalNavigatorOnlyAfterReceivingDestination() {
+        val order = mutableStateOf(previewOrder().copy(status = "onboard", toLat = 0.0, toLng = 0.0))
+        var navigatorRequests = 0
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                TaxiDriverOnboardNavigator(
+                    order = order.value,
+                    locationFix = null,
+                    busy = false,
+                    actionError = null,
+                    onBack = {},
+                    onChat = {},
+                    onCall = {},
+                    onSafety = {},
+                    onOpenExternalNavigator = { navigatorRequests++ },
+                    onFinish = {},
+                    mapContent = { modifier -> Box(modifier) },
+                )
+            }
+        }
+
+        val navigator = composeRule.onNodeWithText("Открыть голосовой навигатор")
+        navigator.assertIsNotEnabled()
+        composeRule.runOnIdle { order.value = order.value.copy(toLng = 58.3) }
+        navigator.assertIsEnabled().performClick()
+        composeRule.runOnIdle { assertEquals(1, navigatorRequests) }
     }
 
     @Composable
