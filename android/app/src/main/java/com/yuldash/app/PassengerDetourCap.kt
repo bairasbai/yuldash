@@ -12,6 +12,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -23,6 +24,7 @@ import com.yuldash.app.data.DetourCapMode
 import com.yuldash.app.data.DetourCapOffer
 import com.yuldash.app.data.DetourCapScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -51,10 +53,12 @@ internal fun rememberPassengerDetourCap(
     isCurrent: () -> Boolean,
     readMode: suspend () -> DetourCapMode?,
     onRecorded: () -> Unit,
+    paused: Boolean = false,
 ): PassengerDetourCapCard {
     val scope = rememberCoroutineScope()
     val latestCurrent by rememberUpdatedState(isCurrent)
     val latestEnabled by rememberUpdatedState(enabled)
+    val latestPaused by rememberUpdatedState(paused)
     val latestModeRead by rememberUpdatedState(readMode)
     val latestRecorded by rememberUpdatedState(onRecorded)
     var view by remember { mutableStateOf<PassengerCapView>(PassengerCapView.Loading) }
@@ -77,7 +81,11 @@ internal fun rememberPassengerDetourCap(
             if (exact.isFailure) return PassengerCapView.Unavailable
             if (exact.getOrNull() != null) return PassengerCapView.Recorded
         }
-        if (pending.isFailure) return PassengerCapView.Unavailable
+        if (pending.isFailure) {
+            val error = pending.exceptionOrNull() as? ApiException
+            if (error?.detailCode == "detour_branch_paused") return PassengerCapView.Off
+            return PassengerCapView.Unavailable
+        }
         return when (mode) {
             DetourCapMode.Off -> PassengerCapView.Off
             DetourCapMode.Required -> PassengerCapView.Required(offer)
@@ -130,14 +138,19 @@ internal fun rememberPassengerDetourCap(
         }
     }
 
-    LaunchedEffect(authorized) { if (authorized) update(::read) }
+    LaunchedEffect(authorized, paused) {
+        if (authorized) {
+            snapshotFlow { busy }.first { !it }
+            update(::read)
+        }
+    }
     return PassengerDetourCapCard(
         content = {
             if (current()) PassengerDetourCapContent(
-                view, busy, enabled, onRefresh = { launch(::read) },
-                onQuote = { if (view == PassengerCapView.Required(null)) launch(::quote) },
+                view, busy, enabled, paused, onRefresh = { launch(::read) },
+                onQuote = { if (!latestPaused && view == PassengerCapView.Required(null)) launch(::quote) },
                 onAccept = { offer ->
-                    if (view == PassengerCapView.Required(offer) && !offer.passengerConfirmed && !offer.isExpired()) {
+                    if (!latestPaused && view == PassengerCapView.Required(offer) && !offer.passengerConfirmed && !offer.isExpired()) {
                         launch { accept(offer) }
                     }
                 },
@@ -152,11 +165,13 @@ private fun PassengerDetourCapContent(
     view: PassengerCapView,
     busy: Boolean,
     enabled: Boolean,
+    paused: Boolean,
     onRefresh: () -> Unit,
     onQuote: () -> Unit,
     onAccept: (DetourCapOffer) -> Unit,
 ) {
     if (view == PassengerCapView.Recorded || (view == PassengerCapView.Off && !busy)) return
+    if (paused && view is PassengerCapView.Required && view.offer?.passengerConfirmed != true && !busy) return
     val canAct = enabled && !busy
     val announcement = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
     val refresh = appText("Проверить ещё раз", "Тағы бер тикшерергә")
@@ -178,18 +193,18 @@ private fun PassengerDetourCapContent(
             is PassengerCapView.Required -> {
                 val offer = view.offer
                 if (offer == null) {
-                    AppButton(
+                    if (!paused) AppButton(
                         appText("Узнать максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумманы белеү"), onQuote,
                         enabled = canAct, style = AppButtonStyle.Secondary,
                     )
-                } else {
+                } else if (!paused || offer.passengerConfirmed) {
                     val expired = rememberDetourCapExpired(offer)
                     val amount = kopToRub(offer.maximumRubles.toLong() * 100L)
                     Text(
                         appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма") + " · " + amount,
                         style = CanonBodyStrong, color = CanonText,
                     )
-                    if (offer.mayDecrease && !expired) DetourCapReductionHint()
+                    if (!paused && offer.mayDecrease && !expired) DetourCapReductionHint()
                     if (expired) {
                         Text(
                             appText("Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел"),

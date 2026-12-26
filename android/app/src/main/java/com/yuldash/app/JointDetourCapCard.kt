@@ -154,7 +154,7 @@ private fun JointDetourCapContent(
     val visibleOffer = offer?.takeIf { actor == JointCapActor.Passenger || it.passengerConfirmed }
     val amount = receipt?.consent?.maximumRubles ?: visibleOffer?.consent?.maximumRubles
     val expired = rememberDetourCapExpiredAt(visibleOffer?.expiresAt)
-    val command = if (available == null) null else when {
+    val command = if (available == null || offer?.branchPaused == true) null else when {
         state == JointDetourCapState.Available && actor == JointCapActor.Passenger ->
             JointCapCommand(JointCapAction.Quote, available.scope)
         visibleOffer != null && !expired && actor == JointCapActor.Passenger && !visibleOffer.passengerConfirmed ->
@@ -188,7 +188,7 @@ private fun JointDetourCapContent(
                     style = CanonBodyStrong, color = CanonText,
                 )
             }
-            if (visibleOffer?.mayDecrease == true && !expired) DetourCapReductionHint()
+            if (visibleOffer?.mayDecrease == true && !visibleOffer.branchPaused && !expired) DetourCapReductionHint()
             val message = when {
                 busy -> appText("Обновляем заезд…", "Өҫтәмә инеүҙе яңыртабыҙ…")
                 view == JointCapView.LoadFailed ->

@@ -248,8 +248,10 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         compose.runOnIdle { call() }
         assertEquals(Intent.ACTION_DIAL, requireNotNull(application.nextStartedActivity).action)
         val map = captureText("Маршрут к месту посадки", scroll = true)
+        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.RESUMED }
         compose.runOnIdle { map() }
-        assertEquals(Intent.ACTION_CHOOSER, requireNotNull(application.nextStartedActivity).action)
+        awaitUi { application.nextStartedActivity?.action == Intent.ACTION_CHOOSER }
+        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.STARTED }
         val edit = captureText("Изменить место посадки", scroll = true)
         compose.runOnIdle { edit() }
         awaitUi { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
@@ -289,6 +291,7 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
             }
         }
         drainActions()
+        assertNull(application.nextStartedActivity)
         assertEquals(prior, owner())
         assertTrue(OfflineTripSnapshots.allowsLive(11))
         assertEquals("Retained call/map callbacks must use the parent's current route predicate", emptyList<String?>(), started)
@@ -343,7 +346,8 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         compose.waitUntil(15000) { settle(); compose.onAllNodesWithText("Маршрут к месту посадки").fetchSemanticsNodes().isNotEmpty() }
         val action = compose.onNodeWithText("Маршрут к месту посадки").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         val application = Shadows.shadowOf(context as Application)
-        compose.runOnIdle { action() }; assertNotNull(application.nextStartedActivity)
+        compose.runOnIdle { action() }
+        awaitUi { application.nextStartedActivity?.action == Intent.ACTION_CHOOSER }
         return action
     }
     @Test fun retainedMapActionDeniesUnmountWhileAnotherWindowCanKeepProcessAuthority() = runBlocking {
@@ -351,14 +355,14 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         val action = retainedMapAction(d)
         val application = Shadows.shadowOf(context as Application)
         compose.runOnIdle { mounted.value = false }; compose.waitForIdle()
-        compose.runOnIdle { action() }; assertNull(application.nextStartedActivity)
+        compose.runOnIdle { action() }; drainActions(); assertNull(application.nextStartedActivity)
         assertTrue(OfflineTripSnapshots.privateDetails(d))
     }
     @Test fun retainedMapActionDeniesOwnerChangeWhileItsWindowRemainsMounted() = runBlocking {
         val d = ApiClient.getBookingDetails(11).getOrThrow()
         val action = retainedMapAction(d)
         val application = Shadows.shadowOf(context as Application)
-        ApiClient.saveToken(jwt(8)); compose.runOnIdle { action() }; assertNull(application.nextStartedActivity)
+        ApiClient.saveToken(jwt(8)); compose.runOnIdle { action() }; drainActions(); assertNull(application.nextStartedActivity)
         compose.waitUntil(15000) { settle(); compose.onAllNodesWithText("Маршрут к месту посадки").fetchSemanticsNodes().isEmpty() }
         assertFalse(OfflineTripSnapshots.privateDetails(d))
     }

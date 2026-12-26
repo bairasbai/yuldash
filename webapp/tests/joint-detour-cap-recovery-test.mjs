@@ -105,6 +105,10 @@ await t.test("Результат текущей пары разрешает по
   }
   assert.equal(api.jointDetourOutcome(confirm, { ...scope, dropoff_proposal_id: "new" }, offered, 100), "closed");
   assert.equal(api.jointDetourOutcome(confirm, scope, { state: "confirmed", receipt }, 100), "saved");
+  const paused = { ...offered, offer: { ...offered.offer, branch_paused: true } };
+  assert.equal(api.jointDetourAction("driver", scope, paused, 100), undefined);
+  assert.equal(api.jointDetourOutcome(accept, scope, paused, 100), "saved");
+  assert.equal(api.jointDetourOutcome(confirm, scope, paused, 100), "closed");
 });
 
 await t.test("После OFF сначала читается точная квитанция обеих ролей, без проекции суммы в текущую пару", async () => {

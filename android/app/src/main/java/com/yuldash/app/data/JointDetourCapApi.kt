@@ -58,6 +58,7 @@ internal data class JointDetourCapOffer(
     val expiresAt: Instant,
     val passengerConfirmed: Boolean,
     val mayDecrease: Boolean = false,
+    val branchPaused: Boolean = false,
 )
 
 internal data class JointDetourCapReceipt(
@@ -79,7 +80,10 @@ internal object JointDetourCapApi {
     suspend fun read(bookingId: Int, owner: Long, scope: JointDetourCapScope): Result<JointDetourCapState> {
         val result = ApiClient.authorized("GET", path(bookingId) + scope.query(), null, owner, freshRead = true)
         val failure = result.exceptionOrNull() as? ApiException
-        if (failure?.detailCode == "detour_cap_unavailable" && (failure.status == 404 || failure.status == 409)) {
+        if (failure != null && (
+                (failure.detailCode == "detour_cap_unavailable" && failure.status in setOf(404, 409)) ||
+                (failure.detailCode == "detour_branch_paused" && failure.status == 409)
+            )) {
             return Result.success(JointDetourCapState.Unavailable)
         }
         return result.mapCatching { parseJointDetourCapState(it, scope) }
@@ -137,6 +141,7 @@ internal fun parseJointDetourCapOffer(body: JSONObject, scope: JointDetourCapSco
         expiresAt = body.capDeadline(requireExplicitUtc = true),
         passengerConfirmed = body.get("passenger_confirmed") as Boolean,
         mayDecrease = maximumRubles > 0 && body.opt("may_decrease") == true,
+        branchPaused = body.opt("branch_paused") == true,
     )
 }
 

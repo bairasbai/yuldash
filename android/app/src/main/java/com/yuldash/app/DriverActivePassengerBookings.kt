@@ -111,17 +111,22 @@ internal fun rememberDriverActivePassengerBookings(
                             refusal.content()
                         }
                         AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = { onOpenTrip(b.bookingId) })
-                        DriverBoardingControls(
-                            b.bookingId, b.status, b.boardingUndoSecondsAt(SystemClock.elapsedRealtime()),
-                            passengerId = b.passengerId, passengerName = b.passengerName,
-                            noShowAt = b.noShowAt, noShowNeedsArriving = b.noShowNeedsArriving, initialNoShowTerms = b.controlNoShowTerms,
-                            arrivingOpensAt = b.arrivingOpensAt, boardingUndo = b.boardingUndo,
-                            boardingScope = boardingScope, boardingOwner = boardingOwner,
-                            boardingActions = boardingActions,
-                            bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) }, stageDecisions = driverStageDecisions,
-                            boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
-                            onBoardingResult = onBoardingResult?.let { apply -> { result -> apply(b.bookingId, result) } },
-                        )
+                        if (b.status == "onboard" || (b.status == "confirmed" && "pickup" !in b.pausedMeetingPoints)) {
+                            DriverBoardingControls(
+                                b.bookingId, b.status, b.boardingUndoSecondsAt(SystemClock.elapsedRealtime()),
+                                passengerId = b.passengerId, passengerName = b.passengerName,
+                                noShowAt = b.noShowAt, noShowNeedsArriving = b.noShowNeedsArriving, initialNoShowTerms = b.noShowTerms,
+                                arrivingOpensAt = b.arrivingOpensAt, boardingUndo = b.boardingUndo,
+                                boardingScope = boardingScope, boardingOwner = boardingOwner,
+                                boardingActions = boardingActions,
+                                bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) },
+                                stageDecisions = driverStageDecisions,
+                                boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
+                                meetingVersion = b.meetingVersion,
+                                onArrivalChanged = onRefusalChanged,
+                                onBoardingResult = onBoardingResult?.let { apply -> { result -> apply(b.bookingId, result) } },
+                            )
+                        }
                         DriverRideShareButton(b.bookingId, b.rideId)
                     }
                 }

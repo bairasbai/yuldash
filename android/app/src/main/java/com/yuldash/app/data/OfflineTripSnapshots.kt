@@ -1,8 +1,6 @@
 package com.yuldash.app.data
 
 import android.content.Context
-import android.os.SystemClock
-import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -115,22 +113,11 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     }
     fun clock(): SnapshotClock? {
         suppliedClock?.let { return it() }
-        return runCatching {
-            val context = app ?: return null
-            val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT)
-            val before = SystemClock.elapsedRealtime()
-            val wall = System.currentTimeMillis()
-            val after = SystemClock.elapsedRealtime()
-            require(boot == Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT))
-            SnapshotClock(boot, wall, before, after).takeIf { it.valid }
-        }.getOrNull()
+        return app?.let(::readBootSnapshotClock)
     }
     /** Memory projections cannot cross a boot/process. No optional BOOT_COUNT read is needed. */
     fun processClock(): SnapshotClock = clockInBoot(0).let { if (it.boot == 0) it else it.copy(boot = 0) }
-    fun clockInBoot(boot: Int): SnapshotClock = suppliedClock?.invoke() ?: run {
-        val before = SystemClock.elapsedRealtime()
-        SnapshotClock(boot, System.currentTimeMillis(), before, SystemClock.elapsedRealtime())
-    }
+    fun clockInBoot(boot: Int): SnapshotClock = suppliedClock?.invoke() ?: sampleSnapshotClock(boot)
     private suspend fun publish(epoch: Long = storageEpoch, durableAck: Boolean = false, action: suspend () -> SnapshotPersistence): SnapshotPersistence {
         val write: suspend () -> SnapshotPersistence = {
             diskAccess.withLock {
@@ -241,11 +228,22 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         }
     }
     @Synchronized fun projection(bookingId: Int): TripPrivateProjection? = details[bookingId]?.takeIf { freshDetails(it.details) }
+
+    @Synchronized fun cachedPassengerPauseKinds(bookingId: Int): List<String> {
+        val value = details[bookingId]?.takeIf { current(it.owner) && it.details.role == "passenger" }?.details
+            ?: return emptyList()
+        val proposalKind = value.meetingProposal?.takeIf { it.branchPaused }?.kind
+        return (value.pausedMeetingPoints + listOfNotNull(proposalKind)).distinct()
+    }
+
     @Synchronized fun forgetDetails(bookingId: Int) { details.remove(bookingId); driverCodes.remove(bookingId); changed() }
-    suspend fun privateChanged(owner: SnapshotOwner, bookingId: Int): SnapshotPersistence {
-        if (!current(owner) || bookingId <= 0) return SnapshotPersistence.STALE
-        val revocation = gate.ticket()?.let { gate.revokeCold(it, bookingId) } ?: return SnapshotPersistence.STALE
-        forgetDetails(bookingId)
+    suspend fun privateChanged(owner: SnapshotOwner, bookingId: Int, invalidateLiveReads: Boolean = false): SnapshotPersistence {
+        val revocation = synchronized(this) {
+            val ticket = gate.ticket()?.takeIf { current(owner) } ?: return SnapshotPersistence.STALE
+            val revoked = gate.revokeCold(ticket, bookingId, invalidateLiveReads) ?: return SnapshotPersistence.STALE
+            if (invalidateLiveReads) { warmFallbacks.remove(bookingId); forgetLive(owner, bookingId) } else forgetDetails(bookingId)
+            revoked
+        }
         val store = repo(owner) ?: return SnapshotPersistence.NOT_DURABLE
         return publish(durableAck = true) { store.revokeCold(revocation) }
     }
@@ -253,21 +251,16 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         coldPassport.revokeColdDurably(owner, bookingId)
     fun retryRemovedPassports(bookingIds: Set<Int>) = coldPassport.retryRemovedPassports(bookingIds)
 
-    override fun revoked(owner: SnapshotOwner, bookingId: Int) {
-        synchronized(this) {
-            if (current(owner)) { live.remove(bookingId); details.remove(bookingId); driverCodes.remove(bookingId); histories.remove(bookingId); terminals.remove(bookingId); warmFallbacks.remove(bookingId); changed() }
-        }
+    override fun revoked(owner: SnapshotOwner, bookingId: Int) = synchronized(this) {
+        if (current(owner)) { live.remove(bookingId); details.remove(bookingId); driverCodes.remove(bookingId); histories.remove(bookingId); terminals.remove(bookingId); warmFallbacks.remove(bookingId); changed() }
     }
     override suspend fun coldDenied(ticket: SnapshotTicket, bookingId: Int): SnapshotPersistence =
         privateChanged(ticket.owner, bookingId)
     @Synchronized fun forgetLive(owner: SnapshotOwner, bookingId: Int) {
         if (current(owner)) { live.remove(bookingId); driverCodes.remove(bookingId); if (details[bookingId]?.details?.status !in setOf("done", "cancelled")) details.remove(bookingId); changed() }
     }
-    @Synchronized fun failedDetails(proof: SnapshotNetworkProof) {
-        gate.withCurrentRejectedDetails(proof) {
-            failedDetails(proof.request.ticket, proof.request.bookingId, false)
-        }
-    }
+    @Synchronized fun failedDetails(proof: SnapshotNetworkProof) =
+        gate.withCurrentRejectedDetails(proof) { failedDetails(proof.request.ticket, proof.request.bookingId, false) }
 
     @Synchronized fun failedDetails(ticket: SnapshotTicket?, bookingId: Int, fallbackAllowed: Boolean) {
         ticket ?: return

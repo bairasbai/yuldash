@@ -1,5 +1,6 @@
 package com.yuldash.app.data
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Снимок брони, сохранённый локально для показа без сети. */
@@ -31,6 +32,7 @@ data class TripPass(
     // вместе с паспортом при done/cancelled. Старые снимки — дефолты.
     val meetLat: Double? = null, val meetLng: Double? = null, val meetNote: String = "",
     val meetLandmarkRu: String = "", val meetLandmarkBa: String = "",
+    val pausedMeetingPoints: Set<String> = emptySet(),
 ) {
     val effectivePayAmount: Int get() = payAmount ?: price
 
@@ -61,6 +63,8 @@ data class TripPass(
         put("meet_note", meetNote)
         put("meet_landmark_ru", meetLandmarkRu)
         put("meet_landmark_ba", meetLandmarkBa)
+        // An old cold grant still matches the serialized passport when this field is absent.
+        if (pausedMeetingPoints.isNotEmpty()) put("paused_points", JSONArray(pausedMeetingPoints.sorted()))
     }
 
     companion object {
@@ -91,6 +95,7 @@ data class TripPass(
             meetNote = o.optString("meet_note"),
             meetLandmarkRu = o.optString("meet_landmark_ru"),
             meetLandmarkBa = o.optString("meet_landmark_ba"),
+            pausedMeetingPoints = o.readDetourSides("paused_points"),
         )
     }
 }

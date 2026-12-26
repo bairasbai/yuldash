@@ -316,10 +316,16 @@ class ActiveTripPassengerContactsTest {
         }
         compose.onNodeWithText("у школы · синие ворота").assertIsDisplayed()
         compose.onNodeWithText("Маршрут к месту высадки").assertIsEnabled().performClick()
-        val chooser = Shadows.shadowOf(context as Application).nextStartedActivity
-        assertEquals(android.content.Intent.ACTION_CHOOSER, chooser.action)
+        val application = Shadows.shadowOf(context as Application)
+        var chooser: android.content.Intent? = null
+        compose.waitUntil(5000) {
+            settle()
+            chooser = application.nextStartedActivity
+            chooser != null
+        }
+        assertEquals(android.content.Intent.ACTION_CHOOSER, chooser?.action)
         @Suppress("DEPRECATION")
-        val map = chooser.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)
+        val map = chooser?.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)
         assertTrue(map?.dataString.orEmpty().startsWith("geo:52.7,58.6?q=52.7,58.6("))
         compose.runOnIdle { language.value = AppLanguage.Ba }
         compose.onNodeWithText("мәктәп янында · синие ворота").assertIsDisplayed()

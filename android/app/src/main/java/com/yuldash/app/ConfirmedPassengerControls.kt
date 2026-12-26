@@ -28,6 +28,7 @@ import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.NoShowTerms
 import com.yuldash.app.data.afterRefusal
+import kotlinx.coroutines.CoroutineScope
 
 /** Что стоит справа от «Сел» у подтверждённого пассажира. */
 internal enum class NoShowSlot { Arriving, Waiting, Ready }
@@ -56,9 +57,13 @@ internal fun ConfirmedPassengerControls(
     onNoShow: suspend () -> Result<BookingDecisionOutcome>,
     onNoShowSent: () -> Unit,
     onBoarded: (undoSec: Int) -> Unit,
+    meetingVersion: Int? = null,
+    boardingOwner: Long,
+    boardingScope: CoroutineScope,
+    boardingActions: DriverCabinetBoardingActions,
+    onArrivalChanged: () -> Unit,
 ) {
-    val initialCall = initialNoShowTerms?.controlCall
-    var terms by remember(bookingId, noShowAt, noShowNeedsArriving, arrivingOpensAt, initialCall?.epoch, initialCall?.started) {
+    var terms by remember(bookingId, boardingOwner, meetingVersion, noShowAt, noShowNeedsArriving, arrivingOpensAt, initialNoShowTerms) {
         mutableStateOf(initialNoShowTerms ?: NoShowTerms(noShowAt = noShowAt, needsArriving = noShowNeedsArriving, arrivingOpensAt = arrivingOpensAt))
     }
     val opensAt = remember(terms) { terms.opensAtMs() }
@@ -95,6 +100,11 @@ internal fun ConfirmedPassengerControls(
                         modifier = Modifier.fillMaxWidth().testTag("driverArrivingButton"),
                         locked = !arrivingOpen || blocked || marking,
                         onRefused = onRefused,
+                        meetingVersion = meetingVersion,
+                        owner = boardingOwner,
+                        work = boardingScope,
+                        actions = boardingActions,
+                        onChanged = onArrivalChanged,
                     )
                 } else {
                     if (call?.started == false) return@AnimatedContent

@@ -122,3 +122,17 @@ internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     standing = optBoolean("standing", false),
     stopRevision = (opt("stop_revision") as? Int)?.takeIf { it >= 0 },
 )
+
+internal fun JSONObject.toUpdatedInstantStop(
+    orderId: Int,
+    driverId: Int,
+    standing: Boolean,
+    expectedStopRevision: Int,
+): InstantOrderDto {
+    require(opt("ok") == true && opt("standing") == standing)
+    val order = getJSONObject("order")
+    require(order.opt("id") == orderId && order.opt("driver_id") == driverId)
+    require(order.opt("status") == "onboard" && order.opt("standing") == standing)
+    require(order.opt("stop_revision") == expectedStopRevision + 1)
+    return order.toInstantOrderDto()
+}

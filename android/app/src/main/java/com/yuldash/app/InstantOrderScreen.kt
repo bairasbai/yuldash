@@ -6951,7 +6951,6 @@ internal fun InstantDriverTripScreen(
     }
     fun changeStop(shown: InstantOrderDto) {
         val expectedRevision = shown.stopRevision
-        val requestedStanding = !shown.standing
         fun current() = scope.isActive && ApiClient.isCurrentSession(driverSession) &&
             latestOrder?.id == shown.id && order?.id == shown.id && order?.status == "onboard"
         if (busy || decidingRoute || changingStop || !current() ||
@@ -6961,26 +6960,13 @@ internal fun InstantDriverTripScreen(
         orderReadRevision++
         scope.launch {
             try {
-                if (!current()) return@launch
-                val result = expectedRevision?.let {
-                    ApiClient.setInstantStop(shown.id, requestedStanding, it, driverSession)
-                }
-                if (!current()) return@launch
-                val failure = result?.exceptionOrNull()
-                if (result == null || (failure as? ApiException)?.status == 409) {
-                    // Не даём повторить команду с отклонённой версией, если обновление тоже не удалось.
-                    order = order?.copy(stopRevision = null)
-                    actionError = failure?.message ?: actionFailMsg
-                    ApiClient.getInstantOrder(shown.id, driverSession, freshRead = true).onSuccess { refreshed ->
-                        if (current() && refreshed.id == shown.id) {
-                            order = refreshed
-                            if (failure == null && refreshed.stopRevision != null) actionError = null
-                        }
-                    }
-                } else {
-                    result.onSuccess { order = it; actionError = null }
-                        .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
-                }
+                submitDriverTaxiStop(
+                    shown, driverSession, ::current,
+                    onOrder = { order = it },
+                    invalidateRevision = { order = order?.copy(stopRevision = null) },
+                    onError = { actionError = it },
+                    fallbackError = actionFailMsg,
+                )
             } finally {
                 changingStop = false
             }

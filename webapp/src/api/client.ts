@@ -381,6 +381,11 @@ async function request<T>(
       throw new ApiError(409, genericByStatus(409, isBashkir()));
     }
   };
+  const networkFailure = async (): Promise<never> => {
+    if (auth) await reconcileSession();
+    checkSession();
+    throw new ApiError(0, genericByStatus(0, isBashkir()));
+  };
   if (auth) await reconcileSession();
   if (_allowAttempt && !await _allowAttempt()) {
     throw new ApiError(409, genericByStatus(409, isBashkir()), "command_scope_changed");
@@ -404,13 +409,7 @@ async function request<T>(
       },
     });
   } catch {
-    // Сеть недоступна / CORS / таймаут. Сообщение браузера сюда класть НЕЛЬЗЯ:
-    // это «Failed to fetch» (Chrome), «Load failed» (Safari) — английский технический
-    // текст, который экраны показывают человеку как есть (`e.message`, 146 мест).
-    // Кладём сразу человеческую фразу на его языке.
-    if (auth) await reconcileSession();
-    checkSession();
-    throw new ApiError(0, genericByStatus(0, isBashkir()));
+    return networkFailure();
   }
 
   if (auth && (!res.ok || res.status === 204)) await reconcileSession();
@@ -473,7 +472,11 @@ async function request<T>(
   }
 
   if (res.status === 204) return undefined as T;
-  const body = await res.json();
+  const body = await res.json().catch((error: unknown) => {
+    // Обрыв после заголовков не подтверждает результат команды. Очередь повторяет её с тем же ключом.
+    if (!new Headers(headers).has("Idempotency-Key")) throw error;
+    return networkFailure();
+  });
   if (auth) {
     try {
       await reconcileSession();

@@ -212,6 +212,20 @@ def test_only_the_target_booking_stays_locked_until_the_caller_finishes(current_
 
 
 @postgres
+def test_joint_authority_rechecks_seasonal_availability_of_either_agreed_side(current_joint):
+    with Session(engine) as session:
+        original = _read(session, current_joint, "driver", "driver")
+        assert original is not None
+        terms = rideshare_detour.agreements(original.booking)
+    for side in ("pickup", "dropoff"):
+        branch = terms[side]["shared_branch"]["branch_id"]
+        current_joint.config.rideshare_detour_seasonal_branches = json.dumps({branch: []})
+        with Session(engine) as session, pytest.raises(HTTPException) as denied:
+            _read(session, current_joint, "passenger", "participant")
+        assert denied.value.detail["code"] == "detour_branch_paused"
+
+
+@postgres
 @pytest.mark.parametrize("change", ["cancel", "cutoff", "rate", "landmark", "policy", "reference"])
 def test_waiting_request_rechecks_fresh_booking_clock_and_policy(current_joint, change):
     rid, bid = current_joint.ride_id, current_joint.booking_id

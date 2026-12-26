@@ -26,7 +26,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.MemoryDiskPreferences
 import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.Outbox
+import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -72,6 +75,7 @@ class DriverBoardingControlsTest {
     @get:Rule val compose = createComposeRule()
     private val calls = CopyOnWriteArrayList<String>()
     private val noShowKeys = CopyOnWriteArrayList<String>()
+    private val arrivingKeys = CopyOnWriteArrayList<String>()
     private lateinit var server: MockWebServer
     @Volatile private var markReply: MockResponse = json("""{"ok":true,"status":"onboard","boarding_undo_sec":300}""")
     @Volatile private var undoReply: MockResponse = json("""{"ok":true,"status":"onboard","boarding_undo_sec":0,"boarding_undo_pending":true,"boarding_undo_request_id":"request-1","boarding_undo_wait_sec":120}""")
@@ -90,7 +94,10 @@ class DriverBoardingControlsTest {
                     val line = "${request.method} ${request.path} ${request.body.readUtf8()}"
                     calls += line
                     return when (request.path) {
-                        "/bookings/42/driver-status" -> markReply
+                        "/bookings/42/driver-status" -> {
+                            if (line.contains("\"status\":\"arriving\"")) arrivingKeys += request.getHeader("Idempotency-Key").orEmpty()
+                            markReply
+                        }
                         "/bookings/42/boarded/undo" -> undoReply
                         "/me" -> json("""{"id":11,"created_at":"2026-01-01T00:00:00Z"}""")
                         "/bookings/42/commands/v1/no-show" -> {
@@ -118,6 +125,7 @@ class DriverBoardingControlsTest {
     @After fun cleanup() {
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
+        Outbox.initStores(MemoryDiskPreferences(), null)
         server.shutdown()
     }
 
@@ -130,11 +138,12 @@ class DriverBoardingControlsTest {
     private fun card(
         status: String = "confirmed", undoSec: Int = 0, language: AppLanguage = AppLanguage.Ru,
         noShowAt: String? = null, needsArriving: Boolean = false, arrivingOpensAt: String? = null,
+        meetingVersion: Int? = null,
     ) = compose.setContent {
         CompositionLocalProvider(LocalAppLanguage provides language) {
             DriverBoardingControls(bookingId = 42, bookingStatus = status, boardingUndoSec = undoSec,
                 passengerId = 7, passengerName = "Айгуль", noShowAt = noShowAt, noShowNeedsArriving = needsArriving,
-                arrivingOpensAt = arrivingOpensAt)
+                arrivingOpensAt = arrivingOpensAt, meetingVersion = meetingVersion)
         }
     }
 
@@ -372,6 +381,30 @@ class DriverBoardingControlsTest {
         compose.onAllNodesWithText("Сначала нажми «Подъезжаю»", substring = true).assertCountEquals(0)
         assertEquals("Пассажир уведомлён", ShadowToast.getTextOfLatestToast())
         assertEquals(before, boardedBounds())
+    }
+
+    @Test fun lostCabinetArrivalReplyReusesTheKeyAndMeetingVersionAfterRestart() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val plain = MemoryDiskPreferences()
+        val secure = MemoryDiskPreferences()
+        Outbox.initStores(plain, secure)
+        markReply = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        card(needsArriving = true, meetingVersion = 7)
+        compose.onNodeWithText("Подъезжаю").performClick()
+        waitForToast()
+        assertEquals("Нет сети — отправим позже", ShadowToast.getTextOfLatestToast())
+        assertEquals(1, Outbox.count(context, 42))
+        val key = arrivingKeys.single()
+        assertTrue(key.isNotBlank())
+        compose.onAllNodesWithText("Не пришёл").assertCountEquals(0)
+
+        Outbox.initStores(plain.restarted(), secure.restarted())
+        markReply = json("""{"ok":true,"status":"confirmed","driver_phase":"","paused_points":["pickup"]}""")
+        assertTrue(runBlocking { Outbox.flush(context) })
+        assertEquals(listOf(key, key), arrivingKeys.toList())
+        val arrivals = calls.filter { it.startsWith("POST /bookings/42/driver-status") }
+        assertEquals(List(2) { 7 }, arrivals.map { JSONObject(it.substringAfter("/driver-status ")).getInt("meeting_version") })
+        assertEquals(0, Outbox.count(context, 42))
     }
 
     /** Сервер ответил «сначала Подъезжаю» (строка списка устарела) — карточка возвращает «Подъезжаю». */
