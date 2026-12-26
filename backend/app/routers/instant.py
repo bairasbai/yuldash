@@ -1419,21 +1419,33 @@ def _waypoints(session, order_id, user, body, *, preview):
     return {**quote, "applied": True, "order": isv.order_payload(session, order, user)}
 
 
-@router.post("/instant/orders/{order_id}/stop")
-def toggle_stop(order_id: int, user: User = Depends(current_user),
-                session: Session = Depends(get_session)):
-    """Водитель отмечает «Стоим» на остановке и «Поехали», когда тронулись.
+class StopIn(BaseModel):
+    standing: bool = Field(strict=True)
+    expected_stop_revision: int = Field(ge=0, strict=True)
 
-    Кнопкой, а не автоматом по координатам: машина, застрявшая в пробке у светофора рядом
-    с остановкой, начала бы «зарабатывать» сама, а разбираться потом пришлось бы пассажиру.
-    Нажал — оба видят, что счётчик пошёл: те же правила, что при подаче.
-    """
-    order = session.get(InstantOrder, order_id)
-    if not order or order.driver_id != user.id:
+
+def _locked_driver_stop(session: Session, order_id: int, driver_id: int) -> InstantOrder:
+    order = _locked_order(session, order_id)
+    if not order or order.driver_id != driver_id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.status != S.onboard:
         raise herr(409, "Так можно только в поездке", "Былай тик сәфәр барышында була")
-    order = isv.toggle_stop(session, order)
+    return order
+
+
+@router.post("/instant/orders/{order_id}/stop")
+def toggle_stop(order_id: int, user: User = Depends(current_user),
+                session: Session = Depends(get_session)):
+    order = isv.toggle_stop(session, _locked_driver_stop(session, order_id, user.id))
+    return {"ok": True, "standing": order.stop_started_at is not None,
+            "order": isv.order_payload(session, order, user)}
+
+
+@router.put("/instant/orders/{order_id}/stop")
+def set_stop(order_id: int, body: StopIn, user: User = Depends(current_user),
+             session: Session = Depends(get_session)):
+    order = _locked_driver_stop(session, order_id, user.id)
+    order = isv.set_stop(session, order, standing=body.standing, expected_revision=body.expected_stop_revision)
     return {"ok": True, "standing": order.stop_started_at is not None,
             "order": isv.order_payload(session, order, user)}
 

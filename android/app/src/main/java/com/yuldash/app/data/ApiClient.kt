@@ -2942,9 +2942,26 @@ object ApiClient {
      *
      *  Кнопкой, а не автоматом по координатам: машина, застрявшая в пробке у светофора рядом
      *  с остановкой, начала бы «зарабатывать» сама. */
-    suspend fun toggleStop(orderId: Int): Result<Boolean> =
-        call("POST", "/instant/orders/$orderId/stop", null, auth = true)
-            .map { it.optBoolean("standing", false) }
+    suspend fun setInstantStop(
+        orderId: Int, standing: Boolean, expectedStopRevision: Int?, expectedGeneration: Long,
+    ): Result<InstantOrderDto> {
+        if (expectedStopRevision == null || expectedStopRevision !in 0 until Int.MAX_VALUE) {
+            return Result.failure(IllegalArgumentException("Missing or invalid stop revision"))
+        }
+        val driverId = synchronized(sessionLock) {
+            if (isCurrentSession(expectedGeneration)) myUserId() else null
+        } ?: return staleSession()
+        val body = JSONObject().put("standing", standing).put("expected_stop_revision", expectedStopRevision)
+        return call("PUT", "/instant/orders/$orderId/stop", body, auth = true, expectedGeneration = expectedGeneration)
+            .mapCatching { response ->
+                require(response.opt("ok") == true && response.opt("standing") == standing)
+                val order = response.getJSONObject("order")
+                require(order.opt("id") == orderId && order.opt("driver_id") == driverId)
+                require(order.opt("status") == "onboard" && order.opt("standing") == standing)
+                require(order.opt("stop_revision") == expectedStopRevision + 1)
+                order.toInstantOrderDto()
+            }
+    }
 
     /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
     suspend fun ackDestination(orderId: Int): Result<InstantOrderDto> =
@@ -3072,8 +3089,11 @@ object ApiClient {
     }
 
     /** Детали заказа: пассажир поллит статус (searching→offered→accepted→arriving→onboard→done). */
-    suspend fun getInstantOrder(id: Int, expectedGeneration: Long? = null): Result<InstantOrderDto> =
-        call("GET", "/instant/orders/$id", null, auth = true, expectedGeneration = expectedGeneration).map { it.toInstantOrderDto() }
+    suspend fun getInstantOrder(
+        id: Int, expectedGeneration: Long? = null, freshRead: Boolean = false,
+    ): Result<InstantOrderDto> =
+        call("GET", "/instant/orders/$id", null, auth = true, expectedGeneration = expectedGeneration, freshRead = freshRead)
+            .map { it.toInstantOrderDto() }
 
     /** Активный оффер для водителя (поллинг-фолбэк к пушу). null = нет входящего заказа. */
     suspend fun getDriverOffer(): Result<InstantOrderDto?> =
@@ -6004,6 +6024,7 @@ data class InstantOrderDto(
     val priceConsent: TaxiPriceConsent? = null,
     val priceConsentWaiting: Boolean = false,
     val priceConsentApprovedKop: Int? = null,
+    val stopRevision: Int? = null,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100

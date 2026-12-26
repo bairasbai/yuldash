@@ -120,4 +120,5 @@ internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
         }
     } ?: emptyList(),
     standing = optBoolean("standing", false),
+    stopRevision = (opt("stop_revision") as? Int)?.takeIf { it >= 0 },
 )
