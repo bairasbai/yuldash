@@ -89,3 +89,57 @@ def test_open_channels_recheck_disputed_seat(client, user_factory, clock, monkey
         if not support_first:
             assert client.post(f"/rides/{rid}/complete", headers=driver["auth"]).status_code == 200
             both(10, False)
+
+
+def test_queued_frames_recheck_access_at_delivery(client, user_factory, clock, monkeypatch):
+    clock[0] = utcnow() - timedelta(minutes=1)
+    driver, passenger, rid, bid = fixture(user_factory, clock)
+    other = _pax(user_factory, "Другой пассажир")
+    with Session(engine) as session:
+        session.get(Ride, rid).seats_left = 0
+        second = Booking(ride_id=rid, passenger_id=other["id"], status=BookingStatus.confirmed)
+        session.add(second)
+        session.flush()
+        second_id = second.id
+        session.commit()
+
+    monkeypatch.setattr(instant_service, "_redis_override", fakeredis.FakeStrictRedis(decode_responses=True))
+    monkeypatch.setattr(location, "CAR_FEED_SEC", 120)
+    queue = []
+
+    async def delay_delivery(key, frame):
+        if frame.get("type") != "loc":
+            return
+        if frame["ts"] == 4:
+            # Release previously permitted frames only after the continued event committed.
+            for target, pending in queue:
+                await location.manager.local_broadcast(target, pending)
+        else:
+            queue.append((key, frame))
+
+    monkeypatch.setattr(location.manager, "broadcast", delay_delivery)
+    with ExitStack() as stack:
+        def channel(booking_id, actor):
+            ws = stack.enter_context(client.websocket_connect(f"/ws/trip/{booking_id}/location"))
+            ws.send_json({"type": "auth", "token": actor["token"]})
+            return ws
+
+        def send(ws, seq):
+            ws.send_json({"type": "loc", "lat": 52.7, "lng": 58.6, "ts": seq, "seq": seq})
+            return ws.receive_json()
+
+        d, p = channel(bid, driver), channel(bid, passenger)
+        other_d, other_p = channel(second_id, driver), channel(second_id, other)
+        # An invalid measurement acknowledges registration without queuing another point.
+        other_p.send_json({"type": "loc", "seq": 99})
+        assert other_p.receive_json()["accepted"] is False
+        for seq, ws in enumerate((d, p, other_d), 1):
+            assert send(ws, seq)["accepted"] is True
+        assert [target for target, _ in queue] == [-2 * bid - 1, -2 * bid, -2 * second_id - 1]
+        assert reconcile(client, driver, bid, True).status_code == 200
+        assert send(other_d, 4)["accepted"] is True
+        assert other_p.receive_json()["ts"] == 3
+        # ACK is a barrier. A leaked queued frame would arrive before the ACK.
+        assert [send(ws, seq)["type"] for seq, ws in enumerate((d, p), 5)] == ["location_quality"] * 2
+    for key, _ in queue:
+        assert not location.manager.active_connections.get(key)
