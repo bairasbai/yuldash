@@ -21,11 +21,17 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+from time import monotonic, sleep
+
 import pytest
-from sqlmodel import Session
+from sqlalchemy import text
+from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import Ad, Payment, UserRole
+from app.models import Ad, Payment, User, UserRole
+from app.routers import ads
 
 from test_ads_edges import _ad_payload
 
@@ -132,3 +138,56 @@ def test_кнопка_в_приложении_ходит_на_сервер():
         "кнопка «Продлить размещение» снова открывает QR, не спросив сервер: человек переведёт "
         "деньги, а заявки и сигнала Александру не будет"
     )
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+@pytest.mark.parametrize("renewal", [False, True])
+def test_concurrent_ad_payment_requests_share_one_pending_row(client, user_factory, monkeypatch, renewal):
+    owner_id = user_factory("PgConcurrentAdOwner")["id"]
+    notices = []
+    monkeypatch.setattr(ads, "notify_admin_telegram", lambda *args, **kwargs: notices.append(args))
+    request_payment = ads.ad_renew if renewal else ads.ad_pay
+    with Session(engine) as seed:
+        ad = Ad(owner_id=owner_id, title="Synthetic race fixture", status="active", budget_kop=100_000)
+        seed.add(ad)
+        seed.flush()
+        ad_id = ad.id
+        if renewal:
+            seed.add(Payment(user_id=owner_id, ad_id=ad_id, purpose="ad",
+                             amount_kop=100_000, status="succeeded"))
+        seed.commit()
+
+    started = Queue(maxsize=1)
+
+    def second_request():
+        with Session(engine) as session:
+            session.execute(text("SET LOCAL lock_timeout = '8s'"))
+            started.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            return request_payment(ad_id, session.get(User, owner_id), session)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as first, Session(engine) as observer:
+        first.exec(select(Ad).where(Ad.id == ad_id).with_for_update()).one()
+        first_pid = first.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        second = pool.submit(second_request)
+        try:
+            second_pid = started.get(timeout=5)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                blockers = observer.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": second_pid}).scalar_one()
+                if first_pid in blockers:
+                    break
+                assert not second.done()
+                sleep(0.02)
+            else:
+                pytest.fail("The second request did not reach the held ad row")
+            first_reply = request_payment(ad_id, first.get(User, owner_id), first)
+            assert second.result(timeout=10) == first_reply
+        finally:
+            first.rollback()
+
+    with Session(engine) as session:
+        pending = session.exec(select(Payment).where(
+            Payment.ad_id == ad_id, Payment.purpose == "ad", Payment.status == "pending",
+        )).all()
+        assert [(payment.id, payment.amount_kop) for payment in pending] == [(first_reply["payment_id"], 100_000)]
+    assert len(notices) == 1
