@@ -345,6 +345,7 @@ def incidents_last_hour(session: Session, reporter_id: int) -> int:
     edge = utcnow() - timedelta(hours=1)
     return len(list(session.exec(select(Incident.id).where(
         Incident.reporter_id == reporter_id, Incident.created_at >= edge,
+        Incident.type != "control_call_review",
     )).all()))
 
 

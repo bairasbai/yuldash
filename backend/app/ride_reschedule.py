@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from pydantic import BaseModel
 from sqlmodel import Session, select, update
 
-from . import meeting_points, ride_seats, ride_timetable, trip_wake
+from . import meeting_points, ride_control_call, ride_seats, ride_timetable, trip_wake
 from .booking_payment import check_direct_payment_allowed
 from .config import settings
 from .driver_pay_settings import passenger_ride
@@ -139,6 +139,7 @@ def propose(session: Session, ride: Ride, depart_at: datetime, minutes: list[int
     notices = []
     for booking in rows:
         pickup_at = pickup_time(ride, depart_at, booking.pickup_stop, offsets)
+        ride_control_call.require_no_review(booking)
         anchor = booking.schedule_agreed_depart_at or old_departure
         answer_required = pending(booking) or abs(depart_at - anchor) > CONSENT_THRESHOLD
         if answer_required and not pending(booking):

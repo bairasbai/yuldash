@@ -20,7 +20,7 @@ def prepare_departure_under_ride_lock(
     session: Session, ride: Ride, *, clock: Callable[[], datetime], config: Settings,
 ) -> tuple[datetime, list[Booking]]:
     capture = config.rideshare_enabled and config.rideshare_detour_early_departure_snapshot_enabled
-    control_call = Booking.control_call_at.is_not(None)
+    control_call = or_(Booking.control_call_at.is_not(None), Booking.control_call_review_pending.is_(True))
     needs_detours = capture or departure_preparation_enabled(session, config)
     confirmed = or_(control_call, Booking.route_detour.is_(True)) if needs_detours else control_call
     bookings = session.exec(select(Booking).where(
@@ -34,7 +34,7 @@ def prepare_departure_under_ride_lock(
         if booking.status == BookingStatus.pending:
             pending.append(booking)
             continue
-        if booking.control_call_at is not None and pickup_of(ride, booking).kind == "start":
+        if not booking.control_call_review_continued and pickup_of(ride, booking).kind == "start":
             ride_control_call.require_resolved(booking)
         if needs_detours and booking.route_detour:
             detours.append(booking)

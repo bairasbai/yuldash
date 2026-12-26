@@ -659,6 +659,8 @@ class Booking(SQLModel, table=True):
     schedule_offer_pickup_at: Optional[datetime] = None
     schedule_offer_state: Optional[str] = None
     control_call_at: Optional[datetime] = None
+    control_call_review_pending: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    control_call_review_continued: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     control_call_epoch: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     replacement_snapshot_json: Optional[str] = Field(default=None, exclude=True)
     seats: int = 1
@@ -947,6 +949,7 @@ class Incident(SQLModel, table=True):
     решает соразмерно по лестнице и объясняет обеим. Дополняет Report, не заменяет. См. docs/trust-safety.md."""
     __table_args__ = (
         Index("uq_incident_disruption_ride", "disruption_ride_id", unique=True),
+        Index("uq_incident_call_key", "control_call_key", unique=True),
         Index("uq_incident_detour_key", "detour_key", unique=True),
     )
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -995,6 +998,7 @@ class Incident(SQLModel, table=True):
     disruption_confirmed_at: Optional[datetime] = None
     disruption_restriction_at: Optional[datetime] = None
     disruption_partner_id: Optional[int] = None
+    control_call_key: Optional[str] = None
     detour_key: Optional[str] = None
     detour_context_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     detour_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))

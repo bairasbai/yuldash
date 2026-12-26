@@ -1266,7 +1266,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # свой номер не может никак. После поездки держим то же окно, что и для телефона самого
     # пассажира: пока идёт разбор и связь ещё нужна — открыто, дальше закрыто.
     guardian_visible = (
-        is_driver
+        is_driver and not ride_control_call.review_hides_trip(booking, ride)
         and booking.status != BookingStatus.cancelled
         and (booking.status != BookingStatus.done or unlocked)
     )
@@ -1572,8 +1572,9 @@ def booking_role(booking_id: int, response: Response, user: User = Depends(curre
         "onboard_at": booking.onboard_at,
         # Сколько ещё пассажиру показывать «Сообщить о проблеме» после завершения (водителю 0).
         "problem_report_sec": 0 if is_driver else problem_report_left(booking, ride),
-        **(_no_show_fields(ride, booking) if is_driver and booking.status == BookingStatus.confirmed and not pickup_paused
-           and ride_control_call.applies(ride, booking) else {}),
+        **(_no_show_fields(ride, booking) if is_driver and (booking.control_call_review_pending or (
+            booking.status == BookingStatus.confirmed and not pickup_paused and ride_control_call.applies(ride, booking)
+        )) else {}),
         # Отменена, когда пассажир был в машине (23.10.2026): экран остаётся и ведёт к SOS.
         "cancelled_in_transit": in_transit,
         "cancelled_in_transit_at": booking.cancelled_at if in_transit and not is_driver else None,
@@ -1696,6 +1697,8 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
         raise herr(403, "Только водитель", "Тик йөрөтөүсе")
     if body.status not in {"departed", "arriving", "boarded", "done"}:
         raise herr(400, "Недопустимый статус", "Ярамаған хәл", code="driver_status_invalid" if keyed else None)
+    if body.status in ("arriving", "departed"):
+        ride_control_call.require_no_review(booking)
     if body.status == "boarded":
         return _mark_boarded(session, booking, ride, keyed=keyed)
     if body.status == "done":
@@ -1896,12 +1899,15 @@ def _no_show_fields(ride: Ride, booking: Booking, now=None) -> dict:
     }
     if not ride_control_call.applies(ride, booking):
         return terms
-    needs_call = (booking.status == BookingStatus.confirmed and ride.status == RideStatus.active
+    needs_call = (not booking.control_call_review_pending and booking.status == BookingStatus.confirmed
+                  and ride.status == RideStatus.active
                   and booking.control_call_at is None)
     pickup_at = ride_control_call.planned_pickup(ride, booking, entry) if needs_call else None
     terms.update({
         "control_call_required": needs_call,
-        "control_call_epoch": booking.control_call_epoch if needs_call else None,
+        "control_call_epoch": booking.control_call_epoch,
+        "control_call_review_pending": booking.control_call_review_pending,
+        "control_call_review_continued": booking.control_call_review_continued,
         "control_call_opens_at": pickup_at.isoformat() if pickup_at else None,
         "control_call_wait_sec": max(0, math.ceil((pickup_at - now).total_seconds())) if pickup_at else None,
         "control_call_started": ride_control_call.unresolved(booking),
@@ -2038,13 +2044,19 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
         raise herr(409, f"Посадку можно отметить за {minutes} минут до выезда — не раньше",
                    f"Ултырыуҙы сығыуға {minutes} минут ҡалғас ҡына билдәләп була",
                    code="boarding_too_early" if keyed else None)
+    if booking.control_call_review_pending:
+        if ride.status != RideStatus.active:
+            ride_control_call.require_no_review(booking)
+        ride_control_call.record_boarding(session, booking)
     # Условный UPDATE: параллельная отмена или неявка не превратится обратно в «в пути».
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.status == BookingStatus.confirmed,
         Booking.schedule_offer_state.is_distinct_from("pending"),
     ).values(status=BookingStatus.onboard, onboard_at=utcnow(), boarding_undo_request_id=None,
              boarding_undo_requested_at=None, boarding_undo_answer=None,
-             control_call_at=None, control_call_epoch=Booking.control_call_epoch + 1,
+             # Пока дело открыто, повтор события должен находить тот же ключ. Срок сбрасываем сразу.
+             control_call_at=None,
+             control_call_epoch=Booking.control_call_epoch + (0 if booking.control_call_review_pending else 1),
              # RS-03 Б: посадка снимает предложение ПОСАДКИ (высадку сохраняет).
              **meeting_points.clear_proposal_on_transition(booking, only_kind="pickup"))).rowcount
     if not keyed:
@@ -2564,6 +2576,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
                 raise _cancel_terms_changed(preview)
         if booking.status in (BookingStatus.cancelled, BookingStatus.done):
             return _booking_result(session, booking, ride, user.id, keyed)
+        ride_control_call.require_no_review(booking)
         # Та же неявка другой дверью: водитель отменяет бронь «в пути» с причиной «не пришёл».
         # Правило одно (решения 14.10 и 17.10.2026): посадка отмечена — спор решает разбор.
         if (booking.status == BookingStatus.onboard and user.id == ride.driver_id
@@ -2811,25 +2824,48 @@ class ControlCallIn(BaseModel):
     epoch: int = Field(ge=0)
 
 
-@router.post("/bookings/{booking_id}/control-call")
-def confirm_control_call(booking_id: int, body: ControlCallIn, user: User = Depends(current_user),
-                         session: Session = Depends(get_session)):
+class ControlCallReviewIn(ControlCallIn):
+    continued: bool = Field(strict=True)
+
+
+def _lock_control_call(session: Session, booking_id: int, user: User):
     _, original_ride = booking_and_ride_for_user(session, booking_id, user)
     ride_reschedule.lock_sqlite_ride(session, original_ride.id)
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:
         raise herr(403, "Подтвердить звонок может только водитель.", "Шылтыратыуҙы тик йөрөтөүсе раҫлай ала.")
+    return booking, ride
+
+
+@router.post("/bookings/{booking_id}/control-call/reconciliation")
+def reconcile_control_call(booking_id: int, body: ControlCallReviewIn, user: User = Depends(current_user),
+                           session: Session = Depends(get_session)):
+    booking, ride = _lock_control_call(session, booking_id, user)
+    case = ride_control_call.find_case(session, booking, body.epoch)
+    if case:
+        return ride_control_call.reconcile(session, booking, ride, case, body.continued, utcnow())
+    now = utcnow()
+    _require_current_call(booking, ride, body.epoch, now)
+    ride_control_call.require_no_review(booking)
+    if booking.control_call_at is not None and not body.continued:
+        return {"state": "resolved", "continued": False}
+    if booking.control_call_at is None:
+        _require_call_window(session, booking, ride, user, now)
+    return ride_control_call.reconcile(session, booking, ride, None, body.continued, now)
+
+
+def _require_current_call(booking: Booking, ride: Ride, epoch: int, now: datetime):
     if ride.status != RideStatus.active or booking.status != BookingStatus.confirmed:
         raise herr(409, "Звонок сейчас нельзя подтвердить.", "Шылтыратыуҙы хәҙер раҫлап булмай.",
                    code="control_call_unavailable")
     ride_reschedule.require_answer(booking)
-    now = utcnow()
-    if booking.control_call_epoch != body.epoch:
+    if booking.control_call_epoch != epoch:
         raise herr(409, "Посадка изменилась. Обнови бронь перед звонком.",
                    "Ултырыу үҙгәрҙе. Шылтыратыр алдынан бронде яңырт.",
                    code="control_call_stale", **_no_show_fields(ride, booking, now))
-    if booking.control_call_at is not None:
-        return _no_show_fields(ride, booking, now)
+
+
+def _require_call_window(session: Session, booking: Booking, ride: Ride, user: User, now: datetime):
     if not ride_control_call.applies(ride, booking):
         raise herr(409, "Контрольный звонок пока недоступен.", "Тикшереү шылтыратыуы әлегә мөмкин түгел.",
                    code="control_call_unavailable")
@@ -2845,14 +2881,26 @@ def confirm_control_call(booking_id: int, body: ControlCallIn, user: User = Depe
                    "Шылтыратыуҙы планлаштырылған ултырыу ваҡытынан раҫлап була.",
                    code="control_call_too_early", **_no_show_fields(ride, booking, now))
     detour_seasonal.require_stored_side(session, ride, booking, "pickup", config=settings, now=now)
+
+
+@router.post("/bookings/{booking_id}/control-call")
+def confirm_control_call(booking_id: int, body: ControlCallIn, user: User = Depends(current_user),
+                         session: Session = Depends(get_session)):
+    booking, ride = _lock_control_call(session, booking_id, user)
+    now = utcnow()
+    _require_current_call(booking, ride, body.epoch, now)
+    ride_control_call.require_no_review(booking)
+    if booking.control_call_at is not None:
+        return _no_show_fields(ride, booking, now)
+    _require_call_window(session, booking, ride, user, now)
     now = utcnow()
     booking.control_call_at = now
     session.add(booking)
     note = stage_notification(
         session, booking.passenger_id, "booking",
         "Водитель ждёт у места посадки", "Йөрөтөүсе ултырыу урынында көтә",
-        "Водитель подтвердил попытку звонка. Он может отметить неявку через 10 минут.",
-        "Йөрөтөүсе шылтыратырға тырышыуын раҫланы. Ул 10 минуттан килмәүҙе билдәләй ала.",
+        "Водитель подтвердил попытку звонка. Если нет спора, через 10 минут он может отметить неявку.",
+        "Йөрөтөүсе шылтыратырға тырышыуын раҫланы. Бәхәс булмаһа, 10 минуттан ул килмәүҙе билдәләй ала.",
         ref_kind="booking", ref_id=booking.id,
     )
     session.commit()
@@ -2861,6 +2909,7 @@ def confirm_control_call(booking_id: int, body: ControlCallIn, user: User = Depe
 
 
 def _guard_no_show_window(booking: Booking, ride: Ride) -> None:
+    ride_control_call.require_no_review(booking)
     ride_reschedule.require_answer(booking)
     if ride_control_call.applies(ride, booking) and booking.control_call_at is None:
         raise herr(409, "Сначала позвони пассажиру и подтверди попытку звонка.",
@@ -3085,7 +3134,7 @@ def driver_bookings(response: Response, user: User = Depends(current_user), sess
         has_stops = ride is not None and ride_has_stops_raw(ride, entry)
         # Место посадки — только у живых и недавно завершённых броней, как контакты взрослого (P3):
         # отменённая бронь села пассажирки водителю больше не показывает.
-        stop_visible = b.status != BookingStatus.cancelled and (
+        stop_visible = not ride_control_call.review_hides_trip(b, ride) and b.status != BookingStatus.cancelled and (
             b.status != BookingStatus.done or booking_contacts_open(b, ride, now))
         out.append({
             "booking_id": b.id,

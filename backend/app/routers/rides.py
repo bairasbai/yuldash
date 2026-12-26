@@ -1889,6 +1889,8 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
     # базе уже «в пути» — и пассажиру, близким и странице слежения ушли бы разные правды
     # (проверка безопасности 23.10.2026).
     affected = _live_bookings(session, ride_id)
+    for booking in affected:
+        ride_control_call.require_no_review(booking)
     protected = is_driver and any(rideshare_detour.protected_after_departure(booking, ride) for booking in affected)
     emergency_reason = rideshare_detour.cancellation_reason(protected, emergency)
     ride.status = RideStatus.cancelled
@@ -2017,6 +2019,10 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
                    "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                    code="trip_not_started" if keyed else None)
     affected = _live_bookings(session, ride_id)
+    # Продолжение подтверждено отдельно. Спор остаётся у поддержки, без завершения и уведомления о поездке.
+    affected = [b for b in affected if not (
+        b.control_call_review_pending and (b.control_call_review_continued or b.status == BookingStatus.onboard)
+    )]
     if user.id == ride.driver_id:
         for booking in affected:
             if not rideshare_detour_cases.can_review_at_completion(booking, ride):

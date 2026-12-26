@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from datetime import datetime
 
 from . import ride_booking_policy, ride_stops
+from .ride_control_call import require_no_review, review_hides_trip
 from . import rideshare_detour_seasonal as seasonal
 from .antifraud import moderate_open_text
 from .config import settings
@@ -37,6 +38,7 @@ def meeting_point_values(kind: str, validated: tuple | None) -> dict:
 
 
 def reset_pickup_arrival(booking: Booking) -> dict:
+    require_no_review(booking)
     return {
         "driver_phase": "departed" if booking.driver_phase == "departed" else "",
         "arriving_at": None, "arrival_verified": False,
@@ -263,7 +265,7 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     if is_passenger or is_driver:
         out.update(booking_party_fields(booking))
         out["baggage_surcharge_requested"] = booking.baggage_surcharge_rubles is not None
-    open_for_driver = is_driver and status in ("confirmed", "onboard")
+    open_for_driver = is_driver and status in ("confirmed", "onboard") and not review_hides_trip(booking, ride)
     see_points = is_passenger or open_for_driver
 
     has_meet = booking.meet_lat is not None or booking.meet_note or booking.meet_landmark_id is not None
@@ -330,7 +332,7 @@ def details_meeting_fields(session, booking: Booking, ride: Ride, viewer_id: int
     status = booking.status.value if hasattr(booking.status, "value") else str(booking.status)
     is_passenger = booking.passenger_id == viewer_id
     is_driver = ride.driver_id == viewer_id
-    see = is_passenger or (is_driver and status in ("confirmed", "onboard"))
+    see = is_passenger or (is_driver and status in ("confirmed", "onboard") and not review_hides_trip(booking, ride))
     proposal = _safe_proposal(booking.meet_proposal)
     if not see:
         return {
@@ -362,7 +364,7 @@ def driver_row_meeting_fields(session, booking: Booking, ride: Optional[Ride]) -
     status = booking.status.value if hasattr(booking.status, "value") else str(booking.status)
     has_meet = booking.meet_lat is not None or booking.meet_note or booking.meet_landmark_id is not None
     has_alight = booking.alight_lat is not None or booking.alight_note or booking.alight_landmark_id is not None
-    open_now = status in ("confirmed", "onboard")
+    open_now = status in ("confirmed", "onboard") and not review_hides_trip(booking, ride)
     out = {
         "meeting_point_set": bool(has_meet or has_alight),
         "meeting_proposal_pending": bool(booking.meet_proposal),

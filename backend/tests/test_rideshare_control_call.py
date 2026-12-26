@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 from app import visibility
 from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, Notification, Ride, UserRole
+from app.models import Booking, BookingStatus, Incident, Notification, Ride, UserRole
 from app.routers import bookings, ride_reschedule, rides
 from test_segment_seats import _pax, _state
 
@@ -221,3 +221,206 @@ def test_switch_off_uses_the_previous_policy_for_a_new_attempt(client, user_fact
     assert confirm(client, driver, bid).status_code == 409
     clock[0] += timedelta(minutes=5)
     assert no_show(client, driver, bid).status_code == 200
+
+
+def reconcile(client, actor, bid, continued=False, epoch=0):
+    return client.post(f"/bookings/{bid}/control-call/reconciliation", headers=actor["auth"],
+                       json={"epoch": epoch, "continued": continued})
+
+
+def test_offline_call_holds_seat_until_review_and_others_finish(client, user_factory, clock, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    driver, passenger, rid, bid = fixture(user_factory, clock)
+    other = _pax(user_factory, "Другой пассажир")
+    with Session(engine) as session:
+        ride = session.get(Ride, rid)
+        ride.seats_left = 0
+        second = Booking(ride_id=rid, passenger_id=other["id"], status=BookingStatus.onboard)
+        session.add(second)
+        session.flush()
+        second_id = second.id
+        session.commit()
+    assert reconcile(client, passenger, bid).status_code == 403
+    assert reconcile(client, driver, bid, epoch=1).status_code == 409
+    assert reconcile(client, driver, bid).json() == {"state": "pending", "continued": False}
+    assert confirm(client, driver, bid).status_code == 409
+    for continued in (True, False):
+        assert reconcile(client, driver, bid, continued).json() == {"state": "pending", "continued": True}
+    monkeypatch.setattr(settings, "rideshare_control_call_enabled", False)
+    clock[0] += timedelta(minutes=12)
+    terms = show_terms(client, driver, bid)
+    assert terms["control_call_review_pending"] and terms["control_call_review_continued"]
+    assert terms["control_call_epoch"] == 0 and not terms["control_call_started"]
+    assert terms["no_show_at"] is None and not terms["control_call_required"]
+    assert "control_call_review_pending" not in show_terms(client, passenger, bid)
+    for cancel in (False, True):
+        assert no_show(client, driver, bid, cancel=cancel).status_code == 409
+    assert client.post(f"/bookings/{bid}/cancel", headers=passenger["auth"], json={}).status_code == 409
+    for action in ("depart", "complete"):
+        result = client.post(f"/rides/{rid}/{action}", headers=driver["auth"], json={})
+        assert result.status_code == 200, result.text
+    with Session(engine) as session:
+        iid = session.exec(select(Incident.id).where(Incident.booking_id == bid)).one()
+        booking = session.get(Booking, bid)
+        assert booking.status == BookingStatus.confirmed and not booking.no_show
+        assert session.get(Booking, second_id).status == BookingStatus.done
+        assert session.get(Ride, rid).seats_left == 0
+    assert client.post(f"/incidents/{iid}/withdraw", headers=driver["auth"]).status_code == 409
+    admin = user_factory("Модератор сверки", role=UserRole.admin)
+    url = f"/admin/incidents/{iid}/resolve"
+    body = {"resolution": "not_boarded", "note": "Посадку проверили с обеими сторонами."}
+    assert client.post(url, headers=admin["auth"], json={**body, "strike": True}).status_code == 422
+    resolved = client.post(url, headers=admin["auth"], json=body)
+    assert resolved.status_code == 200, resolved.text
+    assert reconcile(client, driver, bid).json() == {"state": "resolved", "continued": True}
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        assert booking.status == BookingStatus.cancelled and not booking.no_show
+        assert not booking.control_call_review_pending and booking.cancelled_by is None
+
+
+def test_offline_after_server_ack_keeps_original_deadline(client, user_factory, clock):
+    driver, _, _, bid = fixture(user_factory, clock)
+    deadline = confirm(client, driver, bid).json()["no_show_at"]
+    clock[0] += timedelta(minutes=2)
+    assert reconcile(client, driver, bid).json() == {"state": "resolved", "continued": False}
+    assert show_terms(client, driver, bid)["control_call_epoch"] == 0
+    assert reconcile(client, driver, bid, True).json() == {"state": "pending", "continued": True}
+    assert show_terms(client, driver, bid)["no_show_at"] == deadline
+    clock[0] += timedelta(minutes=8)
+    assert no_show(client, driver, bid).status_code == 409
+
+
+def test_offline_boarding_evidence_and_contact_windows(client, user_factory, clock, monkeypatch):
+    driver, passenger, rid, bid = fixture(user_factory, clock)
+    monkeypatch.setattr(bookings, "_ensure_route_coords", lambda *_: None)
+    with Session(engine) as session:
+        session.get(Booking, bid).meet_note = "Ориентир"
+        session.commit()
+
+    def check_visibility(visible):
+        url = f"/bookings/{bid}/details"
+        d = client.get(url, headers=driver["auth"]).json()
+        p = client.get(url, headers=passenger["auth"]).json()
+        assert bool(d["passenger_phone"]) is visible
+        assert bool(p["driver_phone"]) is visible
+        assert d["meet_note"] == ("Ориентир" if visible else "")
+        assert p["meet_note"] == "Ориентир"
+        rows = client.get("/driver/bookings", headers=driver["auth"]).json()
+        row = next(row for row in rows if row["booking_id"] == bid)
+        assert bool(row.get("meet_note")) is visible
+        assert row["control_call_review_pending"] and row["control_call_epoch"] == 0
+        with Session(engine) as session:
+            assert visibility.trip_is_live(session.get(Booking, bid), session.get(Ride, rid), clock[0]) is visible
+
+    assert reconcile(client, driver, bid).status_code == 200
+    check_visibility(True)
+    assert reconcile(client, driver, bid, True).status_code == 200
+    check_visibility(False)
+    status_url = f"/bookings/{bid}/driver-status"
+    assert client.post(status_url, headers=driver["auth"], json={"status": "boarded"}).status_code == 200
+    check_visibility(True)
+    assert reconcile(client, driver, bid).json() == {"state": "pending", "continued": True}
+    assert client.post(status_url, headers=driver["auth"], json={"status": "done"}).status_code == 409
+    assert client.post(f"/rides/{rid}/complete", headers=driver["auth"]).status_code == 200
+    with Session(engine) as session:
+        case = session.exec(select(Incident).where(Incident.booking_id == bid)).one()
+        iid = case.id
+        assert "отметил посадку" in case.description
+        booking = session.get(Booking, bid)
+        assert booking.status == BookingStatus.onboard
+        assert not visibility.trip_is_live(booking, session.get(Ride, rid), clock[0])
+    admin = user_factory("Модератор посадки", role=UserRole.admin)
+    body = {"resolution": "boarded", "note": "Пассажир подтвердил поездку."}
+    url = f"/admin/incidents/{iid}/resolve"
+    assert client.post(url, headers=admin["auth"], json=body).status_code == 200
+    assert client.post(url, headers=admin["auth"], json=body).status_code == 409
+    with Session(engine) as session:
+        assert session.get(Booking, bid).status == BookingStatus.done
+
+
+def test_review_racing_normal_call_keeps_one_case_on_postgres(client, user_factory, clock):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Requires two PostgreSQL transactions")
+    driver, passenger, _, bid = fixture(user_factory, clock)
+    gate = Barrier(2, timeout=8)
+
+    def attempt(offline):
+        gate.wait()
+        return reconcile(client, driver, bid, True) if offline else confirm(client, driver, bid)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.submit(attempt, True), pool.submit(attempt, False)
+        review, normal = a.result(timeout=12), b.result(timeout=12)
+    assert review.json() == {"state": "pending", "continued": True}
+    assert normal.status_code in (200, 409)
+    assert show_terms(client, driver, bid)["control_call_started"] is (normal.status_code == 200)
+    assert count_notices(passenger, bid) == int(normal.status_code == 200)
+    with Session(engine) as session:
+        assert session.exec(select(Incident).where(Incident.booking_id == bid)).one().status == "under_review"
+
+
+def test_review_migration_preserves_existing_bookings_and_incidents():
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from alembic.script import ScriptDirectory
+    from sqlalchemy import create_engine, text
+    from test_migrations_match_the_models import _config
+
+    migration = ScriptDirectory.from_config(_config()).get_revision("eq_control_call_review").module
+    with create_engine("sqlite://").begin() as db, Operations.context(MigrationContext.configure(db)):
+        for table in ("booking", "incident"):
+            db.execute(text(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY)"))
+            db.execute(text(f"INSERT INTO {table} VALUES (1)"))
+        migration.upgrade()
+        migration.upgrade()
+        assert db.execute(text("SELECT * FROM booking")).one() == (1, False, False)
+        assert db.execute(text("SELECT * FROM incident")).one() == (1, None)
+        migration.downgrade()
+        assert db.execute(text("SELECT * FROM booking")).one() == (1,)
+        assert db.execute(text("SELECT * FROM incident")).one() == (1,)
+
+
+@pytest.mark.parametrize("resolution, outcome", [
+    ("boarded", "Пассажир сел в машину."),
+    ("not_boarded", "Посадка не состоялась."),
+])
+def test_review_notifications_follow_commit_and_do_not_repeat(client, user_factory, clock, monkeypatch,
+                                                              resolution, outcome):
+    from app import services
+
+    driver, passenger, _, bid = fixture(user_factory, clock)
+    admin = user_factory("Модератор уведомлений", role=UserRole.admin)
+    delivered = []
+
+    def stored():
+        with Session(engine) as session:
+            return session.exec(select(Notification).where(
+                Notification.ref_kind == "booking", Notification.ref_id == bid,
+            ).order_by(Notification.id)).all()
+
+    def observe_push(session, uid, kind, title_ru, title_ba, body_ru, body_ba, ref_kind, ref_id, **kwargs):
+        if (ref_kind, ref_id) == ("booking", bid):
+            delivered.append((uid, title_ru, len(stored())))
+
+    monkeypatch.setattr(services, "_send_notification_push", observe_push)
+    assert confirm(client, driver, bid).status_code == 200
+    assert "Если нет спора" in stored()[0].body_ru
+    for _ in range(2):
+        assert reconcile(client, driver, bid, True).status_code == 200
+    notes = stored()
+    assert len(notes) == 2
+    assert notes[1].user_id == passenger["id"] and "Место сохранено" in notes[1].body_ru
+    with Session(engine) as session:
+        iid = session.exec(select(Incident.id).where(Incident.booking_id == bid)).one()
+    url = f"/admin/incidents/{iid}/resolve"
+    body = {"resolution": resolution, "note": "Обе стороны опрошены."}
+    for expected in (200, 409):
+        assert client.post(url, headers=admin["auth"], json=body).status_code == expected
+    assert reconcile(client, driver, bid, True).json()["state"] == "resolved"
+    notes = stored()
+    assert len(notes) == 4
+    assert {n.user_id for n in notes[2:]} == {driver["id"], passenger["id"]}
+    assert all(n.body_ru == outcome for n in notes[2:])
+    assert all(n.title_ba and n.body_ba and n.title_ru and n.body_ru for n in notes)
+    assert delivered == [(n.user_id, n.title_ru, count) for n, count in zip(notes, (1, 2, 4, 4))]

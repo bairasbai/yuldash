@@ -30,6 +30,7 @@ from typing import Optional
 from sqlmodel import Session, select
 
 from .models import RideCategory, User
+from .ride_control_call import review_hides_trip
 from .rideshare_codriver_views import apply_crew_cards, market_crew_cards
 from .rideshare_pilot_route import active_policy
 from .safety_logic import suspended_user_ids
@@ -311,7 +312,7 @@ def booking_contacts_open(booking, ride, now=None) -> bool:
     from .timeutil import utcnow
 
     статус = booking.status.value if hasattr(booking.status, "value") else booking.status
-    if статус not in ("confirmed", "onboard", "done"):
+    if review_hides_trip(booking, ride) or статус not in ("confirmed", "onboard", "done"):
         return False
     if статус != "done":
         return True                     # едем прямо сейчас — связь нужна
@@ -383,7 +384,7 @@ def trip_is_live(booking, ride, now=None) -> bool:
 
     from .timeutil import utcnow
 
-    if booking is None or ride is None:
+    if booking is None or ride is None or review_hides_trip(booking, ride):
         return False
     статус = booking.status.value if hasattr(booking.status, "value") else booking.status
     if статус == "onboard":
