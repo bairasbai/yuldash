@@ -1,7 +1,9 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -13,6 +15,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -23,6 +27,8 @@ class RideshareReplacementHttpDeviceTest : RequestFeedHttpDeviceTest() {
     @Volatile private var httpStatus = 200
     @Volatile private var pending: CountDownLatch? = null
     @Volatile private var auth: String? = null
+    @Volatile private var supportResponse = MockResponse().setBody("""{"ticket_id":91}""")
+    @Volatile private var supportBodySize = -1L
     private lateinit var vm: YuldashViewModel
     private val manual = AtomicBoolean()
 
@@ -33,6 +39,11 @@ class RideshareReplacementHttpDeviceTest : RequestFeedHttpDeviceTest() {
             auth = request.getHeader("Authorization")
             pending?.await(15, TimeUnit.SECONDS)
             MockResponse().setResponseCode(httpStatus).setBody(response)
+        }
+        "POST /bookings/47/replacement-support" -> {
+            supportBodySize = request.bodySize
+            pending?.await(15, TimeUnit.SECONDS)
+            supportResponse
         }
         "GET /rides/84" -> MockResponse().setBody("""
             {"id":84,"from_city":"Сибай","to_city":"Уфа","waypoints":"Ургаза | Акъяр",
@@ -60,15 +71,97 @@ class RideshareReplacementHttpDeviceTest : RequestFeedHttpDeviceTest() {
         assertFalse(requests.any { it.startsWith("POST ") })
     }
 
-    @Test fun bashkirLightUnknownPickupOffersManualSearch() {
-        response = """{"state":"unknown_pickup","seats":2,"items":[]}"""
+    @Test fun bashkirLightUnknownPickupOffersManualSearchAndPermittedSupport() {
+        response = """{"state":"unknown_pickup","seats":2,"items":[],"can_create_support_ticket":true}"""
         show(AppLanguage.Ba, false)
         val search = compose.onNodeWithText("Үҙең эҙләү")
         compose.waitUntil(6000) { search.isDisplayed() }
         compose.onNodeWithText("Маршрут участкаһын йәки ултырыу ваҡытын асыҡлап булманы.", substring = true).assertExists()
+        compose.onNodeWithText("Мөрәжәғәт булдырыу").assertExists()
         search.performClick()
         assertEquals(true, manual.get())
         assertNull(vm.openGuestBooking.value)
+        assertFalse(requests.contains(SUPPORT_POST))
+    }
+
+    @Test fun lostSupportReplyRequiresExplicitRepeatAndThenOpensTicket() {
+        response = EMPTY_CREATE
+        supportResponse = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        show(AppLanguage.Ru, true)
+        val create = compose.onNodeWithText("Создать обращение")
+        compose.waitUntil(6000) { create.isDisplayed() }
+        assertFalse(requests.contains(SUPPORT_POST))
+        pending = CountDownLatch(1)
+        create.performClick()
+        compose.waitUntil(6000) { supportBodySize == 0L }
+        compose.onNodeWithText("Создаём обращение…").assertExists()
+        compose.onNodeWithContentDescription("Создать обращение").assertIsNotEnabled()
+        releasePending()
+
+        val retry = compose.onNodeWithText("Повторить отправку")
+        compose.waitUntil(6000) { retry.isDisplayed() }
+        assertEquals(1, requests.count { it == SUPPORT_POST })
+        supportResponse = MockResponse().setBody("""{"ticket_id":91}""")
+        retry.performClick()
+        val open = compose.onNodeWithText("Открыть обращение №91")
+        compose.waitUntil(6000) { open.isDisplayed() }
+        open.performClick()
+        assertEquals(Screen.SupportTicket, vm.screen.value)
+        assertEquals(91, vm.supportTicketId.value)
+        assertEquals(listOf("GET /bookings/47/replacement-rides", SUPPORT_POST, SUPPORT_POST), requests.toList())
+    }
+
+    @Test fun freshOpenShowsExistingTicketAlongsideAvailableRides() {
+        response = JSONObject(READY).put("support_ticket_id", 91).toString()
+        show(AppLanguage.Ba, false)
+        val open = compose.onNodeWithText("№91 мөрәжәғәтте асыу")
+        compose.waitUntil(6000) { open.isDisplayed() }
+        compose.onNodeWithTag("replacement-ride-84").assertExists()
+        compose.onNodeWithText("Мөрәжәғәт булдырыу").assertDoesNotExist()
+        open.performClick()
+        assertEquals(Screen.SupportTicket, vm.screen.value)
+        assertEquals(91, vm.supportTicketId.value)
+        assertFalse(requests.contains(SUPPORT_POST))
+    }
+
+    @Test fun previouslyCreatedTicketRemainsVisibleWhenSearchIsUnavailable() {
+        response = """{"state":"unavailable","seats":0,"items":[],"support_ticket_id":91}"""
+        show(AppLanguage.Ru, false)
+        val open = compose.onNodeWithText("Открыть обращение №91")
+        compose.waitUntil(6000) { open.isDisplayed() }
+        compose.onNodeWithText("Создать обращение").assertDoesNotExist()
+        assertFalse(requests.contains(SUPPORT_POST))
+    }
+
+    @Test fun supportConflictReadsChangedAlternativesWithoutRepeatingPost() {
+        response = EMPTY_CREATE
+        supportResponse = MockResponse().setResponseCode(409)
+            .setBody("""{"detail":{"code":"replacement_support_unavailable"}}""")
+        show(AppLanguage.Ru, false)
+        val create = compose.onNodeWithText("Создать обращение")
+        compose.waitUntil(6000) { create.isDisplayed() }
+        response = READY
+        create.performClick()
+        compose.waitUntil(6000) { compose.onNodeWithTag("replacement-ride-84").isDisplayed() }
+        create.assertDoesNotExist()
+        compose.onNodeWithText("Повторить отправку").assertDoesNotExist()
+        assertEquals(listOf("GET /bookings/47/replacement-rides", SUPPORT_POST, "GET /bookings/47/replacement-rides"), requests.toList())
+    }
+
+    @Test fun lateSupportReplyCannotShowTicketOrNavigateForNextSession() {
+        response = EMPTY_CREATE
+        show(AppLanguage.Ru, false)
+        val create = compose.onNodeWithText("Создать обращение")
+        compose.waitUntil(6000) { create.isDisplayed() }
+        pending = CountDownLatch(1)
+        create.performClick()
+        compose.waitUntil(6000) { requests.contains(SUPPORT_POST) }
+        compose.runOnIdle { ApiClient.saveToken("synthetic-replacement-other-session") }
+        releasePending()
+        compose.onNodeWithTag("replacement-rides").assertDoesNotExist()
+        compose.onNodeWithText("Открыть обращение №91").assertDoesNotExist()
+        assertEquals(Screen.ActiveTrip, vm.screen.value)
+        assertEquals(0, vm.supportTicketId.value)
     }
 
     @Test fun unavailableHidesPanelAfterCheck() {
@@ -133,6 +226,9 @@ class RideshareReplacementHttpDeviceTest : RequestFeedHttpDeviceTest() {
     }
 
     private companion object {
+        const val SUPPORT_POST = "POST /bookings/47/replacement-support"
+        const val EMPTY_CREATE = """{"state":"ready","seats":2,"items":[],"can_create_support_ticket":true}"""
+
         val READY = """
             {"state":"ready","seats":2,"items":[{"ride_id":84,
              "from_city":"Ургаза","to_city":"Акъяр","pickup_at":"2090-04-10T07:25:00Z",

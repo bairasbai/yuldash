@@ -114,6 +114,7 @@ class Settings(BaseSettings):
     rideshare_schedule_change_enabled: bool = False
     rideshare_control_call_enabled: bool = False
     rideshare_replacement_enabled: bool = False
+    rideshare_replacement_support_enabled: bool = False
     rideshare_disruption_enabled: bool = False
     rideshare_detour_agreement_enabled: bool = False
     rideshare_detour_request_deadline_minutes: int | None = Field(default=None, ge=120, le=180)

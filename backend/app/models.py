@@ -1441,8 +1441,11 @@ class SupportTicket(SQLModel, table=True):
     """Обращение в поддержку внутри приложения (замена ссылки в Telegram).
     Тред = SupportTicket + его SupportMessage. Приватность: тикет видит ТОЛЬКО автор
     (по user_id) и админ. Персональные данные (весь тред) стираются при удалении аккаунта."""
+    __table_args__ = (Index("uq_supportticket_replacement_booking_id", "replacement_booking_id", unique=True),)
+
     id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(index=True, foreign_key="user.id")
+    replacement_booking_id: int | None = Field(default=None, foreign_key="booking.id", ondelete="SET NULL")
     subject: str = Field(default="", max_length=200)
     status: SupportTicketStatus = Field(default=SupportTicketStatus.open, index=True)
     created_at: datetime = Field(default_factory=utcnow, index=True)
