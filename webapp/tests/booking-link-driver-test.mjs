@@ -8,7 +8,7 @@
 //  подтверждена / в пути / завершена → экран поездки (`/trip/:id`). Пассажир — как раньше.
 //  Зеркало Android BookingLinkDestination.kt.
 //
-//  Исполняем настоящий BookingScreen и настоящий utils/bookingLink.ts; сеть и React подменены.
+//  Исполняем BookingScreen и utils/bookingLink.ts. Сеть, React и отдельные карточки подменены.
 // ================================================================
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -47,6 +47,7 @@ const mocks = {
   schedule: `export default 'PassengerScheduleOffer';`,
   replacement: `export default 'RideshareReplacement';`,
   baggageFare: `export const BaggageFareAgreement='BaggageFareAgreement';`,
+  roadway: `export const RoadwayBookingSummary='RoadwayBookingSummary';`,
 };
 const result = await build({
   entryPoints: [root + "src/screens/BookingScreen.tsx"], bundle: true, write: false, format: "esm", platform: "node", jsx: "automatic",
@@ -61,6 +62,7 @@ const result = await build({
       if (p.endsWith("/components/PassengerScheduleOffer")) return { path: "schedule", namespace: "mock" };
       if (p.endsWith("/components/RideshareReplacement")) return { path: "replacement", namespace: "mock" };
       if (p.endsWith("/components/BaggageFareAgreement")) return { path: "baggageFare", namespace: "mock" };
+      if (p.endsWith("/components/RoadwayPinChoice")) return { path: "roadway", namespace: "mock" };
       const k = Object.hasOwn(mocks, p) ? p : p.endsWith("/utils/useVisibleInterval") ? "interval" : p.endsWith("/i18n/lang") ? "lang" : p.endsWith("/api/bookings") ? "bookings" : p.endsWith("/components/States") ? "states" : p.endsWith("/components/YandexMap") ? "map" : p.endsWith("/ConsentsScreen") ? "header" : p.endsWith("/components/StatusPill") ? "pill" : p.endsWith("/components/Icons") ? "icons" : p.endsWith("/utils/format") ? "format" : p.endsWith("/components/PartnerAd") ? "ads" : p.endsWith("/api/client") ? "client" : p.endsWith("/analytics") ? "analytics" : p.endsWith("/booking/OwnBookingsProvider") ? "own" : null;
       return k ? { path: k, namespace: "mock" } : null;
     });
