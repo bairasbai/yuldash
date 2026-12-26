@@ -10,10 +10,15 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,11 +30,16 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import com.yuldash.app.ui.theme.YuldashTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Снимки премиальных экранов такси — чтобы их можно было ПОСМОТРЕТЬ, а не только проверить.
@@ -83,6 +93,124 @@ class PremiumTaxiScreenshotTest {
             onCancel = {},
             embedded = false,
         )
+    }
+
+    @Test
+    fun driverHistoryShowsCostWhenCashIsUnmarked() {
+        check(!BuildConfig.YULDASH_NATIVE_QA_PINNED_API)
+        ApiClient.init(InstrumentationRegistry.getInstrumentation().targetContext)
+        check(!ApiClient.isLoggedIn())
+        val previous = ApiClient.testBaseUrl
+        val mode = mutableStateOf(AppLanguage.Ru to false)
+        val openedReceipt = mutableStateOf<Int?>(null)
+        val legacyHistory = AtomicBoolean(false)
+        val signedOut = CountDownLatch(1)
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    when (request.requestUrl?.encodedPath) {
+                        "/driver/taxi-rides" -> MockResponse().setBody(
+                            if (legacyHistory.get()) {
+                                """{"total_price":917,"total_fee_kop":1551,"total_net_kop":56625,"rides":[{
+                                   "order_id":702,"done_at":"2026-12-20T10:00:00Z","from":"В","to":"Г",
+                                   "price":317,"fee_kop":951,"net_kop":0,"unpaid_confirmed":true,
+                                   "paid":false,"fee_status":"none","payment_method":"cash"},{
+                                   "order_id":703,"from":"Д","to":"Е","price":300,"fee_kop":300,"net_kop":27900,
+                                   "promo_discount_kop":1800},{
+                                   "order_id":704,"from":"Ж","to":"З","price":300,"fee_kop":300,"net_kop":28725,
+                                   "promo_comp_kop":625,"paid":true,"payment_method":"yookassa"}]}"""
+                            } else {
+                                """{"total_price":317,"total_fee_kop":0,"total_net_kop":30749,"rides":[{
+                                   "order_id":701,"done_at":"2026-12-20T10:00:00Z","from":"А","to":"Б",
+                                   "price":317,"fee_kop":0,"net_kop":30749,"promo_discount_kop":3000,
+                                   "promo_comp_kop":2049,"paid":false,"fee_status":"none","payment_method":"cash"}]}"""
+                            },
+                        )
+                        "/instant/orders/701/receipt" -> MockResponse().setBody(
+                            """{"order_id":701,"role":"driver","from_text":"А","to_text":"Б",
+                               "done_at":"2026-12-20T10:00:00Z","payment_method":"cash","paid":false,
+                               "amount":287,"amount_kop":28700,"price_kop":31700,"promo_discount_kop":3000,
+                               "driver_fee_kop":951,"driver_net_kop":30749,"driver_gross_kop":31700}"""
+                        )
+                        "/auth/logout" -> MockResponse().setBody("{}").also { signedOut.countDown() }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+            }
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            try {
+                ApiClient.testBaseUrl = "http://127.0.0.1:${server.port}"
+                ApiClient.saveToken("e30.eyJzdWIiOiIxOSJ9.fixture")
+                composeRule.setContent {
+                    val (language, dark) = mode.value
+                    CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                        YuldashTheme(darkTheme = dark) {
+                            val orderId = openedReceipt.value
+                            if (orderId == null) {
+                                DriverTaxiRidesScreen(onBack = {}, onOpenReceipt = { openedReceipt.value = it })
+                            } else {
+                                TaxiReceiptScreen(orderId = orderId, onBack = { openedReceipt.value = null })
+                            }
+                        }
+                    }
+                }
+                for (language in AppLanguage.entries) for (dark in listOf(false, true)) {
+                    composeRule.runOnIdle { mode.value = language to dark }
+                    val ru = language == AppLanguage.Ru
+                    val label = if (ru) "Стоимость поездок" else "Сәфәрҙәр хаҡы"
+                    composeRule.waitUntil(15_000) {
+                        composeRule.onAllNodesWithText(if (ru) "Не отмечено" else "Билдәләнмәгән")
+                            .fetchSemanticsNodes().isNotEmpty()
+                    }
+                    val historyList = composeRule.onNode(hasScrollToNodeAction())
+                    historyList.performScrollToNode(hasText(label))
+                    composeRule.onNodeWithText(label).assertIsDisplayed()
+                    composeRule.onNodeWithText(if (ru) "Пассажиры заплатили" else "Юлаусылар түләне").assertDoesNotExist()
+                    val compensation = if (ru) "Возврат Юлдаша" else "Юлдаш ҡайтарыуы"
+                    historyList.performScrollToNode(hasText(compensation))
+                    composeRule.onNodeWithText(if (ru) "Промокод" else "Ташлама коды").assertIsDisplayed()
+                    composeRule.onNodeWithText(compensation).assertIsDisplayed()
+                    composeRule.onNodeWithText("− 30 ₽").assertIsDisplayed()
+                    composeRule.onNodeWithText("+ 20,49 ₽").assertIsDisplayed()
+                    снимок("driver-history-cost-$language-$dark")
+                }
+                composeRule.onNodeWithText("А → Б").performScrollTo().performClick()
+                composeRule.runOnIdle { assertEquals(701, openedReceipt.value) }
+                composeRule.waitUntil(15_000) {
+                    composeRule.onAllNodesWithText("287 ₽").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("Сәфәр ентеклектәре").assertIsDisplayed()
+                composeRule.onAllNodesWithText("287 ₽").onFirst().assertIsDisplayed()
+                composeRule.onNodeWithText("Түләнгән", substring = true).assertDoesNotExist()
+                снимок("driver-history-receipt-ba-dark")
+                legacyHistory.set(true)
+                composeRule.runOnIdle { openedReceipt.value = null }
+                composeRule.waitUntil(15_000) {
+                    composeRule.onAllNodesWithText("Һуңғы сәфәрҙәр өсөн таҙа").fetchSemanticsNodes().isNotEmpty()
+                }
+                val historyList = composeRule.onNode(hasScrollToNodeAction())
+                val promo = hasText("Ташлама коды")
+                val compensation = hasText("Юлдаш ҡайтарыуы")
+                val oldRide = hasText("В → Г")
+                val discountOnly = hasText("Д → Е")
+                val compensationOnly = hasText("Ж → З")
+                historyList.performScrollToNode(oldRide)
+                composeRule.onNode(oldRide and hasText("0 ₽") and !promo and !compensation).assertIsDisplayed()
+                historyList.performScrollToNode(discountOnly)
+                composeRule.onNode(discountOnly and promo and hasText("− 18 ₽") and !compensation).assertIsDisplayed()
+                historyList.performScrollToNode(compensationOnly)
+                composeRule.onNode(compensationOnly and compensation and hasText("+ 6,25 ₽") and
+                    !promo).assertIsDisplayed()
+            } finally {
+                try {
+                    if (ApiClient.isLoggedIn()) {
+                        ApiClient.logout()
+                        check(signedOut.await(10, TimeUnit.SECONDS))
+                    }
+                } finally {
+                    ApiClient.testBaseUrl = previous
+                }
+            }
+        }
     }
 
     @Test
