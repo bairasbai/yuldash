@@ -85,7 +85,7 @@ import { BookingTraveler } from "../components/BookingTraveler";
 import { BookingCompositionSummary } from "../components/BookingComposition";
 import DriverBoarding from "../components/DriverBoarding";
 import DriverNoShow from "../components/DriverNoShow";
-import ControlCallAction, { OfflineControlCallAction } from "../components/ControlCallAction";
+import { ControlCallTripRecovery, OfflineControlCallAction } from "../components/ControlCallAction";
 import { DriverStageRecovery } from "../components/DriverStageRecovery";
 import { useDriverStages } from "../utils/useDriverStages";
 import BoardingWait from "../components/BoardingWait";
@@ -901,10 +901,16 @@ export default function ActiveTripScreen() {
   const passengerCrew = details.role === "passenger" && details.codriver?.name?.trim()
     ? <BookingDriverRows driverName={details.driver_name} codriver={details.codriver} />
     : null;
+  const currentTrip = tripRef.current;
+  const callRecovery = currentTrip?.role === "driver" && (
+    <ControlCallTripRecovery bookingId={bookingId} generation={sessionGeneration} terms={currentTrip} busy={phaseBusy || driverStageBlocked}
+      onRefresh={() => void tickTrip()} />
+  );
   if (inTransitCancel) {
     return (
       <>
         {header}
+        {callRecovery}
         <CancelledInTransitCard
           bookingId={bookingId}
           car={inTransitCar}
@@ -926,6 +932,7 @@ export default function ActiveTripScreen() {
   return (
     <>
       {header}
+      {callRecovery}
 
       {!driverSegmentHidden && <BookingSegmentNote pickupStop={details.pickup_stop} dropoffStop={details.dropoff_stop}
         rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} pausedMeetingPoints={details.paused_points} />}
@@ -1327,10 +1334,6 @@ export default function ActiveTripScreen() {
           )}
           {!trip && st === "confirmed" && !details.paused_points?.includes("pickup") && (
             <OfflineControlCallAction bookingId={bookingId} onRefresh={() => void tickTrip()} />
-          )}
-          {trip?.role === "driver" && st === "onboard" && trip.control_call_review_pending && (
-            <ControlCallAction bookingId={bookingId} terms={trip} busy={phaseBusy || driverStageBlocked} afterBoarding
-              onRefresh={() => void tickTrip()} onStarted={() => void tickTrip()} />
           )}
           {phaseNote && <p className="demand__quiet">{phaseNote}</p>}
           {/* Точка для пассажира: до «Выехал» — зачем, в пути — отправка и её состояние. */}

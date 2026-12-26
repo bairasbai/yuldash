@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { fetchBookingDetails, type ControlCallTerms } from "../api/bookings";
+import { fetchBookingDetails, type ControlCallTerms, type TripState } from "../api/bookings";
 import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
-import { controlCallScope, settleControlCall, type CallResolution } from "../api/controlCall";
+import { controlCallScope, retireInvalidControlCall, settleControlCall, type CallResolution } from "../api/controlCall";
 import { useLang } from "../i18n/lang";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { readUnresolvedCallEpoch } from "../utils/controlCallStore";
@@ -13,6 +13,22 @@ interface Props {
   onStarted: (result: ControlCallTerms) => void; onRefresh: () => void;
   recoveryOnly?: boolean;
   afterBoarding?: boolean;
+}
+
+export function ControlCallTripRecovery({ bookingId, generation, terms, busy, onRefresh }: {
+  bookingId: number; generation: string; terms: TripState; busy: boolean; onRefresh: () => void;
+}) {
+  useEffect(() => {
+    const owner = getAccountSession();
+    if (!owner || owner.generation !== generation || terms.role !== "driver") return;
+    const controller = new AbortController();
+    void retireInvalidControlCall(bookingId, terms, owner, controller.signal).catch(() => undefined);
+    return () => controller.abort();
+  }, [bookingId, generation, terms]);
+
+  if (terms.role !== "driver" || terms.status !== "onboard" || !terms.control_call_review_pending) return null;
+  return <ControlCallAction bookingId={bookingId} terms={terms} busy={busy} afterBoarding
+    onRefresh={onRefresh} onStarted={onRefresh} />;
 }
 
 export function OfflineControlCallAction({ bookingId, onRefresh }: { bookingId: number; onRefresh: () => void }) {

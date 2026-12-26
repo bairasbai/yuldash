@@ -6,7 +6,6 @@
 //  оценивает завершённую поездку. Квитанция — GET /trips/{id}/receipt.
 // ================================================================
 import { apiGet, apiPost, getAccountSession, isAccountSession } from "./client";
-import { retireInvalidControlCall } from "./controlCall";
 import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, readTripPassStamp, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
 import type { TripPassOwner } from "../utils/tripPass";
 import type { DetourReference } from "./incidents";
@@ -389,8 +388,6 @@ export async function fetchTripState(id: number, signal?: AbortSignal): Promise<
   const revision = await readTripPassRevision(owner, id);
   const state = await apiGet<TripState>(`/bookings/${id}/role`, { signal, _generation: owner?.generation });
   if (state.role === "driver" || state.role === "passenger") await observeTripPass(owner, id, state, revision, undefined, signal);
-  requireCurrentBookingSession(owner, signal);
-  if (owner) await retireInvalidControlCall(id, state, owner, signal).catch(() => undefined);
   requireCurrentBookingSession(owner, signal);
   return state;
 }
