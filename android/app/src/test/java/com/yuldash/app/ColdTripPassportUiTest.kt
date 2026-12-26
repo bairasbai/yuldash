@@ -10,12 +10,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.lifecycle.Lifecycle
@@ -163,12 +166,13 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
 
     @Test fun coldPassportIsReadOnlyInBashkirLight() = journey(AppLanguage.Ba, false)
 
-    private fun usePausedPickupResponse(beforeReply: () -> Unit = {}) {
+    private fun usePausedPickupResponse(status: String = "onboard", beforeReply: () -> Unit = {}) {
         handler = { request ->
             if (request.path == "/bookings/11/details") {
                 beforeReply()
-                val paused = detailsJson().put("paused_points", org.json.JSONArray(listOf("pickup")))
+                val paused = detailsJson(status = status).put("paused_points", org.json.JSONArray(listOf("pickup")))
                     .put("pickup", "Ургаза").put("pickup_stop", "Ургаза").put("dropoff_stop", "Бурибай")
+                if (status == "confirmed") paused.remove("onboard_at")
                 for (field in listOf("meet_lat", "meet_lng", "meet_note", "meet_landmark_ru", "meet_landmark_ba")) {
                     paused.remove(field)
                 }
@@ -213,17 +217,35 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
             }
         }) { clock }
         OfflineTripSnapshots.activate(owner.userId, owner.scope, owner.generation)
+        handler = { request ->
+            when (request.path) {
+                "/bookings/11/details" -> MockResponse().setBody(
+                    detailsJson(status = "confirmed").apply { remove("onboard_at") }.toString())
+                "/bookings/11/role" -> MockResponse().setBody(
+                    roleJson(status = "confirmed").apply { remove("onboard_at") }.toString())
+                else -> defaultResponse(request)
+            }
+        }
         saveCold(restart = false)
         val vm = YuldashViewModel(SavedStateHandle()).apply {
-            selectedRide.value = bookingLinkStubRide(11)
+            selectedRide.value = bookingLinkStubRide(11).copy(id = "33", from = "Уфа", to = "Сибай")
             activeBookingId.value = 11
             screen.value = Screen.ActiveTrip
         }
         val lifecycleOwner = TestOwner()
         mountDestination(vm, AppLanguage.Ru, false, lifecycleOwner)
         val map = "Маршрут к месту посадки"
-        show(map)
-        usePausedPickupResponse()
+        try {
+            show(map)
+        } catch (error: ComposeTimeoutException) {
+            throw AssertionError(compose.onRoot(useUnmergedTree = true).printToString(), error)
+        }
+        val activeResponses = handler
+        usePausedPickupResponse(status = "confirmed")
+        val pausedResponses = handler
+        handler = { request ->
+            if (request.path == "/bookings/11/details") pausedResponses(request) else activeResponses(request)
+        }
         val readsBefore = requests.count { it.path == "/bookings/11/details" }
         try {
             holdRead.set(true)
