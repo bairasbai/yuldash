@@ -139,6 +139,8 @@ class Settings(BaseSettings):
     rideshare_detour_cap_quote_seconds: StrictInt | str | None = None
     rideshare_detour_address_axes: str = Field(default="", repr=False)
     rideshare_detour_seasonal_branches: str = Field(default="", repr=False)
+    rideshare_roadway_pin_preview_enabled: bool = False
+    rideshare_roadway_pin_catalog: str = Field(default="", repr=False)
     # Keep env text for the address policy to validate without failing application startup.
     rideshare_detour_address_limit_seconds: StrictInt | str | None = None
     rideshare_detour_fallback_enabled: bool = False

@@ -76,12 +76,12 @@ def hide_suspended(items, user: Optional[User], session: Session):
     return [r for r in items if _f(r, "driver_id") not in ids or _f(r, "driver_id") == uid]
 
 
-def hide_trusted_only(items, user: Optional[User], session: Session):
+def hide_trusted_only(items, user: Optional[User], session: Session, *, refresh_trust: bool = True):
     """Прячем поездки «только для своих» (only_trusted) от всех, кто НЕ L3.
     Аноним и L0–L2 их не видят; свой водитель видит СВОЮ поездку всегда.
     items — RideOut (свежие) или dict (кеш/near); оба содержат only_trusted + driver_id."""
     # Вычисляем уровень зрителя один раз (не в цикле).
-    level = trust_level(session, user) if user is not None else 0
+    level = trust_level(session, user, refresh=refresh_trust) if user is not None else 0
     if level >= INSIDER_LEVEL:
         return items
     uid = user.id if user is not None else None
@@ -118,7 +118,9 @@ def hide_health_hint(items, user: Optional[User]):
     return out
 
 
-def visible_rides(items, user: Optional[User], session: Session, *, crew_cards=None, women_only=False):
+def visible_rides(
+    items, user: Optional[User], session: Session, *, crew_cards=None, women_only=False, refresh_trust: bool = True,
+):
     """Все четыре фильтра разом — то, что человек имеет право увидеть.
 
     Любая ручка, отдающая список поездок, зовёт ЭТО, а не отдельные фильтры: набор правил
@@ -127,7 +129,7 @@ def visible_rides(items, user: Optional[User], session: Session, *, crew_cards=N
     """
     out = hide_blocked(items, user, session)
     out = hide_suspended(out, user, session)
-    out = hide_trusted_only(out, user, session)
+    out = hide_trusted_only(out, user, session, refresh_trust=refresh_trust)
     if crew_cards is None:
         ride_ids = [_f(item, "id") for item in out]
         crew_cards = market_crew_cards(session, user.id if user is not None else None, ride_ids, women_only=women_only)
