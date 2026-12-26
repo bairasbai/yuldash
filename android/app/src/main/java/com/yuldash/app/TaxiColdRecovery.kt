@@ -31,14 +31,19 @@ private fun Result<*>?.temporaryFailure(): Boolean {
 }
 
 // Номер из старого входа не переносим. И сохранённый, и найденный номер подтверждаем деталями.
-private suspend fun driverTrip(generation: Long, owner: Int, savedId: Int?): ColdTaxiRead {
+private suspend fun driverTrip(
+    generation: Long, owner: Int, savedId: Int?, expectedOffer: Int? = null,
+): ColdTaxiRead {
     val assignment = if (savedId == null) withTimeoutOrNull(BOOT_BUDGET_MS) {
         ApiClient.taxiAssignment(generation)
     } else null
-    val id = savedId ?: assignment?.getOrNull() ?: return ColdTaxiRead(retry = assignment.temporaryFailure())
+    if (expectedOffer != null && assignment?.isSuccess != true) return ColdTaxiRead(retry = true)
+    // Назначение может ещё не появиться в момент тайм-аута POST.
+    val id = savedId ?: assignment?.getOrNull() ?: expectedOffer ?: return ColdTaxiRead(retry = assignment.temporaryFailure())
+    if (expectedOffer != null && id != expectedOffer) return ColdTaxiRead(retry = true)
     if (!ApiClient.isCurrentSession(generation)) return ColdTaxiRead()
     val detail = withTimeoutOrNull(BOOT_BUDGET_MS) {
-        ApiClient.getInstantOrder(id, expectedGeneration = generation)
+        ApiClient.getInstantOrder(id, expectedGeneration = generation, freshRead = expectedOffer != null)
     }
     if (!ApiClient.isCurrentSession(generation)) return ColdTaxiRead()
     val order = detail?.getOrNull()
@@ -46,6 +51,14 @@ private suspend fun driverTrip(generation: Long, owner: Int, savedId: Int?): Col
         return ColdTaxiRead(ColdTaxiDestination(Screen.InstantDriverTrip, id, discovered = savedId == null))
     }
     val status = (detail?.exceptionOrNull() as? ApiException)?.status
+    if (expectedOffer != null) {
+        if (assignment?.getOrNull() == null &&
+            (status == 403 || status == 404 || (order?.id == id && order.isTerminal))) {
+            ApiClient.forgetTaxiDriverOrder(generation, id)
+            return ColdTaxiRead()
+        }
+        return ColdTaxiRead(retry = true)
+    }
     if (savedId != null && (status == 403 || status == 404 || order?.isTerminal == true ||
             (order?.isActive == true && order.driverId != null && order.driverId != owner))) {
         ApiClient.forgetTaxiDriverOrder(generation, savedId)
@@ -53,6 +66,24 @@ private suspend fun driverTrip(generation: Long, owner: Int, savedId: Int?): Col
         return driverTrip(generation, owner, null)
     }
     return ColdTaxiRead(retry = detail.temporaryFailure() || order?.status == "offered")
+}
+
+/** Старую поездку сначала проверяем. Один и тот же оффер второй раз не принимаем. */
+internal suspend fun reserveTaxiAcceptance(generation: Long, offerId: Int): Boolean {
+    val previous = ApiClient.recoverableTaxiDriverOrder(generation)
+    if (previous != null) {
+        if (previous == offerId) return false
+        val owner = ApiClient.myUserId() ?: return false
+        val old = driverTrip(generation, owner, previous)
+        if (old.destination != null || old.retry) return false
+    }
+    return ApiClient.rememberTaxiDriverOrder(generation, offerId, onlyIfEmpty = true)
+}
+
+/** После обрыва accept нет права открыть чужой оффер или повторить POST. */
+internal suspend fun checkTaxiAcceptance(generation: Long, offerId: Int): ColdTaxiRead {
+    val owner = ApiClient.myUserId()?.takeIf { it > 0 } ?: return ColdTaxiRead(retry = true)
+    return driverTrip(generation, owner, savedId = null, expectedOffer = offerId)
 }
 
 internal suspend fun readColdTaxi(generation: Long, owner: Int, embeddedTaxi: Boolean): ColdTaxiRead {

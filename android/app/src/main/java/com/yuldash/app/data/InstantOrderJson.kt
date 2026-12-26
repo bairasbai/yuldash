@@ -1,6 +1,30 @@
 package com.yuldash.app.data
 
+import com.yuldash.app.parseIsoUtcMillis
+import java.io.IOException
 import org.json.JSONObject
+
+private val passengerRecoveryStatuses = setOf(
+    "scheduled", "created", "searching", "offered", "accepted", "arriving", "onboard", "done", "cancelled", "expired",
+)
+
+internal fun JSONObject.toMyInstantOrders(activeFirst: Boolean, ownerId: Int?): List<InstantOrderDto> {
+    val rows = optJSONArray("items") ?: if (activeFirst) throw IOException("Missing taxi recovery list") else return emptyList()
+    return List(rows.length()) { index ->
+        val row = rows.getJSONObject(index)
+        if (activeFirst && !row.isPassengerRecoverySnapshot(ownerId)) throw IOException("Invalid taxi recovery order")
+        row.toInstantOrderDto()
+    }
+}
+
+private fun JSONObject.isPassengerRecoverySnapshot(ownerId: Int?): Boolean {
+    val id = opt("id") as? Int ?: return false
+    val status = opt("status") as? String ?: return false
+    if (id <= 0 || opt("role") != "passenger" || status !in passengerRecoveryStatuses) return false
+    if (!isNull("passenger_id") && opt("passenger_id") != ownerId) return false
+    if (status != "expired" || isNull("wait_until")) return true
+    return (opt("wait_until") as? String)?.let(::parseIsoUtcMillis) != null
+}
 
 private fun JSONObject.pendingVersion() =
     (optJSONObject("pending_destination")?.opt("asked_at") as? String)?.ifBlank { null }

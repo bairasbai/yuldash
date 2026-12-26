@@ -2869,9 +2869,10 @@ object ApiClient {
         return TaxiOrderAttempt.send(appCtx, expectedGeneration ?: queueSessionGeneration(), body)
     }
 
-    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long) =
+    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long, timeoutMs: Long = 0) =
         call("POST", path, body, auth = true, expectedGeneration = generation, retryOnNetwork = false,
-            singleAttemptMutation = true, withoutAuthReplay = path != "/instant/orders/close-attempt/v1")
+            singleAttemptMutation = true, mutationTimeoutMs = timeoutMs,
+            withoutAuthReplay = path != "/instant/orders/close-attempt/v1")
     internal suspend fun restoreTaxiOrder(generation: Long) =
         TaxiOrderAttempt.restore(appCtx, generation)
 
@@ -3019,10 +3020,9 @@ object ApiClient {
     /** Мои быстрые заказы (свежие сверху) — восстановить активный заказ при возврате на экран. */
     suspend fun getMyInstantOrders(limit: Int = 5, expectedGeneration: Long? = null, activeFirst: Boolean = false): Result<List<InstantOrderDto>> {
         val path = "/instant/orders/mine?limit=$limit" + if (activeFirst) "&active_first=true" else ""
-        return call("GET", path, null, auth = true, expectedGeneration = expectedGeneration).mapCatching { obj ->
-            val arr = if (activeFirst) obj.getJSONArray("items") else obj.optJSONArray("items") ?: JSONArray()
-            (0 until arr.length()).map { arr.getJSONObject(it).toInstantOrderDto() }
-        }
+        val ownerId = if (activeFirst) myUserId() else null
+        return call("GET", path, null, auth = true, expectedGeneration = expectedGeneration, freshRead = activeFirst)
+            .mapCatching { it.toMyInstantOrders(activeFirst, ownerId) }
     }
 
     internal fun recoverableTaxiDriverOrder(generation: Long): Int? = synchronized(sessionLock) {
@@ -3076,7 +3076,7 @@ object ApiClient {
 
     /** Водитель принимает оффер. Гонка/протух → 409 (ApiException) — экран покажет «оффер ушёл». */
     suspend fun instantAccept(id: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantOrderDto> =
-        taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration)
+        taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration, timeoutMs = readMs.toLong())
             .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
 
