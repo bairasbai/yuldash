@@ -851,16 +851,22 @@ _TAXI_SNAPSHOT_MAX_IDS = 10_000
 _TAXI_SNAPSHOT_MAX_CHARS = 220_000
 
 
-def taxi_debt_snapshot(session: Session, driver_id: int) -> tuple[int, tuple[int, ...]]:
-    """Сумма и точный состав НЕ оплаченного долга (unpaid+pending) одним запросом — старшинство
-    по `created_at`. Единая формула для суммы счёта ЮKassa и для его состава: разными запросами
-    они могли бы разъехаться на миллисекунду (новый долг начислился между ними)."""
-    rows = session.exec(
+def taxi_debt_snapshot(session: Session, driver_id: int, *, include_pending: bool = False) -> tuple[int, tuple[int, ...]]:
+    """Сумма и ID начислений одним запросом.
+
+    При создании счёта берём и блокируем только `unpaid`. `include_pending` нужен
+    для прежней проверки наличия долга при повторном чтении уже выставленного счёта.
+    """
+    query = (
         select(CommissionDebt.id, CommissionDebt.amount_kop).where(
             CommissionDebt.driver_id == driver_id,
-            CommissionDebt.status != DebtStatus.paid,
         ).order_by(CommissionDebt.created_at, CommissionDebt.id)
-    ).all()
+    )
+    if include_pending:
+        query = query.where(CommissionDebt.status != DebtStatus.paid)
+    else:
+        query = query.where(CommissionDebt.status == DebtStatus.unpaid).with_for_update()
+    rows = session.exec(query).all()
     return sum(int(r[1] or 0) for r in rows), tuple(int(r[0]) for r in rows)
 
 
