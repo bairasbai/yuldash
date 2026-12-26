@@ -193,17 +193,20 @@ class TaxiDriverJourneyTest {
 
     @Test fun russianPretripPausePointsToPretripCheck() = checkPretripPause(
         AppLanguage.Ru, "Подтверди готовность к смене", "Открой предрейсовую проверку",
+        "На линии · ищем заказ",
     )
 
     @Test fun bashkirPretripPausePointsToPretripCheck() = checkPretripPause(
         AppLanguage.Ba, "Сменаға әҙерлегеңде раҫла", "Рейс алдынан тикшереүҙе ас",
+        "Линияла · заказ эҙләйбеҙ",
     )
 
-    private fun checkPretripPause(language: AppLanguage, title: String, instruction: String) {
+    private fun checkPretripPause(language: AppLanguage, title: String, instruction: String, searching: String) {
         offerReply = { json("""{"offer":null,"blocked":"pretrip"}""") }
         mount(language)
         waitForText(title)
         compose.onNodeWithText(instruction).assertIsDisplayed()
+        compose.onNodeWithText(searching).assertDoesNotExist()
     }
 
     private fun checkPresenceDenial(denialStatus: Int) {
