@@ -820,34 +820,44 @@ def close_stale_parcels(now=None) -> int:
 # закроется сама, без комиссии и без штрафа. Одна бесплатная поездка в сутки, повторяемо.
 # Теперь начисляем — но по обычному пути (debt.accrue_for_order, идемпотентно), и спорный
 # случай админ по-прежнему закрывает списанием: POST /admin/debts/{id}/forgive.
-def _accrue_auto_done(order_ids: list[int]) -> None:
-    """Комиссия за поездки, которые закрыл автомат. Ошибку глотаем: чистка важнее начисления,
-    а пропущенное начисление подберёт следующий прогон (accrue_for_order идемпотентен)."""
-    if not order_ids:
-        return
-    try:
-        from sqlmodel import Session
+def _close_stale_onboard(order_ids, cutoff, now):
+    """Заезд и комиссия сохраняются вместе. Необработанный заказ подберёт следующий проход."""
+    from sqlalchemy import update
+    from sqlmodel import Session, select
 
-        from . import debt as debt_mod
-        from .models import InstantOrder
-        n = 0
-        with Session(engine) as session:
-            for oid in order_ids:
-                order = session.get(InstantOrder, oid)
+    from . import debt as debt_mod
+    from .models import InstantOrder, InstantOrderStatus as S
+
+    finished = []
+    for order_id in order_ids:
+        try:
+            with Session(engine) as session:
+                active_stale = (
+                    InstantOrder.id == order_id,
+                    InstantOrder.status == S.onboard,
+                    InstantOrder.created_at < cutoff,
+                )
+                order = session.exec(select(InstantOrder).where(*active_stale).with_for_update()).first()
                 if order is None:
                     continue
-                # pay_now_allowed=False: поездку закрыл автомат ночью. Короткий срок оплаты
-                # тут был бы ловушкой — водитель спит, пуша не видел, а к утру уже в блоке.
-                d = debt_mod.accrue_for_order(session, order, pay_now_allowed=False)
-                if d is not None and not d.note:
-                    # След для админа: по этой поездке водитель «Завершил» не нажимал.
-                    d.note = "Поездку закрыл автомат (водитель не нажал «Завершил»)"
-                    session.add(d)
-                    session.commit()
-                    n += 1
-        print(f"  комиссия за авто-закрытые заказы: начислено {n}")
-    except Exception as ex:  # noqa: BLE001 — чистка важнее начисления
-        print(f"  комиссия за авто-закрытые заказы: ОШИБКА {type(ex).__name__}: {ex}")
+                price = order.price_final
+                if price is None:
+                    price = order.price_estimate + int(order.waiting_fee_kop or 0) // 100
+                claim = session.execute(update(InstantOrder).where(*active_stale).values(
+                    status=S.done, done_at=order.done_at or now, price_final=price, stop_started_at=None,
+                ))
+                if claim.rowcount != 1:
+                    continue
+                session.refresh(order)
+                debt = debt_mod.accrue_for_order(session, order, pay_now_allowed=False, commit=False)
+                if debt is not None and not debt.note:
+                    debt.note = "Поездку закрыл автомат (водитель не нажал «Завершил»)"
+                recipients = (order_id, order.driver_id, order.passenger_id)
+                session.commit()
+                finished.append(recipients)
+        except Exception as exc:  # noqa: BLE001 — следующая поездка всё ещё может быть закрыта
+            print(f"  автозакрытие заказа {order_id}: {type(exc).__name__}, повторим в следующий проход")
+    return finished
 
 
 def close_stale_orders(now=None) -> int:
@@ -871,24 +881,14 @@ def close_stale_orders(now=None) -> int:
             "SELECT id, passenger_id FROM instantorder "
             "WHERE status IN ('accepted', 'arriving') AND created_at < :cut"
         ), {"cut": cut}).all()]
-        done_victims = [(r[0], r[1]) for r in conn.execute(text(
-            "SELECT id, driver_id FROM instantorder "
+        stale_onboard_ids = conn.execute(text(
+            "SELECT id FROM instantorder "
             "WHERE status = 'onboard' AND created_at < :cut"
-        ), {"cut": cut}).all()]
-        done_pax = [(r[0], r[1]) for r in conn.execute(text(
-            "SELECT id, passenger_id FROM instantorder "
-            "WHERE status = 'onboard' AND created_at < :cut"
-        ), {"cut": cut}).all()]
+        ), {"cut": cut}).scalars().all()
         closed += conn.execute(text(
             "UPDATE instantorder SET status = 'cancelled' "
             "WHERE status IN ('accepted', 'arriving') AND created_at < :cut"
         ), {"cut": cut}).rowcount or 0
-        # done_at обязателен: без него поездка выпадает из заработка водителя и из стажа для
-        # лесенки комиссии — комиссию бы взяли, а поездку человек в своей истории не нашёл.
-        closed += conn.execute(text(
-            "UPDATE instantorder SET status = 'done', done_at = COALESCE(done_at, :now) "
-            "WHERE status = 'onboard' AND created_at < :cut"
-        ), {"cut": cut, "now": now}).rowcount or 0
         stale_scheduled = [r[0] for r in conn.execute(text(
             "SELECT id FROM instantorder "
             "WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at < :cut"
@@ -897,15 +897,16 @@ def close_stale_orders(now=None) -> int:
             "UPDATE instantorder SET status = 'expired' "
             "WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at < :cut"
         ), {"cut": cut}).rowcount or 0
-    _accrue_auto_done([oid for oid, _ in done_victims])
+    finished = _close_stale_onboard(stale_onboard_ids, cut, now)
+    closed += len(finished)
     # Поездки не было → промокод возвращаем человеку (обещание в шапке `promo_ride`).
     # Закрытые как «done» сюда НЕ попадают: там поездка состоялась и скидка отработала.
     from . import promo_ride
     promo_ride.release_ids([oid for oid, _ in cancel_victims] + stale_scheduled)
     _notify_closed("order", cancel_victims)
-    _notify_closed("order_done", done_victims)
+    _notify_closed("order_done", [(order_id, driver_id) for order_id, driver_id, _ in finished])
     _notify_closed("order_pax", cancel_pax)
-    _notify_closed("order_done_pax", done_pax)
+    _notify_closed("order_done_pax", [(order_id, passenger_id) for order_id, _, passenger_id in finished])
     return closed
 
 

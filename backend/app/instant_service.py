@@ -2714,7 +2714,8 @@ def _stage_pickup_fee_notice(
 
 
 def transition(session: Session, order_id: int, actor: Actor, target: S,
-               user_id: int, idempotent: bool = True) -> InstantOrder:
+               user_id: int, idempotent: bool = True, *,
+               before_commit: Callable[[InstantOrder], None] | None = None) -> InstantOrder:
     """Один переход состояния заказа. Гонки безопасны на любой БД:
     — row-lock (`with_for_update`, паттерн из bookings.py) для Postgres в проде;
     — атомарный условный UPDATE `WHERE status = <ожидаемый>` — корректно и на SQLite
@@ -2785,6 +2786,9 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
     pickup_notice = (_stage_pickup_fee_notice(session, order, pickup_settlement, pickup_fee_before)
                      if pickup_settlement else None)
+    if before_commit is not None:
+        session.refresh(order)
+        before_commit(order)
     session.commit()
     if target == S.accepted:
         _cleanup_tried(order_id)

@@ -573,7 +573,7 @@ def is_pay_now(d: CommissionDebt) -> bool:
 
 
 def accrue_for_order(session: Session, order: InstantOrder,
-                     pay_now_allowed: bool = True) -> Optional[CommissionDebt]:
+                     pay_now_allowed: bool = True, *, commit: bool = True) -> Optional[CommissionDebt]:
     """Начислить долг по комиссии за завершённый такси-заказ. Идемпотентно.
 
     `pay_now_allowed=False` зовёт ночная чистка за водителя, который не нажал «Завершил»:
@@ -599,11 +599,11 @@ def accrue_for_order(session: Session, order: InstantOrder,
     # получает столько же, как без промокода (см. app/promo_ride.py).
     amount, comp = promo_ride.split_commission(full, order.promo_discount_kop)
     if comp > 0:
-        post_promo_compensation(session, order.driver_id, order.id, comp)   # идемпотентно по ext_id
+        post_promo_compensation(session, order.driver_id, order.id, comp, commit=commit)
     if amount <= 0:
         # Долга по этому заказу нет, но компенсация могла пополнить кошелёк — и ею закрывается
         # долг за прошлые поездки (волна 154).
-        settle_debt_from_wallet(session, order.driver_id, now)
+        settle_debt_from_wallet(session, order.driver_id, now, commit=commit)
         return None                           # нулевая комиссия (промо 0% / грошовый заказ) — долг не заводим
     debt = CommissionDebt(
         driver_id=order.driver_id,
@@ -615,6 +615,10 @@ def accrue_for_order(session: Session, order: InstantOrder,
         due_at=_due_at(now, amount, pay_now_allowed),
     )
     session.add(debt)
+    if not commit:
+        session.flush()
+        settle_debt_from_wallet(session, order.driver_id, now, commit=False)
+        return debt
     try:
         session.commit()
     except IntegrityError:
@@ -903,7 +907,7 @@ def taxi_debt_snapshot_ids(payment) -> Optional[tuple[int, ...]]:
 
 
 def settle_debt_from_wallet(session: Session, driver_id: Optional[int],
-                            now: Optional[datetime] = None) -> int:
+                            now: Optional[datetime] = None, *, commit: bool = True) -> int:
     """Погасить долг по комиссии тем, что уже лежит у водителя в кошельке. Возврат — копейки.
 
     Зачем (решение Александра, аудит 2026-08-08, волна 154). Компенсацию промо-скидки платформа
@@ -1022,7 +1026,10 @@ def settle_debt_from_wallet(session: Session, driver_id: Optional[int],
         driver_id=driver_id, kind=LedgerKind.fee, amount_kop=-total,
         note="Комиссия за такси удержана из кошелька",
     ))
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return total
 
 

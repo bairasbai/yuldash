@@ -307,7 +307,7 @@ def promo_comp_ext_id(order_id: int) -> str:
 
 
 def post_promo_compensation(session: Session, driver_id: Optional[int], order_id: Optional[int],
-                            amount_kop: int) -> Optional[LedgerEntry]:
+                            amount_kop: int, *, commit: bool = True) -> Optional[LedgerEntry]:
     """Доплатить водителю остаток промо-скидки, который не влез в нашу комиссию.
 
     Скидку пассажиру оплачивает платформа: сначала своей комиссией, а если скидка оказалась
@@ -338,6 +338,9 @@ def post_promo_compensation(session: Session, driver_id: Optional[int], order_id
         note="Компенсация промокода пассажира",
     )
     session.add(entry)
+    if not commit:
+        session.flush()
+        return entry
     try:
         session.commit()
     except IntegrityError:

@@ -1490,7 +1490,7 @@ def passenger_done(order_id: int, user: User = Depends(current_user),
     оплаты НЕ делаем срочным и оставляем след для админа — водитель мог быть без связи, и
     короткий срок сработал бы как молчаливая блокировка за то, чего он не видел.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.passenger_id != user.id:
@@ -1502,12 +1502,15 @@ def passenger_done(order_id: int, user: User = Depends(current_user),
                    "Сәфәр әле бара — водитель тамамлар")
     # Переход выполняем от имени водителя: это его шаг, он его просто не сделал. Так вся
     # денежная логика (цена, ожидание, остановки) остаётся одна на оба пути закрытия.
-    order = isv.transition(session, order_id, isv.Actor.driver, S.done, order.driver_id)
-    debt = debt_mod.accrue_for_order(session, order, pay_now_allowed=False)
-    if debt is not None and not debt.note:
-        debt.note = "Поездку закрыл пассажир (водитель не нажал «Завершил»)"
-        session.add(debt)
-        session.commit()
+    debt = None
+
+    def accrue(finished: InstantOrder) -> None:
+        nonlocal debt
+        debt = debt_mod.accrue_for_order(session, finished, pay_now_allowed=False, commit=False)
+        if debt is not None and not debt.note:
+            debt.note = "Поездку закрыл пассажир (водитель не нажал «Завершил»)"
+
+    order = isv.transition(session, order_id, isv.Actor.driver, S.done, order.driver_id, before_commit=accrue)
     # Предупредить о близком блоке — можно и нужно: это не требование заплатить сейчас,
     # а шанс не проснуться отключённым. Срочный пуш «плати немедленно» намеренно НЕ шлём.
     isv.notify_debt_near_block(session, debt)
