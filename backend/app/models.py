@@ -1,8 +1,8 @@
 from datetime import date as date_type, datetime
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, Text, UniqueConstraint, false, text
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, String, Text, UniqueConstraint, false, text
 from sqlmodel import SQLModel, Field
 
 from . import chat_receipt_models  # noqa: F401 — registers per-message chat receipts
@@ -504,6 +504,9 @@ class Ride(SQLModel, table=True):
     # Премиум-предпочтения поездки (двусторонний фильтр водитель↔пассажир)
     pets_allowed: bool = False        # можно с животными
     child_seat: bool = False          # есть детское кресло/бустер
+    child_restraint_stock_seats: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_stock_boosters: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_vehicle_signature: Optional[str] = Field(default=None, exclude=True, sa_column=Column(String(64)))
     women_only: bool = False          # только женщины
     smoking: bool = False             # курение разрешено
     baggage: bool = False             # есть место под багаж
@@ -629,6 +632,9 @@ class RecentPlace(SQLModel, table=True):
 FRONT_SEAT_LIVE_WHERE = "front_seat AND (status IN ('confirmed', 'onboard') OR (status = 'pending' AND manual_request_expires_at IS NULL))"
 
 
+BookingChildRestraintMode = Literal["not_needed", "own", "driver"]
+
+
 class Booking(SQLModel, table=True):
     # Композитный индекс под скан rate-reminder'а (status=done AND rate_reminded=false);
     # на проде добавляется миграцией m_audit_hardening, здесь — паритет для свежих БД (create_all).
@@ -669,6 +675,9 @@ class Booking(SQLModel, table=True):
     baggage_surcharge_rubles: int | None = Field(default=None, exclude=True)
     baggage_detour_returned: bool = Field(default=False, exclude=True, sa_column=Column(Boolean, nullable=False, server_default="0"))
     detour_fare_revision: int = Field(default=0, exclude=True, sa_column=Column(BigInteger, nullable=False, server_default="0"))
+    child_restraint_mode: Optional[str] = Field(default=None, sa_column=Column(String(10), nullable=True), exclude=True)
+    child_restraint_request_seats: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_request_boosters: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
     price: int = 0
     status: BookingStatus = BookingStatus.pending
     manual_request_expires_at: Optional[datetime] = None
@@ -996,6 +1005,7 @@ class Incident(SQLModel, table=True):
     disruption_pickup_at: Optional[datetime] = None
     disruption_route: Optional[str] = None
     disruption_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     disruption_confirmed_at: Optional[datetime] = None
     disruption_restriction_at: Optional[datetime] = None
     disruption_partner_id: Optional[int] = None

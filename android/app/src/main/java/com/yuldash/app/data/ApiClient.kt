@@ -1040,23 +1040,12 @@ object ApiClient {
     ): Result<Int> = createBookingResponse(rideId, seats, payMethod, payAmount, minorPassenger, guardianName, guardianPhone, frontSeat, pickupStop, dropoffStop)
         .map { it.optInt("id") }
 
-    suspend fun bookWithStatus(
-        rideId: Int, seats: Int, payMethod: String = "negotiate", payAmount: Int? = null,
-        minorPassenger: Boolean = false, guardianName: String = "", guardianPhone: String = "", frontSeat: Boolean = false, pickupStop: String? = null, dropoffStop: String? = null,
-        expectedPrice: Int? = null, expectedTermsVersion: Long? = null,
-        meeting: MeetingPointInput? = null, alighting: MeetingPointInput? = null,
-        expectedGeneration: Long = queueSessionGeneration(),
-        previousKey: String? = null, retry: Boolean = false,
-        onPrepared: ((String, String) -> Unit)? = null,
-        travelerName: String? = null,
-        largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
-        baggageSeats: Int? = null, publishedRoute: List<String>? = null, expectedBookingMode: String? = null,
-        expectedCodriverVersion: Long? = null,
-    ): Result<BookingCreatedDto> = BookingCommandApi.book(rideId,
-        bookingPayload(rideId, seats, payMethod, payAmount, minorPassenger, guardianName, guardianPhone,
-            frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName,
-            largeBaggage, routeDetour, boardingAssistance, baggageSeats, expectedBookingMode, expectedCodriverVersion),
-        expectedGeneration, previousKey, retry, onPrepared, publishedRoute)
+    internal suspend fun bookingChildRestraintCapabilities(generation: Long): Result<ChildRestraintCapabilities> =
+        call("GET", "/bookings/capabilities", null, auth = false, expectedGeneration = generation, singleRead = true)
+            .map { ChildRestraintCapabilities(it.opt("child_restraint") == true, it.opt("driver_child_restraint") == true) }
+            .recoverCatching { error ->
+                if (error is ApiException && error.status in setOf(404, 405)) ChildRestraintCapabilities(false, false) else throw error
+            }
 
     internal suspend fun bookingCommandRequest(method: String, path: String, body: String?, generation: Long, base: String, key: String? = null,
         blockDuringDeletion: Boolean = false, withoutAuthReplay: Boolean = false, denialBookingId: Int? = null,
@@ -5638,6 +5627,7 @@ object ApiClient {
         compensationKop: Int = 0, strike: Boolean = false, suspendDays: Int? = null,
         excludeRating: Boolean = false, shield: Boolean = false,
         expectedDisruptionRevision: Int? = null, expectedDetourRevision: Int? = null, expectedGeneration: Long? = null,
+        expectedChildRestraintRevision: Int? = null,
         expectedControlCallReviewRevision: Int? = null,
     ): Result<IncidentDto> {
         val body = JSONObject()
@@ -5646,9 +5636,10 @@ object ApiClient {
             .put("exclude_rating", excludeRating).put("shield", shield)
         if (suspendDays != null) body.put("suspend_days", suspendDays)
         if (expectedDisruptionRevision != null) body.put("expected_disruption_revision", expectedDisruptionRevision)
+        if (expectedChildRestraintRevision != null) body.put("expected_child_restraint_revision", expectedChildRestraintRevision)
         if (expectedDetourRevision != null) body.put("expected_detour_revision", expectedDetourRevision)
         if (expectedControlCallReviewRevision != null) body.put("expected_control_call_review_revision", expectedControlCallReviewRevision)
-        val versioned = expectedDetourRevision != null || expectedControlCallReviewRevision != null
+        val versioned = expectedDetourRevision != null || expectedControlCallReviewRevision != null || expectedChildRestraintRevision != null
         return call("POST", "/admin/incidents/$id/resolve", body, auth = true, expectedGeneration = expectedGeneration,
             singleAttemptMutation = versioned, retryOnNetwork = !versioned, withoutAuthReplay = versioned).map { it.toIncidentDto() }
     }

@@ -1634,6 +1634,7 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
     from .ride_booking_policy import boarding_assistance_enabled, public_booking_timing, traveler_count_enabled, uses_v52_policy
     policy_v52 = uses_v52_policy(ride)
     from .ride_timetable import boarding_minutes
+    from .rideshare_child_restraint_stock import public_stock
     return RideOut(
         seats_by_leg=legs_free(ride),   # RS-02 А: загрузка по участкам без имён; сырой leg_free — нет
         stop_prices=stop_prices_out(ride),   # RS-02 Б: единая форма [{stop, price}]; сырой JSON — нет
@@ -1641,6 +1642,7 @@ def ride_out_with(ride: Ride, users: dict, profiles: dict, rating_agg: dict, tri
         has_departed=ride.actual_departed_at is not None,
         direct_booking_policy_v52=policy_v52,
         **public_booking_timing(ride, utcnow()),
+        child_restraint_stock=public_stock(ride, prof),
         boarding_assistance_available=policy_v52 and boarding_assistance_enabled(),
         traveler_count_available=policy_v52 and traveler_count_enabled(),
         segment_price=ride.price,            # участок не выбран — полная цена; в ленте перекрывается

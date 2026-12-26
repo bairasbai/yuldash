@@ -38,15 +38,26 @@ internal object BookingCommandApi {
         val boardingAssistance = body.opt("boarding_assistance") == true
         val hasComposition = body.has("traveler_count") || body.has("baggage_seats")
         val baggageSurcharge = isBaggageSurchargeBody(body)
+        val childRestraint = BookingChildRestraintMode.fromWire(body.opt("child_restraint_mode"))
+        if ((body.has("child_restraint_mode") && (childRestraint == null || !validChildRestraintTermsVersion(body) || baggageSurcharge)) ||
+            !validChildRestraintRequest(body, childRestraint)) {
+            return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected, rejectionCode = BOOKING_CHILD_RESTRAINT_UNAVAILABLE))
+        }
         if (baggageSurcharge && !validBaggageSurchargeBody(body)) {
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
         }
-        if ((forAnother || boardingAssistance || hasComposition || baggageSurcharge) && !retry) {
+        if ((forAnother || boardingAssistance || hasComposition || baggageSurcharge || childRestraint != null) && !retry) {
             val capability = ApiClient.bookingCommandRequest("GET", "/bookings/capabilities", null,
                 owner.generation, owner.base)
             val error = capability.exceptionOrNull()
             if (error != null && (error !is ApiException || error.status !in setOf(404, 405))) {
                 return Result.failure(error)
+            }
+            val flags = capability.getOrNull()
+            if ((childRestraint != null && flags?.opt("child_restraint") != true) ||
+                (childRestraint == BookingChildRestraintMode.Driver && flags?.opt("driver_child_restraint") != true)) {
+                return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected,
+                    rejectionCode = BOOKING_CHILD_RESTRAINT_UNAVAILABLE))
             }
             if (forAnother && capability.getOrNull()?.opt("traveler_name") != true) {
                 return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected,
@@ -73,7 +84,7 @@ internal object BookingCommandApi {
             val originalTerms = if (retry) list(owner.account)
                 .firstOrNull { it.rideId == rideId && it.key == previousKey }?.bookingTerms else null
             val snapshot = bookingCommandSnapshot(rideId, body, originalTerms)
-            val publicWire = if (hasComposition && !retry && !forAnother && publishedRoute != null) {
+            val publicWire = if ((hasComposition || childRestraint != null) && !retry && !forAnother && publishedRoute != null) {
                 keepPublicCompositionWire(rideId, checkNotNull(snapshot.wireBody), publishedRoute)
             } else null
             val currentTerms = CommandIntent.BookingTerms(
@@ -82,6 +93,7 @@ internal object BookingCommandApi {
                 expectedMode = body.opt("expected_booking_mode") as? String,
                 expectedCodriverVersion = body.readExpectedCodriverVersion(),
                 baggageSurcharge = baggageSurcharge,
+                childRestraintMode = childRestraint,
             )
             snapshot to prepare(owner.account, rideId, snapshot.payloadHash, previousKey, retry, currentTerms)
         }.getOrElse { return Result.failure(it) }
@@ -89,6 +101,7 @@ internal object BookingCommandApi {
         onPrepared?.invoke(slot.key, wireBody)
         val path = when {
             slot.bookingTerms?.baggageSurcharge == true -> BOOKING_BAGGAGE_PATH
+            slot.bookingTerms?.childRestraintMode != null -> BOOKING_CHILD_RESTRAINT_PATH
             slot.bookingTerms?.hasComposition == true && slot.bookingTerms.boardingAssistance -> ASSISTED_BOOKING_COMPOSITION_PATH
             slot.bookingTerms?.hasComposition == true -> BOOKING_COMPOSITION_PATH
             slot.bookingTerms?.boardingAssistance == true -> BookingCommandOutcome.BOARDING_ASSISTANCE_PATH
@@ -109,9 +122,10 @@ internal object BookingCommandApi {
             return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Unknown, slot))
         }
         val refusal = response.exceptionOrNull() as? ApiException
-        if ((forAnother || boardingAssistance || hasComposition || baggageSurcharge) && refusal?.status in setOf(404, 405)) {
+        if ((forAnother || boardingAssistance || hasComposition || baggageSurcharge || childRestraint != null) && refusal?.status in setOf(404, 405)) {
             val code = when {
                 baggageSurcharge -> BOOKING_BAGGAGE_UNAVAILABLE
+                childRestraint != null -> BOOKING_CHILD_RESTRAINT_UNAVAILABLE
                 hasComposition -> BOOKING_COMPOSITION_UNAVAILABLE
                 boardingAssistance -> "booking_boarding_assistance_unavailable"
                 else -> "booking_traveler_unsupported"
@@ -293,7 +307,8 @@ internal object BookingCommandApi {
 internal fun bookingCommandSnapshot(
     rideId: Int, body: JSONObject, originalTerms: CommandIntent.BookingTerms?,
 ): CommandFingerprint.Snapshot = try {
-    val outgoing = if (originalTerms == null) body else JSONObject(body, body.keys().asSequence().toList().toTypedArray()).apply {
+    // Child restraint retries must carry the version from the original public or in-memory wire.
+    val outgoing = if (originalTerms == null || originalTerms.childRestraintMode != null) body else JSONObject(body, body.keys().asSequence().toList().toTypedArray()).apply {
         if (originalTerms.version == null) remove("expected_terms_version")
         else put("expected_terms_version", originalTerms.version)
         if (originalTerms.expectedMode == null) remove("expected_booking_mode")
@@ -306,6 +321,26 @@ internal fun bookingCommandSnapshot(
     throw CommandIntent.Failure(CommandIntent.Problem.Storage)
 }
 
+internal suspend fun ApiClient.bookWithStatus(
+    rideId: Int, seats: Int, payMethod: String = "negotiate", payAmount: Int? = null,
+    minorPassenger: Boolean = false, guardianName: String = "", guardianPhone: String = "", frontSeat: Boolean = false, pickupStop: String? = null, dropoffStop: String? = null,
+    expectedPrice: Int? = null, expectedTermsVersion: Long? = null,
+    meeting: MeetingPointInput? = null, alighting: MeetingPointInput? = null,
+    expectedGeneration: Long = queueSessionGeneration(),
+    previousKey: String? = null, retry: Boolean = false,
+    onPrepared: ((String, String) -> Unit)? = null,
+    travelerName: String? = null,
+    largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
+    baggageSeats: Int? = null, publishedRoute: List<String>? = null, expectedBookingMode: String? = null,
+    expectedCodriverVersion: Long? = null,
+    childRestraintMode: BookingChildRestraintMode? = null, childRestraintRequest: ChildRestraintCount? = null,
+): Result<BookingCreatedDto> = BookingCommandApi.book(rideId,
+    bookingPayload(rideId, seats, payMethod, payAmount, minorPassenger, guardianName, guardianPhone,
+        frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName,
+        largeBaggage, routeDetour, boardingAssistance, baggageSeats, expectedBookingMode, expectedCodriverVersion,
+        childRestraintMode, childRestraintRequest),
+    expectedGeneration, previousKey, retry, onPrepared, publishedRoute)
+
 internal fun bookingPayload(
     rideId: Int, seats: Int, payMethod: String, payAmount: Int?, minorPassenger: Boolean,
     guardianName: String, guardianPhone: String, frontSeat: Boolean, pickupStop: String?, dropoffStop: String?,
@@ -314,6 +349,8 @@ internal fun bookingPayload(
     largeBaggage: Boolean = false, routeDetour: Boolean = false, boardingAssistance: Boolean = false,
     baggageSeats: Int? = null, expectedBookingMode: String? = null,
     expectedCodriverVersion: Long? = null,
+    childRestraintMode: BookingChildRestraintMode? = null,
+    childRestraintRequest: ChildRestraintCount? = null,
 ): JSONObject = JSONObject().put("ride_id", rideId).put("seats", seats)
         .put("pay_method", payMethod)
         .put("pay_amount", payAmount ?: JSONObject.NULL)
@@ -323,6 +360,8 @@ internal fun bookingPayload(
             if (routeDetour) put("route_detour", true)
             if (boardingAssistance) put("boarding_assistance", true)
             if (travelerName != null) put("traveler_name", travelerName)
+            if (childRestraintMode != null) put("child_restraint_mode", childRestraintMode.wire)
+            if (childRestraintRequest != null) put("child_restraint_request", childRestraintRequest.toJson())
             if (travelerName == null && baggageSeats != null) {
                 put("traveler_count", seats - baggageSeats)
                 put("baggage_seats", baggageSeats)

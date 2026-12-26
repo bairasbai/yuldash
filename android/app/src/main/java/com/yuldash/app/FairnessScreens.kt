@@ -257,7 +257,7 @@ internal fun FairnessCenterScreen(onBack: () -> Unit, onOpenIncident: (Int) -> U
     }
 
     // Сколько споров ждут именно тебя — самое важное число на экране.
-    val waitingForMe = remember(list) { list.count { it.needsMyStatement } }
+    val waitingForMe = remember(list) { list.count { it.needsMyStatement && (it.type != CHILD_RESTRAINT_INCIDENT_TYPE || it.status != "appealed") } }
 
     Scaffold(
         containerColor = CanonBg,
@@ -644,7 +644,7 @@ private fun IncidentRow(inc: IncidentDto, onClick: () -> Unit) {
                 )
             }
             // Главное — не потерять своё право объясниться: подсвечиваем, когда ход за тобой.
-            if (inc.needsMyStatement) {
+            if (inc.needsMyStatement && (inc.type != CHILD_RESTRAINT_INCIDENT_TYPE || inc.status != "appealed")) {
                 FairNotice(
                     appText("Твоя очередь: расскажи, как было", "Һинең сират: нисек булғанын һөйлә"),
                     CanonWarnBg,
@@ -761,6 +761,9 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                 }
                 else -> {
                     item(key = "header") { Box(Modifier.appearIn(0)) { IncidentHeaderCard(i) } }
+                    if (i.type == CHILD_RESTRAINT_INCIDENT_TYPE && i.myRole == "respondent") item(key = "child-restraint-explanation") {
+                        Text(childRestraintExplanation(i.reporterRole), style = CanonBody, color = CanonMutedStrong)
+                    }
                     val detourKind = i.detourKind
                     if (detourKind != null) {
                         item(key = "detour-owner-response") {
@@ -817,7 +820,8 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 1. Право объясниться — главное в системе. Показываем крупно и первым из действий.
-                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.needsMyStatement) {
+                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.needsMyStatement &&
+                        (i.type != CHILD_RESTRAINT_INCIDENT_TYPE || i.status != "appealed")) {
                         item(key = "statement") {
                             Box(Modifier.appearIn(4)) {
                                 AppCard {
@@ -894,7 +898,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                             lineHeight = FairTitleLine,
                                         )
                                         Text(
-                                            appText(
+                                            if (i.type == CHILD_RESTRAINT_INCIDENT_TYPE) childRestraintPeaceNotice() else appText(
                                                 "Закроем спор миром — без страйков и последствий для обоих. Это лучший исход, и мы за него.",
                                                 "Бәхәсте тыныслыҡ менән ябабыҙ — икегеҙгә лә страйксыҙ һәм эҙемтәһеҙ. Был иң яҡшы юл.",
                                             ),
@@ -1001,7 +1005,8 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
             shape = CanonCardShape,
             title = {
                 Text(
-                    appText("Закрыть спор миром?", "Бәхәсте тыныслыҡ менән ябырғамы?"),
+                    if (i?.type == CHILD_RESTRAINT_INCIDENT_TYPE) appText("Мы решили миром", "Тыныслыҡ менән хәл иттек")
+                    else appText("Закрыть спор миром?", "Бәхәсте тыныслыҡ менән ябырғамы?"),
                     color = CanonText,
                     fontWeight = FontWeight.Bold,
                 )
@@ -1011,7 +1016,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                 // и просто обрезал бы текст предупреждения.
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        appText(
+                        if (i?.type == CHILD_RESTRAINT_INCIDENT_TYPE) childRestraintPeaceNotice() else appText(
                             "Спор закроется без последствий для второй стороны. Открыть его заново по этой же поездке будет нельзя.",
                             "Бәхәс икенсе яҡ өсөн эҙемтәһеҙ ябыла. Ошо сәфәр буйынса уны ҡабат асып булмаясаҡ.",
                         ),

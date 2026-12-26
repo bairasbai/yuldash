@@ -5,9 +5,9 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -16,7 +16,9 @@ from .. import baggage_fare, idempotency
 from .. import livepos            # модулем, а не функцией: так подмена в тестах цепляет вызов
 from .. import meeting_points     # RS-03: точка встречи/высадки, единый DTO ответа брони
 from .. import ride_booking_policy, ride_control_call, ride_reschedule, ride_seats, rideshare_overbooking
-from .. import rideshare_detour, rideshare_detour_cases, rideshare_disruption, rideshare_pilot_route, rideshare_replacement
+from .. import rideshare_child_restraint, rideshare_child_restraint_stock
+from .. import rideshare_detour, rideshare_detour_cases, rideshare_disruption
+from .. import rideshare_pilot_route, rideshare_replacement
 from .. import rideshare_detour_seasonal as detour_seasonal
 from .. import trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
@@ -27,9 +29,12 @@ from ..db import get_session
 from ..driver_pay_settings import methods_for_driver, passenger_ride, require_driver_method
 from ..errors import herr
 from ..features import guard_delivery_ride, guard_rideshare
-from ..models import Block, Booking, BookingStatus, DriverProfile, Message, PayMethod, Payment, Rating, Ride, RideStatus, User
+from ..models import (
+    Block, Booking, BookingChildRestraintMode, BookingStatus, DriverProfile, Message, PayMethod, Payment,
+    Rating, Ride, RideStatus, User,
+)
 from ..cancel_reason_text import (
-    DETOUR_DRIVER_REFUSAL_CANCEL_REASON, DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON, cancel_reason_text,
+    CHILD_RESTRAINT_CANCEL_REASON, DETOUR_DRIVER_REFUSAL_CANCEL_REASON, DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON, cancel_reason_text,
 )
 from ..rideshare_detour_shortfall_cancel import (
     SHORTFALL_FINAL_REFUSALS, read_terms_under_locks, replay_shortfall_refusal, shortfall_cancel_refusal,
@@ -44,6 +49,7 @@ from ..rideshare_codriver_views import private_crew_cards
 from ..rideshare_detour_fare import saved_receipt as saved_detour_fare_receipt
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
+from ..schemas import ChildRestraintCount
 from ..security import current_user, gen_otp, normalize_guardian_phone
 from ..schemas import CodriverPublicOut
 from ..logs import log
@@ -381,6 +387,16 @@ class BookIn(BaseModel):
             raise ValueError("Для договорной доплаты нужна отдельная команда брони")
         return values
 
+    @model_validator(mode="before")
+    @classmethod
+    def require_child_restraint_command(cls, value):
+        if isinstance(value, dict) and any(
+            key.startswith("child_restraint_") and key not in cls.model_fields for key in value
+        ):
+            raise herr(422, "Для выбора кресла нужен новый запрос бронирования.",
+                       "Ултырғыс һайлау өсөн яңы бронь һорауы кәрәк.", code="child_restraint_command_required")
+        return value
+
     @model_validator(mode="after")
     def validate_party(self) -> "BookIn":
         if self.traveler_count is None and self.baggage_seats is None:
@@ -410,6 +426,35 @@ class BookingWithTravelerCountIn(BookIn):
 
 class AssistedBookingWithTravelerCountIn(BookingWithTravelerCountIn, AssistedBookIn):
     boarding_assistance: Literal[True]
+
+
+class BookingWithChildRestraintIn(BookIn):
+    model_config = ConfigDict(extra="forbid")
+
+    child_restraint_mode: BookingChildRestraintMode
+    child_restraint_request: ChildRestraintCount | None = None
+    expected_terms_version: StrictInt = Field(ge=0)
+    boarding_assistance: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def keep_traveler_count_separate(self) -> "BookingWithChildRestraintIn":
+        if self.child_restraint_mode == "own" and self.child_restraint_request is not None:
+            raise herr(422, "Своё кресло и кресло водителя пока нельзя объединить в одной брони.",
+                       "Үҙ ултырғысыңды һәм йөрөтөүсе ултырғысын бер брондә күрһәтеп булмай.",
+                       code="child_restraint_request_not_allowed")
+        if self.child_restraint_mode != "driver" and "child_restraint_request" in self.model_fields_set:
+            raise herr(422, "Количество кресел и бустеров можно указать только в запросе водителю.",
+                       "Ултырғыстар һәм бустерҙар һанын тик йөрөтөүсенән һорағанда күрһәтеп була.",
+                       code="child_restraint_request_not_allowed")
+        if self.traveler_count is not None and self.traveler_name is not None:
+            raise herr(422, "В брони за близкого пока нельзя указать число пассажиров.",
+                       "Яҡын кеше өсөн брондә юлсылар һанын әлегә күрһәтеп булмай.",
+                       code="booking_traveler_count_for_another_unsupported")
+        return self
+
+
+def _boarding_assistance_requested(body: BookIn) -> bool:
+    return isinstance(body, (AssistedBookIn, BookingWithChildRestraintIn)) and body.boarding_assistance is True
 
 
 # Отказ, когда переднее уже обещано другому пассажиру. Один текст на проверку и на барьер базы.
@@ -499,6 +544,10 @@ class BookingDetailsOut(BaseModel):
     baggage_surcharge_requested: bool = False
     route_detour: bool = False
     boarding_assistance: bool = False
+    child_restraint_mode: BookingChildRestraintMode | None = None
+    child_restraint_request: ChildRestraintCount | None = None
+    child_restraint_confirmed: bool | None = None
+    child_restraint_terms_version: int | None = None
     contact_unlocked: bool
     completed_contact_remaining_ms: Optional[int] = None
     from_city: str
@@ -597,10 +646,21 @@ def _booking_retry(existing, body, pickup_stop, dropoff_stop, meet=None, alight=
         )
     ):
         raise idempotency.BookingTravelerConflict(existing)
+    if isinstance(body, BookingWithChildRestraintIn) and (
+        existing.child_restraint_mode != body.child_restraint_mode
+        or (body.child_restraint_mode == "driver"
+            and rideshare_child_restraint_stock.request_count(existing) != body.child_restraint_request)
+    ):
+        raise _pickup_refusal(
+            409, "child_restraint_choice_conflict",
+            "У тебя уже есть бронь с другими условиями по креслу. Открой её, чтобы связаться с водителем.",
+            "Һинең ултырғыс буйынса башҡа шарттар менән бронең бар. Йөрөтөүсе менән бәйләнешкә сығыр өсөн уны ас.",
+            booking_id=existing.id,
+        )
     if ((body.traveler_count is not None and body.traveler_count != existing.traveler_count) or
         (body.large_baggage and not existing.large_baggage) or
         (body.route_detour and not existing.route_detour) or
-        (isinstance(body, AssistedBookIn) and not existing.boarding_assistance)):
+        (_boarding_assistance_requested(body) and not existing.boarding_assistance)):
         raise _pickup_refusal(
             409, "booking_manual_options_conflict",
             "У тебя уже есть бронь с другими условиями. Открой её, чтобы связаться с водителем.",
@@ -679,7 +739,18 @@ def booking_capabilities(response: Response):
         capabilities["boarding_assistance"] = True
     if baggage_fare.enabled() and ride_booking_policy.traveler_count_enabled() and settings.rideshare_booking_policy_v52:
         capabilities["baggage_surcharge"] = True
+    if rideshare_child_restraint.choice_enabled():
+        capabilities["child_restraint"] = True
+    if rideshare_child_restraint_stock.driver_choice_enabled():
+        capabilities["driver_child_restraint"] = True
     return capabilities
+
+
+@router.post("/bookings/with-child-restraint/commands/v1", response_model=meeting_points.BookingPublicOut,
+             dependencies=[Depends(idempotency.require_wire_command)])
+def book_with_child_restraint(body: BookingWithChildRestraintIn, user: User = Depends(current_user),
+                             session: Session = Depends(get_session), keyed_body: idempotency.KeyedBody = None):
+    return book(body, user, session, keyed_body)
 
 
 # A counted command uses a separate endpoint so an older backend cannot ignore
@@ -730,7 +801,7 @@ def book(body: BookIn, user: User = Depends(current_user), session: Session = De
 
 def _needs_review(body: BookIn) -> bool:
     return bool(body.large_baggage or body.route_detour or body.minor_passenger or
-                body.traveler_name is not None or isinstance(body, AssistedBookIn))
+                body.traveler_name is not None or _boarding_assistance_requested(body))
 
 
 def _booking_result(session, booking, ride, user_id, keyed):
@@ -834,6 +905,10 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
         guard_delivery_ride(ride.category)
     if existing is None:
         _require_current_booking_terms(ride, body.expected_terms_version)
+    child_restraint_mode = None
+    if isinstance(body, BookingWithChildRestraintIn):
+        child_restraint_mode = body.child_restraint_mode
+        rideshare_child_restraint.require_booking_choice(ride)
     checked_waypoints = ride.waypoints
     # Где садится — разбираем ДО списания мест и до повтора (18.10.2026): незнакомое место — 400,
     # мест не тронули.
@@ -897,12 +972,19 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     if body.traveler_count is not None and not (policy_enabled and ride_booking_policy.traveler_count_enabled()):
         raise herr(409, "Указать число людей в этой брони пока нельзя.",
                    "Был брондә кешеләр һанын әлегә күрһәтеп булмай.", code="booking_traveler_count_unavailable")
-    boarding_assistance = isinstance(body, AssistedBookIn)
+    boarding_assistance = _boarding_assistance_requested(body)
     if boarding_assistance and (not policy_enabled or not ride_booking_policy.boarding_assistance_enabled()):
         raise herr(409, "Просьба о помощи при посадке пока недоступна.",
                    "Ултырыуҙа ярҙам һорау әлегә мөмкин түгел.", code="booking_boarding_assistance_unavailable")
+    span_here = ride_seats.span(ride, pickup_stop, dropoff_stop)
+    child_restraint_request = None
+    if isinstance(body, BookingWithChildRestraintIn) and child_restraint_mode == "driver":
+        max_travelers = body.traveler_count if body.traveler_name is None else None
+        child_restraint_request = rideshare_child_restraint_stock.require_driver_request(
+            session, ride, body.child_restraint_request, span_here, max_travelers or 1,
+        )
     booking_time = utcnow()
-    passenger_needs_review = _needs_review(body)
+    passenger_needs_review = _needs_review(body) or child_restraint_request is not None
     if (body.expected_booking_mode is not None and
             body.expected_booking_mode != ride_booking_policy.booking_mode(
                 ride, booking_time, passenger_needs_review=passenger_needs_review)):
@@ -929,7 +1011,7 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     # Быстрая понятная проверка «мест нет» — на СВОЁМ участке (RS-02 А): место занято только
     # между посадкой и высадкой. Настоящая защита ниже: между этой строкой и списанием мест
     # может вклиниться чужая бронь.
-    free_here = ride_seats.free_on(ride, ride_seats.span(ride, pickup_stop, dropoff_stop))
+    free_here = ride_seats.free_on(ride, span_here)
     if free_here < body.seats:
         raise herr(400, f"На твоём участке свободно мест: {max(0, free_here)}",
                    f"Һинең участкаңда буш урын: {max(0, free_here)}",
@@ -986,6 +1068,9 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
         pay_amount = total_price if total_price > 0 else None
     booking = Booking(
         ride_id=ride.id, passenger_id=user.id, seats=body.seats, traveler_count=body.traveler_count,
+        child_restraint_mode=child_restraint_mode,
+        child_restraint_request_seats=child_restraint_request.seats if child_restraint_request else 0,
+        child_restraint_request_boosters=child_restraint_request.boosters if child_restraint_request else 0,
         price=total_price, boarding_code=gen_otp(),
         status=BookingStatus.confirmed if instant else BookingStatus.pending,
         confirmed_at=booking_time if instant else None,
@@ -1017,7 +1102,6 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     # Условие внутри `UPDATE` (версия + прежний снимок + «нет живой брони этого пассажира»)
     # работает на ОБЕИХ базах: вторую бронь отсекает сама база, ноль изменённых строк →
     # мест уже нет. Блокировку строки оставляем — она сериализует остальную проверку.
-    span_here = ride_seats.span(ride, pickup_stop, dropoff_stop)
     attempts_left = 3   # RS-02 А3: повтор — только с начала, с полным чтением и перепроверкой
     booking_constraints = []
     checked_version = ride.terms_version
@@ -1308,7 +1392,9 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "to_city": ride.to_city,
         "depart_at": ride.depart_at.isoformat() if ride.depart_at else "",
         "seats": booking.seats,
-        **meeting_points.booking_party_fields(booking),
+        **meeting_points.booking_party_fields(
+            booking, child_restraint_terms_version=ride.terms_version if is_driver else None,
+        ),
         "price": booking.price,
         "pay_method": booking.pay_method.value if hasattr(booking.pay_method, "value") else booking.pay_method,
         "pay_amount": booking.pay_amount,
@@ -1537,6 +1623,16 @@ def _alone_with_driver(session: Session, booking: Booking, ride: Ride, user: Use
     return not any(o.status in (BookingStatus.confirmed, BookingStatus.onboard) for o in others)
 
 
+def _child_restraint_refusal_fields(session: Session, booking: Booking, ride: Ride, *, is_driver: bool) -> dict:
+    if (not booking.control_call_review_pending
+            and rideshare_child_restraint.enabled_for(booking, ride, is_driver=is_driver)
+            and rideshare_child_restraint.at_boarding(booking, ride)
+            and not booking_has_bank_obligation(session, booking.id)):
+        field = "child_restraint_refusal_available" if is_driver else "promised_child_restraint_refusal_available"
+        return {field: True, "meeting_version": booking.meet_version}
+    return {}
+
+
 @router.get("/bookings/{booking_id}/role")
 def booking_role(booking_id: int, response: Response, user: User = Depends(current_user),
                  session: Session = Depends(get_session)):
@@ -1566,6 +1662,7 @@ def booking_role(booking_id: int, response: Response, user: User = Depends(curre
         # отметки «Сел», открывает по ней «Сообщить о проблеме» (разбор POST /incidents).
         "peer_id": booking.passenger_id if is_driver else ride.driver_id,
         **({"detour_report_options": detour_options} if detour_options else {}),
+        **_child_restraint_refusal_fields(session, booking, ride, is_driver=is_driver),
         # Сколько секунд водитель ещё может отменить свою отметку «Сел» (пассажиру всегда 0).
         "boarding_undo_sec": _boarding_undo_request_left(booking) if is_driver else 0,
         **_boarding_undo_fields(booking),
@@ -2263,6 +2360,38 @@ def confirm_booking_with_boarding_assistance(booking_id: int, body: AssistedConf
     ))
 
 
+class ChildRestraintConfirmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    child_restraint_confirmed: Literal[True]
+    expected_terms_version: StrictInt = Field(ge=0)
+    boarding_assistance_seen: Literal[True] | None = None
+
+    @field_validator("child_restraint_confirmed", "boarding_assistance_seen", mode="before")
+    @classmethod
+    def require_explicit_acknowledgement(cls, value):
+        if value is not True:
+            raise herr(422, "Подтверждение должно быть явным.", "Раҫлау асыҡ булырға тейеш.",
+                       code="child_restraint_ack_invalid")
+        return value
+
+
+@router.post("/bookings/{booking_id}/commands/v1/confirm-child-restraint", response_model=meeting_points.BookingPublicOut,
+             dependencies=[Depends(idempotency.require_wire_command)])
+def confirm_booking_with_child_restraint(booking_id: int, body: ChildRestraintConfirmIn, user: User = Depends(current_user),
+                                        session: Session = Depends(get_session), keyed_body: idempotency.KeyedBody = None):
+    command = keyed_body.command(idempotency.Scope.BOOKING_CONFIRM, booking_id, body)
+
+    def apply():
+        profile = rideshare_child_restraint_stock.lock_vehicle_profile(session, user.id)
+        return _confirm_booking(
+            booking_id, user, session, keyed=True, boarding_assistance_seen=body.boarding_assistance_seen is True,
+            child_restraint_confirmation=body, vehicle_profile=profile,
+        )
+
+    return idempotency.execute(session, user.id, command, apply)
+
+
 @router.post("/bookings/{booking_id}/commands/v1/confirm", response_model=meeting_points.BookingPublicOut,
              dependencies=[Depends(idempotency.require_wire_command_without_body)])
 @router.post("/bookings/{booking_id}/confirm", response_model=meeting_points.BookingPublicOut)
@@ -2274,13 +2403,26 @@ def confirm_booking(booking_id: int, user: User = Depends(current_user), session
     return idempotency.execute(session, user.id, command, lambda: _confirm_booking(booking_id, user, session, keyed=True))
 
 
-def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bool = False,
-                     boarding_assistance_seen: bool = False, baggage_version: str | None = None):
+def _confirm_booking(
+    booking_id: int, user: User, session: Session, *, keyed: bool = False, boarding_assistance_seen: bool = False,
+    baggage_version: str | None = None, child_restraint_confirmation: ChildRestraintConfirmIn | None = None,
+    vehicle_profile: DriverProfile | None = None,
+):
     booking, ride = lock_booking_and_ride_for_user(session, booking_id, user)
     if ride.driver_id != user.id:
         raise herr(403, "Подтвердить бронь может только водитель", "Броньды тик водитель генә раҫлай ала")
     if keyed and is_blocked(session, user.id, booking.passenger_id):
         raise herr(403, "Недоступно", "Мөмкин түгел")
+    if child_restraint_confirmation is not None:
+        if booking.child_restraint_mode != "driver":
+            raise herr(409, "В этой брони нет запроса кресла у водителя. Обнови экран.",
+                       "Был брондә йөрөтөүсенән ултырғыс һорауы юҡ. Экранды яңырт.",
+                       code="booking_child_restraint_changed")
+        _require_current_booking_terms(ride, child_restraint_confirmation.expected_terms_version)
+    elif booking.status == BookingStatus.pending and booking.child_restraint_mode == "driver":
+        raise herr(409, "Подтверди, что нужные кресла и бустеры есть в машине.",
+                   "Кәрәкле ултырғыстар һәм бустерҙар машинала барлығын раҫла.",
+                   code="booking_child_restraint_ack_required")
     if boarding_assistance_seen and not booking.boarding_assistance:
         raise herr(409, "В этой брони нет просьбы о помощи при посадке. Обнови экран.",
                    "Был брондә ултырыуҙа ярҙам һорауы юҡ. Экранды яңырт.", code="booking_boarding_assistance_changed")
@@ -2337,6 +2479,9 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
         select(Ride.id).where(Ride.id == ride.id, Ride.actual_departed_at.is_(None)).exists(),
     ]
     baggage_breakdown = None
+    if child_restraint_confirmation is not None and manual_until is None:
+        raise herr(409, "Для этой просьбы не сохранился срок подтверждения.",
+                   "Был һорауҙы раҫлау ваҡыты һаҡланмаған.", code="manual_booking_window_closed")
     if manual_until is not None:
         if now >= manual_until or ride.status != RideStatus.active:
             raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
@@ -2346,6 +2491,8 @@ def _confirm_booking(booking_id: int, user: User, session: Session, *, keyed: bo
             now = utcnow()
             if now >= manual_until:
                 raise herr(*ride_booking_policy.WINDOW_CLOSED, code="manual_booking_window_closed")
+        if child_restraint_confirmation is not None:
+            rideshare_child_restraint_stock.require_acknowledgement(session, ride, booking, vehicle_profile)
         if baggage_version is not None:
             baggage_breakdown = baggage_fare.current_breakdown(session, booking, ride)
             if baggage_breakdown is None or baggage_breakdown.version != baggage_version:
@@ -2443,6 +2590,7 @@ class CancelIn(BaseModel):
     reason: str = Field("", max_length=200)
     detour_emergency: rideshare_detour.EmergencyCause | None = None
     expected_terms_key: Optional[str] = Field(None, max_length=64)
+    expected_meet_version: StrictInt | None = Field(None, ge=0)
 
 
 def _cancel_preview(booking: Booking, ride: Ride, user_id: int, when: datetime) -> dict:
@@ -2476,9 +2624,15 @@ def _cancel_terms_changed(preview: dict) -> HTTPException:
 
 
 @router.get("/bookings/{booking_id}/cancel-preview")
-def preview_booking_cancel(booking_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+def preview_booking_cancel(booking_id: int, response: Response, user: User = Depends(current_user),
+                           session: Session = Depends(get_session)):
     booking, ride = booking_and_ride_for_user(session, booking_id, user)
-    return _cancel_preview(booking, ride, user.id, utcnow())
+    response.headers["Cache-Control"] = "no-store"
+    preview = _cancel_preview(booking, ride, user.id, utcnow())
+    refusal = _child_restraint_refusal_fields(session, booking, ride, is_driver=user.id == ride.driver_id)
+    if refusal and _at_verified_pickup(session, booking, ride):
+        preview.update(refusal)
+    return preview
 
 
 class DetourShortfallCancelIn(BaseModel):
@@ -2518,9 +2672,13 @@ def cancel_detour_shortfall(
 @router.post("/bookings/{booking_id}/commands/v1/cancel", response_model=meeting_points.BookingPublicOut,
              dependencies=[Depends(idempotency.require_wire_command)])
 @router.post("/bookings/{booking_id}/cancel", response_model=meeting_points.BookingPublicOut)
-def cancel_booking(booking_id: int, background: BackgroundTasks, body: Optional[CancelIn] = None,
+def cancel_booking(booking_id: int, background: BackgroundTasks, request: Request, body: Optional[CancelIn] = None,
                    user: User = Depends(current_user), session: Session = Depends(get_session),
                    keyed_body: idempotency.KeyedBody = None):
+    if (body is not None and body.reason.strip() == CHILD_RESTRAINT_CANCEL_REASON
+            and not request.url.path.endswith("/commands/v1/cancel")):
+        raise herr(409, "Действие больше недоступно", "Ғәмәл хәҙер мөмкин түгел",
+                   code="child_restraint_wire_required")
     if keyed_body is None:
         return _cancel_booking(booking_id, body, user, session, attempts=3, background=background)
     command = keyed_body.command(idempotency.Scope.BOOKING_CANCEL, booking_id, body)
@@ -2538,6 +2696,19 @@ def cancel_booking(booking_id: int, background: BackgroundTasks, body: Optional[
     )
 
 
+def _at_verified_pickup(session: Session, booking: Booking, ride: Ride) -> bool:
+    entry = snapshot_cached()
+    target = meeting_points.gps_target(ride, booking, entry)
+    place = pickup_of(ride, booking, entry)
+    if target is not None or place.kind == "start":
+        meters = _verify_arrival(session, booking, ride, target_override=target)
+        return meters is not None and meters <= settings.arrival_verify_radius_m
+    if place.kind == "stop":
+        kilometers = _distance_to_stop_km(session, ride, place)
+        return kilometers is not None and kilometers <= settings.stop_verified_km
+    return False
+
+
 def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, session: Session, *, attempts: int,
                     background: Optional[BackgroundTasks] = None, keyed: bool = False,
                     detour_shortfall_key: str | None = None, detour_driver_refusal: bool = False):
@@ -2549,6 +2720,11 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
     booking, ride = get_booking(session, booking_id, user)
     if detour_shortfall_key is not None and detour_shortfall_key != read_terms_under_locks(session, ride, booking, user.id):
         raise shortfall_cancel_refusal(409, "detour_shortfall_cancel_changed")
+    raw_reason = (body.reason.strip()[:80] or None) if body is not None else None
+    driver = user.id == ride.driver_id
+    child_restraint_refusal = raw_reason == CHILD_RESTRAINT_CANCEL_REASON
+    if child_restraint_refusal and not rideshare_child_restraint.can_report(booking, is_driver=driver):
+        raise rideshare_child_restraint.refusal_unavailable(409 if driver else 403)
     emergency = body.detour_emergency if body is not None else None
     if emergency is not None:
         rideshare_detour.require_emergency_driver(user.id == ride.driver_id)
@@ -2556,6 +2732,10 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             raise herr(422, "Выбери одну причину отмены.", "Кире алыуҙың бер сәбәбен һайла.",
                        code="detour_emergency_reason_conflict")
     expected_terms = body.expected_terms_key if body is not None else None
+    if child_restraint_refusal and booking.status in (BookingStatus.cancelled, BookingStatus.done):
+        if booking.cancel_reason != CHILD_RESTRAINT_CANCEL_REASON or booking.cancelled_by != user.id:
+            raise rideshare_child_restraint.refusal_unavailable()
+        return _booking_result(session, booking, ride, user.id, keyed)
     if expected_terms is not None or booking.status not in (BookingStatus.cancelled, BookingStatus.done):
         # Блокируем строки поездки и брони → две одновременные отмены не вернут места ДВАЖДЫ.
         # V4: порядок локов Ride → Booking — ЕДИНЫЙ с cancel_ride (иначе обратный порядок
@@ -2581,6 +2761,10 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         if booking.status in (BookingStatus.cancelled, BookingStatus.done):
             return _booking_result(session, booking, ride, user.id, keyed)
         ride_control_call.require_no_review(booking)
+        if child_restraint_refusal:
+            rideshare_child_restraint.require_refusal(session, booking, ride, body.expected_meet_version, is_driver=driver)
+            if not _at_verified_pickup(session, booking, ride):
+                raise rideshare_child_restraint.arrival_required()
         # Та же неявка другой дверью: водитель отменяет бронь «в пути» с причиной «не пришёл».
         # Правило одно (решения 14.10 и 17.10.2026): посадка отмечена — спор решает разбор.
         if (booking.status == BookingStatus.onboard and user.id == ride.driver_id
@@ -2601,18 +2785,17 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         )
         # Белый список кодов (порт из pr88): произвольная строка в БД не попадает, неизвестный
         # код (старый/будущий клиент) не теряем — сводим к "other".
-        _raw_reason = ((body.reason or "").strip()[:80] or None) if body else None
-        driver = user.id == ride.driver_id
         protected = driver and rideshare_detour.protected_after_departure(booking, ride)
-        if _raw_reason == "no_show" and driver:
+        if raw_reason == "no_show" and driver:
             if (protected or ride_control_call.applies(ride, booking)
                     or (rideshare_disruption.enabled() and rideshare_disruption.is_passenger_category(ride.category))):
                 return _mark_no_show(booking_id, user, session, keyed=keyed)
             detour_seasonal.require_stored_side(session, ride, booking, "pickup", config=settings, now=when)
-        emergency_reason = rideshare_detour.cancellation_reason(protected, emergency)
+        emergency_reason = (None if child_restraint_refusal
+                            else rideshare_detour.cancellation_reason(protected, emergency))
         schedule_state = booking.schedule_offer_state
         if ride_reschedule.pending(booking):
-            if user.id == ride.driver_id and _raw_reason == "no_show":
+            if user.id == ride.driver_id and raw_reason == "no_show":
                 ride_reschedule.require_answer(booking)
             if user.id == booking.passenger_id:
                 schedule_state = "expired" if when >= booking.schedule_offer_pickup_at else "declined"
@@ -2621,8 +2804,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         # «Отклонил» ставит только сервер: подделанный код от клиента — «другое» (ревью Opus 23.10).
         # Отказ помечаем всегда, даже с причиной: экран брони и пуш говорят одно и то же;
         # причину водителя сохраняем отдельным полем — для пуша, разборов и статистики.
-        _reason = _raw_reason if _raw_reason in CANCEL_REASONS else ("other" if _raw_reason else None)
-        причина_код = emergency_reason or (_reason if _reason != "driver_declined" else ("other" if not declined else None))
+        reason = raw_reason if raw_reason in CANCEL_REASONS or child_restraint_refusal else ("other" if raw_reason else None)
+        причина_код = emergency_reason or (reason if reason != "driver_declined" else ("other" if not declined else None))
         if ride_reschedule.pending(booking) and user.id == booking.passenger_id:
             причина_код = ride_reschedule.EXPIRED if schedule_state == "expired" else ride_reschedule.DECLINED
         if detour_shortfall_key is not None:
@@ -2630,7 +2813,7 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
         if detour_driver_refusal:
             причина_код = DETOUR_DRIVER_REFUSAL_CANCEL_REASON
         replacement = (rideshare_replacement.capture(booking, ride, when)
-                       if user.id == ride.driver_id and _raw_reason != "no_show" else None)
+                       if driver and raw_reason != "no_show" and not child_restraint_refusal else None)
         changed = session.execute(update(Booking).where(
             Booking.id == booking_id, Booking.status == booking.status,
             Booking.schedule_offer_version.is_not_distinct_from(booking.schedule_offer_version),
@@ -2660,8 +2843,11 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
             return _cancel_booking(booking_id, body, user, session, attempts=attempts - 1,
                                    background=background, keyed=keyed, detour_shortfall_key=detour_shortfall_key,
                                    detour_driver_refusal=detour_driver_refusal)
-        disruption_notice = (rideshare_disruption.record(session, booking, ride, when)
-                             if driver and emergency_reason is None else None)
+        safety_notice = None
+        if child_restraint_refusal:
+            safety_notice = rideshare_child_restraint.stage_refusal(session, booking, ride, when, is_driver=driver)
+        elif driver and emergency_reason is None:
+            safety_notice = rideshare_disruption.record(session, booking, ride, when)
         # Место возвращается только на СВОЁМ участке брони (RS-02 А) — той же CAS, что списание;
         # статус брони уже сменили выше, поэтому нетронутый снимок пересчитается из живых броней.
         if ride_seats.holds_seat(booking):
@@ -2669,8 +2855,8 @@ def _cancel_booking(booking_id: int, body: Optional[CancelIn], user: User, sessi
                                ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop),
                                booking.seats)
         def notify():
-            if disruption_notice is not None:
-                send_recorded_notification(session, disruption_notice)
+            if safety_notice is not None:
+                send_recorded_notification(session, safety_notice)
             _notify_booking_cancelled(session, booking, ride, user.id, declined, причина_код, background)
 
         if keyed:
@@ -3153,7 +3339,9 @@ def driver_bookings(response: Response, user: User = Depends(current_user), sess
             "passenger_rating": (round(avg, 1) if cnt > 0 else None),
             # RS-02 А: водитель видит, кто сколько мест занял и за сколько (для загрузки по участкам).
             "seats": b.seats,
-            **meeting_points.booking_party_fields(b),
+            **meeting_points.booking_party_fields(
+                b, child_restraint_terms_version=ride.terms_version if ride else None,
+            ),
             "price": b.price,
             "route": (f"{ride.from_city} → {ride.to_city}" if ride else ""),
             "from_city": ride.from_city if ride else "",
@@ -3190,6 +3378,7 @@ def driver_bookings(response: Response, user: User = Depends(current_user), sess
             # RS-03 А: точка встречи/высадки — при confirmed/onboard полностью (нужна «Маршруту»),
             # иначе только флаги «указано»/«ждёт ответа»; после закрытия — ничего.
             **meeting_points.driver_row_meeting_fields(session, b, ride),
+            **(_child_restraint_refusal_fields(session, b, ride, is_driver=True) if ride else {}),
         })
     return out
 

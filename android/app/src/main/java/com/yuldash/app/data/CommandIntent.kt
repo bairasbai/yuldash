@@ -37,6 +37,7 @@ internal class CommandIntent(
         val expectedMode: String? = null,
         val expectedCodriverVersion: Long? = null,
         val baggageSurcharge: Boolean = false,
+        val childRestraintMode: BookingChildRestraintMode? = null,
     )
     data class DetourOwnerTerms(val outcome: DetourOwnerOutcome, val replyVersion: Int)
     data class Slot(
@@ -69,6 +70,7 @@ internal class CommandIntent(
             if (prior.hash != hash || (prior.bookingTerms?.forAnother == true) != (bookingTerms?.forAnother == true) ||
                 (prior.bookingTerms?.boardingAssistance == true) != (bookingTerms?.boardingAssistance == true) ||
                 (prior.bookingTerms?.hasComposition == true) != (bookingTerms?.hasComposition == true) ||
+                prior.bookingTerms?.childRestraintMode != bookingTerms?.childRestraintMode ||
                 prior.detourOwnerTerms != detourOwnerTerms || prior.detourCoverTermsKey != detourCoverTermsKey) {
                 throw Failure(Problem.Changed, prior)
             }
@@ -121,7 +123,10 @@ internal class CommandIntent(
                     item.opt("has_composition") == true, item.opt("public_composition_wire") as? String,
                     expectedMode = item.opt("expected_booking_mode") as? String,
                     expectedCodriverVersion = item.readExpectedCodriverVersion(),
-                    baggageSurcharge = item.opt("baggage_surcharge") == true)
+                    baggageSurcharge = item.opt("baggage_surcharge") == true,
+                    childRestraintMode = if (item.has("child_restraint_mode")) {
+                        checkNotNull(BookingChildRestraintMode.fromWire(item.opt("child_restraint_mode")))
+                    } else null)
             } else null
             val detourOwnerTerms = if (item.has("detour_owner_outcome") || item.has("detour_owner_reply_version")) {
                 val outcome = DetourOwnerOutcome.entries.single { it.wire == item.get("detour_owner_outcome") }
@@ -153,6 +158,7 @@ internal class CommandIntent(
                 if (it.boardingAssistance) item.put("boarding_assistance", true)
                 if (it.hasComposition) item.put("has_composition", true)
                 if (it.baggageSurcharge) item.put("baggage_surcharge", true)
+                it.childRestraintMode?.let { mode -> item.put("child_restraint_mode", mode.wire) }
                 it.publicCompositionWire?.let { wire -> item.put("public_composition_wire", wire) }
                 it.expectedMode?.let { mode -> item.put("expected_booking_mode", mode) }
                 it.expectedCodriverVersion?.let { version -> item.put("expected_codriver_version", version) }

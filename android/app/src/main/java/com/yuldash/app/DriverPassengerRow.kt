@@ -58,6 +58,7 @@ internal fun PassengerRow(b: DriverBookingDto) {
                 BookingSegmentNote(b.pickupStop, b.dropoffStop, b.rideHasStops, b.fromCity, b.toCity,
                     pausedMeetingPoints = b.pausedMeetingPoints)
                 b.composition?.let { (travelers, baggageSeats) -> BookingCompositionSummary(travelers, baggageSeats) }
+                b.driverChildRestraint?.let { DriverRestraintNotice(it) }
             }
         }
         b.passengerRating?.let { rating ->

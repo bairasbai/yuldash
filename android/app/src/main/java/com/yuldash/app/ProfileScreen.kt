@@ -1611,6 +1611,7 @@ internal fun DriverCabinetScreen(
             ridesError = ridesError,
             ridesLoading = ridesLoading,
             onRetryRides = { ridesReload++ },
+            childRestraintStock = rememberDriverRestraintStockSlot(driverRides, meetingSession, ridesReload) { ridesReload++ },
             driverBookings = driverBookings,
             boardingScope = rateScope,
             boardingOwner = meetingSession,
@@ -2917,6 +2918,7 @@ internal fun DriverCabinetContent(
     ridesError: Boolean = false,           // true → загрузка маршрутов упала по сети (не «пусто»)
     ridesLoading: Boolean = false,         // true → идёт первая загрузка → скелетон (не «пусто»)
     onRetryRides: () -> Unit = {},
+    childRestraintStock: (@Composable (Ride) -> Unit)? = null,
     driverBookings: List<com.yuldash.app.data.DriverBookingDto>,
     boardingScope: CoroutineScope? = null,
     boardingOwner: Long = ApiClient.queueSessionGeneration(),
@@ -3245,7 +3247,7 @@ internal fun DriverCabinetContent(
                         onSecondary = onCreateRide
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
-                    RideBoardingActions(ride, onDepartRide)
+                    DriverChildRestraintAndBoardingActions(ride, childRestraintStock, onDepartRide)
                     DriverCodriverAction(ride, boardingOwner, codriverEnabled, onRetryRides)
                     RideLegsLoad(ride)
                     DriverRideCabinetActions(
@@ -3311,12 +3313,12 @@ internal fun DriverCabinetContent(
                             )
                         }
                         PendingDriverBookingActions(
-                            booking = b, generation = boardingOwner,
-                            enabled = !bookingDecisionBlocked(b.bookingId),
+                            booking = b, generation = boardingOwner, enabled = !bookingDecisionBlocked(b.bookingId),
                             onConfirm = {
                                 if (b.boardingAssistance) onConfirmAssistedBooking(b.bookingId) else onConfirmBooking(b.bookingId)
                             },
                             onConfirmBaggage = { onConfirmBaggageBooking(b.bookingId, it) },
+                            onConfirmChildRestraint = driverStageDecisions?.confirmChildRestraint,
                             onDecline = { onRejectBooking(b.bookingId) },
                         )
                     }

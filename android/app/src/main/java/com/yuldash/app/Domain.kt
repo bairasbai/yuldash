@@ -74,6 +74,7 @@ internal data class Ride(
     val canPriceNewBookingsOnly: Boolean = false,
     val canReschedule: Boolean = false,
     val directBookingPolicyV52: Boolean = false,
+    val childRestraintStock: com.yuldash.app.data.ChildRestraintCount? = null,
     val bookingTiming: com.yuldash.app.data.RideBookingTiming? = null,
     val canEditStops: Boolean? = null,
     val boardingAssistanceAvailable: Boolean = false,

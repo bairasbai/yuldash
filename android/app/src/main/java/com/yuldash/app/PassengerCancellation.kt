@@ -3,6 +3,8 @@ package com.yuldash.app
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
@@ -18,6 +20,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.Modifier
 import com.yuldash.app.data.Analytics
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BookingDecision
@@ -26,6 +29,7 @@ import com.yuldash.app.data.BookingDecisionApi
 import com.yuldash.app.data.BookingDecisionFailure
 import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.CommandIntent
+import com.yuldash.app.data.PROMISED_RESTRAINT_REFUSAL_REASON
 import com.yuldash.app.data.PassengerCancellationTerms
 import com.yuldash.app.data.ShortfallJunctionTerms
 import kotlinx.coroutines.CoroutineScope
@@ -91,11 +95,7 @@ internal fun rememberActiveTripPassengerCancellation(
 ): PassengerCancellationUi? {
     if (bookingId == null || role != "passenger") return null
     val context = LocalContext.current
-    val contactCancelMsg = appText(
-        "Договорились ехать? Заверши поездку в приложении — так работает защита и SOS 💚",
-        "Барырға һөйләштегеҙме? Сәфәрҙе ҡушымтала тамамла — шулай яҡлау һәм SOS эшләй 💚",
-    )
-    val cancelOkMsg = appText("Поездка отменена", "Сәфәр кире алынды")
+    val cancellationToast = passengerCancellationToast()
     return rememberPassengerCancellation(generation, bookingId,
         "confirmed".takeIf { activeTripShowsCancel(role, hasBooking = true, bookingStatus = bookingStatus) },
         isCurrent = isCurrent, work = work) { result ->
@@ -103,8 +103,7 @@ internal fun rememberActiveTripPassengerCancellation(
         status?.let(onStatus)
         when (status) {
             "cancelled" -> {
-                val message = if (result?.contactThenCancel == true) contactCancelMsg else cancelOkMsg
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                Toast.makeText(context, cancellationToast(result), Toast.LENGTH_LONG).show()
             }
             "done" -> Unit
             else -> onRetry()
@@ -267,6 +266,7 @@ internal fun rememberPassengerCancellation(
 
     if (open && status != null) {
         val preview = terms?.takeIf { it.status == status }
+        val restraintRefusal = reason == PROMISED_RESTRAINT_REFUSAL_REASON
         AlertDialog(
             onDismissRequest = { open = false },
             containerColor = CanonSurface,
@@ -276,8 +276,11 @@ internal fun rememberPassengerCancellation(
                     else appText("Отменить поездку?", "Сәфәрҙе кире аларғамы?"))
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-                    Text(when (preview?.consequence) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+                    Text(if (restraintRefusal) appText(
+                        "Бронь отменится без штрафа. Водитель сможет ответить в разборе.",
+                        "Бронь штрафһыҙ кире алынасаҡ. Йөрөтөүсе тикшереүҙә яуап бирә аласаҡ.",
+                    ) else when (preview?.consequence) {
                         "driver_departed" -> appText("Водитель уже в пути. При отмене он получит уведомление, а место освободится.", "Йөрөтөүсе инде юлда. Кире алһаң, уға хәбәр барасаҡ һәм урын бушаясаҡ.")
                         "late" -> appText("До выезда осталось мало времени. При отмене водитель получит уведомление, а место освободится.", "Юлға сығырға аҙ ваҡыт ҡалды. Кире алһаң, йөрөтөүсе хәбәр аласаҡ һәм урын бушаясаҡ.")
                         "early" -> appText("Место освободится, а водитель получит уведомление.", "Урын бушаясаҡ, ә йөрөтөүсе хәбәр аласаҡ.")
@@ -295,6 +298,14 @@ internal fun rememberPassengerCancellation(
                             FilterChip(selected = reason == code, onClick = { reason = if (reason == code) "" else code },
                                 label = { Text(label) }, enabled = !busy)
                         }
+                        if (preview.promisedRestraintMeetingVersion != null) {
+                            FilterChip(
+                                selected = restraintRefusal,
+                                onClick = { reason = if (restraintRefusal) "" else PROMISED_RESTRAINT_REFUSAL_REASON },
+                                label = { Text(appText("Нет обещанного кресла", "Вәғәҙә ителгән ултырғыс юҡ")) },
+                                enabled = !busy,
+                            )
+                        }
                     }
                 }
             },
@@ -305,7 +316,10 @@ internal fun rememberPassengerCancellation(
                     open = false
                     run({ BookingDecisionApi.cancelPassenger(generation, preview, chosen, ::canSend) },
                         surviveHold = preview.action == BookingDecisionAction.PassengerCancelShortfall) { apply(it, submitted = true) }
-                }) { Text(appText("Да, отменить", "Эйе, кире алырға"), color = CanonRed) }
+                }) {
+                    Text(if (restraintRefusal) appText("Отменить и открыть разбор", "Кире алырға һәм тикшереү асырға")
+                        else appText("Да, отменить", "Эйе, кире алырға"), color = CanonRed)
+                }
                 else if (error != null) TextButton(enabled = !busy, onClick = { prepare(checkShortfall) }) {
                     Text(appText("Повторить проверку", "Тикшереүҙе ҡабатлау"))
                 }
@@ -375,6 +389,27 @@ private fun passengerCancellationError(error: Throwable): String = when ((error 
 }
 
 @Composable
+internal fun passengerCancellationToast(): (BookingDecisionOutcome?) -> String {
+    val restraintRefusal = promisedRestraintRefusalMessage()
+    val contactCancel = appText(
+        "Договорились ехать? Заверши поездку в приложении — так работает защита и SOS 💚",
+        "Барырға һөйләштегеҙме? Сәфәрҙе ҡушымтала тамамла — шулай яҡлау һәм SOS эшләй 💚",
+    )
+    val cancelled = appText("Поездка отменена", "Сәфәр кире алынды")
+    return { outcome ->
+        when {
+            outcome?.childRestraintRefusal == true -> restraintRefusal
+            outcome?.contactThenCancel == true -> contactCancel
+            else -> cancelled
+        }
+    }
+}
+
+@Composable
+private fun promisedRestraintRefusalMessage() =
+    appText("Бронь отменена. Разбор открыт.", "Бронь кире алынды. Тикшереү асылды.")
+
+@Composable
 private fun passengerCancellationMessage(outcome: BookingDecisionOutcome): String = when (outcome.state) {
     CommandIntent.State.Unknown -> appText("Сервер ещё не видит запрос. Его можно повторить или закрыть.", "Сервер һорауҙы әлегә күрмәй. Уны ҡабатларға йәки ябырға мөмкин.")
     CommandIntent.State.Closed -> appText("Запрос закрыт. Можно начать отмену заново.", "Һорау ябылды. Кире алыуҙы яңынан башларға мөмкин.")
@@ -383,9 +418,11 @@ private fun passengerCancellationMessage(outcome: BookingDecisionOutcome): Strin
     else appText("Отмена отклонена. Проверь текущий статус брони.", "Кире алыу кире ҡағылды. Бронь торошон тикшер.")
     CommandIntent.State.Applied -> when (outcome.bookingStatus) {
         "done" -> appText("Поездка уже завершена.", "Сәфәр инде тамамланған.")
-        "cancelled" -> if (outcome.contactThenCancel)
-            appText("Поездка отменена. Если договорились ехать, заверши поездку в приложении, чтобы работали защита и SOS.", "Сәфәр кире алынды. Барырға һөйләшкән булһаң, яҡлау һәм SOS эшләһен өсөн сәфәрҙе ҡушымтала тамамла.")
-        else appText("Бронь отменена.", "Бронь кире алынды.")
+        "cancelled" -> when {
+            outcome.childRestraintRefusal -> promisedRestraintRefusalMessage()
+            outcome.contactThenCancel -> appText("Поездка отменена. Если договорились ехать, заверши поездку в приложении, чтобы работали защита и SOS.", "Сәфәр кире алынды. Барырға һөйләшкән булһаң, яҡлау һәм SOS эшләһен өсөн сәфәрҙе ҡушымтала тамамла.")
+            else -> appText("Бронь отменена.", "Бронь кире алынды.")
+        }
         else -> appText("Обнови поездки, чтобы увидеть текущий статус.", "Ағымдағы торошто күрер өсөн сәфәрҙәрҙе яңырт.")
     }
 }

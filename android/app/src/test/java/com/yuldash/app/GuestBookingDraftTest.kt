@@ -1,5 +1,7 @@
 package com.yuldash.app
 
+import com.yuldash.app.data.BookingChildRestraintMode
+import com.yuldash.app.data.ChildRestraintCount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -46,6 +48,44 @@ class GuestBookingDraftTest {
         assertTrue(restored.boardingAssistance)
     }
 
+    @Test fun keepsChildRestraintChoiceForAnotherWhenTermsChange() {
+        val restored = draft.copy(forAnother = true, childRestraintMode = BookingChildRestraintMode.Own)
+            .restore(ride.copy(termsVersion = 4))
+        assertTrue(restored.forAnother)
+        assertEquals(BookingChildRestraintMode.Own, restored.childRestraintMode)
+        assertTrue(restored.review?.termsChanged == true)
+        assertNull(draft.restore(ride).childRestraintMode)
+    }
+
+    @Test fun requiresAnExplicitChoiceAndNeverDropsItWhenCapabilityDisappears() {
+        assertFalse(childRestraintReady(null, null))
+        assertFalse(childRestraintReady(true, null))
+        assertTrue(childRestraintReady(false, null))
+        for (mode in listOf(BookingChildRestraintMode.NotNeeded, BookingChildRestraintMode.Own)) {
+            assertTrue(childRestraintReady(true, mode))
+            assertFalse(childRestraintReady(false, mode))
+            assertFalse(childRestraintReady(null, mode))
+        }
+    }
+
+    @Test fun keepsRequestedDevicesAcrossLoginAndUsesCurrentStockAndTravelerLimits() {
+        val devices = ChildRestraintCount(1, 1)
+        val fresh = ride.copy(termsVersion = 4, childRestraintStock = devices, travelerCountAvailable = true)
+        val restored = draft.copy(childRestraintMode = BookingChildRestraintMode.Driver, childRestraintRequest = devices).restore(fresh)
+        assertEquals(devices, restored.childRestraintRequest)
+        assertEquals(BookingChildRestraintMode.Driver, restored.childRestraintMode)
+        assertTrue(restored.review?.termsChanged == true)
+        val mode = restored.childRestraintMode
+        val request = restored.childRestraintRequest
+        assertTrue(childRestraintReady(true, mode, request, fresh.childRestraintStock, restraintTravelerLimit(fresh, 2, 0, false)))
+        assertFalse(childRestraintReady(true, mode, request, ChildRestraintCount(2, 0), 2))
+        assertFalse(childRestraintReady(true, mode, request, null, 2))
+        assertFalse(childRestraintReady(false, mode, request, devices, 2))
+        assertFalse(childRestraintReady(true, mode, request, devices, restraintTravelerLimit(fresh, 2, 0, true)))
+        assertFalse(childRestraintReady(true, mode, request, devices, restraintTravelerLimit(fresh, 2, 1, false)))
+        assertEquals(1, restraintTravelerLimit(fresh.copy(travelerCountAvailable = false), 2, 0, false))
+    }
+
     @Test fun asksForReviewOfRemovedStopsAndNewRestrictions() {
         val fresh = ride.copy(waypoints = emptyList(), frontSeatAvailable = false, noMinors = true, termsVersion = 4)
         val restored = draft.restore(fresh)
@@ -63,4 +103,19 @@ class GuestBookingDraftTest {
         assertNotNull(restored.review)
         assertTrue(restored.review?.frontUnavailable == true)
     }
+
+    @Test fun aMixedGroupCannotSubmitAndBaggageFareKeepsItsOwnBookingPath() {
+        val selection = ChildRestraintSelection(
+            mode = null, count = ChildRestraintCount(0, 0), mixed = true,
+            available = true, checkFailed = false, stock = ChildRestraintCount(1, 1),
+            select = {}, selectMixed = {}, changeCount = {}, checkAgain = {},
+        )
+        assertFalse(selection.ready(travelers = 2))
+        val own = selection.copy(mode = BookingChildRestraintMode.Own, mixed = false)
+        assertTrue(own.ready(travelers = 2))
+        assertFalse(own.ready(travelers = 2, baggageFare = true))
+        val noRestraint = own.copy(mode = BookingChildRestraintMode.NotNeeded)
+        assertTrue(noRestraint.ready(travelers = 2, baggageFare = true))
+    }
+
 }
