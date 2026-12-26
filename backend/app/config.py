@@ -107,6 +107,9 @@ class Settings(BaseSettings):
     rideshare_booking_traveler_count_enabled: bool = False
     rideshare_baggage_surcharge_enabled: bool = False
     rideshare_boarding_assistance_enabled: bool = False
+    rideshare_child_restraint_refusal_enabled: bool = False
+    rideshare_child_restraint_booking_enabled: bool = False
+    rideshare_child_restraint_driver_enabled: bool = False
     rideshare_chat_media_retry_enabled: bool = False
     rideshare_seat_review_enabled: bool = False
     rideshare_overbooking_rank_enabled: bool = False

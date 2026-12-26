@@ -20,13 +20,14 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 from datetime import datetime
 
-from . import ride_booking_policy, ride_stops
+from . import ride_booking_policy, ride_stops, rideshare_child_restraint_stock
 from .ride_control_call import require_no_review, review_hides_trip
 from . import rideshare_detour_seasonal as seasonal
 from .antifraud import moderate_open_text
 from .config import settings
 from .errors import herr
-from .models import Booking, BookingStatus, PayMethod, PickupPoint, Ride
+from .models import Booking, BookingChildRestraintMode, BookingStatus, PayMethod, PickupPoint, Ride
+from .schemas import ChildRestraintCount
 from .timeutil import utcnow
 
 
@@ -219,9 +220,19 @@ def _safe_proposal(raw: str) -> Optional[dict]:
     return result
 
 
-def booking_party_fields(booking: Booking) -> dict[str, int | None]:
+def booking_party_fields(booking: Booking, *, child_restraint_terms_version: int | None = None) -> dict[str, int | str | dict[str, int] | None]:
     count = booking.traveler_count
-    return {"traveler_count": count, "baggage_seats": None if count is None else booking.seats - count}
+    fields = {"traveler_count": count, "baggage_seats": None if count is None else booking.seats - count}
+    if booking.child_restraint_mode is not None and booking.status in (
+        BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard,
+    ):
+        fields["child_restraint_mode"] = booking.child_restraint_mode
+        if booking.child_restraint_mode == "driver":
+            fields["child_restraint_request"] = rideshare_child_restraint_stock.request_count(booking).model_dump()
+            fields["child_restraint_confirmed"] = booking.status != BookingStatus.pending
+            if booking.status == BookingStatus.pending and child_restraint_terms_version is not None:
+                fields["child_restraint_terms_version"] = child_restraint_terms_version
+    return fields
 
 
 def _project_seasonal_availability(session, booking: Booking, ride: Ride | None, out: dict,
@@ -263,7 +274,9 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     is_driver = ride.driver_id == viewer_id
     out["boarding_assistance"] = (is_passenger or is_driver) and ride_booking_policy.boarding_assistance_visible(booking)
     if is_passenger or is_driver:
-        out.update(booking_party_fields(booking))
+        out.update(booking_party_fields(
+            booking, child_restraint_terms_version=ride.terms_version if is_driver else None,
+        ))
         out["baggage_surcharge_requested"] = booking.baggage_surcharge_rubles is not None
     hidden_for_review = is_driver and review_hides_trip(booking, ride)
     open_for_driver = is_driver and status in ("confirmed", "onboard") and not hidden_for_review
@@ -439,6 +452,10 @@ class BookingPublicOut(BaseModel):
     baggage_surcharge_requested: bool = False
     route_detour: bool = False
     boarding_assistance: bool = False
+    child_restraint_mode: BookingChildRestraintMode | None = None
+    child_restraint_request: ChildRestraintCount | None = None
+    child_restraint_confirmed: bool | None = None
+    child_restraint_terms_version: int | None = None
     driver_phase: str = ""
     minor_passenger: bool = False
     minor_guardian_name: str = ""

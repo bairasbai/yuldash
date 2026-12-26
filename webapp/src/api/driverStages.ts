@@ -4,7 +4,8 @@ import { driverStep, emitDriverAction } from "../utils/driverActions";
 import { commandFingerprint } from "../utils/commandFingerprint";
 import { BOOKING_RETRY_WINDOW } from "./bookingCommands";
 import {
-  isCurrentBookingOwner, readDriverStageCommands, reserveDriverStageCommand, resolveDriverStageCommand,
+  isCurrentBookingOwner, readDriverDecisions, readDriverStageCommands, relatedCommandBlocks,
+  reserveDriverStageCommand, resolveDriverStageCommand,
   type BookingCommandOwner, type DriverStage, type DriverStageCommand,
 } from "../utils/bookingCommandStore";
 
@@ -169,6 +170,9 @@ export async function advanceDriverStage(
 }
 
 async function sendStage(owner: BookingCommandOwner, command: DriverStageCommand, signal: AbortSignal): Promise<Result> {
+  if (relatedCommandBlocks(await readDriverDecisions(owner), command.bookingId, "decisions")) {
+    throw new DriverStageProblem("unknown");
+  }
   if (command.stage === "boarded") return send(owner, command, signal);
   let result: Result | undefined;
   try {

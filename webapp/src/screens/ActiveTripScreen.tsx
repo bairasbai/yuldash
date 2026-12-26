@@ -83,7 +83,9 @@ import ShareTripCard from "../components/ShareTripCard";
 import { PassengerTripStatus } from "../components/PassengerTripStatus";
 import { BookingTraveler } from "../components/BookingTraveler";
 import { BookingCompositionSummary } from "../components/BookingComposition";
+import { BookingChildRestraintSummary } from "../components/BookingChildRestraint";
 import DriverBoarding from "../components/DriverBoarding";
+import { ChildRestraintRefusal } from "../components/ChildRestraintRefusal";
 import DriverNoShow from "../components/DriverNoShow";
 import { ControlCallTripRecovery, OfflineControlCallAction } from "../components/ControlCallAction";
 import { DriverStageRecovery } from "../components/DriverStageRecovery";
@@ -514,7 +516,8 @@ export default function ActiveTripScreen() {
   const st = trip?.status ?? details?.status;
   const active = st === "confirmed" || st === "onboard";
   const driverStages = useDriverStages(bookingId);
-  const driverStageBlocked = !driverStages.ready || driverStages.busy || driverStages.pending.length > 0;
+  const [restraintBlocked, setRestraintBlocked] = useState(false);
+  const driverStageBlocked = !driverStages.ready || driverStages.busy || driverStages.pending.length > 0 || restraintBlocked;
   const completedDeadline = st === "done" && details?.status === "done" ? details.completedContactDeadline : undefined;
   useCompletedContactExpiry([completedDeadline]);
   const completedAccess = st !== "done" || completedContactsVisible(completedDeadline);
@@ -938,6 +941,8 @@ export default function ActiveTripScreen() {
         rideHasStops={details.ride_has_stops} from={details.from_city} to={details.to_city} pausedMeetingPoints={details.paused_points} />}
       {details.role === "passenger" && <BookingCompositionSummary seats={details.seats}
         travelerCount={details.traveler_count} baggageSeats={details.baggage_seats} />}
+      <BookingChildRestraintSummary mode={details.child_restraint_mode} status={st ?? details.status}
+        request={details.child_restraint_request} confirmed={details.child_restraint_confirmed} />
       {details.role === "passenger" && details.schedule_offer && <PassengerScheduleOffer
         key={`${bookingId}:${details.schedule_offer.version}`} id={bookingId} offer={details.schedule_offer}
         onChanged={() => { void tickTrip(); void syncBookingDetails(); }} />}
@@ -1335,6 +1340,10 @@ export default function ActiveTripScreen() {
           {!trip && st === "confirmed" && !details.paused_points?.includes("pickup") && (
             <OfflineControlCallAction bookingId={bookingId} onRefresh={() => void tickTrip()} />
           )}
+          <ChildRestraintRefusal key={bookingId} bookingId={bookingId}
+            available={trip?.role === "driver" && st === "confirmed" && trip.child_restraint_refusal_available === true}
+            disabled={phaseBusy || !driverStages.ready || driverStages.busy || driverStages.pending.length > 0}
+            onChanged={() => { void tickTrip(); void syncBookingDetails(true); }} onBlocked={setRestraintBlocked} />
           {phaseNote && <p className="demand__quiet">{phaseNote}</p>}
           {/* Точка для пассажира: до «Выехал» — зачем, в пути — отправка и её состояние. */}
           <DriverLocationShare bookingId={bookingId} rideId={details.ride_id} inTransit={driverInTransit(details.role, st, trip?.driver_phase)} />

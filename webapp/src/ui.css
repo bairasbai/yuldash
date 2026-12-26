@@ -2675,6 +2675,14 @@ button.list-row:active {
   font-size: var(--font-title);
   font-weight: var(--weight-bold);
 }
+.list-row--restraint-count {
+  flex-wrap: wrap;
+  row-gap: var(--space-xs);
+}
+.list-row--restraint-count .stepper {
+  flex: none;
+  margin-inline-start: auto;
+}
 .stepper b {
   font-size: var(--font-heading);
   font-weight: var(--weight-semibold);

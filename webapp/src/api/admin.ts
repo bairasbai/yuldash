@@ -870,6 +870,7 @@ export interface AdminIncident {
   booking_route: string | null;
   disruption_revision?: number | null;
   control_call_review_revision?: number | null;
+  child_restraint_revision?: number | null;
   disruption_at?: string | null;
   disruption_pickup_at?: string | null;
   detour_context?: DetourContext;
@@ -904,6 +905,7 @@ export function resolveIncident(
     shield?: boolean;
     expected_disruption_revision?: number;
     expected_control_call_review_revision?: number;
+    expected_child_restraint_revision?: number;
     expected_detour_revision?: number;
   }
 ): Promise<AdminIncident> {

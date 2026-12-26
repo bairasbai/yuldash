@@ -17,7 +17,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, select, update
 
 from .. import ride_control_call, ride_reschedule, ride_seats, rideshare_detour_cases, rideshare_disruption, rideshare_overbooking
-from .. import rideshare_detour_duty, rideshare_detour_owner_response, trip_wake
+from .. import rideshare_child_restraint, rideshare_detour_duty, rideshare_detour_owner_response, trip_wake
 from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
@@ -78,6 +78,7 @@ class ResolveIn(BaseModel):
     exclude_rating: bool = False
     shield: bool = False
     expected_control_call_review_revision: Optional[int] = Field(None, ge=0, strict=True)
+    expected_child_restraint_revision: Optional[int] = Field(None, ge=0, strict=True)
     expected_disruption_revision: Optional[int] = Field(None, ge=0)
     expected_detour_revision: Optional[int] = Field(None, ge=0)
 
@@ -106,6 +107,7 @@ class IncidentOut(BaseModel):
     evidence_urls: List[str] = []                # фото заявителя (/secure/evidence, видят стороны+админ)
     respondent_evidence_urls: List[str] = []     # фото обвинённого
     booking_route: Optional[str] = None
+    child_restraint_revision: Optional[int] = None
 
     detour_context: Optional[rideshare_detour_cases.DetourEvidence] = None
     detour_revision: Optional[int] = None
@@ -116,6 +118,8 @@ class IncidentOut(BaseModel):
     @model_serializer(mode="wrap")
     def _serialize(self, serialize):
         result = serialize(self)
+        if self.child_restraint_revision is None:
+            result.pop("child_restraint_revision", None)
         if self.detour_owner_answer is None:
             result.pop("detour_owner_answer", None)
         if self.detour_owner_answer_target is None:
@@ -157,6 +161,7 @@ class AdminIncidentOut(BaseModel):
     respondent_evidence_urls: List[str] = []
     booking_route: Optional[str] = None
     control_call_review_revision: Optional[int] = None
+    child_restraint_revision: Optional[int] = None
     disruption_revision: Optional[int] = None
     disruption_at: Optional[datetime] = None
     disruption_pickup_at: Optional[datetime] = None
@@ -166,8 +171,34 @@ class AdminIncidentOut(BaseModel):
     detour_followup: Optional[rideshare_detour_duty.Followup] = None
     detour_followup_admin: Optional[rideshare_detour_duty.AdminFollowup] = None
 
+    @model_serializer(mode="wrap")
+    def _serialize(self, serialize):
+        result = serialize(self)
+        if self.child_restraint_revision is None:
+            result.pop("child_restraint_revision", None)
+        return result
+
 
 # ----------------------------- Хелперы -----------------------------
+def _lock_child_restraint_case(session: Session, inc: Incident) -> Incident:
+    if inc.type != rideshare_child_restraint.INCIDENT_TYPE:
+        return inc
+    # SQLite игнорирует FOR UPDATE: пустой UPDATE захватывает write lock.
+    # Не позволяем identity map или autoflush вернуть устаревший статус дела.
+    with session.no_autoflush:
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(update(Incident).where(Incident.id == inc.id)
+                            .values(status=Incident.status)
+                            .execution_options(synchronize_session=False))
+        locked = session.exec(
+            select(Incident).where(Incident.id == inc.id).with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+    if locked is None:
+        raise herr(404, "Спор не найден", "Бәхәс табылманы")
+    return locked
+
+
 def _route_for(session: Session, booking_id: Optional[int]) -> Optional[str]:
     if not booking_id:
         return None
@@ -238,6 +269,7 @@ def _incident_out(session: Session, inc: Incident, viewer: User) -> IncidentOut:
         evidence_urls=urls_from_csv(inc.evidence_urls),
         respondent_evidence_urls=urls_from_csv(inc.respondent_evidence_urls),
         booking_route=_context_route(session, inc),
+        child_restraint_revision=(inc.child_restraint_revision if inc.type == rideshare_child_restraint.INCIDENT_TYPE else None),
         **_detour_fields(session, inc, viewer.id),
     )
 
@@ -281,7 +313,8 @@ def create_incident(
     # Приложить можно только СВОИ фото. Проверка стоит здесь, в общей точке: её зовут и
     # /incidents, и спор по доставке (parcels.py), и будущие авто-детекты — правило одно на всех.
     guard_own_evidence(evidence_urls, reporter.id)
-    if type not in INCIDENT_TYPES:
+    # Разбор отсутствия кресла создаёт команда отмены после проверки прибытия.
+    if type not in INCIDENT_TYPES or type == rideshare_child_restraint.INCIDENT_TYPE:
         raise herr(400, "Неизвестный тип инцидента", "Билдәһеҙ хәл төрө")
     if type == rideshare_overbooking.INCIDENT_TYPE and (
         booking_id is None or order_id is not None or parcel_id is not None or not description.strip()
@@ -528,6 +561,7 @@ def respond_incident(incident_id: int, body: RespondIn,
     inc = session.get(Incident, incident_id)
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
+    inc = _lock_child_restraint_case(session, inc)
     if user.id != inc.respondent_id:
         raise herr(403, "Объясниться может только вторая сторона", "Аңлатманы тик икенсе яҡ бирә ала")
     if inc.type == ride_control_call.REVIEW:
@@ -546,21 +580,37 @@ def respond_incident(incident_id: int, body: RespondIn,
         return _respond_to_disruption(session, incident_id, body, user)
     if inc.status in ("resolved", "closed"):
         raise herr(409, "Спор уже закрыт", "Бәхәс ябылған инде")
+    child_restraint = inc.type == rideshare_child_restraint.INCIDENT_TYPE
+    if child_restraint and inc.status not in ("open", "awaiting_response", "under_review"):
+        raise herr(409, "По разбору уже принято решение", "Тикшереү буйынса ҡарар ҡабул ителгән инде")
+    previous_statement = inc.respondent_statement
+    previous_evidence = inc.respondent_evidence_urls
     inc.respondent_statement = clamp(body.statement, 2000)
     # Две проверки из разных веток, обе обязательны: текст объяснения проходит модерацию
     # (мат и оскорбления в споре), а приложенные фото — проверку владения (чужую улику
     # подложить нельзя).
-    moderate_open_text(inc.respondent_statement, user.id, place="incident_reply", ref_id=inc.id, session=session)
+    if child_restraint:
+        # Журнал метки может commit-нуть: откладываем его до сохранения ответа.
+        text_flag = moderate_text(inc.respondent_statement)
+    else:
+        moderate_open_text(inc.respondent_statement, user.id, place="incident_reply", ref_id=inc.id, session=session)
     if body.evidence_urls is not None:   # право на защиту — с фото (только СВОИ)
         # `already`: обвинённый может дополнять свой список, ранее приложенное остаётся своим.
         guard_own_evidence(body.evidence_urls, user.id, already=inc.respondent_evidence_urls)
         inc.respondent_evidence_urls = csv_from_urls(body.evidence_urls)
+    if child_restraint:
+        if (inc.responded_at is not None and inc.respondent_statement == previous_statement
+                and inc.respondent_evidence_urls == previous_evidence):
+            return _incident_out(session, inc, user)
+        inc.child_restraint_revision += 1
     inc.responded_at = utcnow()
     inc.status = "under_review"
     inc.updated_at = utcnow()
     session.add(inc)
     session.commit()
     session.refresh(inc)
+    if child_restraint:
+        record_open_text_flag(text_flag, user.id, place="incident_reply", ref_id=inc.id, session=session)
     if inc.reporter_id is not None:   # заявитель мог удалить аккаунт — спор жив, писать некому
         push_notification(
             session, inc.reporter_id, "safety",
@@ -634,6 +684,7 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
         raise herr(409, "По вопросу посадки обратись в поддержку.", "Ултырыу буйынса ярҙам хеҙмәтенә мөрәжәғәт ит.")
     disruption = inc.type == rideshare_disruption.INCIDENT_TYPE
     detour = inc.type == rideshare_detour_cases.INCIDENT_TYPE
+    inc = _lock_child_restraint_case(session, inc)
     if detour:
         inc = rideshare_detour_cases.lock_case(session, incident_id)
     if disruption:
@@ -664,6 +715,8 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
         inc.disruption_revision += 1
     inc.appeal_text = appeal_text
     inc.appeal_status = "requested"
+    if inc.type == rideshare_child_restraint.INCIDENT_TYPE:
+        inc.child_restraint_revision += 1
     if not detour:
         inc.status = "appealed"
         inc.updated_at = utcnow()
@@ -683,6 +736,7 @@ def withdraw_incident(incident_id: int, user: User = Depends(current_user), sess
     inc = session.get(Incident, incident_id)
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
+    inc = _lock_child_restraint_case(session, inc)
     if user.id != inc.reporter_id:
         raise herr(403, "Закрыть спор миром может только заявитель", "Бәхәсте тыныслыҡ менән тик ялыу биреүсе яба ала")
     if inc.type == ride_control_call.REVIEW:
@@ -706,10 +760,14 @@ def withdraw_incident(incident_id: int, user: User = Depends(current_user), sess
     #
     # Поэтому здесь фиксируем ПОЗИЦИЮ заявителя — «претензий не имею» — и оставляем разбор
     # админу. Тот же принцип, что у подтверждённой жалобы: наказание решает не пострадавший.
-    тяжёлый = inc.type in SEVERE_TYPES
-    if тяжёлый:
-        inc.resolution_note = ((inc.resolution_note or "") +
-                               "\nЗаявитель сообщил, что претензий больше не имеет.").strip()
+    child_restraint = inc.type == rideshare_child_restraint.INCIDENT_TYPE
+    if inc.type in SEVERE_TYPES or child_restraint:
+        agreement_note = "Заявитель сообщил, что претензий больше не имеет."
+        if child_restraint and agreement_note in (inc.resolution_note or "").splitlines():
+            return _incident_out(session, inc, user)
+        inc.resolution_note = ((inc.resolution_note or "") + "\n" + agreement_note).strip()
+        if child_restraint:
+            inc.child_restraint_revision += 1
         inc.status = "under_review"
         inc.updated_at = utcnow()
         session.add(inc)
@@ -834,6 +892,8 @@ def admin_incidents(
             **_detour_fields(session, inc, admin_id=user.id),
             **({"control_call_review_revision": inc.control_call_review_revision}
                if inc.type == ride_control_call.REVIEW else {}),
+            **({"child_restraint_revision": inc.child_restraint_revision}
+               if inc.type == rideshare_child_restraint.INCIDENT_TYPE else {}),
             **({
                 "disruption_revision": inc.disruption_revision,
                 "disruption_at": inc.disruption_at,
@@ -1012,6 +1072,32 @@ def _resolve_disruption(session: Session, incident_id: int, body: ResolveIn, mod
     return _incident_out(session, inc, moderator)
 
 
+def _check_child_restraint_resolution(inc: Incident, body: ResolveIn, moderator_id: int) -> bool:
+    """Validate the current revision or recognize an exact retry of the last decision."""
+    expected = body.expected_child_restraint_revision
+    note = clamp(body.note, 2000)
+    allowed = ((body.resolution, body.fault) in (
+        ("dismissed", "none"), ("warning", "respondent"), ("strike", "respondent"),
+    ) and not (body.strike or body.suspend_days is not None or body.compensation_kop
+               or body.exclude_rating or body.shield))
+    if (inc.status == "resolved" and expected == inc.child_restraint_revision - 1
+            and inc.resolved_by == moderator_id and allowed
+            and (body.resolution, body.fault, note) == (inc.resolution, inc.fault, inc.resolution_note)):
+        return True
+    if expected != inc.child_restraint_revision:
+        raise herr(409, "Разбор изменился. Обнови карточку перед решением.",
+                   "Тикшереү үҙгәрҙе. Ҡарар алдынан карточканы яңырт.",
+                   code="child_restraint_review_changed", current_revision=inc.child_restraint_revision)
+    # И при апелляции решение однозначно: оправдание либо установленная вина.
+    if inc.status not in ("open", "awaiting_response", "under_review", "appealed"):
+        raise herr(409, "Спор уже решён", "Бәхәс хәл ителгән инде")
+    if not allowed:
+        raise herr(422, "Неизвестное решение по спору", "Бәхәс буйынса билдәһеҙ ҡарар")
+    if not note:
+        raise herr(422, "Объясни решение", "Ҡарарҙы аңлат")
+    return False
+
+
 @router.post("/admin/incidents/{incident_id}/resolve", response_model=IncidentOut)
 def resolve_incident(incident_id: int, body: ResolveIn,
                      user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
@@ -1031,6 +1117,10 @@ def resolve_incident(incident_id: int, body: ResolveIn,
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if inc.type == rideshare_disruption.INCIDENT_TYPE:
         return _resolve_disruption(session, incident_id, body, user)
+    inc = _lock_child_restraint_case(session, inc)
+    child_restraint = inc.type == rideshare_child_restraint.INCIDENT_TYPE
+    if child_restraint and _check_child_restraint_resolution(inc, body, user.id):
+        return _incident_out(session, inc, user)
     # Идемпотентность: уже решённый спор повторно не «дорешать» (двойной тап/ретрай иначе добавил бы страйк дважды).
     if inc.status in ("resolved", "closed"):
         raise herr(409, "Спор уже решён", "Бәхәс хәл ителгән инде")
@@ -1057,16 +1147,15 @@ def resolve_incident(incident_id: int, body: ResolveIn,
         previous_due = rideshare_overbooking.active_penalties(
             session, utcnow(), driver_id=inc.respondent_id,
         ).get(inc.respondent_id)
+    if child_restraint:
+        inc.child_restraint_revision += 1
     inc, prof = apply_incident_resolution(
         session, inc, resolution=body.resolution, fault=body.fault, note=body.note,
         compensation_kop=body.compensation_kop, strike=body.strike, suspend_days=body.suspend_days,
         exclude_rating=body.exclude_rating, shield=body.shield, resolver_id=user.id,
+        allow_automatic_suspension=not child_restraint,
     )
-    # Разбор спора решает, кто прав, и может стоить человеку страйка или паузы — след обязателен.
-    # Сумма компенсации, срок паузы и КОГО наказали — в след тоже (волна 150). Раньше строка
-    # говорила «был suspend», но не показывала, что человека отключили на 30 дней и присудили
-    # 5000 ₽. Соседние действия эти цифры пишут (прощение долга — сумму, пауза за качество —
-    # часы), здесь их просто забыли.
+    # В журнале вердикта сохраняем, кого наказали, сумму компенсации и срок паузы (волна 150).
     admin_action(user.id, "incident.resolve", incident_id=incident_id, fault=body.fault,
                  resolution=body.resolution, strike=bool(body.strike),
                  target_user=inc.respondent_id,

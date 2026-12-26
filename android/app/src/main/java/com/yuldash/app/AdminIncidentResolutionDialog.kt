@@ -100,7 +100,9 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
     val detour = inc.type == AGREED_DETOUR_INCIDENT_TYPE
     val controlCallReview = inc.type == CONTROL_CALL_REVIEW_TYPE
     val callRevision = inc.controlCallReviewRevision.takeIf { controlCallReview }
+    val childRestraint = inc.type == CHILD_RESTRAINT_INCIDENT_TYPE
     val refresh = (inc.isDriverDisruption && inc.disruptionRevision == null) ||
+        (childRestraint && inc.childRestraintRevision == null) ||
         (detour && inc.detourRevision == null) || (controlCallReview && callRevision == null) || stale
     val refreshHint = appText("Обнови материалы перед решением.", "Ҡарар алдынан мәғлүмәтте яңырт.")
     val errFallback = appText("Не получилось сохранить решение. Проверь сеть.", "Ҡарарҙы һаҡлап булманы. Селтәрҙе тикшер.")
@@ -117,7 +119,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
             Text(
                 when {
                     controlCallReview -> controlCallReviewLabel()
-                    inc.isDriverDisruption || detour -> incidentTypeLabel(inc.type)
+                    inc.isDriverDisruption || detour || childRestraint -> incidentTypeLabel(inc.type)
                     else -> appText("Решение по спору #${inc.id}", "#${inc.id} бәхәс буйынса ҡарар")
                 },
                 color = CanonText, fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 25.sp,
@@ -158,7 +160,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                         for (key in listOf(DRIVER_DISRUPTION_CONFIRMED, "dismissed")) {
                             ChoiceRow(driverDisruptionResolutionLabel(key), resolution == key) { resolution = key }
                         }
-                    } else resolutionOptions.forEach { r ->
+                    } else resolutionOptions.filter { !childRestraint || it.key in setOf("dismissed", "warning", "strike") }.forEach { r ->
                         ChoiceRow(appText(r.ru, r.ba), resolution == r.key) { resolution = r.key }
                     }
                 }
@@ -181,7 +183,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                     }
                 }
 
-                if (!inc.isDriverDisruption && !detour && !controlCallReview) {
+                if (!inc.isDriverDisruption && !detour && !controlCallReview && !childRestraint) {
                     Text(appText("Кто виноват", "Кем ғәйепле"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         faultOptions.forEach { f ->
@@ -261,12 +263,14 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                             resolution = resolution,
                             fault = when {
                                 controlCallReview -> "none"
+                                childRestraint -> if (resolution == "dismissed") "none" else "respondent"
                                 !inc.isDriverDisruption && !detour -> fault
                                 resolution in setOf(DRIVER_DISRUPTION_CONFIRMED, DETOUR_VIOLATION_CONFIRMED) -> "respondent"
                                 else -> "none"
                             },
                             note = if (controlCallReview) note.trim() else note,
-                            strike = chosen?.strike == true,
+                            strike = !childRestraint && chosen?.strike == true,
+                            expectedChildRestraintRevision = inc.childRestraintRevision.takeIf { childRestraint },
                             suspendDays = if (resolution == "suspend") suspendDays.toIntOrNull() ?: 3 else null,
                             expectedDisruptionRevision = inc.disruptionRevision.takeIf { inc.isDriverDisruption },
                             expectedDetourRevision = inc.detourRevision.takeIf { detour },
@@ -276,8 +280,8 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                         if (!isActive || !ApiClient.isCurrentSession(session)) return@launch
                         result.onSuccess { onReload() }.onFailure {
                             val refusal = it as? ApiException
-                            stale = (inc.isDriverDisruption || detour || controlCallReview) && refusal?.status == 409
-                            if ((detour || controlCallReview) && (refusal == null || refusal.status >= 500)) {
+                            stale = (inc.isDriverDisruption || detour || controlCallReview || childRestraint) && refusal?.status == 409
+                            if ((detour || controlCallReview || childRestraint) && (refusal == null || refusal.status >= 500)) {
                                 val fresh = ApiClient.getIncident(inc.id, expectedGeneration = session).getOrNull()
                                 if (!isActive || !ApiClient.isCurrentSession(session)) return@launch
                                 if (fresh?.status == "resolved" && fresh.resolution == resolution &&

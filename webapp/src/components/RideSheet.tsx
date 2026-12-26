@@ -15,9 +15,10 @@ import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { useOwnBooking, useRefreshOwnBookings } from "../booking/OwnBookingsProvider";
-import type { BookingRow, CreateBookingInput, MeetingPointInput, PayMethod } from "../api/bookings";
+import type { BookingRow, ChildRestraintCount, CreateBookingInput, MeetingPointInput, PayMethod } from "../api/bookings";
 import { MAX_BAGGAGE_SURCHARGE_RUBLES, readBaggageSurchargeCapability } from "../api/baggageFareAgreement";
-import { BookingCommandProblem, bookingCommandOwner, createBooking, readBookingCommand,
+import { BookingCommandProblem, CHILD_RESTRAINT_BOOKING_UNAVAILABLE, bookingCommandOwner, createBooking,
+  fetchChildRestraintCapability, readBookingCommand,
   reconcileBookingCommand, restorePublicBookingInput, type BookingCommand } from "../api/bookingCommands";
 import { BOOKING_TRAVELER_DETOUR_UNAVAILABLE, bookingRefusalMessage } from "../utils/bookingCommandLabels";
 import { BOOKING_TRAVELER_COUNT_UNAVAILABLE } from "../utils/bookingComposition";
@@ -38,6 +39,8 @@ import { MeetingPointPicker } from "./MeetingPointPicker";
 import { BookingScamTip, BookingTerms } from "./BookingTerms";
 import { BookingCompositionChoice, BookingCompositionSummary } from "./BookingComposition";
 import { BaggageFareRows } from "./BaggageFareAgreement";
+import { BookingChildRestraintChoice, BookingChildRestraintSummary, childRestraintUnavailable, EMPTY_CHILD_RESTRAINT_COUNT, type ChildRestraintChoice } from "./BookingChildRestraint";
+import { validChildRestraintCount, validChildRestraintSelection } from "../utils/childRestraint";
 import RideCloseBoardingAction from "./RideCloseBoardingAction";
 import RideSeatReviewAction from "./RideSeatReviewAction";
 import CodriverName from "./CodriverName";
@@ -142,6 +145,16 @@ export default function RideSheet({
   const [compositionDenied, setCompositionDenied] = useState(false);
   const [routeDetour, setRouteDetour] = useState(initialGuestOptions?.routeDetour ?? false);
   const [boardingAssistance, setBoardingAssistance] = useState(acceptedSelection?.boardingAssistance ?? initialGuestOptions?.boardingAssistance ?? false);
+  const [childRestraintMode, setChildRestraintMode] = useState<ChildRestraintChoice | undefined>(
+    acceptedSelection?.childRestraintMode ?? initialGuestOptions?.childRestraintMode,
+  );
+  const [childRestraintRequest, setChildRestraintRequest] = useState<ChildRestraintCount>(
+    acceptedSelection?.childRestraintRequest ?? initialGuestOptions?.childRestraintRequest ?? EMPTY_CHILD_RESTRAINT_COUNT,
+  );
+  const [childRestraintAttempt, setChildRestraintAttempt] = useState(0);
+  const [childRestraintResult, setChildRestraintResult] = useState<{
+    key: string; status: "on" | "off" | "error"; driver?: boolean;
+  }>();
   const eff = freshRide ?? ride;
   const freshTermsPending = needsFreshTerms && freshRide === null && bookingModeStatus === "ready";
   const expectedCodriverVersion = eff.codriver?.name?.trim() && typeof eff.codriver_crew_version === "number" &&
@@ -149,10 +162,28 @@ export default function RideSheet({
     ? eff.codriver_crew_version : undefined;
   const crewTermsMissing = (eff.codriver != null || eff.codriver_crew_version != null) && expectedCodriverVersion === undefined;
   const personalBookingReview = Boolean(eff.direct_booking_policy_v52 &&
-    (largeBaggage || routeDetour || boardingAssistance || minor || forAnother));
+    (largeBaggage || routeDetour || boardingAssistance || minor || forAnother || childRestraintMode === "driver"));
   const { mode: bookingMode, readMode } = useRideBookingMode(eff, personalBookingReview);
+  const checkChildRestraint = !parcelCategory && eff.direct_booking_policy_v52 === true &&
+    newBookingOpen && !ownBooking && user?.id !== eff.driver_id;
+  const childRestraintKey = `${ownerGeneration}:${ride.id}:${childRestraintAttempt}`;
+  const childRestraintStatus = !checkChildRestraint ? "off"
+    : childRestraintResult?.key === childRestraintKey ? childRestraintResult.status : "loading";
+  const childRestraintVersionAvailable = eff.terms_version !== undefined &&
+    Number.isSafeInteger(eff.terms_version) && eff.terms_version >= 0;
   const compositionAvailable = !parcelCategory && !forAnother && eff.direct_booking_policy_v52 === true &&
     eff.traveler_count_available === true && !compositionDenied;
+  const maxChildRestraints = compositionAvailable ? seats - baggageSeats : 1;
+  const stock = eff.child_restraint_stock;
+  const driverStock = childRestraintStatus === "on" && childRestraintResult?.driver === true &&
+    validChildRestraintCount(stock) && stock.seats + stock.boosters > 0 ? stock : undefined;
+  const childRestraintRequestInvalid = childRestraintMode === "driver" && (!driverStock ||
+    !validChildRestraintSelection("driver", childRestraintRequest, maxChildRestraints) ||
+    childRestraintRequest.seats > driverStock.seats || childRestraintRequest.boosters > driverStock.boosters);
+  const surchargeRestraintConflict = useSurcharge && (childRestraintMode === "own" || childRestraintMode === "driver");
+  const childRestraintBlocked = childRestraintMode === "mixed" || surchargeRestraintConflict || childRestraintStatus === "loading" || childRestraintStatus === "error" ||
+    (childRestraintStatus === "on" && (!childRestraintMode || !childRestraintVersionAvailable || childRestraintRequestInvalid)) ||
+    (childRestraintStatus === "off" && childRestraintMode !== undefined);
   const blockedComposition = !compositionAvailable && baggageSeats > 0;
   const compositionWarning = bookingRefusalMessage(appText, BOOKING_TRAVELER_COUNT_UNAVAILABLE);
   const driverPayMethods = eff.driver_pay_methods;
@@ -167,7 +198,7 @@ export default function RideSheet({
   const travelerDetourConflict = !parcelCategory && !ownBooking && (!recoveredBooking || canRebook) && forAnother && routeDetour;
   const choiceConflict = frontSeatConflict || minorConflict || travelerConflict;
   const canRetry = !(command?.forAnother || command?.boardingAssistance || command?.withTravelerCount ||
-    command?.withBaggageSurcharge) || retryInput !== null;
+    command?.withBaggageSurcharge || command?.childRestraintMode !== undefined) || retryInput !== null;
   const available = eff.boarding_closed ? 0 : (seatsOnSpan(eff, pickupStop, dropoffStop) ?? eff.seats_left);
   const showBookingTerms = !parcelCategory && !ownBooking && !unresolved && !conflictBookingId &&
     (!recoveredBooking || canRebook) && available > 0;
@@ -220,6 +251,7 @@ export default function RideSheet({
       setLargeBaggage(false); setRouteDetour(false);
       setBaggageSeats(0); setCompositionDenied(false);
       setUseSurcharge(false); setSurchargeInput(""); setSurchargeConsent(null);
+      setBoardingAssistance(false); setChildRestraintMode(undefined); setChildRestraintRequest(EMPTY_CHILD_RESTRAINT_COUNT);
       setSeats((sameOwner ? initialSeats : undefined) ?? loadFilters()?.seats ?? 1);
       setMeetPickup(null); setMeetDropoff(null); setFreshRide(null);
       setPayMethod("negotiate"); setPayAmount(""); setPayMethodsStatus("ready");
@@ -231,6 +263,20 @@ export default function RideSheet({
     return () => { mounted.current = false; bookingAbort.current?.abort(); };
   }, [ownerGeneration, ride.id]);
   useEffect(() => {
+    if (!checkChildRestraint) return;
+    const controller = new AbortController();
+    const update = (status: "on" | "off" | "error", driver = false) => {
+      if (!controller.signal.aborted && ownerGeneration === getSessionGeneration()) {
+        setChildRestraintResult({ key: childRestraintKey, status, driver });
+      }
+    };
+    void fetchChildRestraintCapability(controller.signal).then(
+      ({ enabled, driver }) => update(enabled ? "on" : "off", driver),
+      () => update("error"),
+    );
+    return () => controller.abort();
+  }, [checkChildRestraint, childRestraintKey, ownerGeneration]);
+  useEffect(() => {
     if (!owner) return;
     const ac = new AbortController();
     const currentOwner = () => !ac.signal.aborted && mounted.current && ownerGeneration === getSessionGeneration();
@@ -241,6 +287,8 @@ export default function RideSheet({
       if (value.state === "unknown") {
         const input = await restorePublicBookingInput(value).catch(() => undefined);
         if (!active()) return;
+        if (value.childRestraintMode !== undefined) setChildRestraintMode(value.childRestraintMode);
+        if (validChildRestraintCount(value.childRestraintRequest)) setChildRestraintRequest(value.childRestraintRequest);
         if (input) setOriginalRequest(current => current ?? { key: value.key, input, generation: ownerGeneration });
       }
       setCommand(current => current ?? value);
@@ -254,7 +302,8 @@ export default function RideSheet({
       else if (result.state === "applied") setError(commandMessage("gone"));
       else if (result.state === "rejected") {
         setConflictBookingId(result.conflictBookingId);
-        setError(bookingRefusalMessage(appText, result.code));
+        setError(result.code === CHILD_RESTRAINT_BOOKING_UNAVAILABLE
+          ? childRestraintUnavailable(appText) : bookingRefusalMessage(appText, result.code));
         updateRideTerms(result.code, ac.signal);
       }
     }).catch(() => {}).finally(() => { if (currentOwner()) setRestoringCommand(false); });
@@ -306,7 +355,8 @@ export default function RideSheet({
       "codriver_booking_unavailable"].includes(code ?? "");
     const modeAttempt = termsChanged ? ++modeRead.current : undefined;
     if (!["pay_method_not_accepted", "price_changed", "ride_terms_changed", "seats_not_enough", "front_seat_taken", "booking_traveler_women_only",
-      "booking_traveler_no_minors", "ride_boarding_closed"].includes(code ?? "") && !termsChanged) return;
+      "booking_traveler_no_minors", "ride_boarding_closed", "child_restraint_stock_unavailable",
+      "child_restraint_capacity_taken"].includes(code ?? "") && !termsChanged) return;
     const active = () => mounted.current && !signal?.aborted && ownerGeneration === getSessionGeneration() &&
       selectionOwner.current === `${ownerGeneration}:${ride.id}`;
     if (paymentChanged) setPayMethodsStatus("loading");
@@ -383,7 +433,8 @@ export default function RideSheet({
       if (result.booking) openBooking(result.booking);
       else if (result.state === "rejected") {
         setConflictBookingId(result.conflictBookingId);
-        setError(bookingRefusalMessage(appText, result.code));
+        setError(result.code === CHILD_RESTRAINT_BOOKING_UNAVAILABLE
+          ? childRestraintUnavailable(appText) : bookingRefusalMessage(appText, result.code));
         updateRideTerms(result.code, ac.signal);
       } else setError(commandMessage(result.state === "applied" ? "gone" : "closed"));
     } catch {
@@ -403,6 +454,7 @@ export default function RideSheet({
         payMethodsStatus !== "ready" || bookingModeStatus !== "ready" || freshTermsPending || crewTermsMissing)) return;
     if (!retry && !ownBooking && (blockedComposition || surchargeBlocked || currentSurchargeReview.current !== surchargeReview)) return;
     if (!retry && travelerDetourConflict) return;
+    if (!retry && !ownBooking && (!recoveredBooking || canRebook) && childRestraintBlocked) return;
     if (!retry && !ownBooking && boardingAssistance && eff.boarding_assistance_available !== true) {
       setError(commandMessage("unsupported"));
       return;
@@ -412,9 +464,15 @@ export default function RideSheet({
       const guestBookingNonce = authStatus === "guest"
         ? rememberGuestBookingDraft(ride.id, {
           seats, pickupStop, dropoffStop, meeting: meetPickup, alighting: meetDropoff, frontSeat, minor, forAnother, payMethod,
-          largeBaggage, routeDetour, boardingAssistance, ...(baggageSeats > 0 && { baggageSeats }),
+          largeBaggage, routeDetour, boardingAssistance,
+          ...(childRestraintMode !== "mixed" && { childRestraintMode }), ...(baggageSeats > 0 && { baggageSeats }),
+          ...(childRestraintMode === "driver" && { childRestraintRequest }),
         }, ownerGeneration)
         : undefined;
+      if (authStatus === "guest" && childRestraintMode !== undefined && !guestBookingNonce) {
+        setError(commandMessage("storage"));
+        return;
+      }
       // All guest choices travel only inside the bounded, one-use draft, never independently in history.
       navigate("/login", { state: { from: "/rides/" + ride.id, guestBooking: true,
         ...(guestBookingNonce ? { guestBookingNonce } : {}) } });
@@ -482,6 +540,8 @@ export default function RideSheet({
         }),
         ...(eff.direct_booking_policy_v52 && routeDetour ? { route_detour: true } : {}),
         ...(boardingAssistance ? { boarding_assistance: true } : {}),
+        ...(!useSurcharge && childRestraintMode !== undefined && childRestraintMode !== "mixed" && { child_restraint_mode: childRestraintMode }),
+        ...(!useSurcharge && childRestraintMode === "driver" && { child_restraint_request: childRestraintRequest }),
         pickup_stop: pickupStop!,
         dropoff_stop: dropoffStop!,
         // RS-03 А: точки встречи/высадки по желанию; clear не шлём вовсе при создании.
@@ -512,8 +572,12 @@ export default function RideSheet({
       // подтверждает НОВЫЕ условия, а серверный текст объясняет, что именно поменялось (RS-02 В).
       const rejectionCode = failure instanceof BookingCommandProblem ? failure.code : e instanceof ApiError ? e.code : null;
       updateRideTerms(rejectionCode, ac.signal);
+      if (rejectionCode === CHILD_RESTRAINT_BOOKING_UNAVAILABLE) {
+        setChildRestraintResult({ key: childRestraintKey, status: "off" });
+      }
       const msg =
         rejectionCode === BOOKING_TRAVELER_COUNT_UNAVAILABLE ? compositionWarning
+          : rejectionCode === CHILD_RESTRAINT_BOOKING_UNAVAILABLE ? childRestraintUnavailable(appText)
           : e instanceof ApiError && e.message ? e.message
           : failure instanceof BookingCommandProblem && failure.kind === "rejected" ? bookingRefusalMessage(appText, rejectionCode)
           : failure instanceof BookingCommandProblem ? commandMessage(failure.kind)
@@ -567,7 +631,7 @@ export default function RideSheet({
               {appText("Багаж", "Багаж")}
             </span>
           )}
-          {ride.child_seat && (
+          {ride.child_seat && childRestraintStatus === "off" && childRestraintMode === undefined && (
             <span className="badge badge--mint">
               <YuChildSeat size={13} className="amenity-ic" />
               {appText("Детское кресло", "Бала урыны")}
@@ -819,6 +883,42 @@ export default function RideSheet({
           </>
         )}
 
+        {showBookingTerms && (childRestraintStatus !== "off" || childRestraintMode !== undefined) && (
+          <>
+            {(childRestraintStatus === "on" || childRestraintMode !== undefined) &&
+              <BookingChildRestraintChoice rideId={ride.id} mode={childRestraintMode}
+                stock={driverStock} request={childRestraintRequest} maxTravelers={maxChildRestraints}
+                isGroup={!forAnother && seats - baggageSeats > 1}
+                disabled={busy || childRestraintStatus !== "on"}
+                onChange={mode => { setChildRestraintMode(mode); setError(null); }}
+                onRequestChange={value => { setChildRestraintRequest(value); setError(null); }} />}
+            {childRestraintMode === "driver" && childRestraintStatus === "on" && childRestraintRequestInvalid &&
+              <p role="status" className="sheet__note">{driverStock
+                ? appText("Укажи нужные кресла и бустеры по числу пассажиров и запасу рейса.",
+                    "Кәрәкле ултырғыстарҙы һәм бустерҙарҙы юлсылар һанына һәм рейстағы запасҡа ҡарап күрһәт.")
+                : appText("Кресло водителя пока нельзя запросить. Выбери другой вариант.",
+                    "Йөрөтөүсенең ултырғысын әлегә һорап булмай. Икенсе ысулды һайла.")}</p>}
+            {surchargeRestraintConflict && <p role="status" className="sheet__note">
+              {appText("Кресло и отдельную доплату за багаж пока нельзя указать в одной заявке.",
+                "Ултырғысты һәм йөк өсөн айырым өҫтәмә хаҡты бер заявкала күрһәтеп булмай.")}
+            </p>}
+            {childRestraintStatus === "loading" && <p role="status" className="sheet__note">
+              {appText("Проверяем условия для детского кресла…", "Балалар ултырғыһы шарттарын тикшерәбеҙ…")}
+            </p>}
+            {(childRestraintStatus === "error" || (childRestraintStatus === "off" && childRestraintMode !== undefined)) && <>
+              <p role="status" className="sheet__note">{childRestraintUnavailable(appText)}</p>
+              {checkChildRestraint && <button type="button" className="btn-ghost" onClick={() => {
+                setError(null);
+                setChildRestraintAttempt(attempt => attempt + 1);
+              }}>{appText("Повторить проверку", "Ҡабат тикшерергә")}</button>}
+            </>}
+            {childRestraintStatus === "on" && !childRestraintVersionAvailable && <p role="status" className="sheet__note">
+              {appText("Не удалось получить условия поездки. Открой поездку заново.",
+                "Сәфәр шарттарын алып булманы. Сәфәрҙе яңынан ас.")}
+            </p>}
+          </>
+        )}
+
         {!parcelCategory && !ownBooking && !unresolved && !conflictBookingId && (
           eff.women_only && !forAnother ? null : <>
             <label className="list-row list-row--check">
@@ -966,6 +1066,7 @@ export default function RideSheet({
           <div className="sheet__note">
             <p role="status">{commandMessage("unknown")}</p>
             <p>{appText("Если бронь уже создана, покажем её.", "Бронь яһалған булһа, уны күрһәтербеҙ.")}</p>
+            <BookingChildRestraintSummary mode={command.childRestraintMode} request={command.childRestraintRequest} status="selected" />
             {retryInput && !ownBooking && <>
               <p>{appText("Количество мест", "Урындар һаны")}: {retryInput.seats}</p>
               {retryInput.seats !== undefined && <BookingCompositionSummary seats={retryInput.seats}
@@ -999,7 +1100,7 @@ export default function RideSheet({
           className="btn-primary sheet__cta"
           onClick={() => book(unresolved && !ownBooking)}
           disabled={busy || (!unresolved && travelerDetourConflict) ||
-            (!unresolved && !ownBooking && (!recoveredBooking || canRebook) && (blockedComposition || surchargeBlocked)) ||
+            (!unresolved && !ownBooking && (!recoveredBooking || canRebook) && (blockedComposition || surchargeBlocked || childRestraintBlocked)) ||
             (!isAuthed && (travelerConflict || seats > available)) || (isAuthed && !ownBooking && (restoringCommand ||
             ((!recoveredBooking || canRebook) && ((!retryInput && (!pickupReady || seats < 1 || seats > available)) ||
               (unresolved && parcelCategory && !features.parcels) ||

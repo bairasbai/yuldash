@@ -1,8 +1,9 @@
-import { ApiError, apiCommand } from "./client";
+import { ApiError, apiGet, apiCommand } from "./client";
 import type { BookingRow, CreateBookingInput } from "./bookings";
 import { MAX_BAGGAGE_SURCHARGE_RUBLES, readBaggageSurchargeCapability } from "./baggageFareAgreement";
 import { commandFingerprint } from "../utils/commandFingerprint";
 import { BOOKING_TRAVELER_COUNT_UNAVAILABLE, validBaggageSeats, validBookingComposition } from "../utils/bookingComposition";
+import { validChildRestraintSelection } from "../utils/childRestraint";
 import { readBookingCommand, reserveBookingCommand, resolveBookingCommand, type BookingCommand, type BookingCommandOwner, type PublicBookingSelection } from "../utils/bookingCommandStore";
 
 export { bookingCommandOwner, readBookingCommand } from "../utils/bookingCommandStore";
@@ -10,11 +11,13 @@ export type { BookingCommand } from "../utils/bookingCommandStore";
 export const BOOKING_COMMAND_SCOPE = "booking.create";
 export const BOOKING_RETRY_WINDOW = 24 * 60 * 60 * 1000;
 
+export const CHILD_RESTRAINT_BOOKING_UNAVAILABLE = "child_restraint_booking_unavailable";
+
 const publicBookingFields = new Set([
   "ride_id", "pickup_stop", "dropoff_stop", "seats", "expected_price", "expected_terms_version", "expected_booking_mode",
   "pay_method", "pay_amount", "front_seat", "large_baggage", "route_detour", "boarding_assistance",
   "traveler_count", "baggage_seats", "expected_codriver_version",
-  "baggage_surcharge_rubles", "baggage_fare_accepted",
+  "baggage_surcharge_rubles", "baggage_fare_accepted", "child_restraint_mode", "child_restraint_request",
 ]);
 
 function optionalUnsignedInteger(value: number | undefined): boolean {
@@ -35,9 +38,40 @@ function validBaggageSurcharge(body: CreateBookingInput): boolean {
     body.pay_amount === undefined && body.traveler_name === undefined && body.boarding_assistance === undefined;
 }
 
+function validChildRestraintInput(body: CreateBookingInput): boolean {
+  return (body.child_restraint_mode === undefined ||
+    (body.expected_terms_version !== undefined && optionalUnsignedInteger(body.expected_terms_version) &&
+      !hasBaggageSurcharge(body))) &&
+    validChildRestraintSelection(body.child_restraint_mode, body.child_restraint_request, body.traveler_count ?? 1);
+}
+
+type BookingCapabilities = {
+  traveler_name?: boolean;
+  boarding_assistance?: boolean;
+  traveler_count?: boolean;
+  child_restraint?: boolean;
+  driver_child_restraint?: boolean;
+};
+
+async function bookingCapabilities(signal: AbortSignal, owner?: BookingCommandOwner): Promise<BookingCapabilities | undefined> {
+  try {
+    return owner
+      ? await apiCommand("/bookings/capabilities", owner, { method: "GET", signal })
+      : await apiGet<BookingCapabilities>("/bookings/capabilities", { auth: false, cache: "no-store", signal });
+  } catch (error) {
+    if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
+  }
+}
+
+export async function fetchChildRestraintCapability(signal: AbortSignal) {
+  const capabilities = await bookingCapabilities(signal);
+  const enabled = capabilities?.child_restraint === true;
+  return { enabled, driver: enabled && capabilities?.driver_child_restraint === true };
+}
+
 function publicBookingSelection(body: CreateBookingInput): PublicBookingSelection | undefined {
   if (Object.entries(body).some(([field, value]) => value !== undefined && !publicBookingFields.has(field))) return;
-  if (hasBaggageSurcharge(body) && !validBaggageSurcharge(body)) return;
+  if ((hasBaggageSurcharge(body) && !validBaggageSurcharge(body)) || !validChildRestraintInput(body)) return;
   const { pickup_stop: pickup, dropoff_stop: dropoff, seats, expected_price: price,
     pay_method: payMethod, pay_amount: payAmount, front_seat: frontSeat,
     large_baggage: largeBaggage, route_detour: routeDetour, boarding_assistance: boardingAssistance,
@@ -90,6 +124,8 @@ export async function restorePublicBookingInput(command: BookingCommand): Promis
     ...(selection.largeBaggage !== undefined && { large_baggage: selection.largeBaggage }),
     ...(selection.routeDetour !== undefined && { route_detour: selection.routeDetour }),
     ...(selection.boardingAssistance === true && { boarding_assistance: true }),
+    ...(command.childRestraintMode !== undefined && { child_restraint_mode: command.childRestraintMode }),
+    ...(command.childRestraintRequest !== undefined && { child_restraint_request: command.childRestraintRequest }),
     ...(selection.travelerCount !== undefined && { traveler_count: selection.travelerCount }),
     ...(selection.baggageSeats !== undefined && { baggage_seats: selection.baggageSeats }),
     ...(selection.baggageSurchargeRubles !== undefined && {
@@ -128,7 +164,8 @@ function checkedBooking(value: BookingRow | null, rideId: number, userId: number
 async function sendBookingCommand(
   owner: BookingCommandOwner, command: BookingCommand, body: string, signal: AbortSignal,
 ): Promise<BookingRow> {
-  const path = command.withBaggageSurcharge ? "/bookings/with-baggage-surcharge/commands/v1" : command.withTravelerCount
+  const path = command.childRestraintMode !== undefined ? "/bookings/with-child-restraint/commands/v1"
+    : command.withBaggageSurcharge ? "/bookings/with-baggage-surcharge/commands/v1" : command.withTravelerCount
     ? command.boardingAssistance ? "/bookings/with-boarding-assistance-and-traveler-count/commands/v1"
       : "/bookings/with-traveler-count/commands/v1"
     : command.boardingAssistance ? "/bookings/with-boarding-assistance/commands/v1"
@@ -155,7 +192,10 @@ export async function createBooking(
   const boardingAssistance = body.boarding_assistance === true;
   const withTravelerCount = body.traveler_count !== undefined || body.baggage_seats !== undefined;
   const withBaggageSurcharge = hasBaggageSurcharge(body);
-  if (withBaggageSurcharge && !validBaggageSurcharge(body)) throw new BookingCommandProblem("changed");
+  const childRestraintMode = body.child_restraint_mode;
+  if ((withBaggageSurcharge && !validBaggageSurcharge(body)) || !validChildRestraintInput(body)) {
+    throw new BookingCommandProblem("changed");
+  }
   if (withTravelerCount && (forAnother || body.seats === undefined ||
       !validBookingComposition(body.seats, body.traveler_count, body.baggage_seats) ||
       !validBaggageSeats(body.baggage_seats, body.seats, body.large_baggage === true))) {
@@ -163,12 +203,11 @@ export async function createBooking(
   }
   if (withBaggageSurcharge && !retry) {
     if (!await readBaggageSurchargeCapability(owner, signal)) throw new BookingCommandProblem("unsupported");
-  } else if ((forAnother || boardingAssistance || withTravelerCount) && !retry) {
-    let capability: { traveler_name?: boolean; boarding_assistance?: boolean; traveler_count?: boolean } | undefined;
-    try {
-      capability = await apiCommand("/bookings/capabilities", owner, { method: "GET", signal });
-    } catch (error) {
-      if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
+  } else if ((forAnother || boardingAssistance || withTravelerCount || childRestraintMode !== undefined) && !retry) {
+    const capability = await bookingCapabilities(signal, owner);
+    if (childRestraintMode !== undefined && (capability?.child_restraint !== true ||
+        (childRestraintMode === "driver" && capability?.driver_child_restraint !== true))) {
+      throw new BookingCommandProblem("unsupported", undefined, undefined, CHILD_RESTRAINT_BOOKING_UNAVAILABLE);
     }
     if (withTravelerCount && capability?.traveler_count !== true) {
       throw new BookingCommandProblem("unsupported", undefined, undefined, BOOKING_TRAVELER_COUNT_UNAVAILABLE);
@@ -198,13 +237,13 @@ export async function createBooking(
     }
     // Cold recovery rebuilds public fields independently. Use stable bytes for this new protocol.
     const snapshot = await commandFingerprint(BOOKING_COMMAND_SCOPE, body.ride_id, preparedInput,
-      withTravelerCount || preparedInput.expected_codriver_version !== undefined);
+      withTravelerCount || preparedInput.expected_codriver_version !== undefined || childRestraintMode !== undefined);
     if (snapshot.wireBody === undefined) throw new Error("Missing booking body");
     wireBody = snapshot.wireBody;
     if (current) {
       if (Boolean(current.forAnother) !== forAnother || Boolean(current.boardingAssistance) !== boardingAssistance ||
           Boolean(current.withTravelerCount) !== withTravelerCount || Boolean(current.withBaggageSurcharge) !== withBaggageSurcharge ||
-          current.hash !== snapshot.payloadHash) {
+          current.childRestraintMode !== childRestraintMode || current.hash !== snapshot.payloadHash) {
         throw new BookingCommandProblem("changed", current);
       }
       const age = Date.now() - current.createdAt;
@@ -218,7 +257,7 @@ export async function createBooking(
       const reservation = await reserveBookingCommand(owner, body.ride_id, snapshot.payloadHash,
         prior && prior.state !== "unknown" ? prior.key : undefined, body.expected_terms_version ?? null,
         forAnother, publicSelection, boardingAssistance, withTravelerCount, preparedInput.expected_booking_mode,
-        preparedInput.expected_codriver_version, withBaggageSurcharge);
+        preparedInput.expected_codriver_version, withBaggageSurcharge, childRestraintMode, preparedInput.child_restraint_request);
       if (reservation.status === "full") throw new BookingCommandProblem("full");
       if (reservation.status === "existing") throw new BookingCommandProblem("unknown", reservation.command);
       command = reservation.command;
@@ -232,6 +271,9 @@ export async function createBooking(
     onPrepared?.(command.key, preparedInput);
     return await sendBookingCommand(owner, command, wireBody, signal);
   } catch (error) {
+    if (command.childRestraintMode !== undefined && error instanceof ApiError && [404, 405].includes(error.status)) {
+      throw new BookingCommandProblem("unsupported", command, undefined, CHILD_RESTRAINT_BOOKING_UNAVAILABLE);
+    }
     if (!command.withTravelerCount && (command.forAnother || command.boardingAssistance) &&
         error instanceof ApiError && [404, 405].includes(error.status)) {
       throw new BookingCommandProblem("unsupported", command);

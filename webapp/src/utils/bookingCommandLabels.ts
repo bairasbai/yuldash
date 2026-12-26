@@ -39,6 +39,14 @@ export function bookingRefusalMessage(appText: (ru: string, ba: string) => strin
       "Башҡа кеше өсөн әлегә юлдан ситкә инмәй генә бронларға була.");
     case "booking_traveler_count_unavailable": return appText("Указать число людей в этой брони пока нельзя.",
       "Был брондә кешеләр һанын әлегә күрһәтеп булмай.");
+    case "child_restraint_driver_confirmation_unavailable": return appText("Запросить кресло водителя пока нельзя.",
+      "Йөрөтөүсенең ултырғысын әлегә һорап булмай.");
+    case "child_restraint_stock_unavailable": return appText("Водитель ещё не указал запас кресел для этой машины.",
+      "Йөрөтөүсе был машина өсөн ултырғыстар запасын әлегә күрһәтмәгән.");
+    case "child_restraint_capacity_taken": return appText("На этом участке не хватает нужных кресел или бустеров.",
+      "Был участкала кәрәкле ултырғыстар йәки бустерҙар етмәй.");
+    case "child_restraint_request_count": return appText("Укажи нужные кресла и бустеры по числу пассажиров.",
+      "Кәрәкле ултырғыстарҙы һәм бустерҙарҙы юлсылар һанына ҡарап күрһәт.");
     case "booking_traveler_conflict": return appText("У тебя уже есть бронь с другими данными пассажира.",
       "Һинең юлсы мәғлүмәттәре икенсе булған бронең бар.");
     default: return appText("Сервер отклонил запрос на бронь.", "Сервер бронлау һорауын кире ҡаҡты.");

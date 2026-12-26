@@ -69,6 +69,7 @@ internal data class DriverDecisionUi(
     val blocked: (Int) -> Boolean,
     val confirm: (Int) -> Unit,
     val confirmAssisted: (Int) -> Unit,
+    val confirmChildRestraint: (Int, com.yuldash.app.data.ChildRestraintConfirmation) -> Unit,
     val confirmBaggage: (Int, String) -> Unit,
     val decline: (Int) -> Unit,
     val noShow: suspend (Int) -> Result<BookingDecisionOutcome>,
@@ -144,7 +145,7 @@ internal fun rememberDriverDecisionRecovery(
                     OfflineTripSnapshots.terminal(ticket, id, status)
                 }
                 if (!isCurrent()) return Result.failure(stale)
-                if (it.noShow || it.appliedDriverStatus == "done") DriverGpsActions.closed(id)
+                if (it.noShow || it.childRestraintRefusal || it.appliedDriverStatus == "done") DriverGpsActions.closed(id)
                 outcome = it
                 if (it.state != CommandIntent.State.Unknown) onResult()
                 if (recovering && it.state == CommandIntent.State.Applied) applyRecovered(id, it)
@@ -193,8 +194,10 @@ internal fun rememberDriverDecisionRecovery(
                 pending.forEach { decision ->
                     val label = when (decision.action) {
                         BookingDecisionAction.Confirm, BookingDecisionAction.ConfirmAssisted -> appText("Подтверждение брони", "Бронды раҫлау")
+                        BookingDecisionAction.ConfirmChildRestraint -> appText("Подтверждение кресел и бустеров", "Ултырғыстарҙы һәм бустерҙарҙы раҫлау")
                         BookingDecisionAction.ConfirmBaggage -> appText("Подтверждение багажа и брони", "Багажды һәм бронды раҫлау")
                         BookingDecisionAction.NoShow -> appText("Отметка о неявке", "Килмәү билдәһе")
+                        BookingDecisionAction.ChildRestraintRefusal -> childRestraintIncidentLabel()
                         BookingDecisionAction.Boarded -> appText("Отметка о посадке", "Ултырыу билдәһе")
                         BookingDecisionAction.DriverDone -> appText("Отметка о завершении", "Тамамлау билдәһе")
                         else -> appText("Отклонение брони", "Бронды кире ҡағыу")
@@ -242,6 +245,9 @@ internal fun rememberDriverDecisionRecovery(
         confirm = { id -> launch(id, BookingDecisionAction.Confirm) { BookingDecisionApi.decide(generation, id, BookingDecisionAction.Confirm) } },
         confirmAssisted = { id -> launch(id, BookingDecisionAction.ConfirmAssisted) {
             BookingDecisionApi.decide(generation, id, BookingDecisionAction.ConfirmAssisted)
+        } },
+        confirmChildRestraint = { id, confirmation -> launch(id, BookingDecisionAction.ConfirmChildRestraint) {
+            BookingDecisionApi.decide(generation, id, BookingDecisionAction.ConfirmChildRestraint, childRestraint = confirmation)
         } },
         confirmBaggage = { id, version -> launch(id, BookingDecisionAction.ConfirmBaggage) {
             BookingDecisionApi.decide(generation, id, BookingDecisionAction.ConfirmBaggage, baggageVersion = version)
@@ -293,12 +299,14 @@ internal suspend fun DriverDecisionUi.sendDriverStatus(id: Int, action: BookingD
 private fun driverDecisionMessage(result: BookingDecisionOutcome, useServerText: Boolean): String = when (result.state) {
     CommandIntent.State.Unknown -> appText("Решение пока неизвестно. Его можно повторить или закрыть.", "Ҡарар әлегә билдәһеҙ. Уны ҡабатларға йәки ябырға мөмкин.")
     CommandIntent.State.Closed -> appText("Запрос закрыт. Можно ответить заново.", "Һорау ябылды. Яңынан яуап бирергә мөмкин.")
-    CommandIntent.State.Rejected -> result.rejectionMessage?.takeIf { useServerText }
+    CommandIntent.State.Rejected -> childRestraintRejectionText(result.rejectionCode)
+        ?: result.rejectionMessage?.takeIf { useServerText }
         ?: appText("Сервер отклонил действие. Проверь статус брони.", "Сервер ғәмәлде кире ҡаҡты. Бронь торошон тикшер.")
     CommandIntent.State.Applied -> when (result.bookingStatus) {
         "confirmed" -> if (result.appliedDriverStatus == "boarded") appText("Посадка исправлена.", "Ултырыу төҙәтелде.")
             else appText("Бронь подтверждена.", "Бронь раҫланды.")
         "cancelled" -> when {
+            result.childRestraintRefusal -> appText("Посадка отменена. Разбор открыт", "Ултыртыу кире алынды. Тикшереү асылды")
             result.noShow -> appText("Отмечена неявка. Место вернулось в поездку.", "Килмәгәнлек билдәләнде. Урын сәфәргә ҡайтты.")
             result.declined -> appText("Бронь отклонена.", "Бронь кире ҡағылды.")
             else -> appText("Бронь отменена.", "Бронь кире алынды.")

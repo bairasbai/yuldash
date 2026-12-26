@@ -40,6 +40,45 @@ const ownerA = () => api.bookingCommandOwner(user, "generation-a");
 const problem = kind => error => error instanceof api.BookingCommandProblem && error.kind === kind;
 
 await restore();
+const childBody = {
+  ride_id: 12, seats: 2, traveler_count: 2, baggage_seats: 0, pickup_stop: "Баймак", dropoff_stop: "Сибай",
+  expected_price: 400, expected_terms_version: 5, expected_booking_mode: "manual",
+  boarding_assistance: true, child_restraint_mode: "driver", child_restraint_request: { seats: 1, boosters: 1 },
+};
+const childPosts = [];
+let driverChildRestraint = false;
+globalThis.fetch = async (url, options) => {
+  assert.equal(new URL(url).origin, "https://booking.test");
+  const path = new URL(url).pathname;
+  if (options.method === "GET") {
+    assert.equal(path, "/bookings/capabilities");
+    return reply({ child_restraint: true, driver_child_restraint: driverChildRestraint, traveler_count: true, boarding_assistance: true });
+  }
+  assert.equal(path, "/bookings/with-child-restraint/commands/v1");
+  const command = await api.readBookingCommand(ownerA(), childBody.ride_id);
+  assert.equal(command.key, options.headers["Idempotency-Key"]);
+  assert.deepEqual(JSON.parse(options.body), childBody);
+  childPosts.push([command.key, options.body]);
+  if (childPosts.length === 1) throw new TypeError("response lost");
+  return reply(booking);
+};
+await assert.rejects(api.createBooking(childBody, signal(), ownerA()), problem("unsupported"));
+assert.equal(await api.readBookingCommand(ownerA(), childBody.ride_id), undefined);
+driverChildRestraint = true;
+await assert.rejects(api.createBooking({ ...childBody, child_restraint_mode: "mixed" }, signal(), ownerA()), problem("changed"));
+await assert.rejects(api.createBooking(childBody, signal(), ownerA(), undefined, false, undefined, ["Баймак", "Сибай"]),
+  problem("unknown"));
+const childPending = await restarted.readBookingCommand(ownerA(), childBody.ride_id);
+const childRestored = await restarted.restorePublicBookingInput(childPending);
+assert.deepEqual(JSON.parse(JSON.stringify(childRestored)), childBody);
+await assert.rejects(restarted.createBooking({ ...childRestored, child_restraint_request: { seats: 2, boosters: 0 } },
+  signal(), ownerA(), childPending, true), { kind: "changed" });
+assert.equal(childPosts.length, 1);
+assert.equal((await restarted.createBooking(childRestored, signal(), ownerA(), childPending, true)).id, booking.id);
+assert.deepEqual(childPosts[0], childPosts[1]);
+console.log("PASS child equipment, price, assistance, consent terms and idempotency key survive a cold booking retry");
+
+await restore();
 const keys = [];
 globalThis.fetch = async (url, options) => {
   assert.equal(new URL(url).origin, "https://booking.test");

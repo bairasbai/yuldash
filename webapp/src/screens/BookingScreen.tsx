@@ -39,6 +39,7 @@ import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { BookingTraveler } from "../components/BookingTraveler";
 import { BookingCompositionSummary } from "../components/BookingComposition";
+import { BookingChildRestraintSummary } from "../components/BookingChildRestraint";
 import BoardingWait from "../components/BoardingWait";
 import PassengerScheduleOffer from "../components/PassengerScheduleOffer";
 import ShareTripCard from "../components/ShareTripCard";
@@ -330,6 +331,8 @@ export default function BookingScreen() {
               driverName={d.driver_name} stage="cancelled" />
           )}
 
+          <BookingChildRestraintSummary mode={d.child_restraint_mode} status={d.status}
+            request={d.child_restraint_request} confirmed={d.child_restraint_confirmed} />
           {d.boarding_assistance && (
             <p className="sheet__note">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</p>
           )}

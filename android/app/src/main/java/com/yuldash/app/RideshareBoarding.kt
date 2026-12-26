@@ -107,6 +107,7 @@ internal fun DriverBoardingControls(
     initialNoShowTerms: NoShowTerms? = null,
     meetingVersion: Int? = null,
     onArrivalChanged: () -> Unit = {},
+    childRestraintRefusalAvailable: Boolean = false,
 ) {
     val rowScope = rememberCoroutineScope()
     val scope = boardingScope ?: rowScope
@@ -126,6 +127,11 @@ internal fun DriverBoardingControls(
         } else {
             onBoardingResult(result.copy(status = status))
         }
+    }
+    if (childRestraintRefusalAvailable && shown == "confirmed") {
+        ChildRestraintRefusal(bookingId, available = true, stageDecisions,
+            isCurrent = { ApiClient.isCurrentSession(boardingOwner) && !marking && !stageActions.isPending(bookingId) },
+            onApplied = { shown = "cancelled" })
     }
     AnimatedContent(targetState = shown, modifier = modifier.fillMaxWidth(), label = "driverBoarding") { state ->
         when (state) {

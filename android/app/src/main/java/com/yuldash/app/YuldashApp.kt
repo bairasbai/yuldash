@@ -73,34 +73,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.filled.Pets
-import androidx.compose.material.icons.filled.ChildCare
-import androidx.compose.material.icons.filled.Woman
-import androidx.compose.material.icons.filled.SmokingRooms
-import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material.icons.filled.AddBox
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.AddRoad
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.QuestionAnswer
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.ArrowBackIosNew
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EventSeat
 import androidx.compose.material.icons.filled.Flag
@@ -1418,6 +1398,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 var largeBaggage by rememberSaveable { mutableStateOf(guestChoices?.largeBaggage == true) }
                 var selectedBaggageSeats by rememberSaveable { mutableIntStateOf(guestChoices?.baggageSeats ?: 0) }
                 var boardingAssistance by rememberSaveable { mutableStateOf(guestChoices?.boardingAssistance == true) }
+                val childRestraint = rememberChildRestraintSelection(displayedRide, displayedBookingId == null,
+                    displayedRevision, displayedSession, guestChoices, ::isDisplayedBookingUnchanged)
                 var routeDetour by rememberSaveable { mutableStateOf(guestChoices?.routeDetour == true) }
                 val seatSelection = vm.groupSeatSelection(displayedSession)
                 var selectedSeats by rememberBookingSeats(seatSelection?.revision ?: 0,
@@ -1482,6 +1464,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             val original = recovery.preparedRetry?.takeIf { it.rideId == rid }
                             if (rid != null && !bookingInFlight && recovery.canSubmit && displayedRide != null &&
                                 (original != null || (!rideCategoryClosed(displayedRide.category) &&
+                                    (recovery.retry || childRestraint.ready(restraintTravelerLimit(displayedRide, selectedSeats, baggageSeats, travelerName != null), baggageSurcharge != null)) &&
                                     (!routeDetour || travelerName == null) &&
                                     (!boardingAssistanceForBooking || displayedRide.boardingAssistanceAvailable || recovery.retry) &&
                                     (travelerName != null || baggageSeats == 0 || displayedRide.travelerCountAvailable) &&
@@ -1496,6 +1479,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                                             selectedSeats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat,
                                             pickupStop, dropoffStop, meetPickup, meetDropoff, travelerName, largeBaggage,
                                             routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode, baggageSurcharge, ::canSubmitShownTerms,
+                                            childRestraintMode = childRestraint.mode.takeUnless { recovery.retry },
+                                            childRestraintRequest = childRestraint.request.takeUnless { recovery.retry },
                                         ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
                                         if (!isDisplayedBookingCurrent()) return@launch
                                         ApiClient.runIfCurrentSession(displayedSession) {
@@ -1547,6 +1532,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     baggageSeats = baggageSeats, onBaggageSeatsChange = { selectedBaggageSeats = it },
                     routeDetour = routeDetour, onRouteDetourChange = { routeDetour = it },
                     boardingAssistance = boardingAssistanceForBooking, onBoardingAssistanceChange = { boardingAssistance = it },
+                    childRestraint = childRestraint,
                     selectedSeats = selectedSeats, onSeatsChange = { if (!bookingInFlight) {
                         selectedBaggageSeats = boundedBaggageSeats(it, baggageSeats)
                         selectedSeats = it
@@ -1562,11 +1548,13 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     trustedContacts = trustedContacts,
                     onTrustedContacts = { openTrustedContacts(returnScreen = Screen.Booking) },
                     onGuestBooking = if (guestForm) { minor, forAnother, payMethod ->
+                        if (!childRestraint.ready(restraintTravelerLimit(displayedRide, selectedSeats, baggageSeats, forAnother))) return@BookingScreen
                         withGuestBookingRide(displayedRide, displayedSession, ::isDisplayedBookingUnchanged) { ride, rideId ->
                             val draft = GuestBookingDraft(
                                 rideId, ride.termsVersion, routePlaces(ride), meetingDraft.pickup, meetingDraft.dropoff,
                                 selectedSeats, frontSeat, minor, forAnother, payMethod, largeBaggage, routeDetour, boardingAssistance,
                                 baggageSeats = if (forAnother) 0 else baggageSeats,
+                                childRestraintMode = childRestraint.mode, childRestraintRequest = childRestraint.request,
                             )
                             vm.openGuestBookingLogin(draft, displayedSession) { destinationAfterLogin = null }
                         }

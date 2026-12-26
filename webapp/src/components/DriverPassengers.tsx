@@ -40,6 +40,8 @@ import { LoadingList } from "./States";
 import { IconProfile, IconStar } from "./Icons";
 import FileIncidentCard from "./FileIncidentCard";
 import DriverBoarding from "./DriverBoarding";
+import { BookingChildRestraintSummary } from "./BookingChildRestraint";
+import { ChildRestraintRefusal } from "./ChildRestraintRefusal";
 import DriverNoShow from "./DriverNoShow";
 import { SectionHeader } from "./cabinetUi";
 import { pluralRu } from "../utils/format";
@@ -121,6 +123,7 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
   const rows = loaded.session === session ? loaded.rows : NO_ROWS;
   useCompletedContactExpiry(rows.map(row => row.status === "done" ? row.completedContactDeadline : undefined));
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [restraintBlocked, setRestraintBlocked] = useState<Record<number, boolean>>({});
   const [note, setNote] = useState("");
   /** Оценка в ДВА шага, как в Android (ProfileScreen.kt): выбрал звёзды → «Отправить оценку».
    *  Раньше первое касание сразу уходило на сервер: промахнулся по первой звезде — человеку
@@ -360,6 +363,8 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
           from={b.from_city} to={b.to_city} pausedMeetingPoints={b.paused_points} />}
       <MeetingPointNote b={b} onChanged={reload} />
       <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
+      <BookingChildRestraintSummary mode={b.child_restraint_mode} status={b.status}
+        request={b.child_restraint_request} confirmed={b.child_restraint_confirmed} />
       <DriverProposalAnswer key={`${session}:${b.booking_id}`} b={b} onDone={reload} />
     </div>
   );
@@ -380,7 +385,8 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
             {riding.map((b) => {
               const st = String(b.status);
               const pickupPaused = b.paused_points?.includes("pickup") === true;
-              const stageBlocked = !stages.ready || stages.busy || stages.pending.some(row => row.bookingId === b.booking_id);
+              const stageBlocked = !stages.ready || stages.busy || stages.pending.some(row => row.bookingId === b.booking_id) ||
+                restraintBlocked[b.booking_id] === true;
               return (
                 <div key={b.booking_id} className="list-row list-row--stack">
                   {passengerMain(b)}
@@ -399,6 +405,10 @@ export default function DriverPassengers({ onOpenTrip, reloadKey = 0 }: { onOpen
                     {appText("Открыть поездку", "Сәфәрҙе асыу")}
                   </button>
 
+                  <ChildRestraintRefusal bookingId={b.booking_id} available={st === CONFIRMED && b.child_restraint_refusal_available === true}
+                    disabled={busyId === b.booking_id || !stages.ready || stages.busy || stages.pending.some(row => row.bookingId === b.booking_id)}
+                    onChanged={reload} onBlocked={blocked => setRestraintBlocked(previous => previous[b.booking_id] === blocked
+                      ? previous : { ...previous, [b.booking_id]: blocked })} />
                   {/* Посадку отмечает водитель: «Сел» рядом с «Не вышел» (решение 17.10.2026). */}
                   {st === CONFIRMED && !pickupPaused && (
                     <DriverBoarding bookingId={b.booking_id} rideId={b.ride_id} status={st} onChanged={reload} onError={setNote}

@@ -77,32 +77,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.filled.Pets
-import androidx.compose.material.icons.filled.ChildCare
-import androidx.compose.material.icons.filled.Woman
-import androidx.compose.material.icons.filled.SmokingRooms
-import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material.icons.filled.AddBox
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.EscalatorWarning
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.AddRoad
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.ArrowBackIosNew
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
@@ -112,7 +93,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.text.font.FontStyle
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EventSeat
 import androidx.compose.material.icons.filled.Flag
@@ -327,6 +307,7 @@ internal fun BookingScreen(
     routeDetour: Boolean = false, onRouteDetourChange: (Boolean) -> Unit = {},
     boardingAssistance: Boolean = false, onBoardingAssistanceChange: (Boolean) -> Unit = {},
     baggageSeats: Int = 0, onBaggageSeatsChange: (Int) -> Unit = {},
+    childRestraint: ChildRestraintSelection? = null,
     trustedContacts: List<TrustedContact> = emptyList(),
     onTrustedContacts: () -> Unit = {},
     onGuestBooking: ((Boolean, Boolean, String) -> Unit)? = null,
@@ -531,7 +512,7 @@ internal fun BookingScreen(
         onRosterChanged = { recovery?.requireFreshTerms() },
     )
     val timing = timingForm.timing?.takeIf { it.valid }
-    val personalReview = ride.directBookingPolicyV52 && (largeBaggage || routeDetour || boardingAssistance || minorPassenger || forAnother)
+    val personalReview = ride.directBookingPolicyV52 && (largeBaggage || routeDetour || boardingAssistance || minorPassenger || forAnother || childRestraint?.requiresDriver == true)
     val baggageFareForm = rememberBookingBaggageForm(
         bookingBaggageTerms(displayRide, selectedSeats, pickupStop, dropoffStop, meetPickup, meetDropoff, routeDetour, payMethod),
         detailsSession,
@@ -563,9 +544,11 @@ internal fun BookingScreen(
         canOpenActiveTrip -> appText("Открыть поездку", "Сәфәрҙе асыу")
         else -> appText("Ждём водителя", "Йөрөтөүсене көтәбеҙ")
     }
+    val restraintTravelerLimit = restraintTravelerLimit(displayRide, selectedSeats, baggageSeats, forAnother)
     val primaryEnabled = if (bookingId == null) !bookingBusy && recovery?.canSubmit != false &&
         (canRepeatOriginal || (canCreateBooking && timingForm.status == BookingTimingStatus.Ready &&
             requiredContactsReady && travelerReady && !forAnotherDetourBlocked &&
+            (recovery?.retry == true || childRestraint?.ready(restraintTravelerLimit, baggageFareForm.selected) != false) &&
             (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
             (!boardingAssistance || displayRide.boardingAssistanceAvailable || recovery?.retry == true) &&
             (!baggageFareForm.selected || baggageFareForm.consent != null && bookingMode == "manual") &&
@@ -963,6 +946,11 @@ internal fun BookingScreen(
                 if ((displayRide.boardingAssistanceAvailable || boardingAssistance) &&
                     recovery?.slot?.state != com.yuldash.app.data.CommandIntent.State.Unknown) item {
                     BoardingAssistanceOption(boardingAssistance, displayRide.boardingAssistanceAvailable, !bookingBusy, onBoardingAssistanceChange)
+                }
+                if (recovery?.retry != true && childRestraint?.visible == true) {
+                    item(key = "child-restraint-choice") {
+                        ChildRestraintOptions(childRestraint, restraintTravelerLimit, !bookingBusy, baggageFareForm.selected)
+                    }
                 }
                 if (ride.category !in setOf("parcel", "cargo") && (!ride.womenOnly || forAnother)) item {
                     BookingTravelerChoice(forAnother, travelerName, ride.womenOnly, onGuestBooking != null,
@@ -1431,6 +1419,7 @@ internal fun ActiveTripContent(
     // Сервер сверил «подъезжаю» с GPS водителя → пассажир видит «подтверждено по GPS» и знает,
     // что машина правда рядом, а не «уже почти» на словах (разбор конкурентов 2026-08-07).
     var arrivalVerified by remember(bookingId) { mutableStateOf(false) }
+    var childRestraintRefusalAvailable by remember(bookingId, tripSession) { mutableStateOf(false) }
     // Попутчики вышли, остался один на один с водителем (см. AlonePassengerHint).
     var aloneWithDriver by remember(bookingId) { mutableStateOf(false) }
     var peerId by remember(bookingId) { mutableIntStateOf(0) }   // вторая сторона брони: пассажиру — водитель («Сообщить о проблеме»)
@@ -1520,7 +1509,7 @@ internal fun ActiveTripContent(
                         }
                         if (!acceptBookingStatus(st.status, st.boardingUndo, st.boardingUndoSec)) return@onSuccess
                         if (offline || Outbox.hasPending(context)) serverBack++
-                        if (st.role.isNotBlank()) role = st.role; driverPhase = st.driverPhase; arrivalVerified = st.arrivalVerified; aloneWithDriver = st.aloneWithDriver; peerId = st.peerId; boardingUndoSec = st.boardingUndoSec; controlNoShow = st.controlNoShowTerms; inTransit.accept(st); offline = false
+                        if (st.role.isNotBlank()) role = st.role; driverPhase = st.driverPhase; arrivalVerified = st.arrivalVerified; childRestraintRefusalAvailable = st.childRestraintRefusalAvailable; aloneWithDriver = st.aloneWithDriver; peerId = st.peerId; boardingUndoSec = st.boardingUndoSec; controlNoShow = st.controlNoShowTerms; inTransit.accept(st); offline = false
                         if (isTripChatActive()) tripDetails.serverReached(detailsFailure, role, bookingStatus)
                     }
                     // Сетевой сбой (не ApiException) → уходим в офлайн-режим: поднимаем сохранённый паспорт.
@@ -1679,7 +1668,7 @@ internal fun ActiveTripContent(
             boardingGate.readFresh(id).onSuccess { st ->
                 if (!isTripChatActive()) return@onSuccess
                 if (!acceptBookingStatus(st.status, st.boardingUndo, st.boardingUndoSec)) return@onSuccess
-                if (st.role.isNotBlank()) role = st.role; driverPhase = st.driverPhase; arrivalVerified = st.arrivalVerified
+                if (st.role.isNotBlank()) role = st.role; driverPhase = st.driverPhase; arrivalVerified = st.arrivalVerified; childRestraintRefusalAvailable = st.childRestraintRefusalAvailable
                 aloneWithDriver = st.aloneWithDriver; peerId = st.peerId; boardingUndoSec = st.boardingUndoSec; controlNoShow = st.controlNoShowTerms; inTransit.accept(st); offline = false
             }
         }
@@ -1712,6 +1701,7 @@ internal fun ActiveTripContent(
             if (isTripSessionCurrent()) {
                 result.boarding?.let { if (boardingGate.resultIsCurrent(bookingStatus, it)) acceptBookingStatus(it.status, it.undo, it.undoSec) }
                 if (result.appliedDriverStatus == "done" && onDriverFinished?.invoke(id) != true && isTripSessionCurrent()) bookingStatus = "done"
+                if (result.childRestraintRefusal) acceptBookingStatus("cancelled")
             }
         }) {}
     val stageBlocked = role == "driver" && bookingId?.let { driverDecisions?.blocked?.invoke(it) } == true
@@ -1816,6 +1806,7 @@ internal fun ActiveTripContent(
                                 if (s.role.isNotBlank()) role = s.role
                                 driverPhase = s.driverPhase
                                 arrivalVerified = s.arrivalVerified
+                                childRestraintRefusalAvailable = s.childRestraintRefusalAvailable
                                 aloneWithDriver = s.aloneWithDriver; peerId = s.peerId; boardingUndoSec = s.boardingUndoSec
                                 inTransit.accept(s)
                                 if (isTripDetailsCurrent()) tripDetails.refresh()
@@ -2069,6 +2060,12 @@ internal fun ActiveTripContent(
             activeControlCallItem(bookingId.takeIf { role == "driver" &&
                 (bookingStatus == "onboard" || (bookingStatus == "confirmed" && !driverPickupPaused)) },
                 bookingStatus, controlNoShow, driverDecisions, ::isTripChatActive, tripSession) { acceptBookingStatus("cancelled") }
+            if (bookingId != null && role == "driver" && bookingStatus == "confirmed" && liveTripAccess && !driverPickupPaused && !offline) {
+                item(key = "child-restraint-refusal") {
+                    ChildRestraintRefusal(bookingId, childRestraintRefusalAvailable, driverDecisions,
+                        isCurrent = ::isTripChatActive, onApplied = { acceptBookingStatus("cancelled") })
+                }
+            }
             val guardianContact = authorityRevision.let {
                 if (role == "driver" && isTripChatActive()) {
                     driverGuardianContact(currentTripPrivateDetails(bookingId), bookingStatus)

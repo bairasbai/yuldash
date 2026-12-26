@@ -25,10 +25,12 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
+from sqlalchemy import case, update
 from sqlmodel import Session, select
 
 from .models import Incident
 from .observability import scrub_exc
+from .rideshare_child_restraint import INCIDENT_TYPE as CHILD_RESTRAINT_INCIDENT
 from .timeutil import utcnow
 
 log = logging.getLogger("yuldash")
@@ -45,20 +47,29 @@ def escalate_silent_incidents(session: Session, dry_run: bool = False) -> list:
     Возврат: id дел, которых коснулись (для лога и тестов).
     """
     порог = utcnow() - timedelta(days=RESPONSE_DAYS)
-    молчащие = session.exec(
-        select(Incident).where(
-            Incident.status == "awaiting_response",
-            Incident.created_at <= порог,
-        )
-    ).all()
+    ожидают_ответа = (Incident.status == "awaiting_response", Incident.created_at <= порог)
+    кандидаты = session.exec(select(Incident.id).where(*ожидают_ответа)).all()
+    if dry_run:
+        return кандидаты
     тронутые = []
-    for inc in молчащие:
-        тронутые.append(inc.id)
-        if dry_run:
-            continue
-        inc.status = "under_review"
-        session.add(inc)
+    for incident_id in кандидаты:
+        результат = session.execute(
+            update(Incident).where(Incident.id == incident_id, *ожидают_ответа)
+            .values(
+                status="under_review",
+                child_restraint_revision=Incident.child_restraint_revision + case(
+                    (Incident.type == CHILD_RESTRAINT_INCIDENT, 1), else_=0,
+                ),
+            ).execution_options(synchronize_session=False)
+        )
+        удалось_передать = результат.rowcount == 1
         session.commit()
+        if not удалось_передать:
+            continue
+        тронутые.append(incident_id)
+        inc = session.get(Incident, incident_id)
+        if inc is None:
+            continue
         # Обе стороны должны понимать, что происходит: заявитель — что его услышали,
         # обвинённый — что молчание не закрыло вопрос и высказаться ещё можно.
         try:

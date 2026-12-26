@@ -18,6 +18,7 @@ from sqlmodel import Session, select, update
 
 from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_control_call, ride_departure, ride_reschedule, ride_seat_review, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
+from .. import rideshare_child_restraint_stock as restraint_stock
 from ..booking_payment import check_direct_payment_allowed, lock_booking_payment
 from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT
 from ..config import settings
@@ -40,7 +41,7 @@ from ..rideshare_participation import require_available_for_another_ride, requir
 from ..rideshare_codriver_views import apply_crew_cards, market_crew_cards, private_crew_cards
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import account_paused, ensure_active, guard_women_only_publish, has_verified_female_driver_profile
-from ..schemas import (DriverRideOut, RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn,
+from ..schemas import (ChildRestraintCount, DriverRideOut, RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn,
                        RideSeriesOut, RideTemplateOut)
 from .. import stop_search
 from ..security import current_user, current_user_optional
@@ -594,6 +595,32 @@ def _record_ride_pickup(session: Session, ride: Ride, point_id: int | None) -> N
         session, city=ride.from_city, point_id=point_id,
         title_ru=ride.pickup, lat=ride.pickup_lat, lng=ride.pickup_lng,
     )
+
+
+class RideChildRestraintStockIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_terms_version: StrictInt = Field(ge=0)
+    stock: ChildRestraintCount
+
+
+class RideChildRestraintStockOut(BaseModel):
+    terms_version: int
+    stock: ChildRestraintCount
+
+
+@router.post("/rides/{ride_id}/child-restraint-stock", response_model=RideChildRestraintStockOut)
+def update_child_restraint_stock(ride_id: int, body: RideChildRestraintStockIn,
+                                 user: User = Depends(current_user), session: Session = Depends(get_session)):
+    profile = restraint_stock.lock_vehicle_profile(session, user.id)
+    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()
+                        .execution_options(populate_existing=True)).first()
+    if ride is None or ride.driver_id != user.id:
+        raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
+    restraint_stock.set_stock(session, ride, profile, body.stock, body.expected_terms_version)
+    response = RideChildRestraintStockOut(terms_version=ride.terms_version, stock=body.stock)
+    session.commit()
+    return response
 
 
 class RideEditIn(BaseModel):
