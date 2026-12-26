@@ -27,10 +27,15 @@ private fun JSONObject.isPassengerRecoverySnapshot(ownerId: Int?): Boolean {
     val status = opt("status") as? String ?: return false
     if (id <= 0 || opt("role") != "passenger" || status !in passengerRecoveryStatuses) return false
     if (!isNull("passenger_id") && opt("passenger_id") != ownerId) return false
+    if (!hasValidOptionalCoordinate("from_lat", 90.0) || !hasValidOptionalCoordinate("to_lat", 90.0) ||
+        !hasValidOptionalCoordinate("from_lng", 180.0) || !hasValidOptionalCoordinate("to_lng", 180.0)) return false
     if (status != "expired") return true
     if (!has("wait_until")) return false
     return isNull("wait_until") || (opt("wait_until") as? String)?.let(::parseIsoUtcMillis) != null
 }
+
+private fun JSONObject.hasValidOptionalCoordinate(key: String, limit: Double): Boolean =
+    isNull(key) || (opt(key) as? Number)?.toDouble()?.let { it in -limit..limit } == true
 
 private fun JSONObject.pendingVersion() =
     (optJSONObject("pending_destination")?.opt("asked_at") as? String)?.ifBlank { null }

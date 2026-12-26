@@ -64,6 +64,8 @@ class ApiClientTaxiCourierTest {
             """[{"id":91,"role":"passenger","status":"expired","wait_until":"garbage"}]""",
             """[{"id":91,"role":"passenger","status":"expired"}]""",
             """[{"id":91,"role":"passenger","passenger_id":9,"status":"accepted"}]""",
+            """[{"id":91,"role":"passenger","status":"accepted","from_lat":"broken"}]""",
+            """[{"id":91,"role":"passenger","status":"accepted","to_lng":181}]""",
             """[{"id":-1,"role":"passenger","status":"accepted"}]""",
             """[null]""",
         )) {

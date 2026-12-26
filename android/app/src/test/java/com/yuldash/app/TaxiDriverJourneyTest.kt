@@ -196,6 +196,53 @@ class TaxiDriverJourneyTest {
         assertEquals(listOf("accept"), writes.toList())
     }
 
+    @Test fun missingAssignmentApiRecoversSavedOfferByVerifiedDetail() {
+        loseAccept = true
+        assignmentCode = 404
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Принять").performClick()
+        waitForText("Я на месте")
+        compose.runOnIdle { assertEquals(71, openedOrder.value) }
+        assertEquals(1, reads.count { it == "/instant/driver/assignment" })
+        assertTrue(reads.count { it == "/instant/orders/71" } >= 2)
+        assertEquals(listOf("accept"), writes.toList())
+    }
+
+    @Test fun detailForAnotherOrderCannotExposeActions() =
+        rejectDetail { it.replace("\"id\":71", "\"id\":72") }
+
+    @Test fun detailForAnotherDriverCannotExposeActions() =
+        rejectDetail { it.replace("\"driver_id\":9", "\"driver_id\":10") }
+
+    @Test fun passengerDetailCannotExposeDriverActions() =
+        rejectDetail { it.replace("\"role\":\"driver\"", "\"role\":\"passenger\"") }
+
+    private fun rejectDetail(change: (String) -> String) {
+        status = "accepted"
+        openedOrder.value = 71
+        detailReply = { json(change(order())) }
+        mount()
+        waitForText("Повторить")
+        compose.onNodeWithText("Я на месте").assertDoesNotExist()
+        detailReply = null
+        compose.onNodeWithText("Повторить").performClick()
+        waitForText("Я на месте")
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun wrongOwnerDuringPollingRemovesPreviouslyAvailableAction() {
+        status = "accepted"
+        openedOrder.value = 71
+        mount()
+        waitForText("Я на месте")
+        detailReply = { json(order().replace("\"driver_id\":9", "\"driver_id\":10")) }
+        advanceUntil { reads.count { it == "/instant/orders/71" } >= 2 }
+        waitForText("Повторить")
+        compose.onNodeWithText("Я на месте").assertDoesNotExist()
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun timeoutAllowsManualDetailRetry() = retryDetail(408)
     @Test fun rateLimitAllowsManualDetailRetry() = retryDetail(429)
 

@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.NetworkMonitor
 import com.yuldash.app.data.taxiAssignment
 import kotlinx.coroutines.channels.Channel
@@ -30,6 +31,10 @@ private fun Result<*>?.temporaryFailure(): Boolean {
         (error.status >= 500 || error.status == 408 || error.status == 429 || error.status <= 0)
 }
 
+internal fun InstantOrderDto.matchesDriverTrip(requestedId: Int, owner: Int?): Boolean =
+    requestedId > 0 && id == requestedId && role == "driver" && owner != null && owner > 0 && driverId == owner &&
+        (isActive || status == "done" || status == "cancelled")
+
 // Номер из старого входа не переносим. И сохранённый, и найденный номер подтверждаем деталями.
 private suspend fun driverTrip(
     generation: Long, owner: Int, savedId: Int?, expectedOffer: Int? = null,
@@ -37,7 +42,10 @@ private suspend fun driverTrip(
     val assignment = if (savedId == null) withTimeoutOrNull(BOOT_BUDGET_MS) {
         ApiClient.taxiAssignment(generation)
     } else null
-    if (expectedOffer != null && assignment?.isSuccess != true) return ColdTaxiRead(retry = true)
+    // У старого сервера нет /assignment. Только 404 позволяет проверить сохранённый ID напрямую.
+    val legacy = (assignment?.exceptionOrNull() as? ApiException)?.status == 404
+    if (expectedOffer != null && assignment?.isSuccess != true &&
+        !(legacy && ApiClient.recoverableTaxiDriverOrder(generation) == expectedOffer)) return ColdTaxiRead(retry = true)
     // Назначение может ещё не появиться в момент тайм-аута POST.
     val id = savedId ?: assignment?.getOrNull() ?: expectedOffer ?: return ColdTaxiRead(retry = assignment.temporaryFailure())
     if (expectedOffer != null && id != expectedOffer) return ColdTaxiRead(retry = true)
@@ -47,7 +55,7 @@ private suspend fun driverTrip(
     }
     if (!ApiClient.isCurrentSession(generation)) return ColdTaxiRead()
     val order = detail?.getOrNull()
-    if (order != null && order.id == id && order.role == "driver" && order.driverId == owner && order.isActive) {
+    if (order != null && order.matchesDriverTrip(id, owner) && order.isActive) {
         return ColdTaxiRead(ColdTaxiDestination(Screen.InstantDriverTrip, id, discovered = savedId == null))
     }
     val status = (detail?.exceptionOrNull() as? ApiException)?.status

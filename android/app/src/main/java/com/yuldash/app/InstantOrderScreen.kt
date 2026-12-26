@@ -5918,8 +5918,7 @@ internal fun InstantDriverOnlineController(
                     val result = ApiClient.instantAccept(current.id, offerSession)
                     if (!isActive || !stillOffered()) { accepting = false; return@launch }
                     result.onSuccess {
-                        if (it.id == current.id && it.role == "driver" && it.driverId != null &&
-                            it.driverId == ApiClient.myUserId() && it.isActive) {
+                        if (it.matchesDriverTrip(current.id, ApiClient.myUserId()) && it.isActive) {
                             offer = null
                             onOpenTrip(it.id)
                         } else verifyAcceptance()
@@ -6921,6 +6920,11 @@ internal fun InstantDriverTripScreen(
     val scope = rememberCoroutineScope()
     var order by remember(orderId, initialOrder) { mutableStateOf(initialOrder) }
     val driverSession = remember(orderId) { ApiClient.queueSessionGeneration() }
+    val activeGeneration by ApiClient.sessionChanges.collectAsState()
+    fun ownsTrip(snapshot: InstantOrderDto) = ApiClient.isCurrentSession(driverSession) &&
+        snapshot.matchesDriverTrip(orderId, ApiClient.myUserId())
+    fun canAct(shown: InstantOrderDto) = shown.isActive && ownsTrip(shown) &&
+        order?.let { it.status == shown.status && ownsTrip(it) } == true
     val latestOrder by rememberUpdatedState(order)
     var decidingRoute by remember(orderId) { mutableStateOf(false) }
     var changingStop by remember(orderId) { mutableStateOf(false) }
@@ -6954,7 +6958,11 @@ internal fun InstantDriverTripScreen(
                 val result = ApiClient.getInstantOrder(orderId, driverSession)
                 if (!isActive || !ApiClient.isCurrentSession(driverSession)) return@RepeatWhileVisible
                 if (revision == orderReadRevision && canRefresh()) {
-                    result.onSuccess { order = it }.onFailure { e ->
+                    result.onSuccess { detail ->
+                        order = detail.takeIf(::ownsTrip)
+                        loadError = order == null
+                    }.onFailure { e ->
+                        if (e is ApiException && e.status in setOf(401, 403, 404)) order = null
                         loadError = (e as? ApiException)?.status?.let { it >= 500 || it == 408 || it == 429 } ?: true
                     }
                     loading = false
@@ -6973,7 +6981,8 @@ internal fun InstantDriverTripScreen(
     // Окончательный отказ WS важнее запоздалого HTTP-статуса. Состояние принадлежит этому заказу:
     // поздний callback старого канала не должен выключать GPS следующего.
     val trackingTerminated = remember(orderId) { mutableStateOf(false) }
-    val isOrderActive = observeRemote && order?.isActive == true && !trackingTerminated.value
+    val isOrderActive = observeRemote && activeGeneration == driverSession &&
+        order?.let(::canAct) == true && !trackingTerminated.value
     val publishLocation = rememberTaxiTripLocationPublisher(orderId, isOrderActive) {
         trackingTerminated.value = true
     }
@@ -6983,7 +6992,8 @@ internal fun InstantDriverTripScreen(
     // API-вызовы определены один раз, чтобы ветки экрана не расходились снова.
     val acknowledgeDestination: (InstantOrderDto) -> Unit = { ord ->
         scope.launch {
-            ApiClient.ackDestination(ord.id)
+            if (!canAct(ord)) return@launch
+            ApiClient.ackDestination(orderId)
             openNavigator(ctx, ord.toLat, ord.toLng)
         }
     }
@@ -6991,7 +7001,7 @@ internal fun InstantDriverTripScreen(
         // Пустая версия допустима только для явного завершения, когда предложения нет.
         val askedAt = shown.destinationDeclineAskedAt() ?: return
         if (declineReason == null && askedAt.isBlank()) return
-        fun current() = scope.isActive && ApiClient.isCurrentSession(driverSession) &&
+        fun current() = scope.isActive && canAct(shown) &&
             latestOrder?.id == shown.id && latestOrder?.destinationDeclineAskedAt() == askedAt &&
             order?.id == shown.id && order?.destinationDeclineAskedAt() == askedAt && order?.isActive == true
         if (busy || decidingRoute || changingStop || !current()) return
@@ -7017,11 +7027,11 @@ internal fun InstantDriverTripScreen(
         }
     }
     val acknowledgePayment: (InstantOrderDto) -> Unit = { ord ->
-        scope.launch { ApiClient.ackPaymentMethod(ord.id) }
+        scope.launch { if (canAct(ord)) ApiClient.ackPaymentMethod(orderId) }
     }
     fun changeStop(shown: InstantOrderDto) {
         val expectedRevision = shown.stopRevision
-        fun current() = scope.isActive && ApiClient.isCurrentSession(driverSession) &&
+        fun current() = scope.isActive && canAct(shown) &&
             latestOrder?.id == shown.id && order?.id == shown.id && order?.status == "onboard"
         if (busy || decidingRoute || changingStop || !current() ||
             order?.stopRevision != expectedRevision || order?.standing != shown.standing
@@ -7044,21 +7054,24 @@ internal fun InstantDriverTripScreen(
     }
 
     fun advanceTrip(shown: InstantOrderDto) {
-        if (busy || decidingRoute || changingStop || order?.id != shown.id ||
-            order?.status != shown.status || !ApiClient.isCurrentSession(driverSession)) return
+        if (busy || decidingRoute || changingStop || !canAct(shown)) return
         orderReadRevision++
         busy = true
         scope.launch {
             try {
-                if (!ApiClient.isCurrentSession(driverSession)) return@launch
+                if (!canAct(shown)) return@launch
                 val result = when (shown.status) {
-                    "accepted" -> ApiClient.instantArrived(shown.id)
-                    "arriving" -> ApiClient.instantOnboard(shown.id)
-                    "onboard" -> ApiClient.instantDone(shown.id)
+                    "accepted" -> ApiClient.instantArrived(orderId)
+                    "arriving" -> ApiClient.instantOnboard(orderId)
+                    "onboard" -> ApiClient.instantDone(orderId)
                     else -> return@launch
                 }
                 if (!isActive || !ApiClient.isCurrentSession(driverSession)) return@launch
-                result.onSuccess { order = it; actionError = null }
+                result.onSuccess { updated ->
+                    order = updated.takeIf(::ownsTrip)
+                    loadError = order == null
+                    actionError = null
+                }
                     .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
             } finally {
                 busy = false
@@ -7076,7 +7089,7 @@ internal fun InstantDriverTripScreen(
             }
         },
     ) { padding ->
-        val current = order
+        val current = order?.takeIf { !observeRemote || (activeGeneration == driverSession && ownsTrip(it)) }
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 loading && current == null -> InstantCenterLoader(appText("Загружаем заказ…", "Заказды йөкләйбеҙ…"))
@@ -7321,7 +7334,7 @@ internal fun InstantDriverTripScreen(
     }
         }
     }
-    val activeOrder = order
+    val activeOrder = order?.takeIf(::canAct)
     if (confirmCancel && activeOrder != null) {
         AlertDialog(
             onDismissRequest = { if (!busy) confirmCancel = false },
@@ -7363,7 +7376,8 @@ internal fun InstantDriverTripScreen(
                         busy = true
                         actionError = null
                         scope.launch {
-                            ApiClient.instantCancel(activeOrder.id, reason = "driver_cancel")
+                            if (!canAct(activeOrder)) { busy = false; return@launch }
+                            ApiClient.instantCancel(orderId, reason = "driver_cancel")
                                 .onSuccess { order = it; confirmCancel = false }
                                 .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
                             busy = false
@@ -7399,7 +7413,8 @@ internal fun InstantDriverTripScreen(
                     orderReadRevision++
                     confirmNoShow = false
                     scope.launch {
-                        ApiClient.instantCancel(activeOrder.id, reason = "no_show")
+                        if (!canAct(activeOrder)) { busy = false; return@launch }
+                        ApiClient.instantCancel(orderId, reason = "no_show")
                             .onSuccess { order = it; actionError = null }
                             .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
                         busy = false

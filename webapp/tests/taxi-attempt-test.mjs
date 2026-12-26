@@ -101,6 +101,10 @@ for (const wait_until of ["garbage", "", 42]) {
   h.rows = [{...ride, status:"expired", wait_until}];
   await assert.rejects(() => commands.fetchMyOrders(5, undefined, true));
 }
+for (const point of [{from_lat:"broken"}, {from_lng:181}, {to_lat:91}, {to_lng:"58.317"}]) {
+  h.rows = [{...ride,...point}];
+  await assert.rejects(() => commands.fetchMyOrders(5, undefined, true), "Unreadable route point must not replace the order");
+}
 for (const rows of [[], [ride], [{...ride,status:"scheduled"}], [{...ride,status:"expired",wait_until:"2031-01-01T00:00:00Z"}]]) {
   h.rows = rows;
   assert.deepEqual(await commands.fetchMyOrders(5, undefined, true), rows);
