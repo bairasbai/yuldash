@@ -60,6 +60,7 @@ async function settle(h,Screen=Passenger){for(let i=0;i<25;i++){if(h.dirty){h.di
 let total=0,failed=0;
 async function check(name,fn){total++;const h=globalThis.__taxiBoot={slots:[],cursor:0,effects:[],dirty:true,appText:ru=>ru,address:deferred(),orderCalls:0,availabilityCalls:0,orders:async()=>[],availability:async()=>({enabled:true}),gps:null};
  h.generation='owner';h.nav=[];
+ globalThis.localStorage={getItem:()=>null};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{geolocation:{getCurrentPosition:(yes,no)=>{h.gps={yes,no};}}}});globalThis.window={setInterval:()=>1,clearInterval:()=>{}};
  try{await fn(h);console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);}}
 async function start(h,geo=false){await settle(h);geo?h.gps.yes({coords:{latitude:54,longitude:55}}):h.gps.no();await settle(h);}

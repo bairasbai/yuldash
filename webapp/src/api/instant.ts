@@ -10,6 +10,7 @@
 //  release-2026-07 → до этого 404/405 ловим мягкой деградацией.
 // ================================================================
 import { apiCommand, apiGet, apiPost, getAccountSession } from "./client";
+import { serverMs } from "../utils/serverTime";
 
 // ------------------------------- Статусы -------------------------------
 /** InstantOrderStatus (models.py). scheduled — предзаказ «на время». */
@@ -402,8 +403,15 @@ export function cancelScheduled(id: number): Promise<InstantOrder> {
 }
 
 /** GET /instant/orders/mine — заказы пассажира (свежие сверху). */
-export function fetchMyOrders(limit = 20, signal?: AbortSignal, activeFirst = false): Promise<InstantOrder[]> {
-  return apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}${activeFirst ? "&active_first=true" : ""}`, { signal });
+export async function fetchMyOrders(limit = 20, signal?: AbortSignal, activeFirst = false): Promise<InstantOrder[]> {
+  const owner = activeFirst ? getAccountSession() : null;
+  const rows = await apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}${activeFirst ? "&active_first=true" : ""}`,
+    activeFirst ? { signal, cache: "no-store", _generation: owner?.generation } : { signal });
+  // Неизвестная запись может быть текущей поездкой. Пропускать её и открывать форму нельзя.
+  if (activeFirst && (!Array.isArray(rows) || rows.some(row => !isPassengerOrderSnapshot(row, owner?.userId)))) {
+    throw new TypeError("Invalid passenger recovery response");
+  }
+  return rows;
 }
 
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */
@@ -462,8 +470,8 @@ export function fetchDriverOffer(signal?: AbortSignal): Promise<{ offer: Instant
   return apiGet<{ offer: InstantOrder | null; blocked?: string | null }>("/instant/driver/offer", { signal });
 }
 
-export function acceptOrder(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/accept`, undefined, { oneShot: true });
+export function acceptOrder(id: number, signal?: AbortSignal, generation?: string): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(`/instant/orders/${id}/accept`, undefined, { oneShot: true, signal, _generation: generation });
 }
 /**
  * Водитель не взял заказ. Причина необязательна, но её стоит спросить ПОСЛЕ отказа:
@@ -641,6 +649,17 @@ export const ACTIVE_PASSENGER_STATUSES: InstantStatus[] = [
   "arriving",
   "onboard",
 ];
+
+const PASSENGER_ORDER_STATUSES = new Set<InstantStatus>([
+  ...ACTIVE_PASSENGER_STATUSES, "scheduled", "done", "cancelled", "expired",
+]);
+
+export function isPassengerOrderSnapshot(order: InstantOrder, userId?: number): boolean {
+  return Number.isSafeInteger(order?.id) && order.id > 0 && order.role === "passenger" &&
+    (order.passenger_id == null || order.passenger_id === userId) && PASSENGER_ORDER_STATUSES.has(order.status) &&
+    (order.status !== "expired" || order.wait_until == null ||
+      (typeof order.wait_until === "string" && Number.isFinite(serverMs(order.wait_until))));
+}
 
 /** Раскрыты ли контакты (телефоны/точная точка) — после accept и до завершения. */
 export function isUnlocked(s: InstantStatus): boolean {

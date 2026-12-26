@@ -45,7 +45,7 @@ function subscribeActiveOrder(listener: () => void): () => void {
   return () => activeOrderListeners.delete(listener);
 }
 
-function getActiveOrderSnapshot(): InstantOrder | null {
+export function getActiveOrderSnapshot(): InstantOrder | null {
   return activeTaxiOrder;
 }
 

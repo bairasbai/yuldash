@@ -100,6 +100,39 @@ const OFFER_POLL_MS = 3000;
 const DEMAND_MS = 60000; // карта спроса — авто-обновление раз в минуту на линии
 const ACTIVE_KEY = "yuldash.taxi.activeOrder";
 
+// Как при загрузке предзаказов, ограничиваем и fetch, и ожидание ответа.
+// Приём предложения может занять дольше чтения, в том числе пережить таймер карточки.
+async function assignmentRequest<T>(
+  request: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal, timeoutMs = 12_000,
+): Promise<T> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  parent?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, timeoutMs);
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener("abort", () => reject(new Error("Assignment unavailable")), { once: true });
+    });
+    return await Promise.race([request(controller.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener("abort", abort);
+  }
+}
+
+function pendingAssignment(key: string): number | null {
+  const value = localStorage.getItem(key);
+  if (value === null) return null;
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid pending assignment");
+  return id;
+}
+
+function clearAssignment(key: string | null, id: number | null) {
+  if (!key || id == null) return;
+  try { clearStoredDriverOrder(localStorage, key, id); } catch { /* Повторная сверка безопасна. */ }
+}
+
 /** DriverBlockedStrip: коды приходят с сервера, подписи живут здесь — язык переключается кнопкой. */
 const BLOCKED_COPY: Record<string, { title: [string, string]; detail: [string, string] }> = {
   presence_denied: {
@@ -221,6 +254,8 @@ export default function InstantDriverTripScreen() {
   const [boot, setBoot] = useState<Boot>("loading");
   const account = useRef(getAccountSession()).current;
   const generation = useRef(getSessionGeneration()).current;
+  // Приватный префикс очищается при выходе. Другой вход не наследует незавершённую команду.
+  const assignmentKey = account ? `yuldash.taxi.attempt.v1.driver.${account.userId}.${generation}` : null;
   const [application, setApplication] = useState<TaxiApplication | null>(null);
   const [lineError, setLineError] = useState("");
   const lineChanging = useRef(false);
@@ -241,6 +276,12 @@ export default function InstantDriverTripScreen() {
   /** Заказ берётся прямо сейчас — второй тап не должен слать второй запрос. */
   const [accepting, setAccepting] = useState(false);
   const pendingAccept = useRef(false);
+  const uncertainOffer = useRef<number | null>(null);
+  const [needsCheck, setNeedsCheck] = useState(false);
+  const checkHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (needsCheck) checkHeading.current?.focus();
+  }, [needsCheck]);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
   const [acceptNote, setAcceptNote] = useState("");
   // Ответы старого опроса и действий не должны возвращать закрытую карточку.
@@ -291,7 +332,10 @@ export default function InstantDriverTripScreen() {
   const [demandLoading, setDemandLoading] = useState(false);
   const [demandError, setDemandError] = useState(false);
 
-  const setCurrentActive = useCallback((order: InstantOrder | null) => {
+  const activeRead = useRef({ issued: 0, applied: 0 });
+  const setCurrentActive = useCallback((order: InstantOrder | null, sequence?: number) => {
+    // Подтверждение действия закрывает все чтения, начатые до него.
+    activeRead.current.applied = sequence ?? activeRead.current.issued;
     activeIdRef.current = order?.id ?? null;
     setActive(order);
   }, []);
@@ -305,16 +349,23 @@ export default function InstantDriverTripScreen() {
 
     async function load() {
       try {
-        const assigned = await fetchTaxiDriverAssignment(signal, generation).catch(error => {
+        const assigned = await assignmentRequest(s => fetchTaxiDriverAssignment(s, generation), signal).catch(error => {
           if (error instanceof ApiError && error.status === 404) return undefined;
           throw error;
         });
         if (!current()) return;
-        const saved = assigned === undefined ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : assigned;
+        let pending: number | null = null;
+        try {
+          if (assignmentKey) pending = pendingAssignment(assignmentKey);
+        } catch (error) {
+          // Сбой хранилища не должен скрывать поездку, которую уже нашёл сервер.
+          if (!assigned) throw error;
+        }
+        const saved = assigned === undefined && !pending ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : assigned;
         if (saved) {
           if (!account) throw new Error("Missing driver session");
           const unavailable = Symbol("unavailable");
-          const order = await fetchInstantOrder(saved, signal, generation).catch<typeof unavailable>(error => {
+          const order = await assignmentRequest(s => fetchInstantOrder(saved, s, generation), signal).catch<typeof unavailable>(error => {
             if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return unavailable;
             throw error;
           });
@@ -325,10 +376,19 @@ export default function InstantDriverTripScreen() {
             } else {
               const state = driverOrderState(order, saved, account.userId);
               if (state === "unknown") throw new Error("Invalid driver assignment");
-              if (state === "active") setCurrentActive(order);
-              else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+              if (state === "active") {
+                setCurrentActive(order);
+                clearAssignment(assignmentKey, pending);
+                pending = null;
+              } else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
             }
           }
+        }
+
+        // Несовпадение назначения и деталей тоже требует повторной сверки.
+        if (pending) {
+          uncertainOffer.current = pending;
+          setNeedsCheck(true);
         }
 
         const [app, status] = await Promise.all([
@@ -348,7 +408,7 @@ export default function InstantDriverTripScreen() {
     }
     void load();
     return () => controller.abort();
-  }, [account, bootAttempt, generation, setCurrentActive]);
+  }, [account, assignmentKey, bootAttempt, generation, setCurrentActive]);
 
   // Готовность на сегодня, смена и зона — отдельными запросами: их отсутствие не должно ломать экран.
   useEffect(() => {
@@ -457,7 +517,7 @@ export default function InstantDriverTripScreen() {
 
   // ---------------- Опрос оффера (пока на линии и нет активной поездки) ----------------
   useEffect(() => {
-    if (!online || active) {
+    if (!online || active || needsCheck) {
       setOfferBlocked(null);
       return;
     }
@@ -490,7 +550,7 @@ export default function InstantDriverTripScreen() {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [online, active]);
+  }, [online, active, needsCheck]);
 
   // ---------------- Спрос рядом: раз в минуту, пока на линии без поездки ----------------
   useEffect(() => {
@@ -532,9 +592,10 @@ export default function InstantDriverTripScreen() {
     const orderId = active.id;
     const iv = window.setInterval(() => {
       if (!account || getSessionGeneration() !== generation) return;
+      const sequence = ++activeRead.current.issued;
       fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
-          if (!alive || getSessionGeneration() !== generation ||
+          if (!alive || getSessionGeneration() !== generation || sequence <= activeRead.current.applied ||
               !isCurrentDriverOrderPoll(activeIdRef.current, orderId) ||
               driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
@@ -543,11 +604,10 @@ export default function InstantDriverTripScreen() {
             setEnded(o.status === "cancelled" ? "cancelled" : "inactive");
             // Отмену показываем экраном (TaxiDriverCancelledScreen) — с маршрутом, фактами и
             // платой за подачу; «Вернуться на линию» там же. Истёкший заказ просто отпускаем.
-            if (o.status === "cancelled") setCurrentActive(o);
-            else setCurrentActive(null);
+            setCurrentActive(o.status === "cancelled" ? o : null, sequence);
             return;
           }
-          setCurrentActive(o);
+          setCurrentActive(o, sequence);
           if (o.status === "done") {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
           }
@@ -590,51 +650,120 @@ export default function InstantDriverTripScreen() {
     }
   }
 
+  function currentDriver() {
+    const owner = getAccountSession();
+    return !!account && owner?.generation === generation && owner.userId === account.userId;
+  }
+
+  function showAssignment(order: InstantOrder) {
+    clearAssignment(assignmentKey, uncertainOffer.current ?? order.id);
+    uncertainOffer.current = null;
+    setNeedsCheck(false);
+    focusAcceptedOrder.current = order.id;
+    setCurrentActive(order);
+    closeOffer();
+    // Серверное назначение доступно и при отключённом хранилище.
+    try { localStorage.setItem(ACTIVE_KEY, String(order.id)); } catch { /* необязательный кэш */ }
+  }
+
+  async function readAssignment(offeredId: number, retry: boolean): Promise<"accepted" | "closed"> {
+    if (!account || !currentDriver()) return "closed";
+    uncertainOffer.current = offeredId;
+    try {
+      const assigned = await assignmentRequest(s => fetchTaxiDriverAssignment(s, generation));
+      if (!currentDriver()) return "closed";
+      // Первый пустой ответ может обогнать запись назначения. При ручной
+      // проверке дополнительно читаем исходный заказ, даже если карточка исчезла.
+      if (assigned !== null || retry) {
+        const id = assigned ?? offeredId;
+        const unavailable = Symbol("unavailable");
+        const order = await assignmentRequest(s => fetchInstantOrder(id, s, generation)).catch<typeof unavailable>(error => {
+          if (assigned === null && error instanceof ApiError && (error.status === 403 || error.status === 404)) return unavailable;
+          throw error;
+        });
+        if (!currentDriver()) return "closed";
+        const state = order === unavailable ? "released" : driverOrderState(order, id, account.userId);
+        if (order !== unavailable && state === "active") {
+          showAssignment(order);
+          return "accepted";
+        }
+        if (assigned === null && state === "released") {
+          clearAssignment(assignmentKey, offeredId);
+          uncertainOffer.current = null;
+          setNeedsCheck(false);
+          return "closed";
+        }
+      }
+    } catch { /* Ошибка чтения не подтверждает отказ. */ }
+    if (currentDriver()) {
+      closeOffer();
+      setNeedsCheck(true);
+    }
+    return "closed";
+  }
+
+  async function retryAssignment() {
+    if (pendingAccept.current || uncertainOffer.current === null || !currentDriver()) return;
+    pendingAccept.current = true;
+    setAccepting(true);
+    try {
+      await readAssignment(uncertainOffer.current, true);
+    } finally {
+      pendingAccept.current = false;
+      setAccepting(false);
+    }
+  }
+
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
-    if (!offer || offer.price_consent_waiting || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed";
+    if (!offer || !account || !assignmentKey || !currentDriver() || uncertainOffer.current !== null ||
+        offer.price_consent_waiting || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed";
+    try {
+      const previous = pendingAssignment(assignmentKey);
+      if (previous) {
+        uncertainOffer.current = previous;
+        closeOffer();
+        setNeedsCheck(true);
+        return "closed";
+      }
+      localStorage.setItem(assignmentKey, String(offer.id));
+      if (pendingAssignment(assignmentKey) !== offer.id) throw new Error("Intent not saved");
+    } catch {
+      setAcceptNote(appText("Не удалось сохранить номер заказа. Проверь память устройства.",
+        "Заказ номерын һаҡлап булманы. Ҡоролма хәтерен тикшер."));
+      return "retry";
+    }
     pendingAccept.current = true;
     setAcceptNote("");
     setEnded(null);
     setAccepting(true);
     const startedFor = offerPoll.current.lastNew;
     try {
-      const o = await acceptOrder(offer.id);
-      focusAcceptedOrder.current = o.id;
-      setCurrentActive(o);
-      closeOffer();
-      localStorage.setItem(ACTIVE_KEY, String(o.id));
+      const o = await assignmentRequest(s => acceptOrder(offer.id, s, generation), undefined, 30_000);
+      if (!currentDriver()) return "closed";
+      if (driverOrderState(o, offer.id, account.userId) !== "active") return await readAssignment(offer.id, false);
+      showAssignment(o);
       return "accepted";
     } catch (e) {
-      // Успешное назначение выше действительно и после смены карточки, ошибка — только для своей.
-      if (offerPoll.current.lastNew !== startedFor) return "closed";
+      if (!currentDriver()) return "closed";
       const st = e instanceof ApiError ? e.status : -1;
+      const pickupUnavailable = e instanceof ApiError && st === 503 && e.code === "pickup_position_unavailable";
+      if (!pickupUnavailable && (st <= 0 || st === 408 || st >= 500)) return await readAssignment(offer.id, false);
+      clearAssignment(assignmentKey, offer.id);
+      if (offerPoll.current.lastNew !== startedFor) return "closed";
       if (e instanceof ApiError && st === 409 && e.code === "price_consent_required") {
         if (offerPoll.current.visible !== offerWindow(offer)) return "closed";
         offerPoll.current.applied = offerPoll.current.requested;
         setOffer({ ...offer, price_consent_waiting: true });
         return "retry";
       }
-      if (e instanceof ApiError && st === 503 && e.code === "pickup_position_unavailable") {
+      if (pickupUnavailable) {
         setAcceptNote(appText("Обнови геопозицию и попробуй ещё раз.", "Урыныңды яңырт та ҡабатлап ҡара."));
         return offerPoll.current.visible ? "retry" : "closed";
       }
-      if (st === 403 || st === 409 || st === 410) {
-        // Сервер различает истечение предложения и изменение условий допуска.
-        closeOffer();
-        setAcceptNote(e instanceof ApiError && e.message ? e.message :
-          appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел"));
-        return "closed";
-      } else {
-        // Связь оборвалась. Оффер НЕ убираем: раньше он молча исчезал, и водитель
-        // не знал, взял он заказ или нет — а пассажир ждал машину, которая не едет.
-        setAcceptNote(
-          appText(
-            "Не удалось взять заказ. Проверь связь и попробуй снова.",
-            "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла."
-          )
-        );
-        return offerPoll.current.visible ? "retry" : "closed";
-      }
+      closeOffer();
+      setAcceptNote(e instanceof ApiError && e.message ? e.message :
+        appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел"));
+      return "closed";
     } finally {
       pendingAccept.current = false;
       setAccepting(false);
@@ -687,22 +816,25 @@ export default function InstantDriverTripScreen() {
    * следующий круг поллинга подтянет её сам.
    */
   function refreshActive() {
-    if (!active || !account || getSessionGeneration() !== generation) return;
+    if (!active || !account || !currentDriver() || activeIdRef.current !== active.id) return;
     const orderId = active.id;
+    const sequence = ++activeRead.current.issued;
     fetchInstantOrder(orderId, undefined, generation)
       .then((o) => {
-        if (getSessionGeneration() === generation && isCurrentDriverOrderPoll(activeIdRef.current, orderId) &&
-            driverOrderState(o, orderId, account.userId) !== "unknown") setCurrentActive(o);
+        if (currentDriver() && sequence > activeRead.current.applied && isCurrentDriverOrderPoll(activeIdRef.current, orderId) &&
+            driverOrderState(o, orderId, account.userId) !== "unknown") setCurrentActive(o, sequence);
       })
       .catch(() => {});
   }
 
   async function advance(next: "arrived" | "onboard" | "done") {
-    if (!active || tripBusy) return;
+    if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id) return;
     setTripBusy(true);
     try {
       const fn = next === "arrived" ? arrivedOrder : next === "onboard" ? onboardOrder : doneOrder;
       const o = await fn(active.id);
+      if (!currentDriver() || activeIdRef.current !== active.id) return;
+      if (driverOrderState(o, active.id, account.userId) === "unknown") throw new Error("Invalid trip update");
       setCurrentActive(o);
       setTripNote("");
       // «Готово» — экран финала (доход, оценка пассажира); чек — кнопкой с него.
@@ -779,6 +911,22 @@ export default function InstantDriverTripScreen() {
     : searching
       ? appText("Заказ больше не активен. Ищем следующий.", "Заказ инде әүҙем түгел. Киләһе заказды эҙләйбеҙ.")
       : appText("Заказ больше не активен.", "Заказ инде әүҙем түгел.");
+
+  if (needsCheck && !active) {
+    return (
+      <>
+        <SubHeader title={appText("Я на линии", "Мин линияла")} onBack={() => navigate(-1)} />
+        <div className="state" aria-busy={accepting}>
+          <h2 ref={checkHeading} tabIndex={-1} role="status">
+            {appText("Пока не удалось проверить, назначен ли тебе заказ", "Заказдың һиңә бирелеүен әлегә тикшереп булманы")}
+          </h2>
+          <button className="btn-primary" type="button" disabled={accepting} onClick={retryAssignment}>
+            {appText("Проверить ещё раз", "Ҡабат тикшерергә")}
+          </button>
+        </div>
+      </>
+    );
+  }
 
   if (boot === "loading" && !active) {
     return (

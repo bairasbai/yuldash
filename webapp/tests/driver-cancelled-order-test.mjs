@@ -49,9 +49,8 @@ check(
   "уведомление видно уже на экране ожидания новых предложений"
 );
 check(
-  // Ранний выход из эффекта опроса: одной строкой или блоком со сбросом причины блокировки —
-  // важно, что при сбросе active тот же эффект перезапускается и снова опрашивает предложения.
-  /if \(!online \|\| active\) \{?\s*(setOfferBlocked\(null\);\s*)?return;/.test(screen) &&
+  // После освобождения возобновляем поиск только при известном результате принятия.
+  /if \(!online \|\| active \|\| needsCheck\) \{\s*setOfferBlocked\(null\);\s*return;\s*\}[\s\S]*?fetchDriverOffer\(\)[\s\S]*?\}, \[online, active, needsCheck\]\);/.test(screen) &&
     screen.includes("setCurrentActive(null)"),
   "после сброса active существующий poll снова запрашивает предложения"
 );

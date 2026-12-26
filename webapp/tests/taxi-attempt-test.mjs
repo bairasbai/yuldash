@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { load } from "./fake-react.mjs";
+import { load, mount, settle, REACT, JSX, LANG } from "./fake-react.mjs";
 
 const calls = [];
 const store = new Map();
@@ -82,12 +82,32 @@ assert.equal(store.size, 1);
 console.log("✓ Закрытие попытки и смена сессии не отправляют новый заказ");
 
 const commands = await load(
-  'export { createScheduledOrder, activateScheduled, acceptOrder } from "./src/api/instant";',
+  'export { createScheduledOrder, activateScheduled, acceptOrder, fetchMyOrders } from "./src/api/instant";',
   [[/^\.\/client$/, `
     export const apiPost = (path, body, opts) => ({ path, body, opts });
-    export const apiGet = () => {}, apiCommand = () => {};
-    export const getAccountSession = () => null, isAccountSession = () => false;
+    export const apiGet = async path => { globalThis.__attempt.path = path; return globalThis.__attempt.rows; };
+    export const apiCommand = () => {};
+    export const getAccountSession = () => ({userId:7, generation:"one"}), isAccountSession = () => true;
   `]]);
+const ride = {id:91, role:"passenger", status:"accepted", passenger_id:7};
+for (const wait_until of [null, "2031-01-01T00:00:00", "2031-01-01T00:00:00+05:00"]) {
+  h.rows = [{...ride, status:"expired", wait_until}];
+  assert.equal(await commands.fetchMyOrders(5, undefined, true), h.rows);
+}
+for (const wait_until of ["garbage", "", 42]) {
+  h.rows = [{...ride, status:"expired", wait_until}];
+  await assert.rejects(() => commands.fetchMyOrders(5, undefined, true));
+}
+for (const rows of [[], [ride], [{...ride,status:"scheduled"}], [{...ride,status:"expired",wait_until:"2031-01-01T00:00:00Z"}]]) {
+  h.rows = rows;
+  assert.deepEqual(await commands.fetchMyOrders(5, undefined, true), rows);
+  assert.equal(h.path, "/instant/orders/mine?limit=5&active_first=true");
+}
+for (const rows of [[{}], null, {}, [ride, null], ...[{id:0}, {role:"driver"}, {passenger_id:8}, {status:"other"}].map(change => [{...ride,...change}])]) {
+  h.rows = rows;
+  await assert.rejects(() => commands.fetchMyOrders(5, undefined, true));
+  assert.equal(await commands.fetchMyOrders(5), rows);
+}
 const scheduled = commands.createScheduledOrder({ ...payload, scheduled_at: "2030-01-01T11:00:00Z" });
 assert.equal(scheduled.path, "/instant/scheduled/v2");
 assert.equal(scheduled.body.max_price_kop, 30000);
@@ -95,3 +115,73 @@ for (const command of [scheduled, commands.activateScheduled(7), commands.accept
   assert.equal(command.opts.oneShot, true, command.path);
 }
 console.log("✓ Предзаказ, активация и принятие отключают повтор после 401");
+
+const { default: ActiveTaxiBar } = await load("src/components/ActiveTaxiBar.tsx", [
+  [/^react$/, REACT], [/^react\/jsx-runtime$/, JSX], [/i18n\/lang$/, LANG],
+  [/react-router-dom$/, "export const useNavigate = () => () => {};"],
+  [/auth\/AuthProvider$/, 'export const useAuth = () => ({status:"authed",user:{role:"passenger",id:7}});'],
+  [/\/client$/, `
+    export const getSessionGeneration = () => globalThis.__bar.generation;
+    export const getAccountSession = () => ({generation:getSessionGeneration(), userId:7}), isAccountSession = () => true;
+    export const apiPost = () => { throw Error("Unexpected POST"); }, apiCommand = apiPost;
+    export const apiGet = path => {
+      if (path.startsWith("/instant/orders/mine")) return globalThis.__bar.list(path);
+      return globalThis.__bar.detail(Number(path.split("/").at(-1)));
+    };
+  `],
+  [/navSignals$/, `
+    export const getActiveOrderSnapshot = () => globalThis.__bar.order;
+    export const useActiveTaxiOrder = getActiveOrderSnapshot;
+    export const setActiveTaxiOrder = order => { globalThis.__bar.order = order; };
+  `],
+  [/useVisibleInterval$/, "export const useVisibleInterval = (_, tick) => { globalThis.__bar.tick = tick; };"],
+  [/Icons$/, "export const IconCar = () => null, IconChevron = IconCar;"],
+]);
+for (const scenario of ["restore", "new-order", "new-session", "new-stage"]) {
+  const read = Promise.withResolvers();
+  const bar = globalThis.__bar = {
+    generation:"one", order:scenario === "new-stage" ? ride : null,
+    list(path) {
+      assert.equal(path, "/instant/orders/mine?limit=8&active_first=true");
+      return read.promise;
+    },
+    detail(id) { assert.equal(id, ride.id); return read.promise; },
+  };
+  const view = mount(ActiveTaxiBar, {visible:true});
+  if (scenario === "new-order") bar.order = {...ride, id:92};
+  if (scenario === "new-stage") bar.order = {...ride, status:"onboard"};
+  if (scenario === "new-session") bar.generation = "two";
+  const expected = scenario === "restore" ? ride : bar.order;
+  read.resolve(scenario === "new-stage" ? ride : [ride]);
+  await settle(view);
+  assert.equal(bar.order, expected, scenario);
+  view.unmount();
+}
+console.log("✓ Полоса находит активную поездку и сохраняет новый заказ, сеанс и стадию");
+
+for (const status of [null, undefined, "unknown", "cancelled", "done", "expired", "scheduled", "searching"]) {
+  const bar = globalThis.__bar = {
+    generation:"one", order:ride,
+    detail: async () => status === undefined ? {id:91, role:"passenger"} : {...ride, status},
+  };
+  const view = mount(ActiveTaxiBar, {visible:true});
+  await settle(view);
+  assert.equal(bar.order, status == null || status === "unknown" ? ride : null, "status=" + status);
+  view.unmount();
+}
+console.log("✓ Неизвестный статус не скрывает поездку, подтверждённый конец снимает полосу");
+
+for (const failed of [false, true]) {
+  const older = Promise.withResolvers(), newer = Promise.withResolvers();
+  const reads = [older, newer];
+  const bar = globalThis.__bar = {generation:"one", order:null, list:() => reads.shift().promise};
+  const view = mount(ActiveTaxiBar, {visible:true});
+  bar.tick();
+  if (failed) newer.reject(Error("offline"));
+  else newer.resolve([]);
+  await settle(view);
+  older.resolve([ride]);
+  await settle(view);
+  assert.equal(bar.order, failed ? ride : null, "Only successful newer reads retire an older list");
+  view.unmount();
+}

@@ -33,7 +33,7 @@ const react = fixtureSource + [
 const delegates = {
   "../api/instant": [
     "fetchTaxiApplication", "fetchTaxiAvailability", "applyTaxi", "updateTaxiDocuments",
-    "fetchTaxiDriverAssignment", "fetchInstantOrder", "fetchDriverOffer", "fetchWorkday", "acceptOrder",
+    "fetchTaxiDriverAssignment", "fetchInstantOrder", "fetchDriverOffer", "fetchWorkday", "acceptOrder", "arrivedOrder",
     "fetchPretrip", "fetchWorkZone", "fetchDemand",
   ],
   "../api/driver": ["fetchDriverStatus", "setDriverOnline", "uploadDoc", "setDriverProfile", "submitDriverVerify"],
@@ -142,7 +142,12 @@ async function check(name, test) {
     uploadDoc: async () => ({ url: "/new-photo" }),
   };
   globalThis.window = { setInterval: () => 1, clearInterval: () => {} };
-  globalThis.localStorage = { getItem: () => null, removeItem: () => {} };
+  const storage = f.storage = new Map();
+  globalThis.localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    removeItem: key => storage.delete(key),
+    setItem: (key, value) => storage.set(key, value),
+  };
   try {
     await test(f);
     console.log("PASS " + name);
@@ -231,6 +236,240 @@ await check("документы с истёкшим сроком блокиру�
   assert.equal(component("SettingSwitchRow").props.disabled, false);
 });
 
+function accepted(status, id = 91) {
+  return { id, role: 'driver', driver_id: 5, status, from_text: 'Test A', to_text: 'Test B' };
+}
+
+await check('Lost accept response restores assigned driver trip without another POST', async f => {
+  const offer = { id: 91, offer_expires_at: '2031-01-01T00:01:10Z' };
+  let committed = false;
+  let posts = 0;
+  f.fetchDriverStatus = async () => ({ ...driver, online: true, verified: true, docs_status: 'verified' });
+  f.fetchTaxiApplication = async () => ({ ...application, status: 'approved' });
+  f.fetchDriverOffer = async () => ({ offer: committed ? null : offer });
+  f.fetchTaxiDriverAssignment = async () => committed ? 91 : null;
+  f.fetchInstantOrder = async id => accepted('accepted', id);
+  f.acceptOrder = async () => {
+    ++posts;
+    committed = true;
+    throw new DriverApiError(0, 'Lost response');
+  };
+  await settle(TaxiDrive);
+  assert.equal(component('OfferOverlay').props.order.id, 91);
+  await component('OfferOverlay').props.onAccept();
+  await settle(TaxiDrive);
+  assert.equal(posts, 1);
+  assert.deepEqual(component('DriverTrip')?.props.order, accepted('accepted'));
+});
+
+await check('Old GET cannot roll back locally confirmed arrival', async f => {
+  let activePoll;
+  window.setInterval = (fn, ms) => { if (ms === 3000) activePoll = fn; return 1; };
+  f.fetchTaxiDriverAssignment = async () => 91;
+  f.fetchInstantOrder = async () => accepted('accepted');
+  f.arrivedOrder = async () => accepted('arriving');
+  await settle(TaxiDrive);
+  assert.equal(component('DriverTrip').props.order.status, 'accepted');
+  let release;
+  f.fetchInstantOrder = () => new Promise(resolve => { release = resolve; });
+  activePoll();
+  await component('DriverTrip').props.onAdvance('arrived');
+  await settle(TaxiDrive);
+  assert.equal(component('DriverTrip').props.order.status, 'arriving');
+  release(accepted('accepted'));
+  await settle(TaxiDrive);
+  assert.equal(component('DriverTrip').props.order.status, 'arriving');
+});
+
+for (const newerFails of [false, true]) {
+  await check("Driver reads apply the newest successful snapshot, newer failure=" + newerFails, async f => {
+    const poll = prepareOffers(f);
+    f.fetchTaxiDriverAssignment = async () => 91;
+    f.fetchInstantOrder = async () => accepted("accepted");
+    await settle(TaxiDrive);
+    let release;
+    f.fetchInstantOrder = () => new Promise(resolve => { release = resolve; });
+    poll();
+    f.fetchInstantOrder = async () => {
+      if (newerFails) throw Error("offline");
+      return accepted("onboard");
+    };
+    component("DriverTrip").props.onRefresh();
+    await settle(TaxiDrive);
+    release(accepted("arriving"));
+    await settle(TaxiDrive);
+    assert.equal(component("DriverTrip").props.order.status, newerFails ? "arriving" : "onboard");
+  });
+}
+
+for (const failure of ["offline", "empty", "wrong-role"]) {
+  await check("Uncertain assignment survives lost offer and retries only reads: " + failure, async f => {
+    const poll = prepareOffers(f);
+    let posts = 0;
+    let retry = false;
+    f.fetchDriverOffer = async () => ({offer: posts ? null : {id:91, offer_expires_at:"2031-01-01T00:01:10Z"}});
+    f.fetchTaxiDriverAssignment = async () => {
+      if (!posts || (!retry && failure === "empty")) return null;
+      if (!retry && failure === "offline") throw Error("offline");
+      return 91;
+    };
+    f.fetchInstantOrder = async () => retry ? accepted("onboard") : {...accepted("accepted"), role:"passenger"};
+    f.acceptOrder = async () => { posts++; throw new DriverApiError(0, "lost"); };
+    await settle(TaxiDrive);
+    const accept = component("OfferOverlay").props.onAccept;
+    await accept();
+    poll();
+    await settle(TaxiDrive);
+    assert.ok(!component("OfferOverlay") && !component("DriverTrip"));
+    await accept();
+    retry = true;
+    button("Проверить").props.onClick();
+    await settle(TaxiDrive);
+    assert.deepEqual(component("DriverTrip")?.props.order, accepted("onboard"));
+    assert.equal(posts, 1);
+  });
+}
+
+for (const assigned of [91, 92]) {
+  await check("Lost response checks the actual assignment after a new offer: " + assigned, async f => {
+    const poll = prepareOffers(f);
+    let id = 91;
+    f.fetchDriverOffer = async () => ({offer:{id, offer_expires_at:"2031-01-01T00:00:10Z"}});
+    const pending = Promise.withResolvers();
+    f.acceptOrder = () => pending.promise;
+    await settle(TaxiDrive);
+    const result = component("OfferOverlay").props.onAccept();
+    id = 92;
+    poll();
+    await settle(TaxiDrive);
+    assert.equal(component("OfferOverlay").props.order.id, 92);
+    f.fetchTaxiDriverAssignment = async () => assigned;
+    f.fetchInstantOrder = async orderId => accepted("accepted", orderId);
+    pending.reject(new DriverApiError(503, "offline"));
+    await result;
+    await settle(TaxiDrive);
+    assert.deepEqual(component("DriverTrip").props.order, accepted("accepted", assigned));
+  });
+}
+
+await check("Assignment from a previous session cannot open a trip", async f => {
+  prepareOffers(f);
+  f.fetchDriverOffer = async () => ({offer:{id:91, offer_expires_at:"2031-01-01T00:00:10Z"}});
+  f.acceptOrder = async () => { throw Error("lost"); };
+  await settle(TaxiDrive);
+  const detail = Promise.withResolvers();
+  f.fetchTaxiDriverAssignment = async () => 91;
+  f.fetchInstantOrder = () => detail.promise;
+  const result = component("OfferOverlay").props.onAccept();
+  await settle(TaxiDrive);
+  f.generation = "another";
+  detail.resolve(accepted("accepted"));
+  await result;
+  await settle(TaxiDrive);
+  assert.ok(!component("DriverTrip"));
+});
+
+await check("Empty assignment and an open offer stay uncertain until a definite release", async f => {
+  prepareOffers(f);
+  const offer = {id:91, status:"offered", role:"driver", offer_expires_at:"2031-01-01T00:00:10Z"};
+  let posts = 0;
+  f.fetchDriverOffer = async () => ({offer: posts ? null : offer});
+  f.acceptOrder = async () => { posts++; throw Error("lost"); };
+  await settle(TaxiDrive);
+  await component("OfferOverlay").props.onAccept();
+  await settle(TaxiDrive);
+  for (const response of [offer, null, accepted("cancelled")]) {
+    f.fetchInstantOrder = async () => response;
+    await button("Проверить").props.onClick();
+    await settle(TaxiDrive);
+  }
+  assert.ok(component("DriverWaiting"));
+  assert.ok(!component("OfferOverlay"));
+  assert.equal(posts, 1);
+});
+
+for (const slow of ["accept", "assignment", "detail"]) {
+  await check("Silent " + slow + " becomes a retryable read and survives reload", async f => {
+    prepareOffers(f);
+    const offer = {id:91, offer_expires_at:"2031-01-01T00:00:10Z"};
+    let posts = 0;
+    const pending = Promise.withResolvers();
+    const timers = new Map();
+    const original = [globalThis.setTimeout, globalThis.clearTimeout];
+    globalThis.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+    globalThis.clearTimeout = fn => timers.delete(fn);
+    try {
+      f.fetchDriverOffer = async () => ({offer});
+      f.acceptOrder = async () => {
+        ++posts;
+        if (slow === "accept") return pending.promise;
+        throw Error("lost");
+      };
+      await settle(TaxiDrive);
+      f.fetchTaxiDriverAssignment = async () => slow === "assignment" ? pending.promise : slow === "detail" ? 91 : null;
+      f.fetchInstantOrder = async () => pending.promise;
+      const result = component("OfferOverlay").props.onAccept();
+      await settle(TaxiDrive);
+      assert.ok([...f.storage.values()].includes("91"), "mark intent before waiting for the reply");
+      assert.equal(timers.size, 1);
+      const [[timeout, ms]] = timers;
+      assert.ok(ms > 0 && ms <= 30000);
+      timeout();
+      await settle(TaxiDrive);
+      assert.ok(button("Проверить"), "timeout leaves a read-only retry");
+      await result;
+      pending.resolve(slow === "assignment" ? 91 : accepted("accepted"));
+      await settle(TaxiDrive);
+      assert.ok(!component("DriverTrip"), "late response is retired");
+      f.fetchTaxiDriverAssignment = async () => null;
+      const reload = async () => {
+        f.slots = [];
+        f.dirty = true;
+        await settle(TaxiDrive);
+      };
+      f.userId = 6;
+      await reload();
+      assert.ok(!button("Проверить"), "another account cannot inherit this intent");
+      f.userId = 5;
+      await reload();
+      assert.ok(!component("OfferOverlay") && !component("DriverWaiting"));
+      f.fetchTaxiDriverAssignment = async () => 91;
+      f.fetchInstantOrder = async () => accepted("arriving");
+      await button("Проверить").props.onClick();
+      await settle(TaxiDrive);
+      assert.deepEqual(component("DriverTrip").props.order, accepted("arriving"));
+      assert.equal(posts, 1);
+      assert.deepEqual([...f.storage.keys()], ["yuldash.taxi.activeOrder"]);
+      assert.equal(timers.size, 0);
+    } finally {
+      [globalThis.setTimeout, globalThis.clearTimeout] = original;
+    }
+  });
+}
+
+await check("Unreadable local assignment cannot hide a confirmed server trip", async f => {
+  localStorage.getItem = () => { throw Error("storage unavailable"); };
+  f.fetchTaxiDriverAssignment = async () => 91;
+  f.fetchInstantOrder = async () => accepted("onboard");
+  await settle(TaxiDrive);
+  assert.deepEqual(component("DriverTrip")?.props.order, accepted("onboard"));
+});
+
+await check("After reload, inconsistent assignment and detail cannot offer another acceptance", async f => {
+  prepareOffers(f);
+  f.fetchDriverOffer = async () => ({offer:{id:91, offer_expires_at:"2031-01-01T00:00:10Z"}});
+  f.acceptOrder = async () => { throw Error("lost"); };
+  await settle(TaxiDrive);
+  await component("OfferOverlay").props.onAccept();
+  f.fetchTaxiDriverAssignment = async () => 91;
+  f.fetchInstantOrder = async () => { throw new DriverApiError(403, "unavailable"); };
+  f.slots = [];
+  f.dirty = true;
+  await settle(TaxiDrive);
+  assert.ok(!component("OfferOverlay") && !component("DriverWaiting"));
+  assert.ok(button("Проверить"));
+});
+
 function prepareOffers(f) {
   let poll;
   window.setInterval = (fn, ms) => { if (ms === 3000) poll = fn; return 1; };
@@ -261,7 +500,8 @@ for (const [id, status] of [[92, 403], [92, 409], [91, 410], [92, 503]]) {
     releasePoll({ offer: old });
     await settle(TaxiDrive);
     assert.equal(component("OfferOverlay").props.order, offer);
-    rejectFirst(new DriverApiError(status, "Отказ по старому предложению"));
+    rejectFirst(Object.assign(new DriverApiError(status, "Отказ по старому предложению"),
+      status === 503 ? {code:"pickup_position_unavailable"} : {}));
     await first;
     await settle(TaxiDrive);
     const next = component("OfferOverlay")?.props;
@@ -321,29 +561,41 @@ await check("пустой опрос до ответа не скрывает п�
   assert.equal(component("DriverWaiting").props.acceptNote, "Изменились условия");
 });
 
-await check("подтверждённый сервером заказ важнее новой карточки, ошибка связи разрешает повтор", async f => {
+await check("подтверждённый заказ важнее новой карточки, отказ из-за позиции разрешает повтор", async f => {
   const poll = prepareOffers(f);
   let offer = { id: 91, offer_expires_at: "2031-01-01T00:00:10Z" };
   f.fetchDriverOffer = async () => ({ offer: { ...offer } });
-  f.acceptOrder = async () => { throw new DriverApiError(503, "Ошибка связи"); };
+  f.acceptOrder = async () => { throw Object.assign(new DriverApiError(503, "Ошибка позиции"), {code:"pickup_position_unavailable"}); };
   await settle(TaxiDrive);
   assert.equal(await component("OfferOverlay").props.onAccept(), "retry");
   poll();
   await settle(TaxiDrive);
-  assert.match(component("OfferOverlay").props.note, /Проверь связь/);
+  assert.match(component("OfferOverlay").props.note, /Обнови геопозицию/);
   let accept;
   f.acceptOrder = () => new Promise(resolve => { accept = resolve; });
-  localStorage.setItem = () => {};
   const response = component("OfferOverlay").props.onAccept();
   offer = { ...offer, id: 92 };
   poll();
   await settle(TaxiDrive);
   assert.equal(component("OfferOverlay").props.order.id, 92);
-  accept({ id: 91, driver_id: 5, status: "accepted" });
+  accept(accepted("accepted"));
   assert.equal(await response, "accepted");
   await settle(TaxiDrive);
   assert.equal(component("DriverTrip").props.order.id, 91);
   assert.equal(component("OfferOverlay"), undefined);
+});
+
+await check("No acceptance POST when private storage fails", async f => {
+  prepareOffers(f);
+  f.fetchDriverOffer = async () => ({offer:{id:91, offer_expires_at:"2031-01-01T00:00:10Z"}});
+  let posts = 0;
+  f.acceptOrder = async () => { posts++; return accepted("accepted"); };
+  await settle(TaxiDrive);
+  localStorage.setItem = () => { throw Error("quota"); };
+  await component("OfferOverlay").props.onAccept();
+  await settle(TaxiDrive);
+  assert.equal(posts, 0);
+  assert.ok(component("OfferOverlay").props.note);
 });
 
 await check("потеря ответа после сохранения фото сверяется с заявкой без повторной загрузки", async f => {
