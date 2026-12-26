@@ -3048,7 +3048,7 @@ object ApiClient {
         id: Int, expectedGeneration: Long? = null, freshRead: Boolean = false,
     ): Result<InstantOrderDto> =
         call("GET", "/instant/orders/$id", null, auth = true, expectedGeneration = expectedGeneration, freshRead = freshRead)
-            .map { it.toInstantOrderDto() }
+            .mapCatching { it.toInstantOrderSnapshot() }
 
     /** Активный оффер для водителя (поллинг-фолбэк к пушу). null = нет входящего заказа. */
     suspend fun getDriverOffer(): Result<InstantOrderDto?> =
@@ -3077,7 +3077,7 @@ object ApiClient {
     /** Водитель принимает оффер. Гонка/протух → 409 (ApiException) — экран покажет «оффер ушёл». */
     suspend fun instantAccept(id: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantOrderDto> =
         taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration, timeoutMs = readMs.toLong())
-            .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
 
     /** Водитель пропускает оффер → matcher предлагает следующему. */

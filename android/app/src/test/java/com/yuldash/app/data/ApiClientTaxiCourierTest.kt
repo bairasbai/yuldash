@@ -65,6 +65,7 @@ class ApiClientTaxiCourierTest {
             """[{"id":91,"role":"passenger","status":"expired"}]""",
             """[{"id":91,"role":"passenger","passenger_id":9,"status":"accepted"}]""",
             """[{"id":91,"role":"passenger","status":"accepted","from_lat":"broken"}]""",
+            """[{"id":91,"role":"passenger","status":"accepted","from_lat":null}]""",
             """[{"id":91,"role":"passenger","status":"accepted","to_lng":181}]""",
             """[{"id":-1,"role":"passenger","status":"accepted"}]""",
             """[null]""",
@@ -104,6 +105,18 @@ class ApiClientTaxiCourierTest {
         assertEquals(93, queued.id)
         assertTrue(queued.isWaitingQueue)
         assertEquals(path, server.takeRequest().path)
+    }
+
+    @Test
+    fun unreadableTaxiDetailsCannotSupplyActionOrRoute() = runBlocking {
+        for (badFields in listOf(""""id":91.9""", """"id":91,"driver_id":11.9""", """"id":91,"from_lat":null""")) {
+            server.enqueue(json("""{$badFields,"status":"accepted","role":"driver"}"""))
+            assertTrue("Invalid taxi details must be rejected: $badFields", ApiClient.getInstantOrder(91).isFailure)
+            assertEquals("/instant/orders/91", server.takeRequest().path)
+        }
+        server.enqueue(json("""{"id":91,"driver_id":11,"status":"accepted","role":"driver"}"""))
+        assertEquals(11, ApiClient.getInstantOrder(91).getOrThrow().driverId)
+        assertEquals("/instant/orders/91", server.takeRequest().path)
     }
 
     @Test

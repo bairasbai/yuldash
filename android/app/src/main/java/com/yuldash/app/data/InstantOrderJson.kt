@@ -27,15 +27,27 @@ private fun JSONObject.isPassengerRecoverySnapshot(ownerId: Int?): Boolean {
     val status = opt("status") as? String ?: return false
     if (id <= 0 || opt("role") != "passenger" || status !in passengerRecoveryStatuses) return false
     if (!isNull("passenger_id") && opt("passenger_id") != ownerId) return false
-    if (!hasValidOptionalCoordinate("from_lat", 90.0) || !hasValidOptionalCoordinate("to_lat", 90.0) ||
-        !hasValidOptionalCoordinate("from_lng", 180.0) || !hasValidOptionalCoordinate("to_lng", 180.0)) return false
+    if (!hasValidRoutePoints()) return false
     if (status != "expired") return true
     if (!has("wait_until")) return false
     return isNull("wait_until") || (opt("wait_until") as? String)?.let(::parseIsoUtcMillis) != null
 }
 
+internal fun JSONObject.toInstantOrderSnapshot(): InstantOrderDto {
+    val id = opt("id") as? Int ?: throw IOException("Invalid taxi order ID")
+    val driverId = opt("driver_id") as? Int
+    if (id <= 0 || (!isNull("driver_id") && (driverId == null || driverId <= 0)) || !hasValidRoutePoints()) {
+        throw IOException("Invalid taxi order details")
+    }
+    return toInstantOrderDto()
+}
+
+private fun JSONObject.hasValidRoutePoints(): Boolean =
+    hasValidOptionalCoordinate("from_lat", 90.0) && hasValidOptionalCoordinate("to_lat", 90.0) &&
+        hasValidOptionalCoordinate("from_lng", 180.0) && hasValidOptionalCoordinate("to_lng", 180.0)
+
 private fun JSONObject.hasValidOptionalCoordinate(key: String, limit: Double): Boolean =
-    isNull(key) || (opt(key) as? Number)?.toDouble()?.let { it in -limit..limit } == true
+    !has(key) || (opt(key) as? Number)?.toDouble()?.let { it in -limit..limit } == true
 
 private fun JSONObject.pendingVersion() =
     (optJSONObject("pending_destination")?.opt("asked_at") as? String)?.ifBlank { null }
@@ -53,7 +65,7 @@ internal fun JSONObject.allowsInstantReceiptRating(): Boolean =
     (opt("role") == "passenger" && !has("can_rate")) || allowsInstantRating()
 
 internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
-    id = optInt("id"),
+    id = (opt("id") as? Int)?.takeIf { it > 0 } ?: 0,
     status = optString("status"),
     role = optString("role"),
     priceConsent = if (opt("role") == "passenger") optJSONObject("price_consent")?.toTaxiConsent() else null,
@@ -86,7 +98,7 @@ internal fun JSONObject.toInstantOrderDto() = InstantOrderDto(
     weatherKind = optString("weather_kind"),
     distanceKm = optDouble("distance_km", 0.0),
     etaMin = optDouble("eta_min", 0.0),
-    driverId = if (isNull("driver_id")) null else optInt("driver_id"),
+    driverId = (opt("driver_id") as? Int)?.takeIf { it > 0 },
     passengerId = if (isNull("passenger_id")) null else optInt("passenger_id"),
     offerExpiresAt = if (isNull("offer_expires_at")) null else optString("offer_expires_at").ifBlank { null },
     cancelBy = optString("cancel_by"),
