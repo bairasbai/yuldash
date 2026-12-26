@@ -95,6 +95,21 @@ await t.test("confirmed booking without a traveler name refreshes to done and hi
     assert.match(text(s.tree), /Lada/);
   } finally { s.unmount(); }
 });
+for (const side of ["pickup", "dropoff"]) {
+  await t.test(`details show the paused ${side} without another instruction`, async () => {
+    const s = await open("confirmed");
+    try {
+      h.load = async () => ({ ...details("confirmed"), pickup_stop: "Акъяр", dropoff_stop: "Баймак", paused_points: [side] });
+      tick(); await s.settle();
+      const [segment] = ofType(s.tree, "BookingSegmentNote");
+      assert.equal(segment.props.pickupStop, "Акъяр");
+      assert.equal(segment.props.dropoffStop, "Баймак");
+      assert.deepEqual(segment.props.pausedMeetingPoints, [side]);
+      assert.equal(ofType(s.tree, "SeasonalDetourNotice")[0]?.props.kind, side);
+      assert.equal(text(s.tree).includes("Место встречи:"), side === "dropoff");
+    } finally { s.unmount(); }
+  });
+}
 for (const status of ["done", "cancelled"]) {
   await t.test(status + " never starts pending refresh", async () => {
     const s = await open(status); assert.equal(h.timers.size, 0); assert.equal(h.calls.length, 1); s.unmount();

@@ -45,6 +45,7 @@ internal fun ActiveTripDecisionBar(
     unread: Int = 0,   // новые сообщения собеседника — бейдж на «Написать», чтобы не пропустить
     boarding: (@Composable () -> Unit)? = null,
     statusBlocked: Boolean = false,
+    primaryBlocked: Boolean = statusBlocked,
 ) {
     val largeText = LocalDensity.current.fontScale >= 1.2f
     Surface(color = CanonSurface, shadowElevation = CanonDepth.sheet) {
@@ -61,7 +62,7 @@ internal fun ActiveTripDecisionBar(
                     )
                     if (unread > 0) UnreadBadge(unread, Modifier.align(Alignment.TopEnd).offset(x = CanonSpace.xs, y = -CanonSpace.xs))
                 }
-                if (primaryText != null) AppButton(text = primaryText, onClick = onPrimary, icon = Icons.Default.KeyboardArrowRight, enabled = !statusBlocked)
+                if (primaryText != null) AppButton(text = primaryText, onClick = onPrimary, icon = Icons.Default.KeyboardArrowRight, enabled = !primaryBlocked)
             } else {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.weight(0.9f).fillMaxHeight()) {
@@ -78,7 +79,7 @@ internal fun ActiveTripDecisionBar(
                         AppButton(
                             text = primaryText,
                             onClick = onPrimary,
-                            enabled = !statusBlocked,
+                        enabled = !primaryBlocked,
                             modifier = Modifier.weight(1.35f).fillMaxHeight(),
                             icon = Icons.Default.KeyboardArrowRight,
                             fillWidth = false,

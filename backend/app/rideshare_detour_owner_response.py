@@ -8,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlmodel import Session, select
 
 from . import rideshare_detour as detour, rideshare_detour_cases as cases
+from . import rideshare_detour_seasonal as seasonal
+from .config import settings
 from .errors import herr
 from .models import Booking, BookingStatus, Incident, Notification, Ride, RideStatus
 from .rideshare_detour_owner_models import DetourOwnerResponse
@@ -199,6 +201,7 @@ def apply_answer(session: Session, booking: Booking, ride: Ride, body: OwnerAnsw
         detour.record_fulfillment(
             booking, ride, body.kind, body.proposal_id, body.proposal_version, body.boarding_at,
             contacted_traveler=body.contacted_traveler,
+            before_record=lambda: seasonal.require_stored_side(session, ride, booking, body.kind, config=settings, now=now),
         )
         effect = "fulfilled"
     elif existing is None and ride.actual_departed_at is not None:

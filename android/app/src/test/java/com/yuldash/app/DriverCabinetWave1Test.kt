@@ -145,6 +145,27 @@ class DriverCabinetWave1Test {
     }
 
     @Test
+    fun pausedPickupKeepsBoardingCorrectionAndBlocksNewMarks() {
+        driver(
+            taxiOn = false,
+            bookings = listOf(
+                booking(bookingId = 77).copy(
+                    noShowNeedsArriving = true,
+                    pausedMeetingPoints = setOf("pickup"),
+                ),
+                booking(bookingId = 78, status = "onboard", passengerName = "Азамат").copy(
+                    pausedMeetingPoints = setOf("pickup"),
+                    boardingUndoSec = 120,
+                ),
+            ),
+        )
+        scrollTo("Едут с тобой")
+        composeRule.onNodeWithText("Исправить посадку ·", substring = true).assertIsDisplayed().assertIsEnabled()
+        composeRule.onNodeWithText("Подъезжаю").assertDoesNotExist()
+        composeRule.onNodeWithText("Сел").assertDoesNotExist()
+    }
+
+    @Test
     fun `у каждой брони своя кнопка и она открывает именно эту бронь`() {
         val opened = mutableListOf<Int>()
         driver(
