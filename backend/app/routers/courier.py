@@ -33,6 +33,7 @@ from ..antifraud import moderate_open_text
 from ..rating_service import guard_rating_on_pause, guard_rating_window
 from ..config import settings
 from ..db import get_session
+from ..driver_doc_files import lock_doc_owner
 from ..logs import admin_action
 from ..errors import herr
 from ..models import (CourierApplication, CourierProfile, ParcelDelivery, Payment, Rating,
@@ -859,6 +860,7 @@ def courier_apply(body: CourierApplyIn, user: User = Depends(current_user),
     # с заголовком `Authorization: Bearer <токен админа>`, поэтому ссылка вида
     # `https://чужой-сервер/x.jpg` в заявке отправляла токен администратора этому серверу
     # ровно в тот момент, когда админ открывал очередь заявок (аудит 2026-08-08).
+    lock_doc_owner(session, user.id)
     selfie = _ensure_owned_doc_url(selfie, user, None)
     full_name = (body.full_name or "").strip()[:120]
     car_plate = (body.car_plate or "").strip().upper()[:16]

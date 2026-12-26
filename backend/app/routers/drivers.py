@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-from urllib.parse import urlparse
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
@@ -13,17 +12,17 @@ from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, StrictBool
-from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from ..antifraud import moderate_open_text
 from ..card_payments import card_blockers, reject_card_enable
 from ..config import settings
 from ..db import get_session
+from ..driver_doc_files import doc_name_from_url as _doc_name_from_url
+from ..driver_doc_files import drop_unreferenced_docs, lock_doc_owner, require_driver_docs_removable
 from ..driver_pay_settings import DIRECT_METHODS, decode_methods
 from ..driver_docs_review import driver_review_version, require_driver_review
 from ..logs import admin_action
-from ..account import _safe_unlink_media
 from ..errors import herr
 from ..models import Booking, BookingStatus, DriverPaySettings, DriverProfile, Rating, Ride, TaxiApplication, User, UserRole
 from ..rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, bank_switches
@@ -159,11 +158,6 @@ def put_driver_pay_settings(body: DriverPaySettingsIn, cred: HTTPAuthorizationCr
     return saved
 
 
-def _doc_name_from_url(url: str) -> str:
-    value = (url or "").strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
-    return os.path.basename(value)
-
-
 def _profile_doc_names(profile: DriverProfile | None) -> set[str]:
     if not profile:
         return set()
@@ -203,54 +197,10 @@ def _ensure_owned_doc_url(url: str, user: User, profile: DriverProfile | None) -
     return url.strip()
 
 
-def drop_replaced_doc(old_url: str, new_url: str) -> None:
-    """Старый документ заменили новым — стираем прежний файл.
-
-    Документы лежат в приватной области `docs/`, и ретеншен её НЕ трогает намеренно: пока
-    человек работает, 580-ФЗ требует хранить действующие документы. Но ПРЕЖНЯЯ версия —
-    просроченные права, старое ОСАГО, устаревшее селфи — цели больше не служит и оставалась
-    на диске навсегда (аудит 2026-08-08, волна 11). Ст. 5 п. 7 152-ФЗ: хранить ровно столько,
-    сколько нужно.
-
-    Зовётся ПОСЛЕ commit: пока строка не сохранена, файл ещё нужен. Ничего не делает, если
-    ссылка не изменилась (обычный случай — человек прислал ту же) или старой не было.
-    """
-    old, new = (old_url or "").strip(), (new_url or "").strip()
-    if not old or _doc_name_from_url(old).casefold() == _doc_name_from_url(new).casefold():
-        return
-    name = os.path.basename(urlparse(old).path)
-    if not name or name in (".", ".."):
-        return
-    try:
-        get_storage().delete(f"docs/{name}")
-    except Exception:  # noqa: BLE001 — уборка мусора не вправе ронять сохранение документов
-        pass
-
-
 def _drop_unused_driver_photos(session: Session, submitted: DriverProfile, previous: tuple[str, str]) -> None:
     kept = {name.casefold() for name in _profile_doc_names(submitted)}
-    obsolete = {_doc_name_from_url(url).casefold(): url for url in previous if url}
-    if not (obsolete.keys() - kept):
-        return
-    # После commit другой запрос мог снова привязать снимок. Берём тот же порядок
-    # блокировок, что и при подаче, и держим их до конца удаления.
-    try:
-        user_id = session.exec(select(User.id).where(User.id == submitted.user_id)
-                               .with_for_update(key_share=True)).first()
-        if user_id is None:
-            return
-        current = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)
-                               .with_for_update().execution_options(populate_existing=True)).first()
-        if current is None:
-            return
-        active = {name.casefold() for name in _profile_doc_names(current)}
-        for name in obsolete.keys() - active:
-            drop_replaced_doc(obsolete[name], "")
-    except SQLAlchemyError:
-        # Документы уже сохранены. При недоступной проверке файл сохраняем.
-        pass
-    finally:
-        session.rollback()
+    obsolete = (url for url in previous if url and _doc_name_from_url(url).casefold() not in kept)
+    drop_unreferenced_docs(session, submitted.user_id, obsolete)
 
 
 class OnlineIn(BaseModel):
@@ -558,7 +508,9 @@ def delete_driver_docs(user: User = Depends(current_user), session: Session = De
     На проверке — не даём: админ разбирает заявку, и вынимать из-под него документы
     посреди разбора нечестно к обоим. Сначала дождись ответа.
     """
-    dp = _get_or_create_profile(session, user.id)
+    user_id = user.id
+    lock_doc_owner(session, user_id)
+    dp = _get_or_create_profile(session, user_id)
     if not (dp.license_url or dp.car_photo_url):
         raise herr(404, "Документов нет", "Документтар юҡ")
     if dp.online:
@@ -567,12 +519,14 @@ def delete_driver_docs(user: User = Depends(current_user), session: Session = De
         raise herr(409,
                    "Документы на проверке. Дождись ответа — потом сможешь удалить.",
                    "Документтар тикшереүҙә. Яуапты көт — шунан юя алаһың.")
-    for url in (dp.license_url, dp.car_photo_url):
-        _safe_unlink_media(url)
+    previous = (dp.license_url, dp.car_photo_url)
+    require_driver_docs_removable(session, user_id, previous)
     # Состояние снимает единая дверь в services: бейдж «проверен» нельзя гасить из роутера.
     clear_driver_docs(session, user, dp)
+    result = {"ok": True, "docs_status": dp.docs_status, "verified": user.verified}
     session.commit()
-    return {"ok": True, "docs_status": dp.docs_status, "verified": user.verified}
+    drop_unreferenced_docs(session, user_id, previous)
+    return result
 
 
 @router.post("/driver/verify", response_model=DriverProfile)
@@ -580,6 +534,7 @@ def submit_driver_verify(body: DriverVerifyIn, user: User = Depends(current_user
     """Водитель отправляет документы на проверку → 'pending' + авто-проверка (OCR прав)."""
     if not body.license_url or not body.car_photo_url:
         raise herr(400, "Нужны фото прав и фото автомобиля", "Права һәм машина фотоһы кәрәк")
+    lock_doc_owner(session, user.id)
     dp = _get_or_create_profile(session, user.id)
     prev_license, prev_car = dp.license_url, dp.car_photo_url
     prev_status, prev_sent_at = dp.docs_status, dp.verify_submitted_at

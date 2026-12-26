@@ -18,6 +18,7 @@ from sqlmodel import Session, select
 
 from ..config import settings
 from ..db import get_session
+from ..driver_doc_files import drop_unreferenced_docs, lock_doc_owner
 from ..logs import admin_action
 from ..errors import herr
 from ..models import (
@@ -37,7 +38,7 @@ from .. import geo as geo_mod
 from .. import instant_service as isv
 from .. import pretrip as pretrip_mod
 from .. import taxi as taxi_mod
-from .drivers import _ensure_owned_doc_url, drop_replaced_doc, policy_photo
+from .drivers import _ensure_owned_doc_url, policy_photo
 
 log = logging.getLogger("yuldash")
 
@@ -316,7 +317,9 @@ def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: S
     """Подать заявку «Стать таксистом». Повторная подача после reject разрешена —
     обновляет ту же заявку (status → pending, комментарий админа очищается).
     Уже approved → 409 (заявка одна на пользователя, менять нечего)."""
-    app = _locked_application(session, user.id)
+    user_id = user.id
+    lock_doc_owner(session, user_id)
+    app = _locked_application(session, user_id)
     _validate_apply(body)
     if app and app.status == TaxiApplicationStatus.approved:
         raise herr(409, "Заявка уже одобрена — ты в такси Юлдаша", "Заявка раҫланған — һин Юлдаш таксиһында")
@@ -341,8 +344,9 @@ def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: S
         app = TaxiApplication(user_id=user.id)
     app.inn = body.inn.strip()
     app.permit_number = body.permit_number.strip()
-    prev_docs = [(app.permit_photo_url, permit_url), (app.osago_url, osago_url),
-                 (app.selfie_url, selfie_url), (app.criminal_record_url, criminal_url)]
+    previous_docs = (app.permit_photo_url, app.osago_url, app.selfie_url, app.criminal_record_url)
+    next_docs = (permit_url, osago_url, selfie_url, criminal_url)
+    obsolete_docs = [old for old, new in zip(previous_docs, next_docs, strict=True) if old != new]
     app.permit_photo_url = permit_url
     if osago_url and osago_url != app.osago_url:
         app.docs_photo_due_at = None
@@ -369,14 +373,13 @@ def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: S
     app.reviewed_at = None
     app.created_at = utcnow()
     session.add(app)
-    _apply_car(session, user.id, body)     # характеристики машины → профиль до проверки
+    _apply_car(session, user_id, body)     # характеристики машины → профиль до проверки
+    session.flush()
+    # Очистка уже после commit. Повторная подача может успеть обновить ту же строку.
+    submitted = _application_payload(app)
+    applicant_name = user.name or "водитель"
     session.commit()
-    session.refresh(app)
-    # Прежние версии документов (просроченное ОСАГО, старое разрешение, устаревшее селфи)
-    # цели больше не служат. Приватную область ретеншен не чистит намеренно (580-ФЗ хранит
-    # ДЕЙСТВУЮЩИЕ документы), поэтому старые файлы стираем здесь — иначе лежали бы вечно.
-    for was, now in prev_docs:
-        drop_replaced_doc(was, now)
+    drop_unreferenced_docs(session, user_id, obsolete_docs)
     # Сказать Александру, что кто-то ждёт решения. Уведомления о новой заявке ТАКСИСТА не было
     # вовсе: она молча ложилась в очередь `/admin/taxi/applications`, а он смотрит Telegram,
     # а не админку (у него 5–10 минут в день). Про заявку КУРЬЕРА сообщение приходит с самого
@@ -391,13 +394,13 @@ def taxi_apply(body: TaxiApplyIn, user: User = Depends(current_user), session: S
     if not was_pending:
         try:
             notify_admin_telegram(
-                f"🚕 Новая заявка таксиста\nID: {app.id}\n"
-                f"От: {user.name or 'водитель'}\n"
+                f"🚕 Новая заявка таксиста\nID: {submitted['id']}\n"
+                f"От: {applicant_name}\n"
                 f"→ Кабинет админа → Заявки таксистов"
             )
         except Exception:  # noqa: BLE001 — уведомление вторично, заявку не роняем
             pass
-    return _application_payload(app)
+    return submitted
 
 
 @router.get("/taxi/application")
@@ -422,6 +425,7 @@ def update_taxi_documents(body: TaxiDocsIn, user: User = Depends(current_user),
     """
     from .. import doc_check
 
+    lock_doc_owner(session, user.id)
     app = _locked_application(session, user.id)
     if not app:
         raise herr(404, "Заявка не подана", "Заявка бирелмәгән")
