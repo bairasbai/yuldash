@@ -61,6 +61,7 @@ const ALL_SUITES = [
   { test: "driver-taxi-history-test", src: null, out: null, bundle: false },
   { test: "taxi-debt-copy-test", src: null, out: null, bundle: false },
   { test: "taxi-current-estimate-test", src: null, out: null, bundle: false },
+  { test: "scheduled-orders-read-status-test", src: null, out: null, bundle: false },
   { test: "taxi-active-search-copy-test", src: null, out: null, bundle: false },
   { test: "taxi-nearby-map-test", src: null, out: null, bundle: false },
   { test: "courier-goods-error-test", src: null, out: null, bundle: false },
