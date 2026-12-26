@@ -111,6 +111,29 @@ def test_detour_rules_and_review_upgrade_from_either_head(fresh_db_url, monkeypa
         engine.dispose()
 
 
+@pytest.mark.parametrize(
+    "previous_head", ["ed_child_restraint_review", "es_roadway_pin_booking", "es_replacement_support"],
+)
+def test_v5205_execution_upgrade_from_each_parent(fresh_db_url, monkeypatch, previous_head):
+    monkeypatch.setenv("DATABASE_URL", fresh_db_url)
+    config = _config(fresh_db_url)
+    command.upgrade(config, previous_head)
+
+    engine = create_engine(fresh_db_url)
+    try:
+        with engine.connect() as conn:
+            assert MigrationContext.configure(conn).get_current_heads() == (previous_head,)
+
+        command.upgrade(config, "et_v5205_execution")
+        with engine.connect() as conn:
+            assert MigrationContext.configure(conn).get_current_heads() == ("et_v5205_execution",)
+            inspection = inspect(conn)
+            assert {"child_restraint_mode", "roadway_pin"} <= {field["name"] for field in inspection.get_columns("booking")}
+            assert "replacement_booking_id" in {field["name"] for field in inspection.get_columns("supportticket")}
+    finally:
+        engine.dispose()
+
+
 def test_в_моделях_нет_полей_которых_нет_в_базе(fresh_db_url):
     """Слабая, но не бесполезная проверка: см. оговорку в шапке файла."""
     diff = _upgrade_and_diff(fresh_db_url)

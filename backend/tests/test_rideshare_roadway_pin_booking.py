@@ -10,7 +10,9 @@ from app.db import engine
 from app.models import Booking, Ride
 from app.routers import bookings
 from app.timeutil import utcnow
-from test_rideshare_roadway_pin_api import MIDDLE, _error, _lookup, _quote, catalog, ride_scene  # noqa: F401
+from test_rideshare_roadway_pin_api import MIDDLE, _error, _lookup, _quote
+from test_rideshare_roadway_pin_api import catalog as catalog
+from test_rideshare_roadway_pin_api import ride_scene as ride_scene
 
 
 COMMAND = "/api/v1/bookings/with-roadway-pin/commands/v1"
@@ -97,6 +99,43 @@ def test_keyed_roadway_booking_reserves_the_named_span_once_and_releases_it(
     replay = _post(client, passenger, body)
     assert replay.status_code == 200 and replay.json()["status"] == "cancelled"
     assert replay.json()["roadway_pin"] is None and replay.json()["pickup_lat"] is None
+
+
+def test_roadway_cancellation_opens_one_linked_support_thread(client, ride_scene, catalog, monkeypatch):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    monkeypatch.setattr(settings, "rideshare_child_restraint_booking_enabled", True)
+    monkeypatch.setattr(settings, "rideshare_replacement_enabled", True)
+    monkeypatch.setattr(settings, "rideshare_replacement_support_enabled", True)
+    ride_id, passenger, driver, _ = ride_scene
+    with Session(engine) as session:
+        ride = session.get(Ride, ride_id)
+        ride.depart_at = utcnow().replace(second=0, microsecond=0) + timedelta(minutes=70)
+        session.commit()
+
+    body = _body(client, ride_scene, large_baggage=True, expected_booking_mode="manual")
+    mixed = _post(client, passenger, {**body, "child_restraint_mode": "driver"})
+    assert mixed.status_code == 422 and not _bookings(ride_id)
+    received = _post(client, passenger, body)
+    assert received.status_code == 200, received.text
+    saved = received.json()
+    path = f"/api/v1/bookings/{saved['id']}"
+    confirmed = client.post(path + "/confirm", headers=driver["auth"])
+    assert confirmed.status_code == 200 and confirmed.json()["status"] == "confirmed"
+    cancelled = client.post(f"/api/v1/rides/{ride_id}/cancel", headers=driver["auth"])
+    assert cancelled.status_code == 200, cancelled.text
+
+    original = client.get(path + "/replacement-rides", headers=passenger["auth"])
+    assert original.status_code == 200
+    assert original.json() == {"state": "unknown_pickup", "seats": 1, "items": [], "can_create_support_ticket": True}
+    assert client.post(path + "/replacement-support", headers=driver["auth"]).status_code == 404
+    ticket = client.post(path + "/replacement-support", headers=passenger["auth"])
+    assert ticket.status_code == 200
+    assert client.post(path + "/replacement-support", headers=passenger["auth"]).json() == ticket.json()
+    thread = client.get(f"/api/v1/support/tickets/{ticket.json()['ticket_id']}", headers=passenger["auth"])
+    assert thread.status_code == 200 and len(thread.json()["messages"]) == 1
+    [final] = _bookings(ride_id)
+    assert final.id == saved["id"] and final.price == saved["price"] and final.cancelled_by == driver["id"]
+    assert _legs(ride_id) == [4, 4]
 
 
 def test_stale_inputs_and_catalog_change_after_cas_leave_no_booking_or_reserve(

@@ -1,10 +1,11 @@
-"""Read-only alternatives based on the booking as it was before the cancellation."""
+"""Alternatives based on the booking before cancellation and its linked support ticket."""
 
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 
@@ -13,7 +14,7 @@ from .config import settings
 from .driver_pay_settings import passenger_ride
 from .errors import herr
 from .geo import settlements_snapshot, snapshot_cached
-from .models import Booking, BookingStatus, Ride, RideCategory, RideStatus, User
+from .models import Booking, BookingStatus, Ride, RideCategory, RideStatus, SupportMessage, SupportTicket, User
 from .ride_stops import parse_stops
 from .safety_logic import is_female
 from .timeutil import RIDE_PAST_GRACE_HOURS, local_date, local_day_bounds_utc
@@ -52,6 +53,12 @@ class ReplacementOut(BaseModel):
     state: Literal["unavailable", "unknown_pickup", "ready"]
     seats: int
     items: list[Candidate]
+    support_ticket_id: int | None = None
+    can_create_support_ticket: bool = False
+
+
+class ReplacementSupportOut(BaseModel):
+    ticket_id: int
 
 
 def agreed_pickup(ride: Ride, booking: Booking, entry: dict) -> datetime | None:
@@ -184,10 +191,17 @@ def _alternatives(session: Session, booking: Booking, segment: OriginalSegment, 
     return sorted(choices, key=lambda row: (row.pickup_at, row.ride_id))[:MAX_RESULTS]
 
 
-def search(session: Session, booking_id: int, user: User, now: datetime) -> ReplacementOut:
-    booking = session.exec(select(Booking).where(Booking.id == booking_id, Booking.passenger_id == user.id)).first()
+def _owned_booking(session: Session, booking_id: int, user_id: int, *, lock: bool = False) -> Booking:
+    query = select(Booking).where(Booking.id == booking_id, Booking.passenger_id == user_id)
+    if lock:
+        query = query.with_for_update()
+    booking = session.exec(query).one_or_none()
     if booking is None:
         raise herr(404, "Бронь не найдена.", "Бронь табылманы.")
+    return booking
+
+
+def _search_for_booking(session: Session, booking: Booking, user: User, now: datetime) -> ReplacementOut:
     if (not settings.rideshare_enabled or not settings.rideshare_replacement_enabled
             or booking.status != BookingStatus.cancelled or not booking.replacement_snapshot_json):
         return ReplacementOut(state="unavailable", seats=0, items=[])
@@ -198,3 +212,82 @@ def search(session: Session, booking_id: int, user: User, now: datetime) -> Repl
     if segment.pickup_at is None or segment.from_city is None or segment.to_city is None:
         return ReplacementOut(state="unknown_pickup", seats=segment.seats, items=[])
     return ReplacementOut(state="ready", seats=segment.seats, items=_alternatives(session, booking, segment, user, now))
+
+
+def _support_enabled() -> bool:
+    return (settings.rideshare_enabled and settings.rideshare_replacement_enabled
+            and settings.rideshare_replacement_support_enabled)
+
+
+def _support_ticket_id(session: Session, booking_id: int, user_id: int) -> int | None:
+    return session.exec(select(SupportTicket.id).where(
+        SupportTicket.replacement_booking_id == booking_id, SupportTicket.user_id == user_id,
+    )).one_or_none()
+
+
+def _can_create_support(result: ReplacementOut) -> bool:
+    return result.state == "unknown_pickup" or (result.state == "ready" and not result.items)
+
+
+def search(session: Session, booking_id: int, user: User, now: datetime) -> ReplacementOut:
+    booking = _owned_booking(session, booking_id, user.id)
+    result = _search_for_booking(session, booking, user, now)
+    if _support_enabled():
+        ticket_id = _support_ticket_id(session, booking_id, user.id) if booking.status == BookingStatus.cancelled else None
+        if ticket_id is not None:
+            result.support_ticket_id = ticket_id
+        result.can_create_support_ticket = ticket_id is None and _can_create_support(result)
+    return result
+
+
+def _support_unavailable() -> HTTPException:
+    return herr(409, "Обращение по замене сейчас недоступно. Обнови список поездок.",
+                "Алмаш буйынса мөрәжәғәт әлегә мөмкин түгел. Сәфәрҙәр исемлеген яңырт.",
+                code="replacement_support_unavailable")
+
+
+def _is_duplicate_ticket(error: IntegrityError) -> bool:
+    original = error.orig
+    sqlstate = getattr(original, "pgcode", None) or getattr(original, "sqlstate", None)
+    if sqlstate == "23505":
+        return getattr(getattr(original, "diag", None), "constraint_name", None) == "uq_supportticket_replacement_booking_id"
+    return (getattr(original, "sqlite_errorname", None) == "SQLITE_CONSTRAINT_UNIQUE"
+            and str(original) == "UNIQUE constraint failed: supportticket.replacement_booking_id")
+
+
+def create_support_ticket(session: Session, booking_id: int, user: User, now: datetime) -> int:
+    # Authentication holds the user lock (SQLite writer lock), including against account deletion.
+    user_id = user.id
+    booking = _owned_booking(session, booking_id, user_id, lock=True)
+    if not _support_enabled() or booking.status != BookingStatus.cancelled:
+        raise _support_unavailable()
+    ticket_id = _support_ticket_id(session, booking_id, user_id)
+    if ticket_id is not None:
+        return ticket_id
+    if not _can_create_support(_search_for_booking(session, booking, user, now)):
+        raise _support_unavailable()
+
+    if user.language == "ba":
+        subject = "Сәфәргә алмаш табыу"
+        body = "Бронымды ғәмәлдән сығарҙылар, ә ҡушымта алмаш рейс тәҡдим итмәне. Зинһар, рейс табырға ярҙам итегеҙ."
+    else:
+        subject = "Помощь с заменой поездки"
+        body = "Мою бронь отменили, а приложение не предложило замену. Помогите, пожалуйста, найти рейс."
+    ticket = SupportTicket(user_id=user_id, replacement_booking_id=booking_id, subject=subject)
+    session.add(ticket)
+    try:
+        session.flush()
+    except IntegrityError as error:
+        if not _is_duplicate_ticket(error):
+            raise
+        session.rollback()
+        _owned_booking(session, booking_id, user_id)
+        ticket_id = _support_ticket_id(session, booking_id, user_id)
+        if ticket_id is None:
+            raise
+        return ticket_id
+
+    ticket_id = ticket.id
+    session.add(SupportMessage(ticket_id=ticket_id, body=body))
+    session.commit()
+    return ticket_id

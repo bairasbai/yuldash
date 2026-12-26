@@ -8,6 +8,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
@@ -53,9 +54,8 @@ from ..rideshare_roadway_pin import RoadwayAnchor, RoadwayStop
 from ..rideshare_roadway_preview import RoadwayPreviewQuote, verify_roadway_quote
 from ..safety_logic import (CANCEL_REASONS, MSG_WOMEN_ONLY_RIDE, account_paused, ensure_active,
                             guard_women_only, is_late_cancel)
-from ..schemas import ChildRestraintCount
-from ..security import current_user, gen_otp, normalize_guardian_phone
-from ..schemas import CodriverPublicOut
+from ..schemas import ChildRestraintCount, CodriverPublicOut
+from ..security import bearer, current_user, gen_otp, lock_authenticated_user, normalize_guardian_phone
 from ..logs import log
 from ..visibility import (LIVE_GEO_LEAD_HOURS, PROBLEM_REPORT_WINDOW, booking_contacts_open, cancelled_in_transit,
                           completed_booking_contacts_deadline, transit_cancel_car_open)
@@ -1433,11 +1433,23 @@ def _completed_contact_remaining_ms(booking: Booking, ride: Ride, now: datetime)
     return max(0, int((deadline - now).total_seconds() * 1000)) if deadline is not None else None
 
 
-@router.get("/bookings/{booking_id}/replacement-rides", response_model=rideshare_replacement.ReplacementOut)
+@router.get("/bookings/{booking_id}/replacement-rides", response_model=rideshare_replacement.ReplacementOut,
+            response_model_exclude_unset=True)
 def booking_replacement_rides(booking_id: int, response: Response, user: User = Depends(current_user),
                               session: Session = Depends(get_session)):
     response.headers["Cache-Control"] = "no-store"
     return rideshare_replacement.search(session, booking_id, user, utcnow())
+
+
+@router.post("/bookings/{booking_id}/replacement-support", response_model=rideshare_replacement.ReplacementSupportOut)
+def booking_replacement_support(booking_id: int, response: Response,
+                                cred: HTTPAuthorizationCredentials = Depends(bearer),
+                                session: Session = Depends(get_session)):
+    user, _ = lock_authenticated_user(cred, session, no_key_update=True)
+    response.headers["Cache-Control"] = "no-store"
+    return rideshare_replacement.ReplacementSupportOut(
+        ticket_id=rideshare_replacement.create_support_ticket(session, booking_id, user, utcnow()),
+    )
 
 
 @router.get("/bookings/{booking_id}/details", response_model=BookingDetailsOut)
