@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 from sqlmodel import Session, select
 
+from . import trip_wake
 from .config import settings
 from .driver_pay_settings import passenger_ride
 from .errors import herr
@@ -103,7 +104,9 @@ def reconcile(session: Session, booking: Booking, ride: Ride, case: Incident | N
         case.description += " Водитель продолжил путь. / Йөрөтөүсе юлын дауам итте."
         case.updated_at = now
     result = {"state": "pending", "continued": booking.control_call_review_continued}
+    bid = booking.id
     session.commit()
+    trip_wake.poke(bid)
     if notice is not None:
         send_recorded_notification(session, notice)
     return result

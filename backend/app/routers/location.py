@@ -13,6 +13,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
 
@@ -22,6 +23,7 @@ from ..antifraud import TrackGuard
 from ..db import engine
 from ..livepos import livepos_set, ride_driver_set
 from ..models import Block, Booking, BookingStatus, InstantOrder, InstantOrderStatus, ParcelDelivery, Ride
+from ..ride_control_call import review_hides_trip
 from ..security import authenticate_ws
 from ..ws_guard import watch_ws_access
 from ..logs import log
@@ -373,6 +375,11 @@ class _Пора:
                     self.кончилась = True
                     self.причина = "Boarding corrected"
                     return False
+            if review_hides_trip(b, r):
+                self._да = False
+                self._закрыть_в = None
+                self._не_раньше = _monotonic() + PRE_TRIP_RECHECK_SEC
+                return False
             if b is not None and r is not None and _заблокированы(s, b.passenger_id, r.driver_id):
                 if _пишем_без_пересылки(s, b, r, self._я):
                     # Заблокировали «в пути»: точку машины пишем дальше для ссылки близким и SOS,
@@ -410,6 +417,22 @@ class _Пора:
             self._закрыть_в = _закрыть_в(b, r) if self._да else None
         self._не_раньше = _monotonic() + PRE_TRIP_RECHECK_SEC
         return self._да
+
+
+def _trip_frame_allowed(booking_id: int) -> bool:
+    """Положительный кэш окна не даёт права пересылать после сверки.
+
+    Другой воркер может потерять толчок Redis. Читаем только поля допуска
+    перед прямой передачей, как резервная подача машины читает свежую бронь.
+    """
+    with Session(engine) as session:
+        row = session.exec(select(Booking, Ride).join(Ride, Ride.id == Booking.ride_id).where(
+            Booking.id == booking_id, Booking.status.in_((BookingStatus.confirmed, BookingStatus.onboard)),
+        ).options(
+            load_only(Booking.control_call_review_pending, Booking.control_call_review_continued, Booking.status),
+            load_only(Ride.status),
+        )).first()
+        return row is not None and not review_hides_trip(*row)
 
 
 def _trip_location_has_valid_accuracy(payload: dict) -> bool:
@@ -563,6 +586,8 @@ async def trip_location(websocket: WebSocket, booking_id: int):
                     count_teleports=is_live or write_ride,
                 )
                 if accepted:
+                    if is_live:
+                        is_live = await run_in_threadpool(_trip_frame_allowed, booking_id)
                     bearing = _bearing(payload.get("bearing"))
                     if role == "driver":
                         if is_live:

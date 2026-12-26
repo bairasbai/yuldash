@@ -17,7 +17,7 @@ from sqlalchemy import or_
 from sqlmodel import Session, select, update
 
 from .. import ride_control_call, ride_reschedule, ride_seats, rideshare_detour_cases, rideshare_disruption, rideshare_overbooking
-from .. import rideshare_detour_duty, rideshare_detour_owner_response
+from .. import rideshare_detour_duty, rideshare_detour_owner_response, trip_wake
 from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
@@ -933,6 +933,7 @@ def _resolve_call_review(session: Session, incident_id: int, body: ResolveIn, mo
         for party_id in (inc.reporter_id, inc.respondent_id) if party_id is not None
     ]
     session.commit()
+    trip_wake.poke(bid)
     admin_action(moderator.id, "incident.resolve", incident_id=incident_id, fault="none",
                  resolution=body.resolution, target_user=inc.respondent_id)
     for notice in notices:

@@ -2018,9 +2018,9 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
         raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
                    "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                    code="trip_not_started" if keyed else None)
-    affected = _live_bookings(session, ride_id)
+    all_live = _live_bookings(session, ride_id)
     # Продолжение подтверждено отдельно. Спор остаётся у поддержки, без завершения и уведомления о поездке.
-    affected = [b for b in affected if not (
+    affected = [b for b in all_live if not (
         b.control_call_review_pending and (b.control_call_review_continued or b.status == BookingStatus.onboard)
     )]
     if user.id == ride.driver_id:
@@ -2065,10 +2065,10 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
         session.flush()
         return idempotency.Applied(
             ride.id, ride.created_at, idempotency.ride_command_dto(session, ride),
-            lambda: _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices, case_notices),
+            lambda: _notify_ride_completed(session, ride, all_live, completed, dropped, schedule_notices, case_notices),
         )
     session.commit()
-    _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices, case_notices)
+    _notify_ride_completed(session, ride, all_live, completed, dropped, schedule_notices, case_notices)
     return _ride_terminal_result(session, ride, keyed)
 
 
