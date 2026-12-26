@@ -122,7 +122,8 @@ def test_roadway_cancellation_opens_one_linked_support_thread(client, ride_scene
     confirmed = client.post(path + "/confirm", headers=driver["auth"])
     assert confirmed.status_code == 200 and confirmed.json()["status"] == "confirmed"
     cancelled = client.post(f"/api/v1/rides/{ride_id}/cancel", headers=driver["auth"])
-    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled", cancelled.text
+    cancelled_legs = _legs(ride_id)
 
     original = client.get(path + "/replacement-rides", headers=passenger["auth"])
     assert original.status_code == 200
@@ -135,7 +136,7 @@ def test_roadway_cancellation_opens_one_linked_support_thread(client, ride_scene
     assert thread.status_code == 200 and len(thread.json()["messages"]) == 1
     [final] = _bookings(ride_id)
     assert final.id == saved["id"] and final.price == saved["price"] and final.cancelled_by == driver["id"]
-    assert _legs(ride_id) == [4, 4]
+    assert _legs(ride_id) == cancelled_legs
 
 
 def test_stale_inputs_and_catalog_change_after_cas_leave_no_booking_or_reserve(

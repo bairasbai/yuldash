@@ -1,0 +1,66 @@
+{
+  "requirement": "V52-05",
+  "scope": "Синтетический отказ пассажира при отсутствии обещанного водительского кресла",
+  "source_sha": "2837da41f39f543afb3bb92a52f98a9060a6645c",
+  "android_tree": "389ee521ea9a75dbe53f90665237ce835a2684e5",
+  "android_apk_sha256": "2d94967a7d40343fe99d1e668eb9ecb868bf1f0cbefefa760f59934537046bfa",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "verdict": "Принят функциональный срез на указанном коммите",
+    "p0_p1_p2": 0,
+    "open": ["отказ водителя", "русский и башкирский в обеих темах", "смешанное оборудование", "полевые проверки"],
+    "android_readback": "Возле отменённой записи ещё видна команда ручной проверки результата"
+  },
+  "scope_of_data": "Одна изолированная SQLite, синтетические роли, русский и светлая тема. Новый процесс Android и новый контекст Chromium в обеих связках.",
+  "checks": {
+    "android_targeted": 450,
+    "postgresql_targeted": 313,
+    "pwa": "check и build завершились с кодом 0"
+  },
+  "pairs": [
+    {
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 25,
+      "result": "runs/W1-E2E-03-A-v21-child-restraint/result.json",
+      "result_sha256": "3af120107f359b1dfc24e9811e89b2d339f5c4c0843f239dce743c0120e1f491",
+      "wire_event": 286,
+      "http_status": 200,
+      "outcome": "response_dropped_after_server",
+      "price_rub": 510
+    },
+    {
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 24,
+      "result": "runs/W1-E2E-03-B-v21-child-restraint/result.json",
+      "result_sha256": "19d2682dfcdc121a8499772ed4bc0fd9783caf7d455fd659ed087d953f6c87da",
+      "wire_event": 608,
+      "http_status": 200,
+      "outcome": "response_dropped_after_server",
+      "price_rub": 520
+    }
+  ],
+  "database_checks": {
+    "seats_left_per_ride": 3,
+    "incidents_per_booking": 1,
+    "incident_status": "awaiting_response",
+    "no_shows": 0,
+    "payments": 0,
+    "warnings": 0,
+    "strikes": 0,
+    "compensation_kop": 0
+  },
+  "local_artifact_root": ".worktrees/.v5205qa-20261226",
+  "artifact_sha256": {
+    "mixed-v21.json": "a57fa68850c287f1a9150de729e945c0f3f34ba86ed3c7cc7533402ab2b1483a",
+    "stand-v21-preflight.json": "9545f7081fb2660d2661232e7c0a29c361ee5f8ea3690eb1f91bbc6f87c0e3aa",
+    "android-build-child.json": "a71cf9f9876946139ba5fc22af910e33cce1672bc804e43c2818b11a670c7bbb",
+    "pwa-build-child.json": "961b1976b0043ef163ee96beda8dd2b1a16e5bfc101c25775063bce24b30e69e",
+    "pg-child-tests.log": "d390af8ca62a17c7f3f45ef7a13cc22b6d83bf3ab1db6379a9ed09931ff94778",
+    "ui/wire-v21.jsonl": "87b3a4b546b93c5037466c3af16ce6de8e56f9ab0af3354e42eaee5da300fdac",
+    "runs/W1-E2E-03-A-v21-child-restraint/shots/android-child-refusal-history.png": "d54f10404e0fd05bd75e0959a3e7d229c0e5869efc45520f5d89eea56c3f5dbc",
+    "runs/W1-E2E-03-A-v21-child-restraint/shots/pwa-d1-pwa-driver-child-refusal-case.png": "e4d292d797a1a370d9d0d5c2be3ecbb028645a7acd568c87af6c81816d844ba4",
+    "runs/W1-E2E-03-B-v21-child-restraint/shots/android-driver-child-refusal-case.png": "9bef5b603342f71395951638cf105c0e34f959b44a1321e3a2925d84ab7245af"
+  }
+}
