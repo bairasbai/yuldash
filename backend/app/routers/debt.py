@@ -43,7 +43,7 @@ def my_debt(user: User = Depends(current_user), session: Session = Depends(get_s
 @router.post("/driver/debt/paid")
 def declare_paid(user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Оплата долга по комиссии за такси. По флажку payments_provider:
-    yookassa → оплата картой (confirmation_url, авто-чек; вебхук/поллинг гасит весь долг);
+    yookassa → оплата картой (confirmation_url, авто-чек; вебхук/поллинг гасит начисления из счёта);
     иначе → «Я оплатил» по СБП «на доверии» (долг → pending, админ подтверждает в /admin/debts)."""
     from ..config import settings
     from ..models import Payment
@@ -59,46 +59,42 @@ def declare_paid(user: User = Depends(current_user), session: Session = Depends(
     debt_mod.settle_debt_from_wallet(session, user.id)
 
     if settings.payments_provider == "yookassa":
-        # F2 (аудит leaf-1.1 2026-10-02): сумма и СОСТАВ счёта — из ОДНОГО запроса
-        # (taxi_debt_snapshot), а не из debt_summary отдельно: иначе между подсчётом суммы
-        # и фиксацией состава мог начислиться новый долг, и снимок не совпал бы с owed_kop.
-        owed_kop, snapshot_ids = debt_mod.taxi_debt_snapshot(session, user.id)
-        if owed_kop <= 0:
-            return {"ok": True, "method": "yookassa", "status": "succeeded", "amount_kop": 0}
-        # Дедуп: висящий pending-платёж долга — возвращаем его с актуальным confirmation_url.
-        existing = session.exec(
-            select(Payment).where(
-                Payment.user_id == user.id, Payment.purpose == "taxi_debt", Payment.status == "pending",
-            ).order_by(Payment.id.desc())
-        ).first()
-        if existing and (existing.provider_id or existing.method == "yookassa"):
-            if existing.provider_id:
-                existing, info = _sync_provider_status(session, existing)
-                if existing.status == "succeeded":
-                    return {"ok": True, "method": "yookassa", "status": "succeeded", "payment_id": existing.id}
-                if existing.status == "pending":
-                    return {"ok": True, "method": "yookassa", "status": "pending", "payment_id": existing.id,
-                            "amount_kop": existing.amount_kop, "confirmation_url": (info or {}).get("confirmation_url", "")}
-                existing = None  # provider canceled окончательно: ниже создадим новую строку и ключ
-            if existing is not None:
-                # Предыдущий запрос мог дойти до ЮKassa, а ответ — потеряться. Повторяем именно
-                # сохранённую строку: _start_yookassa построит тот же Idempotence-Key из Payment.id.
-                res = _start_yookassa(session, existing, "Юлдаш · комиссия такси", user.phone)
-                existing.provider_id = res["provider_id"]
-                session.add(existing)
+        while True:
+            # Тот же замок водителя, что при зачёте кошельком. Зачёт выше мог завершить
+            # свою транзакцию. Удерживаем замок до сохранения одного локального счёта.
+            session.exec(select(User).where(User.id == user.id).with_for_update(key_share=True)).one()
+            payment = session.exec(
+                select(Payment).where(
+                    Payment.user_id == user.id, Payment.purpose == "taxi_debt", Payment.status == "pending",
+                ).order_by(Payment.id.desc())
+            ).first()
+            if payment is not None and (payment.provider_id or payment.method == "yookassa"):
+                # Прежний счёт мог покрывать заявленный перевод. Сохраняем прежний
+                # порог возврата нуля, сумму и состав уже записанной попытки.
+                open_kop, _ = debt_mod.taxi_debt_snapshot(session, user.id, include_pending=True)
+                if open_kop <= 0:
+                    return {"ok": True, "method": "yookassa", "status": "succeeded", "amount_kop": 0}
+            else:
+                # Сумма и состав нового счёта — из тех же заблокированных строк.
+                owed_kop, snapshot_ids = debt_mod.taxi_debt_snapshot(session, user.id)
+                if owed_kop <= 0:
+                    return {"ok": True, "method": "yookassa", "status": "succeeded", "amount_kop": 0}
+                payment = Payment(user_id=user.id, purpose="taxi_debt", amount_kop=owed_kop, method="yookassa",
+                                  status="pending", tier=debt_mod.make_taxi_debt_snapshot_tier(snapshot_ids))
+                session.add(payment)
+            session.commit()
+            if not payment.provider_id:
+                # При потерянном ответе ключ всё так же строится из сохранённого Payment.id.
+                break
+            payment, info = _sync_provider_status(session, payment)
+            if payment.status == "canceled":
+                # Новый состав читаем после подтверждённой отмены.
                 session.commit()
-                if res["status"] == "succeeded":
-                    _activate_payment(session, existing)
-                    return {"ok": True, "method": "yookassa", "status": "succeeded", "payment_id": existing.id}
-                return {"ok": True, "method": "yookassa", "status": "pending", "payment_id": existing.id,
-                        "amount_kop": existing.amount_kop, "confirmation_url": res["confirmation_url"]}
-        # Снимок состава (F2) — чтобы settle_debt_from_wallet знал, какие ИМЕННО долги уже
-        # «в пути» картой, и не погасил их ещё раз из кошелька, пока счёт висит.
-        payment = Payment(user_id=user.id, purpose="taxi_debt", amount_kop=owed_kop, method="yookassa",
-                          status="pending", tier=debt_mod.make_taxi_debt_snapshot_tier(snapshot_ids))
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+                continue
+            result = {"ok": True, "method": "yookassa", "status": payment.status, "payment_id": payment.id}
+            if payment.status == "pending":
+                result.update(amount_kop=payment.amount_kop, confirmation_url=(info or {}).get("confirmation_url", ""))
+            return result
         res = _start_yookassa(session, payment, "Юлдаш · комиссия такси", user.phone)
         payment.provider_id = res["provider_id"]
         session.add(payment)
@@ -107,7 +103,7 @@ def declare_paid(user: User = Depends(current_user), session: Session = Depends(
             _activate_payment(session, payment)
             return {"ok": True, "method": "yookassa", "status": "succeeded", "payment_id": payment.id}
         return {"ok": True, "method": "yookassa", "status": "pending", "payment_id": payment.id,
-                "amount_kop": owed_kop, "confirmation_url": res["confirmation_url"]}
+                "amount_kop": payment.amount_kop, "confirmation_url": res["confirmation_url"]}
 
     # СБП «на доверии» (по умолчанию): долг → pending, админ подтверждает.
     try:
