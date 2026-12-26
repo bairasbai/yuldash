@@ -316,7 +316,7 @@ private fun TaxiRideRow(r: DriverTaxiRideDto, modifier: Modifier = Modifier, onC
                     )
                 }
                 if (r.paymentMethod.isNotBlank()) {
-                    TaxiRideTag(payMethodLabel(r.paymentMethod), CanonMint, CanonGreen2)
+                    TaxiRideTag(taxiPayMethodLabel(r.paymentMethod), CanonMint, CanonGreen2)
                 }
                 feeStatusTag(r.feeStatus)?.let { (label, bg, tint) ->
                     TaxiRideTag(label, bg, tint)

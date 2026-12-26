@@ -199,7 +199,7 @@ class PremiumTaxiScreenshotTest {
                 composeRule.onNode(discountOnly and promo and hasText("− 18 ₽") and !compensation).assertIsDisplayed()
                 historyList.performScrollToNode(compensationOnly)
                 composeRule.onNode(compensationOnly and compensation and hasText("+ 6,25 ₽") and
-                    !promo).assertIsDisplayed()
+                    hasText("Онлайн түләү") and !promo).assertIsDisplayed()
             } finally {
                 try {
                     if (ApiClient.isLoggedIn()) {
