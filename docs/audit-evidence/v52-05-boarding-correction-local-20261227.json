@@ -1,0 +1,81 @@
+{
+  "requirement": "V52-05",
+  "scope": "Исправление отметки посадки с явным ответом пассажира на синтетических данных",
+  "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+  "backend_tree": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+  "android_tree": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+  "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+  "pwa_tree": "7e66965aaeb942c6e1647a6b0c7c6856e8818265",
+  "pwa_dist_sha256": "57eb2b0ce474de40bfb2acd3b01ac5eeaf012ba99dac18311ae3ecf7e68e83cc",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "verdict": "Принят локальный функциональный срез v28 и v57",
+    "p0_p1_p2": 0
+  },
+  "pairs": [
+    {
+      "phase": "before_write",
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 33,
+      "held_wire_event": 294,
+      "explicit_retry_wire_event": 333,
+      "retry_status": 200,
+      "price_rub": 510
+    },
+    {
+      "phase": "before_write",
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 32,
+      "held_wire_event": 681,
+      "explicit_retry_wire_event": 732,
+      "retry_status": 200,
+      "price_rub": 520
+    },
+    {
+      "phase": "after_write",
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 28,
+      "lost_reply_wire_event": 274,
+      "server_status": 200,
+      "price_rub": 510
+    },
+    {
+      "phase": "after_write",
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 27,
+      "lost_reply_wire_event": 672,
+      "server_status": 200,
+      "price_rub": 520
+    }
+  ],
+  "state": {
+    "status": "confirmed",
+    "original_booking": true,
+    "original_ride": true,
+    "original_request": true,
+    "original_boarding_code": true,
+    "unchanged_booking_terms": true,
+    "seats": 1,
+    "notices": 1,
+    "payments": 0,
+    "ledger_entries": 0,
+    "incidents": 0
+  },
+  "local_artifact_root": ".worktrees/.v5205qa-20261226",
+  "artifact_sha256": {
+    "android-build-integrated.json": "64613d122e09851bffd0b2a116797f5dc405543308119e1b4acffbd0104a5280",
+    "pwa-build-integrated.json": "48240c0e44cb9cc9c81376ebb4c46a2e4a2153a30b3591a341b3d572e5f5c9ab",
+    "mixed-v28.json": "41583e0934208e28ecc5aaf522223a958da444c4c2f1e0ad5b3ba55ab6bcf745",
+    "mixed-v57.json": "c13ee8587d42666066008694730d41e1e51f3fcd4cf9b388ab2a76a18a584c30",
+    "ui/wire-v28.jsonl": "28c0b8543159f31092ce8a085481173126b460494dfe78fc0b95c77f2791507f",
+    "ui/wire-v57.jsonl": "b98403c113db387770485163bbbbe142e0209bbb80fc470701e29a7bda7e230a",
+    "runs/W1-E2E-03-A-v28-correction-after-write/result.json": "6c3c78ddc9d1ef8f96a57a49d4f74696c8648ff8d049371d622f3d4ba56e680f",
+    "runs/W1-E2E-03-B-v28-correction-after-write/result.json": "43257e5e008a17b100a5d49e568a9cd31273771a22b16738967cb06479eac564",
+    "runs/W1-E2E-03-A-v57-correction-before-write/result.json": "4a6b1432c1049f4b0a231cce5b6fd8ca2a7b5f442dcb20b7ddc3d3f3750d9486",
+    "runs/W1-E2E-03-B-v57-correction-before-write/result.json": "8a52e2e7c69ef32779811aff57c743a07a41177287cca99878ebd5681109deef"
+  }
+}
