@@ -61,18 +61,23 @@ data class ControlCallTerms(
     val started: Boolean,
     val opensAt: String?,
     val eligibleAtElapsedMs: Long?,
+    val reviewPending: Boolean = false,
+    val reviewContinued: Boolean = false,
 )
 
 private fun JSONObject?.controlCall(): ControlCallTerms? {
     this ?: return null
     val started = optBoolean("control_call_started")
-    if (!started && !optBoolean("control_call_required")) return null
+    val reviewPending = opt("control_call_review_pending") == true
+    if (!started && !reviewPending && !optBoolean("control_call_required")) return null
     val timer = if (started) "no_show_wait_sec" else "control_call_wait_sec"
     return ControlCallTerms(
         epoch = optInt("control_call_epoch", -1).takeIf { it >= 0 },
         started = started,
         opensAt = isoOrNull("control_call_opens_at"),
         eligibleAtElapsedMs = untilMs(timer, android.os.SystemClock.elapsedRealtime()),
+        reviewPending = reviewPending,
+        reviewContinued = reviewPending && opt("control_call_review_continued") == true,
     )
 }
 
@@ -104,6 +109,7 @@ internal fun NoShowTerms.afterRefusal(code: String, detail: JSONObject?, nowMs: 
             controlCall = detail.controlCall() ?: controlCall,
         )
         "control_call_required", "control_call_stale", "control_call_too_early" -> parseNoShowTerms(detail, nowMs)
+        "control_call_review_pending" -> copy(controlCall = controlCall?.copy(reviewPending = true))
         "no_show_needs_arriving" -> copy(noShowAt = null, waitUntilMs = null, needsArriving = true)
         "arriving_too_early" -> copy(
             arrivingOpensAt = detail.isoOrNull("arriving_opens_at"), arrivingWaitUntilMs = detail.untilMs("arriving_wait_sec", nowMs),
@@ -134,8 +140,35 @@ internal object BoardingApi {
     }
 
     suspend fun confirmControlCall(bookingId: Int, epoch: Int, owner: Long): Result<NoShowTerms> =
-        ApiClient.authorized("POST", "/bookings/$bookingId/control-call", JSONObject().put("epoch", epoch), owner, oneShot = true)
-            .map { parseNoShowTerms(it) }
+        ApiClient.authorized("POST", "/bookings/$bookingId/control-call", JSONObject().put("epoch", epoch), owner,
+            oneShot = true, retryOnNetwork = false, withoutAuthReplay = true).mapCatching {
+            parseNoShowTerms(it).also { terms ->
+                val call = requireNotNull(terms.controlCall)
+                require(call.started && !call.reviewPending && call.eligibleAtElapsedMs != null &&
+                    (call.epoch == null || call.epoch == epoch))
+            }
+        }
+
+    suspend fun readControlCall(bookingId: Int, owner: Long): Result<ControlCallRead> =
+        ApiClient.authorized("GET", "/bookings/$bookingId/role", null, owner, freshRead = true, retryOnNetwork = false)
+            .mapCatching { body ->
+                val role = body.getString("role")
+                val status = body.getString("status")
+                require(role in setOf("driver", "passenger") && status in setOf("pending", "confirmed", "onboard", "done", "cancelled"))
+                ControlCallRead(role == "driver" && status == "confirmed",
+                    body.optInt("control_call_epoch", -1).takeIf { it >= 0 }, parseNoShowTerms(body))
+            }
+
+    suspend fun reconcileControlCall(bookingId: Int, epoch: Int, continued: Boolean, owner: Long): Result<ControlCallReview> =
+        ApiClient.authorized("POST", "/bookings/$bookingId/control-call/reconciliation",
+            JSONObject().put("epoch", epoch).put("continued", continued), owner, oneShot = true, retryOnNetwork = false)
+            .mapCatching { body ->
+                val state = body.getString("state")
+                require(state in setOf("pending", "resolved"))
+                val acceptedContinuation = body.get("continued") as Boolean
+                require(state != "pending" || !continued || acceptedContinuation)
+                ControlCallReview(pending = state == "pending", continued = acceptedContinuation)
+            }
 
     /** «Сел»: подтверждённая бронь → «в пути». Не раньше чем за 30 минут до выезда; повтор — тот же ответ. */
     suspend fun markBoarded(bookingId: Int, owner: Long = ApiClient.queueSessionGeneration()): Result<BoardingResult> =

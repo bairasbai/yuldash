@@ -44,6 +44,19 @@ import kotlinx.coroutines.launch
 
 private data class ResolutionUi(val key: String, val ru: String, val ba: String, val strike: Boolean)
 
+internal const val CONTROL_CALL_REVIEW_TYPE = "control_call_review"
+private val controlCallOutcomes = listOf("boarded", "not_boarded")
+
+@Composable
+internal fun controlCallReviewLabel() = appText("Сверка контрольного звонка", "Тикшереү шылтыратыуын асыҡлау")
+
+@Composable
+internal fun controlCallOutcomeLabel(resolution: String): String = when (resolution) {
+    "boarded" -> appText("Пассажир сел", "Юлсы ултырҙы")
+    "not_boarded" -> appText("Пассажир не сел", "Юлсы ултырманы")
+    else -> incidentResolutionLabel(resolution)
+}
+
 private val resolutionOptions = listOf(
     ResolutionUi("dismissed", "Не подтвердилось", "Раҫланманы", false),
     ResolutionUi("mutual_resolved", "Договорились", "Килештеләр", false),
@@ -85,6 +98,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
     var stale by remember { mutableStateOf(false) }
 
     val detour = inc.type == AGREED_DETOUR_INCIDENT_TYPE
+    val controlCallReview = inc.type == CONTROL_CALL_REVIEW_TYPE
     val refresh = (inc.isDriverDisruption && inc.disruptionRevision == null) ||
         (detour && inc.detourRevision == null) || stale
     val refreshHint = appText("Обнови материалы перед решением.", "Ҡарар алдынан мәғлүмәтте яңырт.")
@@ -92,15 +106,19 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
     val chosen = resolutionOptions.firstOrNull { it.key == resolution }
     val conflict = fault == "reporter" && chosen != null &&
         chosen.key in listOf("warning", "strike", "suspend")
-    val canSave = !busy && resolution.isNotBlank() && note.isNotBlank() && !conflict
+    val canSave = !busy && resolution.isNotBlank() && note.isNotBlank() && !conflict &&
+        (!controlCallReview || (inc.status == "under_review" && resolution in controlCallOutcomes))
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         containerColor = CanonSurface,
         title = {
             Text(
-                if (inc.isDriverDisruption || detour) incidentTypeLabel(inc.type)
-                else appText("Решение по спору #${inc.id}", "#${inc.id} бәхәс буйынса ҡарар"),
+                when {
+                    controlCallReview -> controlCallReviewLabel()
+                    inc.isDriverDisruption || detour -> incidentTypeLabel(inc.type)
+                    else -> appText("Решение по спору #${inc.id}", "#${inc.id} бәхәс буйынса ҡарар")
+                },
                 color = CanonText, fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 25.sp,
             )
         },
@@ -125,7 +143,11 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                 }
                 Text(appText("Что решаем", "Нимә хәл итәбеҙ"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (detour) {
+                    if (controlCallReview) {
+                        controlCallOutcomes.forEach { key ->
+                            ChoiceRow(controlCallOutcomeLabel(key), resolution == key) { resolution = key }
+                        }
+                    } else if (detour) {
                         ChoiceRow(
                             appText("Подтвердить нарушение", "Ҡағиҙә боҙолоуын раҫларға"),
                             resolution == DETOUR_VIOLATION_CONFIRMED,
@@ -158,7 +180,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                     }
                 }
 
-                if (!inc.isDriverDisruption && !detour) {
+                if (!inc.isDriverDisruption && !detour && !controlCallReview) {
                     Text(appText("Кто виноват", "Кем ғәйепле"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         faultOptions.forEach { f ->
@@ -230,18 +252,19 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                 modifier = Modifier.heightIn(min = 48.dp),
                 onClick = action@{
                     if (refresh) { onReload(); return@action }
-                    if (busy || !ApiClient.isCurrentSession(session)) return@action
+                    if (!canSave || !ApiClient.isCurrentSession(session)) return@action
                     busy = true; err = null
                     scope.launch {
                         val result = ApiClient.adminResolveIncident(
                             inc.id,
                             resolution = resolution,
                             fault = when {
+                                controlCallReview -> "none"
                                 !inc.isDriverDisruption && !detour -> fault
                                 resolution in setOf(DRIVER_DISRUPTION_CONFIRMED, DETOUR_VIOLATION_CONFIRMED) -> "respondent"
                                 else -> "none"
                             },
-                            note = note,
+                            note = if (controlCallReview) note.trim() else note,
                             strike = chosen?.strike == true,
                             suspendDays = if (resolution == "suspend") suspendDays.toIntOrNull() ?: 3 else null,
                             expectedDisruptionRevision = inc.disruptionRevision.takeIf { inc.isDriverDisruption },
@@ -251,8 +274,8 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                         if (!isActive || !ApiClient.isCurrentSession(session)) return@launch
                         result.onSuccess { onReload() }.onFailure {
                             val refusal = it as? ApiException
-                            stale = (inc.isDriverDisruption || detour) && refusal?.status == 409
-                            if (detour && (refusal == null || refusal.status >= 500)) {
+                            stale = (inc.isDriverDisruption || detour || controlCallReview) && refusal?.status == 409
+                            if ((detour || controlCallReview) && (refusal == null || refusal.status >= 500)) {
                                 val fresh = ApiClient.getIncident(inc.id, expectedGeneration = session).getOrNull()
                                 if (!isActive || !ApiClient.isCurrentSession(session)) return@launch
                                 if (fresh?.status == "resolved" && fresh.resolution == resolution &&
@@ -261,7 +284,8 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                                     onReload()
                                     return@launch
                                 }
-                                stale = fresh == null || fresh.detourRevision != inc.detourRevision
+                                stale = fresh == null || if (controlCallReview) fresh.status != "under_review"
+                                else fresh.detourRevision != inc.detourRevision
                             }
                             err = refusal?.message ?: errFallback
                         }

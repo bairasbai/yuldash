@@ -85,6 +85,7 @@ import { BookingTraveler } from "../components/BookingTraveler";
 import { BookingCompositionSummary } from "../components/BookingComposition";
 import DriverBoarding from "../components/DriverBoarding";
 import DriverNoShow from "../components/DriverNoShow";
+import { OfflineControlCallAction } from "../components/ControlCallAction";
 import { DriverStageRecovery } from "../components/DriverStageRecovery";
 import { useDriverStages } from "../utils/useDriverStages";
 import BoardingWait from "../components/BoardingWait";
@@ -870,6 +871,7 @@ export default function ActiveTripScreen() {
             Сверяют машину как раз там, где связи нет: перевал, ночная трасса, обочина
             у выезда из села. Пустой экран в этот момент — худшее, что можно показать. */}
         {!savedInTransit && <OfflineTripPass key={sessionGeneration + ":" + bookingId} pass={savedTrip?.pass ?? null} />}
+        {!savedInTransit && <OfflineControlCallAction bookingId={bookingId} onRefresh={() => load()} />}
         <ErrorState onRetry={() => load()} />
       </>
     );
@@ -1315,13 +1317,16 @@ export default function ActiveTripScreen() {
             </button>
           </div>
           {trip?.role === "driver" && st === "confirmed" && !details.paused_points?.includes("pickup") &&
-            (trip.control_call_required || trip.control_call_started) && (
+            (trip.control_call_required || trip.control_call_started || trip.control_call_review_pending) && (
             <DriverNoShow bookingId={bookingId} control={trip} noShowAt={trip.no_show_at} noShowWaitSec={trip.no_show_wait_sec}
               needsArriving={trip.no_show_needs_arriving} arrivingOpensAt={trip.arriving_opens_at} arrivingWaitSec={trip.arriving_wait_sec}
               busy={phaseBusy || driverStageBlocked} onRefresh={() => void tickTrip()}
               onArriving={() => void sendPhase("arriving")}
               onConfirm={() => void driverStages.advance(bookingId, "no_show").then(() => tickTrip())
                 .catch(() => setPhaseNote(appText("Не удалось отметить неявку.", "Килмәүҙе билдәләп булманы.")))} />
+          )}
+          {!trip && st === "confirmed" && !details.paused_points?.includes("pickup") && (
+            <OfflineControlCallAction bookingId={bookingId} onRefresh={() => void tickTrip()} />
           )}
           {phaseNote && <p className="demand__quiet">{phaseNote}</p>}
           {/* Точка для пассажира: до «Выехал» — зачем, в пути — отправка и её состояние. */}

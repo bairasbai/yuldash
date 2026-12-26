@@ -6,21 +6,37 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.yuldash.app.data.parseNoShowTerms
+import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.NoShowTerms
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Test
 
 class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     @Volatile private var confirmedEpoch: Int? = null
     @Volatile private var dialed: String? = null
+    @Volatile private var loseConfirmationResponse = false
+    @Volatile private var roleUnavailable = false
+    @Volatile private var serverAccepted = false
+    @Volatile private var serverEpoch = 3
+    @Volatile private var recordedReview: Pair<Int, Boolean>? = null
+
+    @Before fun authenticateDriver() {
+        ApiClient.saveToken("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.synthetic-signature")
+        ApiClient.saveRole("driver")
+    }
 
     override fun reply(request: RecordedRequest): MockResponse = when ("${request.method} ${request.path}") {
         "GET /bookings/47/details" -> MockResponse().setBody("""
@@ -29,9 +45,15 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
         """.trimIndent())
         "POST /bookings/47/control-call" -> {
             confirmedEpoch = JSONObject(request.body.readUtf8()).getInt("epoch")
-            MockResponse().setBody("""
-                {"control_call_started":true,"no_show_wait_sec":600,"no_show_at":"2090-04-10T07:10:00"}
-            """.trimIndent())
+            if (loseConfirmationResponse) MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+            else MockResponse().setBody(accepted().toString())
+        }
+        "GET /bookings/47/role" -> role()
+        "POST /bookings/47/control-call/reconciliation" -> {
+            val body = JSONObject(request.body.readUtf8())
+            assertEquals(setOf("epoch", "continued"), body.keys().asSequence().toSet())
+            recordedReview = body.getInt("epoch") to body.getBoolean("continued")
+            MockResponse().setBody("""{"state":"pending","continued":${recordedReview?.second}}""")
         }
         else -> MockResponse().setResponseCode(404)
     }
@@ -41,35 +63,131 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     @Test fun bashkirLight() = verify(AppLanguage.Ba, false)
     @Test fun bashkirDark() = verify(AppLanguage.Ba, true)
 
+    @Test fun acceptedCallRecoversOriginalDeadlineAfterRemount() {
+        loseConfirmationResponse = true
+        roleUnavailable = true
+        serverAccepted = true
+        mount()
+        dialAndConfirm()
+        waitForButton("rideshareRetryControlCall")
+        compose.onNodeWithText("Не пришёл").assertDoesNotExist()
+        remount()
+        compose.waitUntil(10_000) { compose.onNodeWithText("Не пришёл").isDisplayed() }
+        compose.onNodeWithText("Не пришёл").assertIsNotEnabled()
+        assertEquals(1, requests.count { it == "POST /bookings/47/control-call" })
+        assertEquals(null, recordedReview)
+        assertEquals("2090-04-10T07:10:00", shownTerms?.noShowAt)
+    }
+
+    @Test fun explicitOfflineContinuationIsRecoveredAndSentWithoutReplayingCall() {
+        loseConfirmationResponse = true
+        roleUnavailable = true
+        mount()
+        dialAndConfirm()
+        waitForButton("rideshareContinueControlCall")
+        compose.onNodeWithTag("rideshareContinueControlCall").performClick()
+        compose.waitUntil(10_000) {
+            compose.onNodeWithText("Можно продолжить с остальными. Отметка ждёт связи, место за пассажиром.").isDisplayed()
+        }
+        assertEquals(null, recordedReview)
+        remount()
+        compose.waitUntil(10_000) {
+            compose.onNodeWithText("Поездку можно продолжить с остальными. Место пассажира сохранено, звонок на сверке.").isDisplayed()
+        }
+        assertEquals(3 to true, recordedReview)
+        assertEquals(1, requests.count { it == "POST /bookings/47/control-call" })
+        compose.onNodeWithText("Не пришёл").assertDoesNotExist()
+    }
+
+    @Test fun changedMeetingEpochDoesNotReconcileTheOldAttempt() {
+        loseConfirmationResponse = true
+        roleUnavailable = true
+        mount()
+        dialAndConfirm()
+        waitForButton("rideshareRetryControlCall")
+        serverEpoch = 4
+        remount()
+        compose.waitUntil(10_000) { shownTerms?.controlCall?.epoch == 4 }
+        assertEquals(1, requests.count { it == "POST /bookings/47/control-call" })
+        assertEquals(null, recordedReview)
+        compose.onNodeWithText("Не пришёл").assertDoesNotExist()
+    }
+
+    @Volatile private var shownTerms: NoShowTerms? = null
+    private val coldTerms = mutableStateOf(false)
+
     private fun verify(lang: AppLanguage, dark: Boolean) {
         val ru = lang == AppLanguage.Ru
-        val initial = parseNoShowTerms(JSONObject("""
-            {"control_call_required":true,"control_call_epoch":3,"control_call_wait_sec":0}
-        """.trimIndent()))
-        compose.setContent {
-            if (mounted.value) YuldashTheme(darkTheme = dark) {
-                CompositionLocalProvider(LocalAppLanguage provides lang) {
-                    var terms by remember { mutableStateOf(initial) }
-                    val call = requireNotNull(terms.controlCall)
-                    if (call.started) {
-                        NoShowButton(47, send = { error("No-show must be disabled") }, onSent = {}, onBoarded = {},
-                            locked = !rememberControlCallOpen(call.eligibleAtElapsedMs))
-                    } else {
-                        ControlCallAction(47, terms, false, { terms = it }, launchDialer = { dialed = it; true })
-                    }
-                }
-            }
-        }
-        compose.onNodeWithTag("rideshareConfirmControlCall").assertDoesNotExist()
-        compose.onNodeWithText(if (ru) "Контрольный звонок" else "Тикшереү шылтыратыуы").performClick()
-        compose.waitUntil(6000) { dialed != null }
-        assertEquals("+79990001122", dialed)
-        assertEquals(0, requests.count { it == "POST /bookings/47/control-call" })
-        compose.onNodeWithText(if (ru) "Подтвердить попытку звонка" else "Шылтыратырға тырышыуҙы раҫлау").performClick()
+        mount(lang, dark)
+        dialAndConfirm()
         compose.waitUntil(6000) { confirmedEpoch != null }
         assertEquals(3, confirmedEpoch)
         assertEquals(1, requests.count { it == "POST /bookings/47/control-call" })
         compose.waitUntil(6000) { compose.onNodeWithText(if (ru) "Не пришёл" else "Килмәне").isDisplayed() }
         compose.onNodeWithText(if (ru) "Не пришёл" else "Килмәне").assertIsNotEnabled()
     }
+
+    private fun mount(lang: AppLanguage = AppLanguage.Ru, dark: Boolean = false) {
+        val initial = parseNoShowTerms(required(3))
+        compose.setContent {
+            if (mounted.value) YuldashTheme(darkTheme = dark) {
+                CompositionLocalProvider(LocalAppLanguage provides lang) {
+                    var terms by remember { mutableStateOf<NoShowTerms?>(initial.takeUnless { coldTerms.value }) }
+                    val call = terms?.controlCall
+                    var holdNoShow by remember { mutableStateOf(true) }
+                    ControlCallAction(47, terms, false, { result ->
+                        shownTerms = result
+                        terms = result
+                    }, launchDialer = { dialed = it; true }, onHoldNoShow = { holdNoShow = it })
+                    if (call?.started == true && !call.reviewPending && !holdNoShow) {
+                        NoShowButton(47, send = { error("No-show must be disabled") }, onSent = {}, onBoarded = {},
+                            locked = !rememberControlCallOpen(call.eligibleAtElapsedMs))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dialAndConfirm() {
+        val dial = compose.onNodeWithTag("rideshareControlCall")
+        compose.onNodeWithTag("rideshareConfirmControlCall").assertDoesNotExist()
+        waitForButton("rideshareControlCall")
+        dial.performClick()
+        compose.waitUntil(6000) { dialed != null }
+        assertEquals("+79990001122", dialed)
+        assertEquals(0, requests.count { it == "POST /bookings/47/control-call" })
+        compose.onNodeWithTag("rideshareConfirmControlCall").performClick()
+    }
+
+    private fun waitForButton(tag: String) {
+        compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag(tag) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun remount() {
+        compose.runOnIdle { mounted.value = false }
+        compose.waitForIdle()
+        roleUnavailable = false
+        compose.runOnIdle {
+            coldTerms.value = true
+            mounted.value = true
+        }
+    }
+
+    private fun role(): MockResponse {
+        if (roleUnavailable) return MockResponse().setResponseCode(503)
+        val review = recordedReview
+        val terms = when {
+            review != null -> JSONObject().put("control_call_epoch", review.first)
+                .put("control_call_review_pending", true).put("control_call_review_continued", review.second)
+            serverAccepted -> accepted()
+            else -> required(serverEpoch)
+        }
+        return MockResponse().setBody(terms.put("role", "driver").put("status", "confirmed").toString())
+    }
+
+    private fun required(epoch: Int) = JSONObject().put("control_call_required", true)
+        .put("control_call_epoch", epoch).put("control_call_wait_sec", 0)
+
+    private fun accepted() = JSONObject().put("control_call_started", true).put("control_call_epoch", 3)
+        .put("no_show_wait_sec", 600).put("no_show_at", "2090-04-10T07:10:00")
 }

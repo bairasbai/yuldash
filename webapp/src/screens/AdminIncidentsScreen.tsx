@@ -46,6 +46,11 @@ const DETOUR_RESOLUTIONS = [
   { key: DETOUR_CONFIRMED, fault: "respondent", ru: "Подтвердить нарушение", ba: "Ҡағиҙә боҙолоуын раҫларға" },
   { key: "dismissed", fault: "none", ru: "Нарушение не подтвердилось", ba: "Ҡағиҙә боҙолоуы раҫланманы" },
 ] as const;
+const CALL_REVIEW_TYPE = "control_call_review";
+const CALL_REVIEW_RESOLUTIONS = [
+  { key: "boarded", ru: "Пассажир сел", ba: "Юлсы ултырҙы" },
+  { key: "not_boarded", ru: "Пассажир не сел", ba: "Юлсы ултырманы" },
+] as const;
 const DETOUR_EMERGENCIES: Record<string, [string, string]> = {
   detour_emergency_accident: ["ДТП", "Юл фажиғәһе"],
   detour_emergency_breakdown: ["Поломка", "Ватылыу"],
@@ -81,6 +86,7 @@ const TYPE_LABEL: Record<string, [string, string]> = {
   unsafe: ["Опасная езда", "Хәүефле йөрөтөү"],
   non_payment: ["Не заплатили", "Түләмәнеләр"],
   overcharge: ["Взяли больше договорённого", "Килешкәндән артыҡ алдылар"],
+  [CALL_REVIEW_TYPE]: ["Сверка звонка и посадки", "Шылтыратыуҙы һәм ултырыуҙы тикшереү"],
   route_detour: ["Повезли не той дорогой", "Икенсе юлдан алып барҙылар"],
   passenger_no_show: ["Пассажир не вышел", "Юлаусы сыҡманы"],
   driver_no_show: ["Водитель не приехал", "Йөрөтөүсе килмәне"],
@@ -293,7 +299,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
   }
 
   function resolutionLabel(key: string): string {
-    const r = RESOLUTIONS.find((x) => x.key === key);
+    const r = RESOLUTIONS.find((x) => x.key === key) ?? CALL_REVIEW_RESOLUTIONS.find((x) => x.key === key);
     if (r) return appText(r.ru, r.ba);
     if (key === "ban") return appText("Блокировка", "Блоклау");
     return appText("Решение принято", "Ҡарар ҡабул ителде");
@@ -321,12 +327,17 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
 
   async function decide(i: AdminIncident) {
     const detour = i.type === DETOUR_TYPE;
+    const callReview = i.type === CALL_REVIEW_TYPE;
     const reviewed = detour || i.type === LATE_DISRUPTION_TYPE;
     const noteText = note.trim();
     const revision = openFor?.revision;
     if (busyId !== null || openFor?.id !== i.id || !noteText) return;
     const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
-    const decision = reviewed
+    const decision = callReview
+      ? i.status === "under_review" && callReviewChoice && !staleDecision && {
+          resolution: callReviewChoice.key, fault: "none", note: noteText,
+        }
+      : reviewed
       ? reviewChoice && revision != null && !staleDecision && revision === reviewRevision(i) && {
           resolution: reviewChoice.key,
           fault: reviewChoice.fault,
@@ -344,13 +355,28 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
     if (!decision || !beginAction(i.id)) return;
     setErr("");
     try {
-      await resolveIncident(i.id, decision);
+      const result = await resolveIncident(i.id, decision);
+      if (callReview && (result?.id !== i.id || result.status !== "resolved" || result.resolution !== decision.resolution)) {
+        setStaleDecision(true);
+        return;
+      }
       setOpenFor(null);
       setNote("");
       setShield(false);
-      load(filter, dutyQueue);
+      if (callReview) {
+        // The response has the decision fields. The list row also has the admin-only party details.
+        setRows(rows => rows.flatMap(row => {
+          if (row.id !== i.id) return [row];
+          if (filter !== "all") return [];
+          return [{ ...row, status: result.status, resolution: result.resolution, resolution_note: result.resolution_note,
+            fault: result.fault, updated_at: result.updated_at, resolved_at: result.resolved_at }];
+        }));
+      } else load(filter, dutyQueue);
     } catch (e) {
-      if (reviewed && e instanceof ApiError && e.status === 409) setStaleDecision(true);
+      const status = e instanceof ApiError ? e.status : 0;
+      if (((reviewed || callReview) && status === 409) || (callReview && (status === 0 || status >= 500))) {
+        setStaleDecision(true);
+      }
       setErr(
         e instanceof ApiError && e.message
           ? e.message
@@ -364,6 +390,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
   const chosen = RESOLUTIONS.find((r) => r.key === resolution);
   const lateDisruptionChoice = LATE_DISRUPTION_RESOLUTIONS.find((r) => r.key === resolution);
   const detourChoice = DETOUR_RESOLUTIONS.find((r) => r.key === resolution);
+  const callReviewChoice = CALL_REVIEW_RESOLUTIONS.find((r) => r.key === resolution);
   // Сервер отвергнет «виноват заявитель» вместе с наказанием — предупреждаем ДО отправки.
   const conflict = fault === "reporter" && !!chosen && ["warning", "strike", "suspend"].includes(chosen.key);
 
@@ -414,15 +441,17 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
             const punished = PUNISHED.has(i.resolution) || i.resolution === DETOUR_CONFIRMED;
             const disruption = i.type === LATE_DISRUPTION_TYPE;
             const detour = i.type === DETOUR_TYPE;
+            const callReview = i.type === CALL_REVIEW_TYPE;
             const reviewed = disruption || detour;
-            const canResolve = detour
+            const canResolve = callReview ? i.status === "under_review" : detour
               ? i.status === "under_review" || i.status === "appealed"
               : i.status !== "closed" && !(disruption && i.status === "resolved");
-            const requiresReload = staleDecision || openFor?.revision == null || openFor.revision !== reviewRevision(i);
+            const requiresReload = staleDecision || (reviewed && (openFor?.revision == null || openFor.revision !== reviewRevision(i)));
             const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
-            const choices = detour ? DETOUR_RESOLUTIONS : disruption ? LATE_DISRUPTION_RESOLUTIONS : RESOLUTIONS;
+            const choices = callReview ? CALL_REVIEW_RESOLUTIONS : detour ? DETOUR_RESOLUTIONS : disruption ? LATE_DISRUPTION_RESOLUTIONS : RESOLUTIONS;
             const canSave = busyId === null && !!note.trim() &&
-              (reviewed ? !!reviewChoice && !requiresReload : !!chosen && !conflict);
+              (callReview ? !!callReviewChoice && !requiresReload : reviewed ? !!reviewChoice && !requiresReload : !!chosen && !conflict);
+            const showSanctions = !reviewed && !callReview;
             const cancelledAt = disruption ? dayMonthClock(i.disruption_at) : "";
             const plannedPickup = disruption ? dayMonthClock(i.disruption_pickup_at) : "";
             const respondent = (disruption ? appText("Водитель: ", "Йөрөтөүсе: ") : appText("Вторая сторона: ", "Икенсе яҡ: ")) + i.respondent_name;
@@ -531,7 +560,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                         ))}
                       </div>
                       {/* Наказание — не рядовой выбор: говорим вслух, что оно останется в истории человека. */}
-                      {!reviewed && chosen?.strike && (
+                      {showSanctions && chosen?.strike && (
                         <p className="inc-resolve__warn">
                           <IconWarn size={16} />{" "}
                           {appText(
@@ -547,7 +576,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                             "Йөрөтөүсе аңлатмаһын иҫәпкә ал. Авария, машинаның ватылауы йәки юлдың ябылыуы етди сәбәп була ала. 30 көн эсендә ике айырым сәфәрҙең етди сәбәпһеҙ өҙөлөүе раҫланһа, яңы сәфәрҙәр тураһында иғлан биреү 3 көнгә туҡтатыла."
                           )}
                         </p>
-                      ) : !detour && (
+                      ) : showSanctions && (
                         <>
                           <strong className="inc-resolve__label">{appText("Кто виноват", "Кем ғәйепле")}</strong>
                           <div className="inc-resolve__choices" role="radiogroup">
@@ -557,7 +586,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                           </div>
                         </>
                       )}
-                      {!reviewed && resolution === "suspend" && (
+                      {showSanctions && resolution === "suspend" && (
                         <label className="field">
                           <span className="field__label">{appText("Пауза, дней", "Пауза, көн")}</span>
                           <input
@@ -569,7 +598,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                         </label>
                       )}
                       {/* Есть только в вебе: щит рейтинга — спорная оценка перестаёт влиять на средний балл. */}
-                      {!reviewed && (
+                      {showSanctions && (
                         <div className="acard__switch">
                           <SettingSwitchRow
                             icon={<IconShield size={24} />}
@@ -582,11 +611,13 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                       )}
                       <label className="field">
                         <span className="field__label">
-                          {disruption ? appText("Объяснение для водителя", "Йөрөтөүсе өсөн аңлатма") : appText("Объяснение для обеих сторон", "Ике яҡҡа ла аңлатма")}
+                          {callReview ? appText("Обязательное пояснение для обеих сторон", "Ике яҡҡа ла мотлаҡ аңлатма")
+                            : disruption ? appText("Объяснение для водителя", "Йөрөтөүсе өсөн аңлатма") : appText("Объяснение для обеих сторон", "Ике яҡҡа ла аңлатма")}
                         </span>
                         <textarea
                           className="field__input field__area"
                           rows={3}
+                          required={callReview}
                           maxLength={2000}
                           value={note}
                           onChange={(e) => setNote(e.target.value)}
@@ -600,7 +631,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                               "Был текстты ике ҡатнашыусы ла күрә — килешмәгән кешегә лә аңлайышлы итеп яҙ."
                             )}
                       </p>
-                      {!reviewed && conflict && (
+                      {showSanctions && conflict && (
                         <p className="inc-resolve__conflict">
                           <IconWarn size={16} />{" "}
                           {appText(
@@ -610,7 +641,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                         </p>
                       )}
                       {err && <div className="auth__error" role="alert">{err}</div>}
-                      {reviewed && requiresReload && (
+                      {(reviewed || callReview) && requiresReload && (
                         <p className="dl-hint">
                           {appText("Обнови разбор и проверь материалы перед решением.", "Ҡарауҙы яңырт һәм ҡарар алдынан материалдарҙы тикшер.")}
                         </p>
@@ -619,7 +650,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                         <button type="button" className="btn-ghost settings-confirm__muted" onClick={() => setOpenFor(null)} disabled={busyId === i.id}>
                           {appText("Отмена", "Кире алыу")}
                         </button>
-                        {reviewed && requiresReload ? (
+                        {(reviewed || callReview) && requiresReload ? (
                           <button type="button" className="btn-ghost inc-resolve__save" disabled={busyId !== null} onClick={() => {
                             setOpenFor(null);
                             load(filter, dutyQueue);

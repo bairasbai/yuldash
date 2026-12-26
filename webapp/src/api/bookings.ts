@@ -649,6 +649,8 @@ export function withdrawMeetingPoint(
 export interface ControlCallTerms {
   control_call_required?: boolean;
   control_call_started?: boolean;
+  control_call_review_pending?: boolean;
+  control_call_review_continued?: boolean;
   control_call_epoch?: number | null;
   control_call_opens_at?: string | null;
   control_call_wait_sec?: number | null;
@@ -657,10 +659,6 @@ export interface ControlCallTerms {
   no_show_needs_arriving?: boolean;
   arriving_opens_at?: string | null;
   arriving_wait_sec?: number;
-}
-
-export function confirmControlCall(id: number, epoch: number, generation: string): Promise<ControlCallTerms> {
-  return apiPost(`/bookings/${id}/control-call`, { epoch }, { _generation: generation });
 }
 
 export interface ArrivingResult {

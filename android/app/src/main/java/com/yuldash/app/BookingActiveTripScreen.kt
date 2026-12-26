@@ -2066,9 +2066,8 @@ internal fun ActiveTripContent(
                 TripBookingParticipants(authorityRevision.let { currentTripPrivateDetails(bookingId) }, role)
             }
             passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
-            if (bookingStatus == "confirmed" && liveTripAccess && !driverPickupPaused) {
-                activeControlCallItem(bookingId, controlNoShow, driverDecisions, ::isTripChatActive) { acceptBookingStatus("cancelled") }
-            }
+            activeControlCallItem(bookingId.takeIf { !driverPickupPaused && bookingStatus == "confirmed" && role == "driver" },
+                controlNoShow, driverDecisions, ::isTripChatActive, tripSession) { acceptBookingStatus("cancelled") }
             val guardianContact = authorityRevision.let {
                 if (role == "driver" && isTripChatActive()) {
                     driverGuardianContact(currentTripPrivateDetails(bookingId), bookingStatus)
