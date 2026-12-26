@@ -1176,6 +1176,7 @@ object ApiClient {
         onlyTrusted: Boolean = false,   // «только для своих» — заявку видят/берут лишь L3
         pickupPointId: Int? = null,   // F14: выбрана точка сбора из подсказок (пополняет справочник)
         expectedGeneration: Long? = null,
+        childRestraintRequest: ChildRestraintCount? = null,
     ): Result<Int> {
         val owner = expectedGeneration ?: queueSessionGeneration()
         val forAnother = !relativeName.isNullOrBlank()
@@ -1205,6 +1206,7 @@ object ApiClient {
                     transcript?.takeIf { it.isNotBlank() }?.let { put("transcript", it) }
                     relativeName?.takeIf { it.isNotBlank() }?.let { put("for_relative_name", it) }
                     desiredAt?.takeIf { it.isNotBlank() }?.let { put("desired_at", it) }
+                    childRestraintRequest?.let { put("child_restraint_request", it.toJson()) }
                 },
             auth = true,
             expectedGeneration = owner,
@@ -1452,8 +1454,21 @@ object ApiClient {
         call("GET", "/requests/feed" + if (onRoute) "?on_route=true" else "", null, auth = true)
             .mapCatching(::parseRequestsFeed)
 
-    suspend fun respondToRequest(requestId: Int, price: Int, comment: String, rideId: Int? = null): Result<Unit> =
-        call("POST", "/requests/$requestId/respond", JSONObject().put("price", price).put("comment", comment).apply { rideId?.let { put("ride_id", it) } }, auth = true).map { }.onSuccess { Analytics.log("respond_request") }
+    internal suspend fun respondToRequest(
+        requestId: Int, price: Int, comment: String, rideId: Int? = null,
+        childRestraintOffer: RequestChildRestraintOffer? = null, owner: Long = queueSessionGeneration(),
+    ): Result<Unit> {
+        require(childRestraintOffer == null || (childRestraintOffer.rideId == rideId && childRestraintOffer.price == price))
+        val body = JSONObject().put("price", price).put("comment", comment).apply {
+            rideId?.let { put("ride_id", it) }
+            childRestraintOffer?.let {
+                put("child_restraint_confirmed", true)
+                put("child_restraint_offer_version", it.version)
+            }
+        }
+        return authorized("POST", "/requests/$requestId/respond", body, owner, oneShot = childRestraintOffer != null)
+            .map { }.onSuccess { Analytics.log("respond_request") }
+    }
 
     /** Пассажир отменяет свою заявку → сервер ставит status=cancelled (идемпотентно; matched → 400). */
     suspend fun cancelRequest(requestId: Int): Result<Unit> =
@@ -1461,7 +1476,7 @@ object ApiClient {
 
     /** F3: правка своей активной заявки (по образцу editRide). POST-алиас /edit — HttpURLConnection не умеет PATCH.
      *  Шлём только непустые поля (null = не менять). Смена города → сервер перегеокодит концы. */
-    suspend fun editRequest(
+    internal suspend fun editRequest(
         requestId: Int,
         fromCity: String? = null,
         toCity: String? = null,
@@ -1469,6 +1484,8 @@ object ApiClient {
         comment: String? = null,
         seats: Int? = null,
         desiredAt: String? = null,   // ISO "yyyy-MM-dd'T'HH:mm:ss"
+        childRestraintEdit: RequestChildRestraintEdit? = null,
+        owner: Long = queueSessionGeneration(),
     ): Result<Unit> {
         val body = JSONObject()
         fromCity?.takeIf { it.isNotBlank() }?.let { body.put("from_city", it) }
@@ -1477,7 +1494,8 @@ object ApiClient {
         comment?.let { body.put("comment", it) }
         seats?.let { body.put("seats", it) }
         desiredAt?.takeIf { it.isNotBlank() }?.let { body.put("desired_at", it) }
-        return call("POST", "/requests/$requestId/edit", body, auth = true).map { }.onSuccess { Analytics.log("edit_request") }
+        childRestraintEdit?.let { body.put("child_restraint_request", it.count?.toJson() ?: JSONObject.NULL) }
+        return authorized("POST", "/requests/$requestId/edit", body, owner).map { }.onSuccess { Analytics.log("edit_request") }
     }
 
     /** F: авто-подбор попуток под заявку пассажира (GET /match/rides?request_id=). Только владелец заявки.
@@ -6496,6 +6514,7 @@ internal fun JSONObject.toRequestNearDto() = RequestNearDto(
     seats = optInt("seats", 1),
     comment = optString("comment"),
     distanceKm = if (isNull("distance_km")) null else optDouble("distance_km"),
+    childSeat = opt("child_seat") == true || has("child_restraint_request") && !isNull("child_restraint_request"),
 )
 
 /** F22: клиника-партнёр (медцентр) — точка назначения поездки «в больницу». Только логистика,
@@ -6560,6 +6579,7 @@ data class RequestNearDto(
     val seats: Int,
     val comment: String,
     val distanceKm: Double?,
+    val childSeat: Boolean = false,
 )
 
 /** Статус проверки водителя (с бэкенда /driver/status). */
@@ -6615,6 +6635,9 @@ data class RequestDto(
     val forRelativeName: String?,
     val status: String,
     val desiredAt: String? = null,   // ISO желаемого выезда (может быть null у старых заявок)
+    val canRequestChildRestraint: Boolean = false,
+    val childSeat: Boolean = false,
+    val childRestraintRequest: ChildRestraintCount? = null,
 )
 
 /** Доверенный контакт с сервера. */
@@ -6724,6 +6747,10 @@ internal fun parseRequestDto(o: JSONObject): RequestDto {
         forRelativeName = o.optString("for_relative_name").ifBlank { null },
         status = o.optString("status"),
         desiredAt = if (o.isNull("desired_at")) null else o.optString("desired_at").ifBlank { null },
+        canRequestChildRestraint = o.opt("can_request_child_restraint") == true,
+        childSeat = o.opt("child_seat") == true || o.has("child_restraint_request") && !o.isNull("child_restraint_request"),
+        childRestraintRequest = readChildRestraintCount(o.optJSONObject("child_restraint_request"))
+            ?.takeIf { it.total in 1..o.optInt("seats") },
     )
 }
 

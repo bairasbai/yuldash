@@ -27,6 +27,7 @@ const OUT = join(SUITE_DIR, ".bundles");
 
 /** набор → что для него собрать (модуль сайта → имя файла сборки). */
 const ALL_SUITES = [
+  { test: "request-restraint-offer-test", src: null, out: null, bundle: false },
   { test: "own-api-url-test", src: null, out: null, bundle: false },
   { test: "api-error-format-test", src: null, out: null, bundle: false },
   { test: "alert-dialog-dismissal-test", src: null, out: null, bundle: false },

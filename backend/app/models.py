@@ -2,6 +2,7 @@ from datetime import date as date_type, datetime
 from enum import Enum
 from typing import Literal, Optional
 
+from pydantic import computed_field
 from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, String, Text, UniqueConstraint, false, text
 from sqlmodel import SQLModel, Field
 
@@ -553,6 +554,8 @@ class RideRequest(SQLModel, table=True):
     # Предпочтения/условия пассажира (что нужно/с чем едет) — водитель видит и подбирает поездку.
     women_only: bool = False        # только женщины-водители/салон
     child_seat: bool = False        # нужно детское кресло
+    child_restraint_request_seats: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_request_boosters: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
     pets: bool = False              # еду с животным
     wheelchair: bool = False        # нужна доступность для инвалидной коляски
     non_smoking: bool = False       # некурящий салон
@@ -566,6 +569,19 @@ class RideRequest(SQLModel, table=True):
     transcript: Optional[str] = None        # расшифровка голосовой заявки
     status: str = Field(default="active", index=True)   # горячий фильтр: /requests, авто-подбор (WHERE status='active') каждую минуту
     created_at: datetime = Field(default_factory=utcnow)
+
+    @computed_field
+    @property
+    def child_restraint_request(self) -> dict[str, int] | None:
+        seats = self.child_restraint_request_seats
+        boosters = self.child_restraint_request_boosters
+        return {"seats": seats, "boosters": boosters} if seats or boosters else None
+
+    @computed_field
+    @property
+    def can_request_child_restraint(self) -> bool:
+        return (self.traveler_origin in (None, "self") and self.category == RideCategory.regular
+                and not (self.for_relative_name or "").strip())
 
 
 class PickupPoint(SQLModel, table=True):
@@ -1103,6 +1119,8 @@ class RequestResponse(SQLModel, table=True):
     traveler_owner_waiting: Optional[str] = Field(default=None, max_length=64, exclude=True)
     traveler_accept_key: Optional[str] = Field(default=None, max_length=128, exclude=True)
     traveler_accept_hash: Optional[str] = Field(default=None, max_length=64, exclude=True)
+    child_restraint_offer_version: Optional[str] = Field(default=None, max_length=64, exclude=True)
+    child_restraint_accepted_version: Optional[str] = Field(default=None, max_length=32, exclude=True)
 
 
 # ---- Фаза 2: «Быстрый заказ» (такси-режим) — presence/тариф/заказ/matcher ----

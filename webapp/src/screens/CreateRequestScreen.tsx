@@ -10,6 +10,9 @@ import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
 import { createRequest, type RequestInput } from "../api/requests";
+import type { ChildRestraintCount } from "../api/bookings";
+import { validChildRestraintCount } from "../utils/childRestraint";
+import { RequestRestraintEditor, RestraintOfferStatus, useRestraintOfferCapability } from "../components/RequestChildRestraint";
 import { track } from "../analytics";
 import type { RideCategory } from "../api/rides";
 import { SubHeader } from "./ConsentsScreen";
@@ -80,6 +83,8 @@ export default function CreateRequestScreen() {
     air_conditioner: false,
   });
   const [onlyTrusted, setOnlyTrusted] = useState(false);
+  const restraintCapability = useRestraintOfferCapability();
+  const [restraint, setRestraint] = useState<ChildRestraintCount | null>(null);
   const [comment, setComment] = useState("");
 
   const [busy, setBusy] = useState(false);
@@ -102,7 +107,9 @@ export default function CreateRequestScreen() {
     { key: "air_conditioner", label: appText("С кондиционером", "Кондиционер менән") },
   ];
 
-  const canSubmit = categoryOpen && from.trim().length > 0 && to.trim().length > 0 && !busy;
+  const restraintReady = !opts.child_seat || category === "regular" && restraintCapability.state === "on" &&
+    validChildRestraintCount(restraint) && restraint.seats + restraint.boosters > 0 && restraint.seats + restraint.boosters <= seats;
+  const canSubmit = categoryOpen && from.trim().length > 0 && to.trim().length > 0 && !busy && restraintReady;
   // Как Android: сёла-тёзки сохраняют район; городам и райцентрам хватает их имени.
   const settlementText = (town: Settlement) => town.kind === "village"
     ? rideStopPickText(town, lang === "ba")
@@ -133,6 +140,7 @@ export default function CreateRequestScreen() {
       only_trusted: onlyTrusted,
       comment: comment.trim(),
       ...opts,
+      ...(opts.child_seat && restraint && { child_restraint_request: restraint }),
     };
     try {
       const row = await createRequest(body);
@@ -322,6 +330,14 @@ export default function CreateRequestScreen() {
                 </button>
               ))}
             </div>
+
+            {opts.child_seat && <>
+              <RestraintOfferStatus capability={restraintCapability} />
+              {category !== "regular" && <p role="status">{appText("Запрос устройств доступен в обычной заявке на себя.",
+                "Ҡулайламаларҙы үҙең өсөн ябай ғаризала һорап була.")}</p>}
+              {category === "regular" && restraintCapability.state === "on" && <RequestRestraintEditor
+                value={restraint} onChange={setRestraint} seats={seats} disabled={busy} />}
+            </>}
 
             <button
               type="button"

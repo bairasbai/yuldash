@@ -6,13 +6,13 @@ import hmac
 import json
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import and_, func, or_, text, update
 from sqlmodel import Session, select
 
-from .. import ride_reschedule, rideshare_disruption, rideshare_pilot_route
+from .. import request_child_restraint, ride_reschedule, rideshare_child_restraint_stock, rideshare_disruption, rideshare_pilot_route
 from ..config import settings
 from ..request_segments import LIVE_RESPONSE_STATUSES
 from ..db import get_session
@@ -27,7 +27,7 @@ from ..models import (
 from ..visibility import FEED_MAX, booking_contacts_open, hidden_author_ids, visible_rides
 from ..observability import scrub_text
 from ..relative_phone_comment import strip_legacy_relative_phone
-from ..schemas import RideOut
+from ..schemas import ChildRestraintCount, RideOut
 from ..security import current_user, gen_otp, require_telegram_admin
 from ..services import (
     CITY_COORDS, geocode_city, haversine_km, is_blocked, notify_admin_telegram,
@@ -90,6 +90,7 @@ class RequestIn(BaseModel):
     baggage: bool = False
     women_only: bool = False        # предпочтения пассажира (условия поездки)
     child_seat: bool = False
+    child_restraint_request: ChildRestraintCount | None = None
     pets: bool = False
     wheelchair: bool = False
     non_smoking: bool = False
@@ -176,7 +177,7 @@ def create_request(body: RequestIn, user: User = Depends(current_user), session:
 
 @router.get("/requests/capabilities")
 def request_capabilities():
-    return {"for_another": True}
+    return {"for_another": True, "child_restraint_offer": request_child_restraint.enabled()}
 
 
 @router.post("/requests/for-another", response_model=RideRequest)
@@ -187,6 +188,12 @@ def create_request_for_another(
 
 
 def _create_request(body: RequestIn, user: User, session: Session, traveler_origin: str | None):
+    child_fields = {}
+    if body.child_restraint_request is not None:
+        child_fields = request_child_restraint.request_fields(
+            body.child_restraint_request, body.seats, traveler_origin == "self" and body.category == RideCategory.regular,
+        )
+        body.child_seat = True
     # Заявка «посылка/груз» — та же новая доставка, что и поездка этой категории: выключатель
     # посылок закрывает и её (приёмка волны 1, 16.10.2026; замок — `features.py`).
     guard_delivery_ride(body.category)
@@ -241,10 +248,12 @@ def _create_request(body: RequestIn, user: User, session: Session, traveler_orig
     guard_rideshare(body.category)
     rideshare_pilot_route.require_admitted(pilot_issue)
 
+    values = body.model_dump(exclude={"assisted", "pickup_point_id", "child_restraint_request"})
+    values.update(child_fields)
     req = RideRequest(
         passenger_id=user.id,
         traveler_origin=traveler_origin,
-        **body.model_dump(exclude={"assisted", "pickup_point_id"}),
+        **values,
         from_lat=frm[0], from_lng=frm[1], to_lat=to[0], to_lng=to[1],
     )
     session.add(req)
@@ -336,6 +345,8 @@ def requests_near(
             "from_lng": round(r.from_lng, 2) if r.from_lng is not None else None,
             "desired_at": r.desired_at,
             "seats": r.seats,
+            "child_seat": request_child_restraint.applies(r),
+            "child_restraint_request": r.child_restraint_request,
             # Тот же свободный текст, что в ленте (`/requests/feed`), и та же мойка: маркер
             # «ищет попутку» видит любой вошедший, а в комментарии бывают адрес и чужой
             # телефон («за маму, звони 917…»). Раньше лента мылась, а карта — нет (приёмка
@@ -416,6 +427,7 @@ class RequestEditIn(BaseModel):
     seats: Optional[int] = Field(None, ge=1, le=8)
     max_price: Optional[int] = Field(None, ge=0, le=1_000_000)
     comment: Optional[str] = Field(None, max_length=2000)
+    child_restraint_request: ChildRestraintCount | None = None
 
 
 @router.patch("/requests/{request_id}", response_model=RideRequest)
@@ -432,6 +444,18 @@ def edit_request(request_id: int, body: RequestEditIn, user: User = Depends(curr
     if req.status != "active":
         raise herr(400, "Править можно только активную заявку", "Тик актив заявканы ғына төҙәтеп була")
     guard_rideshare(req.category)
+    child_fields = {}
+    effective_seats = body.seats if body.seats is not None else req.seats
+    if "child_restraint_request" in body.model_fields_set:
+        if req.passenger_id != user.id or not req.can_request_child_restraint or not request_child_restraint.enabled():
+            raise request_child_restraint.refused("unavailable")
+        proposed = request_child_restraint.request_fields(body.child_restraint_request, effective_seats,
+                                                          req.can_request_child_restraint)
+        child_fields = {name: value for name, value in proposed.items() if getattr(req, name) != value}
+    elif (body.seats is not None and req.child_restraint_request
+          and sum(req.child_restraint_request.values()) > effective_seats):
+        raise herr(422, "Сначала уточни число кресел и бустеров.", "Тәүҙә ултырғыстар һәм бустерҙар һанын билдәлә.",
+                   code="child_restraint_request_count")
     # У поездки эта планка стоит давно: с живыми бронями нельзя менять время, число мест
     # и поднимать цену. У заявки её не было вовсе (волна 118) — и выходило вот что: водитель
     # назвал 400 ₽ за «Баймак → Сибай завтра в 8», пассажир тихо переписал заявку на
@@ -463,6 +487,19 @@ def edit_request(request_id: int, body: RequestEditIn, user: User = Depends(curr
     body.desired_at = client_dt_to_utc(body.desired_at)   # правка времени — то же соглашение, что и создание
     body.comment = strip_legacy_relative_phone(body.comment)   # телефон близкого от старых клиентов — как при создании
     moderate_open_text(body.comment, req.passenger_id, place="request", ref_id=req.id, session=session)   # правка — тот же путь, что создание
+    if child_fields:
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(update(RideRequest).where(RideRequest.id == request_id)
+                            .values(status=RideRequest.status).execution_options(synchronize_session=False))
+        session.exec(select(RideRequest.id).where(RideRequest.id == request_id).with_for_update()).first()
+        if session.exec(select(RequestResponse.id).where(RequestResponse.request_id == request_id,
+                        RequestResponse.status.in_(LIVE_RESPONSE_STATUSES)).limit(1)).first() is not None:
+            raise herr(409, "Водитель уже откликнулся. Уточни кресло в новой заявке.",
+                       "Йөрөтөүсе яуап биргән инде. Ултырғыс һанын яңы ғаризала күрһәт.",
+                       code="request_child_restraint_offer_changed")
+        for name, value in child_fields.items():
+            setattr(req, name, value)
+        changed = True
     for field in ("from_city", "to_city", "desired_at", "seats", "max_price", "comment"):
         val = getattr(body, field)
         if val is not None and val != getattr(req, field):
@@ -563,6 +600,8 @@ class RequestFeedOut(BaseModel):
     passenger_rating: Optional[float] = None
     passenger_rating_count: int = 0
     passenger_verified: bool = False
+    child_seat: bool = False
+    child_restraint_request: ChildRestraintCount | None = None
     matched_ride_id: Optional[int] = None
     matched_ride_from_city: Optional[str] = None
     matched_ride_to_city: Optional[str] = None
@@ -794,6 +833,7 @@ def requests_feed(response: Response, on_route: bool = False, user: User = Depen
                 seats=r.seats, comment=scrub_text(r.comment), responded=(r.id in mine),
                 my_response_id=mine.get(r.id),
                 prefs=request_prefs(r),
+                child_seat=r.child_seat, child_restraint_request=r.child_restraint_request,
                 detour_km=detours.get(r.id),
                 max_price=r.max_price,
                 distance_km=route_km,
@@ -821,6 +861,8 @@ class RespondIn(BaseModel):
     price: int = Field(0, ge=0, le=1_000_000)              # цена ≥0, потолок — защита от отрицательной/мусорной суммы в брони
     comment: str = Field("", max_length=500)
     ride_id: Optional[int] = Field(None, gt=0)
+    child_restraint_confirmed: bool = False
+    child_restraint_offer_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 def _guard_request_parties(session, req, driver):
@@ -882,11 +924,32 @@ def _ride_no_longer_fits():
                 "Рейс заявкаға тура килмәй инде: юлды, көндө һәм буш урындарҙы тикшер.")
 
 
+@router.get("/requests/{request_id}/child-restraint-offer", response_model=request_child_restraint.OfferReview)
+def review_child_restraint_offer(request_id: int, response: Response, ride_id: int = Query(gt=0),
+                                 price: int = Query(ge=0, le=1_000_000),
+                                 user: User = Depends(current_user), session: Session = Depends(get_session)):
+    response.headers["Cache-Control"] = "no-store"
+    req = session.get(RideRequest, request_id)
+    if req is None or req.status != "active":
+        raise herr(404, "Заявка не найдена или закрыта", "Заявка табылманы йәки ябылған")
+    ensure_active(session, user.id, refresh=False)
+    workday_mod.guard_respond_request(session, user.id)
+    _guard_request_parties(session, req, user)
+    ride = session.exec(select(Ride).where(Ride.id == ride_id, Ride.driver_id == user.id)).first()
+    if ride is None:
+        raise request_child_restraint.refused("ride_required")
+    count = request_child_restraint.require_request(req)
+    section = _bound_section(session, req, user, ride)
+    require_codriver_consent(session, ride, req.passenger_id, None)
+    profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == user.id)).first()
+    return request_child_restraint.review(session, req, ride, profile, section, count, price)
+
+
 @router.post("/requests/{request_id}/respond")
 def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Водитель откликается на заявку. Уведомляет пассажира (push); если у пассажира нет
     устройства (заявка создана админом, без приложения) — уведомляет админа в Telegram."""
-    # Заявка → отклик → рейс. Проверки паузы ниже читают срок без коммита.
+    # Заявка → отклик → профиль машины → рейс. Проверки паузы ниже читают срок без коммита.
     if session.get_bind().dialect.name == "sqlite":
         # Начать транзакцию записи до чтения заявки и снимка рейса.
         session.execute(update(RideRequest).where(RideRequest.id == request_id)
@@ -925,6 +988,15 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
     workday_mod.guard_respond_request(session, user.id)
     if req.only_trusted and trust_level(session, user, refresh=False) < INSIDER_LEVEL:
         raise herr(403, "Заявка только для своих", "Заявка тик үҙ кешеләр өсөн")   # IDOR-защита: прямой id не обходит фильтр
+    child_count = None
+    if request_child_restraint.applies(req):
+        child_count = request_child_restraint.require_request(req)
+        if body.ride_id is None:
+            raise request_child_restraint.refused("ride_required")
+        if not body.child_restraint_confirmed or not body.child_restraint_offer_version:
+            raise request_child_restraint.refused("confirmation_required")
+    elif body.child_restraint_confirmed or body.child_restraint_offer_version is not None:
+        raise request_child_restraint.refused("offer_changed")
     # Потолок на ТЕМП откликов: каждый будит пассажира пушем, а отзыв позволял начать заново.
     # Отозванные из счёта не исчезают — строка теперь остаётся (волна 51).
     guard_burst(session, RequestResponse.id, RequestResponse.created_at,
@@ -941,21 +1013,32 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
             raise herr(409, "Отклик уже отправлен с другим рейсом. Отзови его перед новым предложением.",
                        "Яуап икенсе рейс менән ебәрелгән инде. Яңы тәҡдимдән алда уны кире ал.")
         if dup.price != body.price or dup.comment != body.comment:
+            if child_count is not None:
+                raise request_child_restraint.refused("offer_changed")
             guard_rideshare(req.category)
             _require_pilot_offer(session, req, dup.ride_id)
+        if child_count is not None and dup.child_restraint_offer_version != body.child_restraint_offer_version:
+            raise request_child_restraint.refused("offer_changed")
         if dup.ride_id is None and dup.status in LIVE_RESPONSE_STATUSES:
             rideshare_disruption.require_publication(session, user.id, req.category, lock=True)
         return {"ok": True, "id": dup.id}     # идемпотентно — повторный отклик не плодим
     guard_rideshare(req.category)
     rideshare_pilot_route.require_new_route(req.from_city, req.to_city, req.category)
     bound_ride, section = None, None
+    child_offer_version = None
     if body.ride_id is not None:
+        profile = rideshare_child_restraint_stock.lock_vehicle_profile(session, user.id) if child_count is not None else None
         bound_ride = session.exec(select(Ride).where(Ride.id == body.ride_id, Ride.driver_id == user.id)
                                   .with_for_update().execution_options(populate_existing=True)).first()
         if bound_ride is None:
             raise herr(403, "Предложить можно только свой рейс", "Тик үҙ рейсыңды ғына тәҡдим итеп була")
         section = _bound_section(session, req, user, bound_ride)
         require_codriver_consent(session, bound_ride, req.passenger_id, None)
+        if child_count is not None:
+            review = request_child_restraint.review(session, req, bound_ride, profile, section, child_count, body.price)
+            if review.version != body.child_restraint_offer_version:
+                raise request_child_restraint.refused("offer_changed")
+            child_offer_version = review.version
     if rideshare_disruption.is_passenger_category(req.category):
         lock_personal_commitments(session, user.id)
         require_available_for_another_ride(session, user.id)
@@ -967,6 +1050,7 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
                            ride_id=body.ride_id,
                            pickup_stop=section[0] if section else None,
                            dropoff_stop=section[1] if section else None,
+                           child_restraint_offer_version=child_offer_version,
                            route_snapshot=request_segments.snapshot(bound_ride, req) if bound_ride else "")
     session.add(resp)
     session.flush()
@@ -1040,6 +1124,8 @@ def _displayed_offer_version(req, resp) -> str:
         tuple(getattr(req, field) for field in _DISPLAYED_REQUEST_FIELDS),
         tuple(getattr(resp, field) for field in _DISPLAYED_RESPONSE_FIELDS),
     )
+    if resp.child_restraint_offer_version is not None:
+        data += (req.child_restraint_request, resp.child_restraint_offer_version)
     encoded = json.dumps(jsonable_encoder(data), ensure_ascii=False, separators=(",", ":"))
     # Компактная версия помещается вместе с ID в кнопку Telegram.
     return hmac.new(settings.jwt_secret.encode(), f"request-displayed-offer-v1\n{encoded}".encode(), sha256).hexdigest()[:32]
@@ -1115,6 +1201,9 @@ class ResponseOut(BaseModel):
     comment: str
     status: str
     accepted_booking_id: int | None = None
+    child_seat: bool = False
+    child_restraint_request: ChildRestraintCount | None = None
+    child_restraint_confirmed: bool = False
     # --- торг (аддитивно: старый клиент читает только price/status) ---
     current_price: int = 0           # что сейчас на столе
     last_offer_by: str = "driver"    # чей ход был последним
@@ -1240,6 +1329,10 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
     driver_consented = version is not None and r.traveler_driver_consent == version
     waiting_for_owner = version is not None and (driver_consented or r.traveler_owner_waiting == version)
     my_turn = bool(role) and live and last != role and not waiting_for_owner
+    requires_child_restraint = request_child_restraint.applies(req)
+    child_promise = (requires_child_restraint and req.child_restraint_request is not None
+                     and r.child_restraint_offer_version is not None and accepted_response_price(r) == r.price
+                     and request_child_restraint.enabled())
     # Показываем условия, которые предложены, даже если водитель позднее исправил свой рейс.
     # При принятии snapshot сравнивается с текущими условиями и изменённый отклик отклоняется.
     try:
@@ -1252,12 +1345,14 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
         driver_avatar=(d.avatar_url if d else ""),
         driver_rating=(round(avg, 1) if cnt > 0 else None), price=r.price, comment=r.comment, status=r.status,
         accepted_booking_id=accepted_booking_id,
+        child_seat=requires_child_restraint, child_restraint_request=req.child_restraint_request,
+        child_restraint_confirmed=child_promise,
         current_price=accepted_response_price(r), last_offer_by=last,
         bargain_rounds=int(getattr(r, "bargain_rounds", 0) or 0),
         can_counter=my_turn and int(getattr(r, "bargain_rounds", 0) or 0) < _BARGAIN_MAX_TOTAL,
-        can_accept=my_turn,
+        can_accept=my_turn and (not requires_child_restraint or (role == "passenger" and child_promise)),
         traveler_waiting_for_owner=waiting_for_owner,
-        can_confirm_traveler=role == "passenger" and request_traveler_mode(req) != "self" and (
+        can_confirm_traveler=not requires_child_restraint and role == "passenger" and request_traveler_mode(req) != "self" and (
             (r.status == "accepted" and r.booking_id is not None) or
             (live and (last == "driver" or driver_consented))
         ),
@@ -1472,6 +1567,12 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     driver = session.get(User, resp.driver_id)
     acceptance_hash = traveler_acceptance_hash(resp.id, traveler) if traveler is not None else None
     if resp.status == "accepted" and resp.booking_id is not None:
+        if resp.child_restraint_accepted_version is not None and (
+            actor is None or actor.id != req.passenger_id or traveler is not None or not displayed_offer_version
+            or not displayed_offer_version.isascii()
+            or not hmac.compare_digest(resp.child_restraint_accepted_version, displayed_offer_version)
+        ):
+            raise request_child_restraint.refused("offer_changed")
         if traveler is None:
             _guard_request_parties(session, req, driver)
         if (traveler is not None or resp.traveler_accept_hash is not None) and (
@@ -1511,6 +1612,14 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     if not may_ride_together(session, req.passenger_id, resp.driver_id, refresh=False):
         raise herr(409, "Сейчас эту поездку оформить не получится. Заявка активна — дождись другого отклика.",
                    "Хәҙер был сәфәрҙе асып булмай. Заявка актив — башҡа яуапты көт.")
+    child_count = None
+    if request_child_restraint.applies(req):
+        child_count = request_child_restraint.require_request(req)
+        if resp.ride_id is None:
+            raise request_child_restraint.refused("ride_required")
+        if (actor is None or actor.id != req.passenger_id or role != "passenger" or traveler is not None
+                or resp.last_offer_by != "driver" or not displayed_offer_version or not resp.child_restraint_offer_version):
+            raise request_child_restraint.refused("confirmation_required")
     if displayed_offer_version is not None:
         if not displayed_offer_version:
             raise herr(409, "Обнови Юлдаш, чтобы принять новое предложение.",
@@ -1522,6 +1631,7 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
                        "Шарттар үҙгәрҙе. Уларҙы тикшер ҙә яңынан раҫла.", code="response_terms_changed")
     bound_ride, section = None, None
     if resp.ride_id is not None:
+        profile = rideshare_child_restraint_stock.lock_vehicle_profile(session, resp.driver_id) if child_count is not None else None
         ride_reschedule.lock_sqlite_ride(session, resp.ride_id)
         bound_ride = session.exec(select(Ride).where(Ride.id == resp.ride_id)
                                   .with_for_update().execution_options(populate_existing=True)).first()
@@ -1539,6 +1649,12 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
             raise herr(409, "У пассажира уже есть бронь в этом рейсе. Сначала разберитесь с ней в чате.",
                        "Юлсының был рейста броне бар инде. Тәүҙә уның тураһында чатта килешегеҙ.")
         require_codriver_consent(session, bound_ride, req.passenger_id, None)
+        if child_count is not None:
+            review = request_child_restraint.review(
+                session, req, bound_ride, profile, section, child_count, accepted_response_price(resp),
+            )
+            if review.version != resp.child_restraint_offer_version:
+                raise request_child_restraint.refused("offer_changed")
     if rideshare_disruption.is_passenger_category(req.category):
         participants = {resp.driver_id}
         if traveler is None or not traveler.for_another:
@@ -1575,14 +1691,19 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
     offer_checks = [
         getattr(RequestResponse, field) == getattr(resp, field) for field in _DISPLAYED_RESPONSE_FIELDS
     ] if displayed_offer_version is not None else []
-    _mutate_response(session, resp, {"status": "accepted", "traveler_accept_key": traveler_key,
-                                     "traveler_accept_hash": acceptance_hash}, *offer_checks)
+    response_changes = {"status": "accepted", "traveler_accept_key": traveler_key, "traveler_accept_hash": acceptance_hash}
+    if child_count is not None:
+        offer_checks.append(RequestResponse.child_restraint_offer_version == resp.child_restraint_offer_version)
+        response_changes["child_restraint_accepted_version"] = displayed_offer_version
+    _mutate_response(session, resp, response_changes, *offer_checks)
     if displayed_offer_version is not None:
         request_fields = _DISPLAYED_REQUEST_FIELDS
     else:
         request_fields = request_segments.REQUEST_FIELDS + ("traveler_origin", "traveler_revision", "for_relative_name")
         if traveler is not None:
             request_fields += ("max_price", "comment")
+    if child_count is not None:
+        request_fields += ("child_restraint_request_seats", "child_restraint_request_boosters")
     claimed = session.execute(
         update(RideRequest)
         .where(RideRequest.id == req.id, RideRequest.status == "active",
@@ -1626,6 +1747,9 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
         status=BookingStatus.confirmed, confirmed_at=utcnow(), boarding_code=gen_otp(),
         pickup_stop=section[0] if section else None,
         dropoff_stop=section[1] if section else None,
+        child_restraint_mode="driver" if child_count is not None else None,
+        child_restraint_request_seats=child_count.seats if child_count is not None else 0,
+        child_restraint_request_boosters=child_count.boosters if child_count is not None else 0,
         **traveler_fields,
     )
     session.add(booking)

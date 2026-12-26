@@ -126,7 +126,11 @@ internal data class LocalRequest(
     val price: Int = 0,
     val trustedContact: String? = null,
     val voiceUrl: String? = null,
-    val serverId: Int = 0   // id заявки на сервере → открыть её отклики (0 = локальная/без id)
+    val serverId: Int = 0,   // id заявки на сервере → открыть её отклики (0 = локальная/без id)
+    val seats: Int = 1,
+    val canRequestChildRestraint: Boolean = false,
+    val childSeat: Boolean = false,
+    val childRestraintRequest: com.yuldash.app.data.ChildRestraintCount? = null,
 )
 
 internal data class LocalVoiceMessage(

@@ -1115,6 +1115,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             price = r.maxPrice,
                             trustedContact = r.comment.ifBlank { null },
                             serverId = r.id,
+                            seats = r.seats,
+                            canRequestChildRestraint = r.canRequestChildRestraint,
+                            childSeat = r.childSeat,
+                            childRestraintRequest = r.childRestraintRequest,
                         )
                     }
                 )
@@ -2563,7 +2567,8 @@ internal fun HomeScreen(
     onOpenChat: (Int, String, String) -> Unit,
     onOpenResponses: (Int) -> Unit = {},
     onCancelRequest: (Int) -> Unit = {},
-    onEditRequest: (Int, String, String, Int, String) -> Unit = { _, _, _, _, _ -> },   // F3: правка заявки
+    onEditRequest: suspend (Int, String, String, Int, String, com.yuldash.app.data.RequestChildRestraintEdit?) -> Result<Unit> =
+        { _, _, _, _, _, _ -> Result.success(Unit) },
     onSafety: () -> Unit,
     onSettings: () -> Unit,
     onPrivacy: () -> Unit,

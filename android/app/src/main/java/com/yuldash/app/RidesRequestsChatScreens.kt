@@ -1311,22 +1311,21 @@ internal fun MyRequestsScreen(
     // уверенно писал «Заявок пока нет» человеку, у которого заявка есть (аудит 2026-08-04).
     error: Boolean = false,
     onRetry: () -> Unit = {},
-    onEditRequest: (Int, String, String, Int, String) -> Unit = { _, _, _, _, _ -> },   // F3: id, from, to, maxPrice, comment
+    onEditRequest: suspend (Int, String, String, Int, String, com.yuldash.app.data.RequestChildRestraintEdit?) -> Result<Unit> =
+        { _, _, _, _, _, _ -> Result.success(Unit) },
     onOpenRide: (com.yuldash.app.data.RideDto) -> Unit = {},                              // авто-подбор: открыть подходящую поездку
 ) {
     // Один честный список заявок. Прежние вкладки «Отклики»/«Черновики» были вечными
     // заглушками (статичный текст + фейковый черновик «Баймак→Уфа 450₽») → убраны.
     // Отклики открываются с карточки заявки кнопкой «Посмотреть отклики».
     var cancelTarget by remember { mutableStateOf<LocalRequest?>(null) }
-    var editTarget by remember { mutableStateOf<LocalRequest?>(null) }
+    val session by ApiClient.sessionChanges.collectAsState()
+    var editTarget by remember(session) { mutableStateOf<LocalRequest?>(null) }
     editTarget?.let { et ->
         EditRequestDialog(
             request = et,
             onDismiss = { editTarget = null },
-            onSave = { from, to, price, comment ->
-                onEditRequest(et.serverId, from, to, price, comment)
-                editTarget = null
-            },
+            onSave = { from, to, price, comment, restraint -> onEditRequest(et.serverId, from, to, price, comment, restraint) },
         )
     }
     cancelTarget?.let { ct ->
@@ -1521,45 +1520,82 @@ internal fun RequestSummaryCard(
 private fun EditRequestDialog(
     request: LocalRequest,
     onDismiss: () -> Unit,
-    onSave: (from: String, to: String, maxPrice: Int, comment: String) -> Unit,
+    onSave: suspend (String, String, Int, String, com.yuldash.app.data.RequestChildRestraintEdit?) -> Result<Unit>,
 ) {
     var from by remember { mutableStateOf(request.route.substringBefore(" → ").trim()) }
     var to by remember { mutableStateOf(request.route.substringAfter(" → ").trim()) }
     var price by remember { mutableStateOf(if (request.price > 0) request.price.toString() else "") }
     var comment by remember { mutableStateOf(request.trustedContact ?: "") }
+    val owner = remember { ApiClient.queueSessionGeneration() }
+    val scope = rememberCoroutineScope()
+    val restraintCapability = if (request.canRequestChildRestraint) rememberRequestRestraintCapability(owner) else null
+    val childRestraintAvailable = restraintCapability?.state == RequestRestraintState.Enabled
+    var childSeat by remember(request.serverId) { mutableStateOf(request.childSeat) }
+    var count by remember(request.serverId) {
+        mutableStateOf(request.childRestraintRequest ?: com.yuldash.app.data.ChildRestraintCount.Empty)
+    }
+    var saving by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<Throwable?>(null) }
+    val valid = from.isNotBlank() && to.isNotBlank() &&
+        (!childRestraintAvailable || !childSeat || count.validForRequest(request.seats))
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         containerColor = CanonSurface,
         title = { Text(appText("Редактировать заявку", "Заявканы үҙгәртеү"), color = CanonText, fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
-                    value = from, onValueChange = { from = it }, singleLine = true,
+                    value = from, onValueChange = { from = it }, singleLine = true, enabled = !saving,
                     label = { Text(appText("Откуда", "Ҡайҙан")) }, modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = to, onValueChange = { to = it }, singleLine = true,
+                    value = to, onValueChange = { to = it }, singleLine = true, enabled = !saving,
                     label = { Text(appText("Куда", "Ҡайҙа")) }, modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = price, onValueChange = { s -> price = s.filter { it.isDigit() }.take(6) }, singleLine = true,
+                    value = price, onValueChange = { s -> price = s.filter { it.isDigit() }.take(6) }, singleLine = true, enabled = !saving,
                     label = { Text(appText("Цена, ₽ (необязательно)", "Хаҡ, ₽ (мотлаҡ түгел)")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
-                    value = comment, onValueChange = { comment = it.take(300) },
+                    value = comment, onValueChange = { comment = it.take(300) }, enabled = !saving,
                     label = { Text(appText("Комментарий", "Аңлатма")) }, modifier = Modifier.fillMaxWidth(),
                 )
+                restraintCapability?.let { capability ->
+                    if (request.childSeat && request.childRestraintRequest == null) {
+                        Text(legacyRequestChildRestraintText(), style = CanonCaption, color = CanonMuted)
+                    }
+                    if (childRestraintAvailable) RequestChildRestraintFields(
+                        childSeat, count, request.seats, !saving, { childSeat = it }, { count = it },
+                    ) else RequestRestraintStatus(capability)
+                }
+                failure?.let {
+                    Text(serverSaid(it, appText("Не удалось сохранить заявку. Попробуй ещё раз.",
+                        "Заявканы һаҡлап булманы. Тағы бер тапҡыр ҡара.")), style = CanonCaption, color = CanonRed)
+                }
             }
         },
         confirmButton = {
             TextButton(
-                onClick = { onSave(from.trim(), to.trim(), price.toIntOrNull() ?: 0, comment.trim()) },
-                enabled = from.isNotBlank() && to.isNotBlank(),
+                onClick = {
+                    if (!valid || saving || !ApiClient.isCurrentSession(owner)) return@TextButton
+                    val requested = count.takeIf { childSeat }
+                    val restraint = if (childRestraintAvailable && (childSeat != request.childSeat || requested != request.childRestraintRequest))
+                        com.yuldash.app.data.RequestChildRestraintEdit(requested) else null
+                    saving = true
+                    failure = null
+                    scope.launch {
+                        val result = onSave(from.trim(), to.trim(), price.toIntOrNull() ?: 0, comment.trim(), restraint)
+                        if (!ApiClient.isCurrentSession(owner)) return@launch
+                        saving = false
+                        result.onSuccess { onDismiss() }.onFailure { failure = it }
+                    }
+                },
+                enabled = !saving && valid,
             ) { Text(appText("Сохранить", "Һаҡлау"), color = CanonGreen2, fontWeight = FontWeight.Bold) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(appText("Отмена", "Кире алыу"), color = CanonMuted) } },
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text(appText("Отмена", "Кире алыу"), color = CanonMuted) } },
     )
 }
 
@@ -2597,7 +2633,7 @@ private fun PremiumResponseCard(
     onDecline: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val canTake = response.canConfirmTraveler || response.canAccept
+    val canTake = response.canAcceptChildRestraint && (response.canConfirmTraveler || response.canAccept)
     val canOpenBooking = response.status == "accepted" && (response.acceptedBookingId != null || response.canConfirmTraveler)
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -2613,6 +2649,7 @@ private fun PremiumResponseCard(
             ResponseMoneyHero(response)
             ResponseDriverTrust(response)
             BoundResponseRouteNote(response)
+            ResponseChildRestraintNote(response)
             if (response.comment.isNotBlank()) {
                 Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                     Row(

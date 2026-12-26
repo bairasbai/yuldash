@@ -16,6 +16,8 @@ data class RequestFeedDto(val id: Int, val passengerName: String, val from: Stri
     val matchedRideId: Int? = null, val matchedRideFromCity: String = "", val matchedRideToCity: String = "",
     val matchedRideDepartAt: String = "", val matchedPickupStop: String? = null, val matchedDropoffStop: String? = null,
     val matchedSegmentPrice: Int? = null,   // RS-02 Б: цена участка заявки на своём рейсе (рубли, D7)
+    val childSeat: Boolean = false,
+    val childRestraintRequest: ChildRestraintCount? = null,
 )
 data class ResponseDto(
     val id: Int, val driverId: Int, val driverName: String, val driverRating: Double?,
@@ -43,10 +45,16 @@ data class ResponseDto(
     val rideId: Int? = null, val rideFromCity: String = "", val rideToCity: String = "", val rideDepartAt: String = "",
     val pickupStop: String? = null, val dropoffStop: String? = null,
     val acceptedBookingId: Int? = null, val requestId: Int? = null, val offerVersion: String? = null,
+    val childSeat: Boolean = false,
+    val childRestraintRequest: ChildRestraintCount? = null,
+    val childRestraintConfirmed: Boolean = false,
 ) {
     /** Что показывать как цену: пока торга не было — первое предложение водителя. */
     val onTable: Int get() = if (currentPrice > 0) currentPrice else price
     val haggled: Boolean get() = bargainRounds > 0
+    val canAcceptChildRestraint: Boolean get() = !childSeat && childRestraintRequest == null ||
+        childRestraintRequest != null && childRestraintConfirmed && rideId != null && lastOfferBy == "driver" &&
+            !offerVersion.isNullOrBlank()
 }
 
 internal fun parseRequestsFeed(body: JSONObject): ScannedFeed<RequestFeedDto> {
@@ -80,6 +88,10 @@ internal fun parseRequestFeedDto(o: JSONObject): RequestFeedDto {
         matchedPickupStop = if (o.isNull("matched_pickup_stop")) null else o.optString("matched_pickup_stop"),
         matchedDropoffStop = if (o.isNull("matched_dropoff_stop")) null else o.optString("matched_dropoff_stop"),
         matchedSegmentPrice = if (o.isNull("matched_segment_price")) null else o.optInt("matched_segment_price"),
+        childSeat = "child" in prefs || o.opt("child_seat") == true ||
+            o.has("child_restraint_request") && !o.isNull("child_restraint_request"),
+        childRestraintRequest = readChildRestraintCount(o.optJSONObject("child_restraint_request"))
+            ?.takeIf { it.total in 1..o.optInt("seats") },
     )
 }
 
@@ -115,6 +127,10 @@ internal fun JSONObject.toResponseDto() = ResponseDto(
     rideDepartAt = opt("ride_depart_at") as? String ?: "",
     pickupStop = if (isNull("pickup_stop")) null else optString("pickup_stop"),
     dropoffStop = if (isNull("dropoff_stop")) null else optString("dropoff_stop"),
+    childSeat = opt("child_seat") == true || has("child_restraint_request") && !isNull("child_restraint_request"),
+    childRestraintRequest = readChildRestraintCount(optJSONObject("child_restraint_request"))
+        ?.takeIf { it.total in 1..optInt("request_seats") },
+    childRestraintConfirmed = opt("child_restraint_confirmed") == true,
 )
 
 internal fun parseResponseDto(o: JSONObject): ResponseDto = o.toResponseDto()

@@ -141,6 +141,12 @@ def require_acknowledgement(session: Session, ride: Ride, booking: Booking, prof
     _require_capacity(session, ride, profile, request, ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop))
 
 
+def require_offer_stock(session: Session, ride: Ride, profile: DriverProfile | None,
+                        request: ChildRestraintCount, span: tuple[int, int]) -> None:
+    _require_flag(ride)
+    _require_capacity(session, ride, profile, request, span)
+
+
 def set_stock(session: Session, ride: Ride, profile: DriverProfile | None, stock: ChildRestraintCount,
               expected_version: int) -> None:
     _require_flag(ride)

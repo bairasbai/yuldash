@@ -759,7 +759,8 @@ internal fun CreatePassengerRequestScreen(
     var comment by remember { mutableStateOf("") }
     // Условия/предпочтения пассажира — водитель видит и подбирает подходящую поездку.
     var womenOnly by remember { mutableStateOf(false) }
-    var childSeat by remember { mutableStateOf(false) }
+    var childSeat by remember(submitOwner) { mutableStateOf(false) }
+    var childRestraintCount by remember(submitOwner) { mutableStateOf(com.yuldash.app.data.ChildRestraintCount.Empty) }
     var pets by remember { mutableStateOf(false) }
     var wheelchair by remember { mutableStateOf(false) }
     var baggage by remember { mutableStateOf(false) }
@@ -768,6 +769,11 @@ internal fun CreatePassengerRequestScreen(
     var onlyTrusted by remember { mutableStateOf(false) }   // «только для своих» (L3)
     val features = rememberFeatures()
     val categories = requestCategories(features)
+    val restraintCapability = rememberRequestRestraintCapability(submitOwner)
+    val childRestraintCategory = category == "regular" || category == "kids"
+    val canRequestChildRestraint = restraintCapability.state == RequestRestraintState.Enabled && childRestraintCategory
+    val requestTravelers = seats.toIntOrNull() ?: 1
+    val childRestraintReady = !canRequestChildRestraint || !childSeat || childRestraintCount.validForRequest(requestTravelers)
     LaunchedEffect(features) {
         if (rideCategoryClosed(category, features)) categories.firstOrNull()?.let { category = it.first }
     }
@@ -798,6 +804,14 @@ internal fun CreatePassengerRequestScreen(
             onlyTrusted = onlyTrusted,
             pickupLabel = pickupLabel,
             loading = submitting,
+            childRestraintFields = if (childRestraintCategory) ({
+                if (canRequestChildRestraint) {
+                    RequestChildRestraintFields(childSeat, childRestraintCount, requestTravelers, !submitting,
+                        { childSeat = it }, { childRestraintCount = it })
+                } else RequestRestraintStatus(restraintCapability)
+            }) else null,
+            showLegacyChildSeat = false,
+            childRestraintReady = childRestraintReady,
             onCategoryChange = { category = it }, onSeatsChange = { seats = it }, onPriceChange = { price = it },
             onCommentChange = { comment = it }, onTimeChange = { time = it },
             onWomenOnlyChange = { womenOnly = it }, onChildSeatChange = { childSeat = it },
@@ -806,7 +820,8 @@ internal fun CreatePassengerRequestScreen(
             onAirConditionerChange = { airConditioner = it },
             onOnlyTrustedChange = { onlyTrusted = it },
             onSubmit = {
-                if (submitting || !ApiClient.isCurrentSession(submitOwner) || rideCategoryClosed(category)) return@CreatePassengerRequestContent
+                if (submitting || !ApiClient.isCurrentSession(submitOwner) || rideCategoryClosed(category) || !childRestraintReady) return@CreatePassengerRequestContent
+                val requestedRestraints = childRestraintCount.takeIf { canRequestChildRestraint && childSeat }
                 val (apiCat, withKids) = when (category) {
                     "urgent" -> "urgent" to false
                     "parcel" -> "parcel" to false
@@ -831,15 +846,16 @@ internal fun CreatePassengerRequestScreen(
                     else comment.trim()
                     ApiClient.createRequest(
                         from.trim(), to.trim(),
-                        seats.toIntOrNull() ?: 1,
+                        requestTravelers,
                         apiCat, withKids, commentWithPickup, priceVal,
                         desiredAt = desiredIso,
-                        womenOnly = womenOnly, childSeat = childSeat, pets = pets,
+                        womenOnly = womenOnly, pets = pets,
                         wheelchair = wheelchair, nonSmoking = nonSmoking,
                         airConditioner = airConditioner, baggage = baggage,
                         onlyTrusted = onlyTrusted,
                         pickupPointId = pickupPointId,
                         expectedGeneration = submitOwner,
+                        childRestraintRequest = requestedRestraints,
                     )
                         .onSuccess { newId ->
                             if (!ApiClient.isCurrentSession(submitOwner)) return@onSuccess
@@ -852,7 +868,11 @@ internal fun CreatePassengerRequestScreen(
                                     status = waitingStatus,
                                     price = priceVal ?: 0,
                                     trustedContact = comment.ifBlank { null },
-                                    serverId = newId   // сразу с id → кнопка «Отменить» без ожидания reload
+                                    serverId = newId,   // сразу с id → кнопка «Отменить» без ожидания reload
+                                    seats = requestTravelers,
+                                    canRequestChildRestraint = apiCat == "regular",
+                                    childSeat = requestedRestraints != null,
+                                    childRestraintRequest = requestedRestraints,
                                 )
                             )
                         }
@@ -928,6 +948,9 @@ internal fun CreatePassengerRequestContent(
     toField: (@Composable () -> Unit)? = null,
     pickupChips: (@Composable () -> Unit)? = null,   // F14: подсказки точек сбора (умный слот)
     modifier: Modifier = Modifier,
+    childRestraintFields: (@Composable () -> Unit)? = null,
+    showLegacyChildSeat: Boolean = true,
+    childRestraintReady: Boolean = true,
 ) {
     // Вариант B: маршрут — одна смысловая карточка, четыре главных параметра — строгая сетка 2×2,
     // итог и действие закреплены снизу. Остальные условия не потеряны, но не перегружают первый экран.
@@ -939,7 +962,7 @@ internal fun CreatePassengerRequestContent(
     val metricHeight = if (LocalDensity.current.fontScale >= 1.2f) 156.dp else 136.dp
     val context = LocalContext.current
     val localeTag = if (LocalAppLanguage.current == AppLanguage.Ba) "ba" else "ru"
-    val valid = passengerRequestValid(from, to)
+    val valid = passengerRequestValid(from, to) && childRestraintReady
 
     Column(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -1243,7 +1266,10 @@ internal fun CreatePassengerRequestContent(
                         ) {
                             Column(Modifier.padding(bottom = CanonSpace.sm)) {
                                 PrefToggleRow(R.drawable.yu_women_only, appText("Только женщины", "Тик ҡатын-ҡыҙ"), womenOnly, onWomenOnlyChange)
-                                PrefToggleRow(R.drawable.yu_child_seat, appText("Детское кресло", "Балалар ултырғысы"), childSeat, onChildSeatChange)
+                                if (showLegacyChildSeat) {
+                                    PrefToggleRow(R.drawable.yu_child_seat, appText("Детское кресло", "Балалар ултырғысы"), childSeat, onChildSeatChange)
+                                }
+                                childRestraintFields?.invoke()
                                 PrefToggleRow(R.drawable.yu_pet, appText("Еду с животным", "Хайуан менән"), pets, onPetsChange)
                                 PrefToggleRow(R.drawable.yu_accessible, appText("Инвалидная коляска", "Инвалид коляскаһы"), wheelchair, onWheelchairChange)
                                 PrefToggleRow(R.drawable.yu_ac, appText("Нужен кондиционер", "Кондиционер кәрәк"), airConditioner, onAirConditionerChange)

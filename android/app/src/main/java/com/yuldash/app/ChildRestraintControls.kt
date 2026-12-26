@@ -119,7 +119,7 @@ internal fun DriverRestraintRequestFields(selection: ChildRestraintSelection, tr
 }
 
 @Composable
-private fun ChildRestraintCounters(
+internal fun ChildRestraintCounters(
     value: ChildRestraintCount, maximum: ChildRestraintCount, totalLimit: Int, enabled: Boolean,
     onChange: (ChildRestraintCount) -> Unit,
 ) {
