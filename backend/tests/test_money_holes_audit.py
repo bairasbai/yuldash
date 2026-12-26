@@ -11,7 +11,9 @@
 3. Бесконечный цикл «Я оплатил». Долг в pending не блокировал и не имел срока: раз в неделю
    нажал кнопку — и работаешь дальше, не заплатив ни разу.
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
 
 import pytest
 from sqlalchemy import event
@@ -157,6 +159,117 @@ def test_авто_закрытие_не_задваивает_комиссию(cl
     with Session(engine) as s:
         rows = s.exec(select(CommissionDebt).where(CommissionDebt.order_id == oid)).all()
     assert len(rows) == 1
+
+
+def test_auto_finish_charges_only_recorded_waiting(client, user_factory, monkeypatch):
+    driver = user_factory("AutoWaitDriver", role=UserRole.driver)
+    passenger = user_factory("AutoWaitPassenger")
+    now = utcnow()
+    order_id = _order(
+        passenger["id"], driver["id"], status=S.onboard, price=300, price_final=None,
+        created_at=now - timedelta(hours=settings.taxi_stale_hours + 1),
+        waiting_fee_kop=2100, stop_started_at=now - timedelta(hours=2),
+    )
+    monkeypatch.setattr(cleanup, "_notify_closed", lambda kind, rows: None)
+    assert cleanup.close_stale_orders(now) == 1
+    assert cleanup.close_stale_orders(now) == 0
+    with Session(engine) as session:
+        finished = session.get(InstantOrder, order_id)
+        assert finished.stop_started_at is None
+        assert finished.waiting_fee_kop == 2100
+        assert finished.price_final == 321
+    for person in (passenger, driver):
+        reply = client.get(f"/instant/orders/{order_id}/receipt", headers=person["auth"])
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["amount_kop"] == 32100
+        assert reply.json()["waiting_fee_kop"] == 2100
+    assert _debt_row(order_id).amount_kop == 963
+
+
+def test_auto_finish_can_retry_without_losing_commission(client, user_factory, monkeypatch):
+    driver = user_factory("AutoRetryDriver", role=UserRole.driver)
+    passenger = user_factory("AutoRetryPassenger")
+    now = utcnow()
+    order_id = _order(
+        passenger["id"], driver["id"], status=S.onboard, price=300, price_final=None,
+        created_at=now - timedelta(hours=settings.taxi_stale_hours + 1), waiting_fee_kop=2100,
+    )
+    notices = []
+    monkeypatch.setattr(cleanup, "_notify_closed", lambda kind, rows: notices.extend(rows))
+
+    def fail_before_commit(*args, **kwargs):
+        raise RuntimeError("synthetic auto finish write failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(debt_mod, "accrue_for_order", fail_before_commit)
+        assert cleanup.close_stale_orders(now) == 0
+    with Session(engine) as session:
+        unchanged = session.get(InstantOrder, order_id)
+        assert unchanged.status == S.onboard
+        assert unchanged.price_final is None
+    assert not notices
+    assert _debt_row(order_id) is None
+
+    assert cleanup.close_stale_orders(now) == 1
+    assert cleanup.close_stale_orders(now) == 0
+    assert notices == [(order_id, driver["id"]), (order_id, passenger["id"])]
+    assert _debt_row(order_id).amount_kop == 963
+
+
+@pytest.mark.parametrize("first", ["passenger", "auto"])
+def test_passenger_and_auto_finish_share_one_commission(client, user_factory, monkeypatch, first):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Order locking requires PostgreSQL")
+    driver = user_factory("OverlapFinishDriver", role=UserRole.driver)
+    passenger = user_factory("OverlapFinishPassenger")
+    now = utcnow()
+    order_id = _order(
+        passenger["id"], driver["id"], status=S.onboard, price=300, price_final=None,
+        created_at=now - timedelta(hours=settings.taxi_stale_hours + 1),
+        onboard_at=now - timedelta(hours=2), eta_min=10, waiting_fee_kop=2100,
+    )
+    first_at_accrual = Event()
+    second_at_lock = Event()
+    accrue = debt_mod.accrue_for_order
+    notices = []
+    monkeypatch.setattr(cleanup, "_notify_closed", lambda kind, rows: notices.extend(rows))
+
+    def hold_first(session, order, *args, **kwargs):
+        if order.id == order_id and not first_at_accrual.is_set():
+            first_at_accrual.set()
+            assert second_at_lock.wait(10), "Second finish never attempted to lock the order"
+        return accrue(session, order, *args, **kwargs)
+
+    def observe_lock(connection, cursor, statement, parameters, context, executemany):
+        if first_at_accrual.is_set() and "FROM instantorder" in statement and "FOR UPDATE" in statement:
+            second_at_lock.set()
+
+    def passenger_finish():
+        return client.post(f"/instant/orders/{order_id}/passenger-done", headers=passenger["auth"])
+
+    def auto_finish():
+        return cleanup.close_stale_orders(now)
+
+    finish = {"passenger": passenger_finish, "auto": auto_finish}
+    second = "auto" if first == "passenger" else "passenger"
+    monkeypatch.setattr(debt_mod, "accrue_for_order", hold_first)
+    event.listen(engine, "before_cursor_execute", observe_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = {first: pool.submit(finish[first])}
+            assert first_at_accrual.wait(10)
+            futures[second] = pool.submit(finish[second])
+            results = {role: future.result(20) for role, future in futures.items()}
+    finally:
+        event.remove(engine, "before_cursor_execute", observe_lock)
+
+    assert results["auto"] == (1 if first == "auto" else 0)
+    assert results["passenger"].status_code == 200, results["passenger"].text
+    assert notices == ([(order_id, driver["id"]), (order_id, passenger["id"])] if first == "auto" else [])
+    with Session(engine) as session:
+        rows = session.exec(select(CommissionDebt).where(CommissionDebt.order_id == order_id)).all()
+        assert [row.amount_kop for row in rows] == [963]
+        assert rows[0].note.startswith("Поездку закрыл " + ("автомат" if first == "auto" else "пассажир"))
 
 
 def test_отменённая_авто_закрытием_поездка_комиссию_не_берёт(client, user_factory):
