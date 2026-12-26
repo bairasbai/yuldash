@@ -13,18 +13,64 @@ for (const lang of ["ru", "ba"]) {
     "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,close:()=>{}});`,
     "react-router-dom": `export const useNavigate=()=> (...args)=>globalThis.__multi.routes.push(args);`,
     "/features": `export const useFeatures=()=>({rides:true,parcels:true,ready:true}),getFeatures=()=>({rides:true,parcels:true,ready:true});`,
-    "/AuthProvider": `export const useAuth=()=>({isAuthed:true});`,
+    "/AuthProvider": `export const useAuth=()=>({isAuthed:true,user:globalThis.__multi.roadwayEnabled ? {id:4} : undefined});`,
     "/OwnBookingsProvider": `export const useOwnBooking=()=>globalThis.__multi.own,useRefreshOwnBookings=()=>()=>{globalThis.__multi.refreshed++;};`,
-    "/utils/format": `export const formatWhen=()=>'',priceLabel=v=>String(v),payMethodLabel=v=>v,pluralRu=(n,a,b,c)=>[a,b,c][n%10===1&&n%100!==11?0:n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?1:2];`,
+    "/utils/format": `export const formatWhen=()=>'',priceLabel=String,rideshareFareLabel=String,payMethodLabel=v=>v,pluralRu=(n,a,b,c)=>[a,b,c][n%10===1&&n%100!==11?0:n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?1:2];`,
     "/api/bookingCommands": bookingCommandStub(`export const createBooking=(body,signal,_owner,command,retry,onPrepared)=>{
       const state=globalThis.__multi;
       state.sent.push({body,signal,command,retry});
       return state.send?.({body,onPrepared,BookingCommandProblem})??Promise.resolve({id:55});
-    };`),
+    };`, {
+      owner: '(user, generation) => user ? { userId: user.id, generation, namespace: "synthetic" } : null',
+      roadway: "async body => { globalThis.__multi.roadwaySent.push(body); return { id: 56, status: 'pending' }; }",
+    }),
+    "/api/roadwayPin": "export const readRoadwayCapability=async()=>globalThis.__multi.roadwayEnabled;",
   } });
-  const reset = () => { h.generation = "a"; h.sent = []; h.routes = []; h.own = null; h.send = undefined; h.readRide = undefined; h.refreshed = 0; };
+  const reset = () => {
+    h.generation = "a"; h.sent = []; h.routes = []; h.own = null; h.send = undefined;
+    h.readRide = undefined; h.refreshed = 0; h.roadwayEnabled = false; h.roadwaySent = [];
+  };
   const selector = s => all(s.tree).find(n => n.type === "select");
   const cta = s => all(s.tree).find(n => n.type === "button" && n.props.className?.includes("sheet__cta"));
+  await t.test(`${lang}: цена с безопасной точкой требует нового согласия после смены числа мест`, async () => {
+    reset();
+    const rideTerms = { ...ride, terms_version: 8, seats_total: 3 };
+    const findRoadway = s => all(s.tree).find(n => n.type === "button" && text(n) ===
+      (lang === "ru" ? "Найти безопасную точку на трассе" : "Трассала хәүефһеҙ нөктә табыу"));
+    const disabled = mount(Sheet, { ride: rideTerms, onClose() {} });
+    disabled.render(); await disabled.settle();
+    assert.equal(findRoadway(disabled), undefined);
+    assert.equal(cta(disabled).props.disabled, false);
+    disabled.unmount();
+
+    h.roadwayEnabled = true;
+    const s = mount(Sheet, { ride: rideTerms, onClose() {} });
+    s.render(); await s.settle();
+    findRoadway(s).props.onClick(); await s.settle();
+    assert.equal(cta(s).props.disabled, true);
+    await cta(s).props.onClick();
+    assert.deepEqual(h.sent, []);
+    const picker = all(s.tree).find(n => n.type === "RoadwayPinChoice");
+    picker.props.onQuote({ catalog_version: "synthetic", ride_terms_version: 8, price_rub: 0,
+      pickup: { id: "verified-pocket" }, dropoff: { id: "anchor" } });
+    await s.settle();
+    const consent = () => all(s.tree).find(n => n.type === "input" && n.props.type === "checkbox");
+    assert.equal(consent().props.checked, false);
+    consent().props.onChange({ currentTarget: { checked: true } }); await s.settle();
+    assert.equal(cta(s).props.disabled, false);
+    selector(s).props.onChange({ target: { value: "2" } }); await s.settle();
+    assert.equal(consent().props.checked, false);
+    assert.equal(cta(s).props.disabled, true);
+    await cta(s).props.onClick();
+    assert.deepEqual(h.roadwaySent, []);
+    consent().props.onChange({ currentTarget: { checked: true } }); await s.settle();
+    await cta(s).props.onClick();
+    assert.deepEqual(h.roadwaySent, [{ ride_id: 7, seats: 2, catalog_version: "synthetic", ride_terms_version: 8,
+      pickup_id: "verified-pocket", dropoff_id: "anchor", expected_price_rub: 0 }]);
+    assert.deepEqual(h.sent, []);
+    assert.deepEqual(h.routes, [["/booking/56"]]);
+    s.unmount();
+  });
   await t.test(`${lang}: диапазон 1…свободные, сумма и выбранные места в запросе; двойной тап`, async () => {
     reset(); let resolve; h.send = () => new Promise(r => { resolve = r; });
     const s = mount(Sheet, { ride, onClose() {} }); s.render();

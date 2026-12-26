@@ -1,5 +1,6 @@
 import { ApiError, apiCommand } from "./client";
 import type { BookingRow, CreateBookingInput } from "./bookings";
+import type { RoadwayBookingInput } from "./roadwayPin";
 import { MAX_BAGGAGE_SURCHARGE_RUBLES, readBaggageSurchargeCapability } from "./baggageFareAgreement";
 import { commandFingerprint } from "../utils/commandFingerprint";
 import { BOOKING_TRAVELER_COUNT_UNAVAILABLE, validBaggageSeats, validBookingComposition } from "../utils/bookingComposition";
@@ -74,7 +75,7 @@ const publicSelectionFields = new Set([
 export async function restorePublicBookingInput(command: BookingCommand): Promise<CreateBookingInput | undefined> {
   const selection = command.publicSelection;
   const age = Date.now() - command.createdAt;
-  if (selection?.version !== 1 || command.forAnother || command.state !== "unknown" ||
+  if (selection?.version !== 1 || command.forAnother || command.withRoadwayPin || command.state !== "unknown" ||
       selection.boardingAssistance !== command.boardingAssistance ||
       (selection.travelerCount !== undefined) !== (command.withTravelerCount === true) ||
       (selection.baggageSurchargeRubles !== undefined) !== (command.withBaggageSurcharge === true) ||
@@ -116,6 +117,74 @@ export class BookingCommandProblem extends Error {
   ) { super(kind); }
 }
 
+const roadwayFields = new Set([
+  "ride_id", "seats", "catalog_version", "ride_terms_version", "pickup_id", "dropoff_id",
+  "expected_price_rub", "expected_booking_mode", "expected_codriver_version", "pay_method", "front_seat",
+]);
+
+function validRoadwayInput(body: RoadwayBookingInput): boolean {
+  const serverId = (value: unknown) => typeof value === "string" && value.length > 0 &&
+    value.length <= 120 && value === value.trim();
+  return Object.keys(body).every(field => roadwayFields.has(field)) &&
+    Number.isSafeInteger(body.ride_id) && body.ride_id > 0 &&
+    Number.isSafeInteger(body.seats) && body.seats >= 1 && body.seats <= 8 &&
+    serverId(body.catalog_version) && serverId(body.pickup_id) && serverId(body.dropoff_id) &&
+    body.pickup_id !== body.dropoff_id &&
+    Number.isSafeInteger(body.ride_terms_version) && body.ride_terms_version >= 0 &&
+    Number.isSafeInteger(body.expected_price_rub) && body.expected_price_rub >= 0 &&
+    optionalUnsignedInteger(body.expected_codriver_version) &&
+    (body.expected_booking_mode === undefined || ["instant", "manual"].includes(body.expected_booking_mode)) &&
+    (body.pay_method === undefined || ["cash", "sbp", "negotiate"].includes(body.pay_method)) &&
+    (body.front_seat === undefined || body.front_seat === true);
+}
+
+export async function restoreRoadwayBookingInput(command: BookingCommand): Promise<RoadwayBookingInput | undefined> {
+  const body = command.roadwaySelection;
+  const age = Date.now() - command.createdAt;
+  if (command.withRoadwayPin !== true || command.state !== "unknown" || !body ||
+      command.rideId !== body.ride_id || !validRoadwayInput(body) || !Number.isSafeInteger(command.createdAt) ||
+      age < 0 || age >= BOOKING_RETRY_WINDOW) return;
+  const { payloadHash } = await commandFingerprint(BOOKING_COMMAND_SCOPE, command.rideId, body, true);
+  return payloadHash === command.hash ? body : undefined;
+}
+
+export async function createRoadwayBooking(
+  body: RoadwayBookingInput, signal: AbortSignal,
+  owner: BookingCommandOwner | null, prior?: BookingCommand, retry = false,
+): Promise<BookingRow> {
+  if (!owner) throw new BookingCommandProblem("storage");
+  if (!validRoadwayInput(body)) throw new BookingCommandProblem("changed", prior);
+  let command: BookingCommand;
+  let wireBody: string;
+  try {
+    const snapshot = await commandFingerprint(BOOKING_COMMAND_SCOPE, body.ride_id, body, true);
+    if (snapshot.wireBody === undefined) throw new Error("Missing roadway booking body");
+    wireBody = snapshot.wireBody;
+    if (retry) {
+      const current = await readBookingCommand(owner, body.ride_id);
+      if (!current || current.key !== prior?.key || current.state !== "unknown") {
+        throw new BookingCommandProblem("unknown", current);
+      }
+      if (!current.withRoadwayPin || current.hash !== snapshot.payloadHash) {
+        throw new BookingCommandProblem("changed", current);
+      }
+      const age = Date.now() - current.createdAt;
+      if (age < 0 || age >= BOOKING_RETRY_WINDOW) throw new BookingCommandProblem("expired", current);
+      command = current;
+    } else {
+      const reservation = await reserveBookingCommand(owner, body.ride_id, snapshot.payloadHash, prior?.key,
+        undefined, false, undefined, false, false, undefined, undefined, false, body);
+      if (reservation.status === "full") throw new BookingCommandProblem("full");
+      if (reservation.status === "existing") throw new BookingCommandProblem("unknown", reservation.command);
+      command = reservation.command;
+    }
+  } catch (error) {
+    if (error instanceof BookingCommandProblem) throw error;
+    throw new BookingCommandProblem("storage");
+  }
+  return sendReservedBooking(owner, command, wireBody, signal);
+}
+
 function checkedBooking(value: BookingRow | null, rideId: number, userId: number): BookingRow | null {
   if (value === null) return null;
   if (value.ride_id !== rideId || value.passenger_id !== userId || !Number.isSafeInteger(value.id) || value.id <= 0 ||
@@ -128,17 +197,27 @@ function checkedBooking(value: BookingRow | null, rideId: number, userId: number
 async function sendBookingCommand(
   owner: BookingCommandOwner, command: BookingCommand, body: string, signal: AbortSignal,
 ): Promise<BookingRow> {
-  const path = command.withBaggageSurcharge ? "/bookings/with-baggage-surcharge/commands/v1" : command.withTravelerCount
+  const path = command.withRoadwayPin ? "/bookings/with-roadway-pin/commands/v1"
+    : command.withBaggageSurcharge ? "/bookings/with-baggage-surcharge/commands/v1" : command.withTravelerCount
     ? command.boardingAssistance ? "/bookings/with-boarding-assistance-and-traveler-count/commands/v1"
       : "/bookings/with-traveler-count/commands/v1"
     : command.boardingAssistance ? "/bookings/with-boarding-assistance/commands/v1"
       : command.forAnother ? "/bookings/for-another/commands/v1" : "/bookings/commands/v1";
   const response = await apiCommand<BookingRow>(path, owner, {
-    method: "POST", key: command.key, body, signal, oneShot: command.withBaggageSurcharge,
+    method: "POST", key: command.key, body, signal, oneShot: command.withBaggageSurcharge || command.withRoadwayPin,
   });
   const booking = checkedBooking(response, command.rideId, owner.userId);
   if (!booking || (command.withBaggageSurcharge && booking.baggage_surcharge_requested !== true)) {
     throw new Error("Missing booking result");
+  }
+  const accepted = command.roadwaySelection;
+  const roadway = booking.roadway_pin;
+  if (accepted && ["pending", "confirmed", "onboard"].includes(booking.status) &&
+      (!roadway || roadway.catalog_version !== accepted.catalog_version ||
+        roadway.ride_terms_version !== accepted.ride_terms_version ||
+        roadway.pickup.id !== accepted.pickup_id || roadway.dropoff.id !== accepted.dropoff_id ||
+        roadway.price_rub !== accepted.expected_price_rub || roadway.surcharge_rub !== 0)) {
+    throw new Error("Unexpected roadway booking result");
   }
   if (!await resolveBookingCommand(owner, command, "applied")) throw new Error("Booking command superseded");
   return booking;
@@ -202,7 +281,7 @@ export async function createBooking(
     if (snapshot.wireBody === undefined) throw new Error("Missing booking body");
     wireBody = snapshot.wireBody;
     if (current) {
-      if (Boolean(current.forAnother) !== forAnother || Boolean(current.boardingAssistance) !== boardingAssistance ||
+      if (current.withRoadwayPin || Boolean(current.forAnother) !== forAnother || Boolean(current.boardingAssistance) !== boardingAssistance ||
           Boolean(current.withTravelerCount) !== withTravelerCount || Boolean(current.withBaggageSurcharge) !== withBaggageSurcharge ||
           current.hash !== snapshot.payloadHash) {
         throw new BookingCommandProblem("changed", current);
@@ -227,9 +306,16 @@ export async function createBooking(
     if (error instanceof BookingCommandProblem) throw error;
     throw new BookingCommandProblem("storage");
   }
+  return sendReservedBooking(owner, command, wireBody, signal, () => onPrepared?.(command.key, preparedInput));
+}
+
+async function sendReservedBooking(
+  owner: BookingCommandOwner, command: BookingCommand, wireBody: string, signal: AbortSignal,
+  onPrepared?: () => void,
+): Promise<BookingRow> {
   try {
     if (signal.aborted) throw new Error("Booking request interrupted");
-    onPrepared?.(command.key, preparedInput);
+    onPrepared?.();
     return await sendBookingCommand(owner, command, wireBody, signal);
   } catch (error) {
     if (!command.withTravelerCount && (command.forAnother || command.boardingAssistance) &&
@@ -283,7 +369,7 @@ export async function reconcileBookingCommand(
     if (!await resolveBookingCommand(owner, command, view.state)) throw new Error("Booking command superseded");
     return view.state === "rejected"
       ? { state: "rejected", booking: null, code: view.result_code,
-          conflictBookingId: view.result_code === "booking_traveler_conflict" &&
+          conflictBookingId: (view.result_code === "booking_traveler_conflict" || view.result_code === "roadway_pin_booking_conflict") &&
             typeof view.booking_id === "number" && Number.isSafeInteger(view.booking_id) && view.booking_id > 0
             ? view.booking_id : undefined }
       : { state: "closed_no_effect", booking: null };

@@ -34,6 +34,7 @@ import { usePassengerCancellation } from "../components/PassengerCancellation";
 import { useRefreshOwnBookings } from "../booking/OwnBookingsProvider";
 import { bookingLinkPath } from "../utils/bookingLink";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
+import { RoadwayBookingSummary } from "../components/RoadwayPinChoice";
 import BookingDriverRows from "../components/BookingDriverRows";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
@@ -207,8 +208,9 @@ export default function BookingScreen() {
               </span>
               <span>{d.to_city}</span>
             </div>
-            <BookingSegmentNote pickupStop={d.pickup_stop} dropoffStop={d.dropoff_stop} rideHasStops={d.ride_has_stops}
-              from={d.from_city} to={d.to_city} pausedMeetingPoints={d.paused_points} />
+            {d.roadway_pin ? <RoadwayBookingSummary booking={d.roadway_pin} pausedPoints={d.paused_points} />
+              : <BookingSegmentNote pickupStop={d.pickup_stop} dropoffStop={d.dropoff_stop} rideHasStops={d.ride_has_stops}
+                from={d.from_city} to={d.to_city} pausedMeetingPoints={d.paused_points} />}
             {d.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
             <div className="trip__meta">
               <span>{formatWhen(d.depart_at, ru)}</span>
@@ -293,7 +295,7 @@ export default function BookingScreen() {
                   <IconPhone size={18} /> {appText("Позвонить водителю", "Йөрөтөүсегә шылтыратыу")}
                 </a>
               )}
-              {d.pickup && !d.paused_points?.includes("pickup") && (
+              {d.pickup && !d.roadway_pin && !d.paused_points?.includes("pickup") && (
                 <p className="unlock-card__point" style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <IconPin size={18} /> {appText("Место встречи:", "Осрашыу урыны:")} {d.pickup}
                 </p>

@@ -1,12 +1,17 @@
 // Existing screen checks exercise form and navigation, with the command adapter replaced at its boundary.
-export function bookingCommandStub(createBooking) {
+export function bookingCommandStub(createBooking, {
+  owner = "() => null",
+  roadway = 'async () => { throw new Error("Unexpected roadway booking"); }',
+} = {}) {
   return createBooking + `
     export class BookingCommandProblem extends Error {
       constructor(kind, command) { super(kind); this.kind=kind; this.command=command; }
     }
-    export const bookingCommandOwner = () => null;
+    export const bookingCommandOwner = ${owner};
     export const readBookingCommand = async () => undefined;
     export const restorePublicBookingInput = async () => undefined;
+    export const restoreRoadwayBookingInput = async () => undefined;
+    export const createRoadwayBooking = ${roadway};
     export const reconcileBookingCommand = async () => { throw new Error("Unexpected command reconciliation"); };
   `;
 }

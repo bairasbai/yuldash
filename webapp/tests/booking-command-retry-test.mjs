@@ -8,7 +8,7 @@ import { IDBFactory } from "fake-indexeddb";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const compiled = await build({
   stdin: {
-    contents: "export {initializeSessionStorage,setSession,reconcileSession,rotateSession,getToken} from './src/api/client';export {activateStorageFence,storageFenced} from './src/utils/storageHealth';export * from './src/api/bookingCommands';export * from './src/utils/bookingCommandStore';export * from './src/utils/commandFingerprint';export {deleteAccount} from './src/api/auth';export {answerCodriver} from './src/api/codriver';",
+    contents: "export {initializeSessionStorage,setSession,reconcileSession,rotateSession,getToken} from './src/api/client';export {activateStorageFence,storageFenced} from './src/utils/storageHealth';export * from './src/api/bookingCommands';export * from './src/api/roadwayPin';export * from './src/utils/bookingCommandStore';export * from './src/utils/commandFingerprint';export {deleteAccount} from './src/api/auth';export {answerCodriver} from './src/api/codriver';",
     resolveDir: root, loader: "ts",
   },
   bundle: true, write: false, format: "esm", platform: "node",
@@ -430,3 +430,105 @@ await deleteWithFailedSessionRead(true);
 console.log("PASS confirmed deletion survives a local session read failure");
 await deleteWithFailedSessionRead(false);
 console.log("PASS unconfirmed deletion does not suppress a local session read failure");
+
+const roadwayInput = {
+  ride_id: 12, seats: 2, expected_booking_mode: "manual", pay_method: "cash",
+  catalog_version: "catalog-synthetic", ride_terms_version: 8,
+  pickup_id: "pocket-west", dropoff_id: "named-east", expected_price_rub: 0,
+};
+const pickup = {
+  id: roadwayInput.pickup_id, kind: "roadway_stop", name_ru: "Синтетический карман", name_ba: "Һынау кеҫәһе",
+  scheduled_at: "2027-01-01T07:00:00Z", latitude: 54.1, longitude: 55.9,
+};
+const dropoff = {
+  id: roadwayInput.dropoff_id, kind: "anchor", name_ru: "Конец", name_ba: "Аҙаҡ", scheduled_at: null,
+};
+const roadwayBooking = {
+  ...booking, roadway_pin: {
+    catalog_version: roadwayInput.catalog_version, ride_terms_version: roadwayInput.ride_terms_version,
+    pickup, dropoff, price_rub: 0, surcharge_rub: 0, extra_m: "1000",
+  },
+};
+
+await restore();
+const draft = { lat: 54.127654, lng: 55.987654 };
+const capacityFrom = { id: "named-west", kind: "anchor", name_ru: "Начало", name_ba: "Башы", scheduled_at: null };
+const quoteBody = { catalog_version: roadwayInput.catalog_version, ride_terms_version: roadwayInput.ride_terms_version,
+  pickup_id: roadwayInput.pickup_id, dropoff_id: roadwayInput.dropoff_id };
+let returnedExtra = "1000";
+const previewPaths = [];
+globalThis.fetch = async (url, options) => {
+  const path = new URL(url).pathname;
+  previewPaths.push(path);
+  assert.equal(options.cache, "no-store");
+  assert.equal(options.headers["Idempotency-Key"], undefined);
+  if (path === "/rides/roadway-pin/capabilities") return reply({ preview: false });
+  if (path === "/rides/12/roadway-pin/lookup") {
+    assert.deepEqual(JSON.parse(options.body), { role: "pickup", latitude: draft.lat, longitude: draft.lng });
+    return reply({ catalog_version: quoteBody.catalog_version, ride_terms_version: quoteBody.ride_terms_version,
+      anchors: [capacityFrom, dropoff], stops: [pickup] });
+  }
+  assert.equal(path, "/rides/12/roadway-pin/quote");
+  assert.deepEqual(JSON.parse(options.body), quoteBody);
+  return reply({ ...roadwayBooking.roadway_pin, capacity_from: capacityFrom, capacity_to: dropoff, extra_m: returnedExtra });
+};
+assert.equal(await api.readRoadwayCapability(ownerA(), signal()), false);
+const lookup = await api.lookupRoadwayPin(ownerA(), 12, "pickup", draft, signal());
+assert.deepEqual(lookup.stops, [pickup]);
+const quoted = await api.quoteRoadwayPin(ownerA(), 12, quoteBody, signal());
+assert.equal(quoted.price_rub, 0);
+assert.equal(quoted.extra_m, "1000");
+returnedExtra = "1000.001";
+await assert.rejects(api.quoteRoadwayPin(ownerA(), 12, quoteBody, signal()), /Unexpected roadway quote/);
+assert.deepEqual(previewPaths, ["/rides/roadway-pin/capabilities", "/rides/12/roadway-pin/lookup",
+  "/rides/12/roadway-pin/quote", "/rides/12/roadway-pin/quote"]);
+assert.equal(await api.readBookingCommand(ownerA(), 12), undefined);
+console.log("PASS roadway draft stays in no-store lookup, quote keeps server IDs and accepts only the distance limit");
+
+await restore();
+const roadwayPosts = [];
+globalThis.fetch = async (url, options) => {
+  assert.equal(new URL(url).pathname, "/bookings/with-roadway-pin/commands/v1");
+  assert.deepEqual(JSON.parse(options.body), roadwayInput);
+  const pending = await api.readBookingCommand(ownerA(), 12);
+  assert.equal(pending.withRoadwayPin, true);
+  assert.equal(pending.key, options.headers["Idempotency-Key"]);
+  assert.doesNotMatch(JSON.stringify(pending), /54\.127654|55\.987654|latitude|longitude|meeting|alighting/);
+  roadwayPosts.push([pending.key, options.body]);
+  if (roadwayPosts.length === 1) throw new TypeError("lost after server commit");
+  return reply(roadwayBooking);
+};
+await assert.rejects(api.createRoadwayBooking(roadwayInput, signal(), ownerA()), problem("unknown"));
+const roadwayPending = await restarted.readBookingCommand(ownerA(), 12);
+const roadwayRestored = await restarted.restoreRoadwayBookingInput(roadwayPending);
+assert.deepEqual(roadwayRestored, roadwayInput);
+assert.equal(await restarted.restorePublicBookingInput(roadwayPending), undefined);
+await assert.rejects(restarted.createBooking({ ride_id: 12, seats: 2 }, signal(), ownerA()), error => error.kind === "unknown");
+await assert.rejects(restarted.createRoadwayBooking({ ...roadwayInput, expected_price_rub: 1 }, signal(), ownerA(), roadwayPending, true),
+  error => error.kind === "changed");
+assert.equal((await restarted.createRoadwayBooking(roadwayRestored, signal(), ownerA(), roadwayPending, true)).id, 21);
+assert.deepEqual(roadwayPosts, [roadwayPosts[0], roadwayPosts[0]]);
+const roadwayResolved = await api.readBookingCommand(ownerA(), 12);
+assert.equal(roadwayResolved.state, "applied");
+assert.equal(roadwayResolved.roadwaySelection, undefined);
+console.log("PASS roadway response loss, cold exact retry and no ordinary endpoint fallback");
+
+await restore();
+const stalePaths = [];
+globalThis.fetch = async (url, options) => {
+  const path = new URL(url).pathname;
+  stalePaths.push(path);
+  if (options.method === "POST") {
+    assert.equal(path, "/bookings/with-roadway-pin/commands/v1");
+    return reply({ detail: { code: "roadway_pin_terms_changed" } }, 409);
+  }
+  const record = await api.readBookingCommand(ownerA(), 12);
+  assert.equal(path, `/command-intents/${record.key}`);
+  return reply({ ...receipt("rejected"), result_code: "roadway_pin_terms_changed" });
+};
+await assert.rejects(api.createRoadwayBooking({ ...roadwayInput, latitude: draft.lat }, signal(), ownerA()), problem("changed"));
+await assert.rejects(api.createRoadwayBooking(roadwayInput, signal(), ownerA()),
+  error => error.kind === "rejected" && error.code === "roadway_pin_terms_changed");
+assert.equal(stalePaths.length, 2);
+assert.equal((await api.readBookingCommand(ownerA(), 12)).roadwaySelection, undefined);
+console.log("PASS roadway rejects a draft coordinate and retires the saved command when terms change");
