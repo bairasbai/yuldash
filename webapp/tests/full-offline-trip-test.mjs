@@ -300,7 +300,119 @@ for (const lang of ["ru", "ba"]) await test("F07 offline card renders original c
   const view = await viewOf(PassCard, { pass });
   assert(text(view.tree).includes("QA001"));
   assert(text(view.tree).includes("4931"));
+  assert(text(view.tree).includes(snapshot.pickup));
 });
+
+for (const lang of ["ru", "ba"]) await test("офлайн-паспорт показывает сохранённый ориентир и убирает его после чтения паузы: " + lang, async () => {
+  h.lang = lang;
+  const details = {
+    booking_id: id, ride_id: 4, status: "confirmed", role: "passenger", contact_unlocked: true,
+    from_city: snapshot.fromCity, to_city: snapshot.toCity, depart_at: snapshot.departAt,
+    driver_name: snapshot.driverName, driver_car: snapshot.driverCar, driver_phone: snapshot.driverPhone,
+    pickup: "Ургаза", pickup_stop: "Ургаза", dropoff_stop: "Бурибай", ride_has_stops: true, price: 300, seats: 1,
+  };
+  const landmark = {
+    meet_landmark_ru: "Тестовые ворота", meet_landmark_ba: "Һынау ҡапҡаһы", meet_lat: 52.4, meet_lng: 58.2,
+  };
+  globalThis.fetch = async () => new Response(JSON.stringify({ ...details, ...landmark }));
+  await api.fetchBookingDetails(id, undefined, true);
+  globalThis.fetch = async () => { throw new Error("offline passport must not fetch"); };
+  api = h.api = await import(bundle + "#" + ++instance);
+  await api.initializeSessionStorage();
+  const pass = childPass(await viewOf(Fallback));
+  const card = await viewOf(PassCard, { pass });
+  const label = lang === "ba" ? landmark.meet_landmark_ba : landmark.meet_landmark_ru;
+  assert.ok(text(card.tree).includes(label));
+  assert.ok(text(card.tree).includes(lang === "ba" ? "Һаҡланған урын" : "Сохранённое место"));
+  assert.ok(text(card.tree).includes(lang === "ba" ? "Бәйләнеш булғас" : "когда появится связь"));
+  assert.ok(!text(card.tree).includes("Точка встречи"));
+  assert.ok(!JSON.stringify(pass).includes("52.4"), "паспорт PWA хранит название, не точные координаты");
+
+  const requestingOldDetails = Promise.withResolvers();
+  const oldResponse = Promise.withResolvers();
+  globalThis.fetch = async () => {
+    requestingOldDetails.resolve();
+    return oldResponse.promise;
+  };
+  const oldDetails = api.fetchBookingDetails(id, undefined, true);
+  await requestingOldDetails.promise;
+  globalThis.fetch = async () => new Response(JSON.stringify({ ...details, paused_points: ["pickup"] }));
+  try {
+    await api.fetchBookingDetails(id, undefined, lang === "ba");
+    const fresh = await viewOf(PassCard, { pass: await read() });
+    const meetingTitle = lang === "ba" ? "Йыйылыу урыны" : "Точка сбора";
+    assert.ok(!text(fresh.tree).includes(meetingTitle), "пауза не переносит встречу на исходную остановку");
+  } finally {
+    oldResponse.resolve(new Response(JSON.stringify({ ...details, ...landmark })));
+    await oldDetails;
+  }
+
+  globalThis.fetch = async () => { throw new Error("offline passport must not fetch"); };
+  api = h.api = await import(bundle + "#" + ++instance);
+  await api.initializeSessionStorage();
+  const restarted = await viewOf(PassCard, { pass: childPass(await viewOf(Fallback)) });
+  assert.ok(!text(restarted.tree).includes(label), "устаревший ответ не восстановил ориентир");
+  assert.ok(text(restarted.tree).includes(lang === "ba" ? "Өҫтәмә инеү туҡтатылды." : "Заезд приостановлен."));
+  const segment = all(restarted.tree).find(node => node.type === "BookingSegmentNote");
+  assert.equal(segment?.props.pickupStop, "Ургаза");
+  assert.deepEqual(segment?.props.pausedMeetingPoints, ["pickup"]);
+
+  globalThis.fetch = async () => new Response(JSON.stringify(details));
+  await api.fetchBookingDetails(id, undefined, true);
+  const moved = await viewOf(PassCard, { pass: await read() });
+  assert.ok(text(moved.tree).includes(lang === "ba" ? "Йыйылыу урыныУргаза" : "Точка сбораУргаза"));
+});
+
+await test("пауза до первой записи защищает паспорт от запоздалых деталей", async () => {
+  const revision = await api.readTripPassRevision(owner, id);
+  const paused = { role: "passenger", status: "confirmed", paused_points: ["dropoff"] };
+  await api.observeTripPass(owner, id, paused, revision);
+  await api.observeTripPass(owner, id, { role: "passenger", status: "confirmed" }, revision, snapshot);
+  assert.equal(await read(), null);
+
+  const fresh = await api.readTripPassRevision(owner, id);
+  await api.observeTripPass(owner, id, paused, fresh, snapshot);
+  const pass = await read();
+  assert.equal(pass.pickup, snapshot.pickup, "пауза высадки не меняет посадку");
+  assert.deepEqual(pass.pausedMeetingPoints, ["dropoff"]);
+});
+
+await test("ответ о повторной паузе убирает точку, даже когда другой запрос успел открыть ветвь", async () => {
+  const value = { ...snapshot, savedMeeting: { ru: "Ворота", ba: "Ҡапҡа" } };
+  const confirmed = { role: "passenger", status: "confirmed" };
+  const paused = { ...confirmed, paused_points: ["pickup"] };
+  await save(value);
+  await api.observeTripPass(owner, id, paused, await api.readTripPassRevision(owner, id));
+
+  const { revision, pauseRevision } = await api.readTripPassStamp(owner, id);
+  await api.observeTripPass(owner, id, confirmed, revision, value, undefined, pauseRevision);
+  assert.equal((await read()).savedMeeting?.ru, "Ворота");
+  await api.observeTripPass(owner, id, paused, revision, value, undefined, pauseRevision);
+  api = h.api = await import(bundle + "#" + ++instance);
+  await api.initializeSessionStorage();
+  const pass = await read();
+  assert.deepEqual(pass.pausedMeetingPoints, ["pickup"]);
+  assert.equal(pass.savedMeeting, undefined);
+  assert.equal(pass.pickup, "");
+});
+
+for (const fullDetails of [false, true]) await test(`повторная пауза не даёт запоздалому ответу вернуть точку (${fullDetails})`, async () => {
+  const value = { ...snapshot, savedMeeting: { ru: "Ворота", ba: "Ҡапҡа" } };
+  const confirmed = { role: "passenger", status: "confirmed" };
+  const paused = { ...confirmed, paused_points: ["pickup"] };
+  await save(value);
+  await api.observeTripPass(owner, id, paused, await api.readTripPassRevision(owner, id));
+
+  const { revision, pauseRevision } = await api.readTripPassStamp(owner, id);
+  await api.observeTripPass(owner, id, paused, revision, fullDetails ? value : undefined, undefined, pauseRevision);
+  await api.observeTripPass(owner, id, confirmed, revision, value, undefined, pauseRevision);
+  await api.saveTripPassCode(owner, id, revision, "6973");
+  const pass = await read();
+  assert.deepEqual(pass.pausedMeetingPoints, ["pickup"]);
+  assert.equal(pass.savedMeeting, undefined);
+  assert.equal(pass.boardingCode, "6973");
+});
+
 await test("F07 hide unmounts private fields while the disk write is running and keeps the receipt", async () => {
   await save();
   const pass = await read();

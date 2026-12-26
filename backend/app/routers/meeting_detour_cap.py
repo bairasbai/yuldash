@@ -65,12 +65,12 @@ def _active_policy():
 
 def _context(
     session: Session, booking_id: int, user: User, scope: ProposalScope, role: Literal["passenger", "participant"],
-    policy: DetourCapApiPolicy, config: Settings,
+    policy: DetourCapApiPolicy, config: Settings, *, require_passage: bool = True,
 ) -> LockedDetourCapRequest:
     try:
         current = lock_current_detour_cap_request(
             session, booking_id, user, proposal_id=scope.proposal_id, base_version=scope.base_version, role=role,
-            policy=policy, check_shared_route=detour_cap_decrease_enabled(config),
+            policy=policy, check_shared_route=detour_cap_decrease_enabled(config), require_passage=require_passage,
         )
     except HTTPException as error:
         _no_store(error)
@@ -148,11 +148,13 @@ def read_cap(
 ):
     config, policy = _active_policy()
     scope = ProposalScope(proposal_id=proposal_id, base_version=base_version)
-    current = _context(session, booking_id, user, scope, "participant", policy, config)
+    current = _context(session, booking_id, user, scope, "participant", policy, config, require_passage=False)
     row = read_detour_cap_under_locks(
         session, current.ride, current.booking, current.evidence.snapshot, rate=policy.rate, user_id=user.id, config=config,
         authority=current.evidence.authority,
     )
+    if row is None or row.passenger_confirmed_at is None:
+        current.require_passage(session, settings)
     if row is None:
         raise _unavailable()
     return _offer_out(row, response, shared_route_available=current.shared_route_available)
@@ -164,7 +166,7 @@ def accept_cap(
     session: Session = Depends(get_session),
 ):
     config, policy = _active_policy()
-    current = _context(session, booking_id, user, body, "passenger", policy, config)
+    current = _context(session, booking_id, user, body, "passenger", policy, config, require_passage=False)
     snapshot = current.evidence.snapshot
     row = read_detour_cap_under_locks(
         session, current.ride, current.booking, snapshot, rate=policy.rate, user_id=user.id, config=config,
@@ -172,6 +174,8 @@ def accept_cap(
     )
     if row is None or row.id != body.offer_id or row.maximum_rubles != body.maximum_rubles:
         raise _unavailable()
+    if row.passenger_confirmed_at is None:
+        current.require_passage(session, settings)
     consent = accept_detour_cap_under_locks(
         session, current.ride, current.booking, snapshot, offer_id=body.offer_id, maximum_rubles=body.maximum_rubles,
         user_id=user.id, config=config, authority=current.evidence.authority,

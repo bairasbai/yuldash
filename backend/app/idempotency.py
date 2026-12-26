@@ -24,6 +24,7 @@ from .models import Booking, BookingStatus, CommandReceipt, Ride, RideStatus, Us
 from .ride_booking_policy import FINAL_REFUSALS as MANUAL_BOOKING_FINAL_REFUSALS
 from .ride_seats import BOARDING_CLOSED
 from .rideshare_detour import ROUTE_LOCKED, TRAVELER_DETOUR_UNAVAILABLE, TRAVELER_DETOUR_UNAVAILABLE_CODE
+from .rideshare_detour_seasonal import PAUSED as DETOUR_BRANCH_PAUSED, PAUSED_CODE as DETOUR_BRANCH_PAUSED_CODE
 from .rideshare_participation import (
     CODRIVER_BOOKING_UNAVAILABLE, CODRIVER_CONFIRMATION_REQUIRED, SCHEDULE_UNCONFIRMED, SCHEDULE_UNCONFIRMED_CODE,
 )
@@ -338,6 +339,7 @@ _FINAL_REFUSALS = {
     SCHEDULE_UNCONFIRMED_CODE: SCHEDULE_UNCONFIRMED,
     "ride_boarding_closed": BOARDING_CLOSED,
     "detour_route_locked": ROUTE_LOCKED,
+    DETOUR_BRANCH_PAUSED_CODE: DETOUR_BRANCH_PAUSED,
     TRAVELER_DETOUR_UNAVAILABLE_CODE: TRAVELER_DETOUR_UNAVAILABLE,
     "pay_method_not_accepted": METHOD_NOT_ACCEPTED,
     "guardian_phone_invalid": GUARDIAN_PHONE_INVALID,

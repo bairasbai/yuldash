@@ -10,7 +10,7 @@ const h = globalThis.__meetPoint = {
   states: [], refs: [], effects: [], si: 0, ri: 0, calls: [],
   reset() { this.states = []; this.refs = []; this.effects = []; this.si = this.ri = 0; this.calls = [];
     this.lang = 'ru'; this.accountCurrent = true; this.lookup = async city => [{id: city === 'Уфа' ? 7 : 8,city,title_ru:'у мечети '+city,title_ba:'мәсет янында '+city}];
-    this.propose = async () => ({}); this.answer = async () => ({});
+    this.propose = async () => ({}); this.answer = async () => ({}); this.details = async () => ({});
     this.detour = async () => { throw new Error('unexpected detour request'); };
     this.departurePreparation = async () => null; },
 };
@@ -25,8 +25,9 @@ const modules = {
   stageHook: `export const useDriverStages=()=>({ready:true,busy:false,pending:[]});`,
   commands: bookingCommandStub(`export const createBooking=body=>{globalThis.__meetPoint.calls.push(body);return Promise.resolve({id:73,status:'pending'})};`),
   bookings: `    export const proposeMeetingPoint=(...args)=>{globalThis.__meetPoint.calls.push(args);return globalThis.__meetPoint.propose(...args)};
-    export const withdrawMeetingPoint=async()=>({});
-    export const answerMeetingPoint=(...args)=>{globalThis.__meetPoint.calls.push(args);return globalThis.__meetPoint.answer(...args)};
+     export const withdrawMeetingPoint=async()=>({});
+     export const answerMeetingPoint=(...args)=>{globalThis.__meetPoint.calls.push(args);return globalThis.__meetPoint.answer(...args)};
+     export const fetchBookingDetails=(...args)=>globalThis.__meetPoint.details(...args);
     export const fetchDriverBookings=async()=>[]; export const markArriving=async()=>({}); export const markNoShow=async()=>({}); export const rateBooking=async()=>({});`,
   rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=async(id)=>null;`,
   client: `export const ApiError=globalThis.__meetPoint.ApiError??=class extends Error { constructor(status,message,code=""){super(message);this.status=status;this.code=code;} }; export const getSessionGeneration=()=>"same-session";
@@ -356,11 +357,40 @@ await test('clear и обычное предложение показывают 
     assert.ok(textOf(tree).includes(title));
     assert.equal(textOf(tree).includes(explanation),clear);
     assert.equal(textOf(tree).includes('Пояснение'),!clear);
-    assert.equal(all(tree).filter(n=>n.type==='a').length,clear?0:1);
+     assert.equal(byName(tree, 'MeetingMapButton').length, clear ? 0 : 1);
     if (clear) {
       click(tree,lang==='ru'?'Согласиться':'Ризалашыу');await flush();
       assert.deepEqual(h.calls[0].slice(0,4),[42,'p42',3,true]);
     }
+  }
+});
+
+const MeetingMap = await component('src/components/MeetingMapButton.tsx', 'MeetingMapButton');
+await test('навигатор открывается только для свежего места участника; пауза, смена и обрыв оставляют на экране', async () => {
+  const opened = [];
+  const originalWindow = globalThis.window;
+  globalThis.window = { location: { assign: value => opened.push(value) } };
+  try {
+    for (const role of ['driver', 'passenger']) {
+      for (const change of ['open', 'paused', 'changed', 'offline']) {
+        h.reset(); opened.length = 0;
+        const props = { bookingId: 42, role, version: 3, kind: 'pickup', lat: 52.7, lng: 58.6,
+          label: 'На карте →', onChanged() {} };
+        h.details = async (id, signal) => {
+          assert.equal(id, 42);
+          assert.ok(signal instanceof AbortSignal);
+          if (change === 'offline') throw new Error('offline');
+          return { booking_id: id, role, status: 'confirmed', meeting_version: change === 'changed' ? 4 : 3,
+            meet_lat: 52.7, meet_lng: 58.6, paused_points: change === 'paused' ? ['pickup'] : [] };
+        };
+        const tree = render(MeetingMap, props); await effects();
+        click(tree, props.label); await flush();
+        assert.equal(opened.length, change === 'open' ? 1 : 0);
+        if (change !== 'open') assert.ok(all(render(MeetingMap, props)).some(n => n.props.role === 'alert'));
+      }
+    }
+  } finally {
+    globalThis.window = originalWindow;
   }
 });
 
@@ -943,6 +973,48 @@ await test('в текущей одиночной оферте условие с�
         cleanup();
       }
     }
+  }
+});
+
+await test('пауза сохраняет согласованный максимум для обоих участников и блокирует новое согласие', async () => {
+  for (const driver of [false, true]) {
+    h.reset();
+    h.detour = async (path, _owner, options) => {
+      assert.equal(options.method, 'GET');
+      return path.startsWith(paidPath + '?') ? { ...paidOffer, maximum_rubles: 154, passenger_confirmed: true }
+        : { cap_mode: 'required' };
+    };
+    const ui = driver ? DriverAnswer : PassengerCap;
+    const props = driver ? { b: { ...paidBooking, meeting_proposal: { ...paidBooking.meeting_proposal, branch_paused: true } }, onDone() {} }
+      : { ...passengerProps, paused: true, onChanged() {} };
+    render(ui, props);
+    const cleanup = await effects();
+    const tree = render(ui, props);
+    assert.ok(textOf(tree).includes('154 ₽'));
+    assert.ok(!action(tree, 'Согласиться с максимумом'));
+    if (driver) assert.equal(action(tree, 'Подтвердить заезд')?.props.disabled, true);
+    cleanup();
+  }
+});
+
+await test('пауза предложения не повторяет предупреждение для той же стороны', () => {
+  const proposal = { ...paidBooking.meeting_proposal, kind: 'pickup', branch_paused: true };
+  for (const paused_points of [['pickup'], ['dropoff']]) {
+    h.reset();
+    const passenger = render(Actions, {
+      details: { ...details, paused_points, meeting_proposal: proposal },
+      onChanged() {},
+    });
+    const passengerKinds = byName(passenger, 'SeasonalDetourNotice').map(node => node.props.kind);
+    assert.deepEqual(passengerKinds, paused_points.includes('pickup') ? ['pickup'] : ['dropoff', 'pickup']);
+
+    h.reset();
+    const driver = render(DriverAnswer, {
+      b: { ...paidBooking, paused_points, meeting_proposal: proposal },
+      onDone() {},
+    });
+    const driverKinds = byName(driver, 'SeasonalDetourNotice').map(node => node.props.kind);
+    assert.deepEqual(driverKinds, paused_points.includes('pickup') ? [] : ['pickup']);
   }
 });
 

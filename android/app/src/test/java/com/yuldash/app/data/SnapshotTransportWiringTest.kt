@@ -325,6 +325,34 @@ internal class SnapshotTransportWiringTest : SnapshotWiringFixture() {
             assertEquals("arriving", OfflineTripSnapshots.load(owner(), 11)!!.state.phase)
         } finally { release.countDown() }
     }
+
+    @Test fun replayedArrivingPersistsTheCurrentClearedPhaseWithoutAnotherRoleRead() = runBlocking {
+        val posts = AtomicInteger()
+        handler = { request -> when (request.path) {
+            "/bookings/11/details" -> MockResponse().setBody(detailsJson(role = "driver", status = "confirmed").toString())
+            "/bookings/11/role" -> MockResponse().setBody(roleJson(role = "driver", status = "confirmed").toString())
+            "/bookings/11/driver-status" -> if (posts.incrementAndGet() == 1) {
+                MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+            } else {
+                MockResponse().setBody("""{"ok":true,"status":"confirmed","meeting_version":3,"driver_phase":""}""")
+            }
+            else -> defaultResponse(request)
+        } }
+        ApiClient.getBookingDetails(11).getOrThrow()
+        assertEquals("arriving", ApiClient.getTripState(11).getOrThrow().driverPhase)
+        val command = OutboxAction(1L, 11, "driver_status", "arriving", 1L, "qa-arriving-old-pin", 2)
+        val generation = ApiClient.queueSessionGeneration()
+
+        assertTrue(ApiClient.driverStatus(command, generation).isFailure)
+        ApiClient.driverStatus(command, generation).getOrThrow()
+
+        val sent = requests.filter { it.path == "/bookings/11/driver-status" }
+        assertEquals(listOf(command.requestKey, command.requestKey), sent.map { it.getHeader("Idempotency-Key") })
+        assertEquals(listOf(2, 2), sent.map { JSONObject(it.body.clone().readUtf8()).getInt("meeting_version") })
+        assertEquals("", requireNotNull(OfflineTripSnapshots.load(owner(), 11)).state.phase)
+        assertEquals(SnapshotPersistence.COMMITTED, OfflineTripSnapshots.persistence.value)
+        assertEquals(1, requests.count { it.path == "/bookings/11/role" })
+    }
 }
 
 /** Reused test fixture; no production test flag grants authority. Every permit comes through actual HTTP. */

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.Map
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,21 +67,27 @@ internal fun hasOwnPickup(d: com.yuldash.app.data.BookingDetailsDto?): Boolean =
 
 /** Свои данные из ответа сервера доступны пассажиру независимо от открытия чужих контактов. */
 @Composable
-internal fun OwnMeetingPoints(details: com.yuldash.app.data.BookingDetailsDto?, isCurrent: () -> Boolean = { currentOwnBookingDetails(details) != null }) {
+internal fun OwnMeetingPoints(
+    details: com.yuldash.app.data.BookingDetailsDto?,
+    isCurrent: () -> Boolean = { currentOwnBookingDetails(details) != null },
+    onChanged: () -> Unit = {},
+) {
     val d = details?.takeIf { it.role == "passenger" } ?: return
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val latest by androidx.compose.runtime.rememberUpdatedState(d)
     fun current() = scope.isActive && latest === d && isCurrent()
     TripAuthorityContent(::current) {
         Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-            OwnMeetingPoint(d, pickup = true, isCurrent = ::current)
-            OwnMeetingPoint(d, pickup = false, isCurrent = ::current)
+            OwnMeetingPoint(d, pickup = true, isCurrent = ::current, onChanged = onChanged)
+            OwnMeetingPoint(d, pickup = false, isCurrent = ::current, onChanged = onChanged)
         }
     }
 }
 
 @Composable
-private fun OwnMeetingPoint(d: com.yuldash.app.data.BookingDetailsDto, pickup: Boolean, isCurrent: () -> Boolean) {
+private fun OwnMeetingPoint(
+    d: com.yuldash.app.data.BookingDetailsDto, pickup: Boolean, isCurrent: () -> Boolean, onChanged: () -> Unit,
+) {
     val ru = if (pickup) d.meetLandmarkRu else d.alightLandmarkRu
     val ba = if (pickup) d.meetLandmarkBa else d.alightLandmarkBa
     val note = if (pickup) d.meetNote else d.alightNote
@@ -91,23 +96,17 @@ private fun OwnMeetingPoint(d: com.yuldash.app.data.BookingDetailsDto, pickup: B
     val lat = if (pickup) d.meetLat else d.alightLat
     val lng = if (pickup) d.meetLng else d.alightLng
     if (text.isBlank() && (lat == null || lng == null)) return
-    val context = androidx.compose.ui.platform.LocalContext.current
     val title = if (pickup) appText("Место посадки", "Ултырыу урыны") else appText("Место высадки", "Төшөү урыны")
     AppCard {
         Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Text(title, style = CanonBodyStrong, color = CanonText)
             Text(text.ifBlank { appText("Точка на карте", "Карталағы нөктә") }, style = CanonBody, color = CanonText)
             if (lat != null && lng != null) {
-                AppButton(
-                    text = if (pickup) appText("Маршрут к месту посадки", "Ултырыу урынына маршрут")
+                MeetingMapButton(
+                    d.bookingId, d.role, d.meetingVersion, if (pickup) "pickup" else "dropoff", lat, lng,
+                    label = if (pickup) appText("Маршрут к месту посадки", "Ултырыу урынына маршрут")
                            else appText("Маршрут к месту высадки", "Төшөү урынына маршрут"),
-                    style = AppButtonStyle.Secondary, icon = Icons.Default.Map,
-                    onClick = {
-                        if (!isCurrent()) return@AppButton
-                        val uri = android.net.Uri.parse("geo:$lat,$lng?q=$lat,$lng(" + android.net.Uri.encode(title) + ")")
-                        runCatching { context.startActivity(android.content.Intent.createChooser(
-                            android.content.Intent(android.content.Intent.ACTION_VIEW, uri), null)) }
-                    },
+                    title = title, isCurrent = isCurrent, onChanged = onChanged,
                 )
             }
         }
@@ -143,13 +142,15 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
                 }.onFailure { e ->
                     if (!mounted()) return@onFailure
                     error = (e as? com.yuldash.app.data.ApiException)?.message ?: failed
-                    if ((e as? com.yuldash.app.data.ApiException)?.detailCode == "meeting_point_stale") onChanged()
+                    if ((e as? com.yuldash.app.data.ApiException)?.detailCode in
+                        setOf("meeting_point_stale", "detour_branch_paused")) onChanged()
                 }
             } finally { busy = false }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-        OwnMeetingPoints(d, ::current)
+        d.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
+        OwnMeetingPoints(d, ::current, onChanged)
         detourActions?.invoke()
         BookingMeetingActions(d, busy = busy, error = error, isCurrent = ::current,
             onPropose = { kind, point, onSaved -> submit(onSaved) {
@@ -205,8 +206,15 @@ internal fun BookingMeetingActions(
     AppCard {
         Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             if (proposal != null) {
-                Text(appText("Ждём ответа водителя — пока действует прежнее место", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала"),
-                    style = CanonCaption, color = CanonMuted)
+                when {
+                    proposal.branchPaused -> if (proposal.kind !in details.pausedMeetingPoints) {
+                        SeasonalDetourNotice(proposal.kind)
+                    }
+                    details.pausedMeetingPoints.isEmpty() -> Text(
+                        appText("Ждём ответа водителя — пока действует прежнее место.", "Йөрөтөүсөнөң яуабын көтәбеҙ — әлегә иҫке урын ҡала."),
+                        style = CanonCaption, color = CanonMuted,
+                    )
+                }
                 AppButton(
                     text = appText("Отозвать предложение", "Тәҡдимде кире алыу"),
                     onClick = { if (current()) onWithdraw() }, enabled = !busy,
@@ -222,7 +230,7 @@ internal fun BookingMeetingActions(
                         style = AppButtonStyle.Secondary, icon = Icons.Default.Edit,
                     )
                 }
-                if (status == "confirmed" || status == "onboard") {
+                if ((status == "confirmed" || status == "onboard") && details.pausedMeetingPoints.isEmpty()) {
                     Text(
                         appText("Пока водитель не ответил — действует прежнее место.", "Йөрөтөүсе яуап биргәнсе — иҫке урын ҡала."),
                         style = CanonCaption, color = CanonMuted,
@@ -249,6 +257,13 @@ internal fun BookingMeetingActions(
     }
 }
 
+
+@Composable
+internal fun SeasonalDetourNotice(kind: String) {
+    val side = if (kind == "dropoff") appText("Высадка", "Төшөү") else appText("Посадка", "Ултырыу")
+    val notice = appText("Заезд приостановлен. Уточни место в чате.", "Өҫтәмә инеү туҡтатылды. Урынды чатта асыҡла.")
+    Text("$side · $notice", style = CanonCaption, color = CanonWarn, modifier = Modifier.appearIn(0))
+}
 
 /** RS-03 А: обе строки «уточнить место» под выбором участка + шторки выбора. Ничего не
  *  обязательно: блок раскрывается по тапу, пусто — бронь как раньше. */

@@ -117,9 +117,12 @@ internal fun PendingDriverBookingActions(
     booking: DriverBookingDto, generation: Long, enabled: Boolean,
     onConfirm: () -> Unit, onConfirmBaggage: (String) -> Unit, onDecline: () -> Unit,
 ) {
-    if (booking.baggageSurchargeRequested) {
-        DriverPendingBaggageFareCard(booking.bookingId, generation, enabled,
-            isCurrent = { ApiClient.isCurrentSession(generation) }, onConfirm = onConfirmBaggage)
+    val paused = booking.pausedMeetingPoints.isNotEmpty()
+    if (booking.baggageSurchargeRequested || paused) {
+        if (booking.baggageSurchargeRequested) {
+            DriverPendingBaggageFareCard(booking.bookingId, generation, enabled && !paused,
+                isCurrent = { ApiClient.isCurrentSession(generation) }, onConfirm = onConfirmBaggage)
+        }
         DeclineBookingButton(booking.passengerName, onDecline, Modifier.fillMaxWidth(), enabled = enabled)
     } else {
         ManualBookingDriverActions(booking.passengerName, booking.boardingAssistance, enabled, onConfirm, onDecline)

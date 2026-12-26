@@ -34,7 +34,7 @@ internal fun JointCapView.Current.permits(command: JointCapCommand, now: Instant
         JointCapAction.Quote -> state == JointDetourCapState.Available
         JointCapAction.Accept, JointCapAction.Confirm -> {
             val offer = (state as? JointDetourCapState.Offered)?.offer ?: return false
-            offer.consent == command.consent && offer.expiresAt.isAfter(now) &&
+            !offer.branchPaused && offer.consent == command.consent && offer.expiresAt.isAfter(now) &&
                 offer.passengerConfirmed == (command.action == JointCapAction.Confirm)
         }
     }

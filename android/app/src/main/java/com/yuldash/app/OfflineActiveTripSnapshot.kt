@@ -149,21 +149,24 @@ internal suspend fun readBookingNavigation(bookingId: Int, navigation: TripNavig
             if (visible()) TripAuthorityContent(::visible) {
                 val value = requireNotNull(displayed)
                 val route = requireNotNull(value.route)
+                val cold = displayedCold?.takeIf { it.snapshot === value }
+                val pausedPoints = cold?.pass?.pausedMeetingPoints.orEmpty()
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
                     AppCard {
                         Column(Modifier.padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
                             Text("${route.from} → ${route.to}", style = CanonTitle, color = CanonText)
                             Text(formatDepart(route.departAt), style = CanonBody, color = CanonText)
-                            BookingSegmentNote(route.pickup, route.dropoff, route.hasStops, route.from, route.to, showSegmentLabel = false)
+                            BookingSegmentNote(route.pickup, route.dropoff, route.hasStops, route.from, route.to,
+                                showSegmentLabel = false, pausedMeetingPoints = pausedPoints)
                             Text(when {
                                 value.state.status == "onboard" -> appText("Пассажир сел", "Пассажир ултырҙы")
-                                value.state.phase == "arriving" -> appText("Водитель подъезжает", "Йөрөтөүсе яҡынлаша")
+                                value.state.phase == "arriving" && "pickup" !in pausedPoints ->
+                                    appText("Водитель подъезжает", "Йөрөтөүсе яҡынлаша")
                                 value.state.phase == "departed" -> appText("Водитель выехал", "Йөрөтөүсе юлға сыҡты")
                                 else -> appText("Поездка подтверждена", "Сәфәр раҫланды")
                             }, style = CanonBodyStrong, color = CanonText)
                         }
                     }
-                    val cold = displayedCold?.takeIf { it.snapshot === value }
                     if (cold != null) {
                         ColdTripPassportCard(cold, isCurrent = { visible() && displayedCold === cold },
                             onHide = { if (visible() && displayedCold === cold) hide() })
