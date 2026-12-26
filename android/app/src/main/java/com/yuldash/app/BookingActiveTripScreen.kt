@@ -2109,11 +2109,7 @@ internal fun ActiveTripContent(
                     if (bookingId != null && !OfflineTripSnapshots.allowsLive(bookingId)) onRefreshUnverifiedTrip()
                     else voiceScope.launch { loadTripDetails() }
                 }
-                currentTripPrivateDetails(bookingId)?.takeIf { it.role == "driver" }?.let { details ->
-                    details.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
-                    details.meetingProposal?.takeIf { it.branchPaused && it.kind !in details.pausedMeetingPoints }
-                        ?.let { SeasonalDetourNotice(it.kind) }
-                }
+                ActiveTripDriverDetourNotices(currentTripPrivateDetails(bookingId))
                 detourUi?.driverCard?.invoke()
                 driverRefusal?.content?.invoke()
             }
