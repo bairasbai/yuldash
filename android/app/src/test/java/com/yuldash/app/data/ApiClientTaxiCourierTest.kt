@@ -62,8 +62,10 @@ class ApiClientTaxiCourierTest {
             """[{"id":91,"role":"driver","status":"accepted"}]""",
             """[{"id":91,"role":"passenger","status":"new-unknown-state"}]""",
             """[{"id":91,"role":"passenger","status":"expired","wait_until":"garbage"}]""",
+            """[{"id":91,"role":"passenger","status":"expired"}]""",
             """[{"id":91,"role":"passenger","passenger_id":9,"status":"accepted"}]""",
             """[{"id":-1,"role":"passenger","status":"accepted"}]""",
+            """[null]""",
         )) {
             server.enqueue(json(malformed))
             val restored = ApiClient.restoreTaxiOrder(generation)
@@ -72,6 +74,10 @@ class ApiClientTaxiCourierTest {
         }
 
         server.enqueue(json("[]"))
+        assertNull(ApiClient.restoreTaxiOrder(generation).getOrThrow())
+        assertEquals(path, server.takeRequest().path)
+
+        server.enqueue(json("""[{"id":90,"role":"passenger","status":"expired","wait_until":null}]"""))
         assertNull(ApiClient.restoreTaxiOrder(generation).getOrThrow())
         assertEquals(path, server.takeRequest().path)
 

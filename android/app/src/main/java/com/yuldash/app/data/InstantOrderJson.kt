@@ -9,10 +9,15 @@ private val passengerRecoveryStatuses = setOf(
 )
 
 internal fun JSONObject.toMyInstantOrders(activeFirst: Boolean, ownerId: Int?): List<InstantOrderDto> {
-    val rows = optJSONArray("items") ?: if (activeFirst) throw IOException("Missing taxi recovery list") else return emptyList()
+    val rows = optJSONArray("items") ?: run {
+        if (activeFirst) throw IOException("Missing taxi recovery list")
+        return emptyList()
+    }
     return List(rows.length()) { index ->
-        val row = rows.getJSONObject(index)
-        if (activeFirst && !row.isPassengerRecoverySnapshot(ownerId)) throw IOException("Invalid taxi recovery order")
+        val row = if (activeFirst) {
+            rows.optJSONObject(index)?.takeIf { it.isPassengerRecoverySnapshot(ownerId) }
+                ?: throw IOException("Invalid taxi recovery order")
+        } else rows.getJSONObject(index)
         row.toInstantOrderDto()
     }
 }
@@ -22,8 +27,9 @@ private fun JSONObject.isPassengerRecoverySnapshot(ownerId: Int?): Boolean {
     val status = opt("status") as? String ?: return false
     if (id <= 0 || opt("role") != "passenger" || status !in passengerRecoveryStatuses) return false
     if (!isNull("passenger_id") && opt("passenger_id") != ownerId) return false
-    if (status != "expired" || isNull("wait_until")) return true
-    return (opt("wait_until") as? String)?.let(::parseIsoUtcMillis) != null
+    if (status != "expired") return true
+    if (!has("wait_until")) return false
+    return isNull("wait_until") || (opt("wait_until") as? String)?.let(::parseIsoUtcMillis) != null
 }
 
 private fun JSONObject.pendingVersion() =
