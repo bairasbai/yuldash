@@ -1677,9 +1677,10 @@ object ApiClient {
                     check(settled) { "Previous driver status is unresolved" }
                     QueuedActionResult.ActionApplied
                 }
-            } else OfflineTripSnapshotHooks.driverStatus(action.bookingId, action.payload, generation) {
-                call("POST", "/bookings/${action.bookingId}/driver-status", JSONObject().put("status", action.payload), auth = true, expectedGeneration = generation)
-            }.map { QueuedActionResult.ActionApplied }
+            } else if (action.payload == "arriving" && (action.meetingVersion == null || action.requestKey.isBlank())) {
+                // The saved click from an older client has no known boarding point.
+                Result.failure(ApiException(409, "", "meeting_point_stale"))
+            } else driverStatus(action, generation).map { QueuedActionResult.ActionApplied }
             "rate" -> {
                 val owner = OfflineTripSnapshots.currentOwner()
                 val rating = QueuedRating.read(action)
@@ -1732,9 +1733,10 @@ object ApiClient {
         call("GET", path, null, auth = true, expectedGeneration = read.generation, snapshotRead = read)
 
     /** Водитель отмечает «выехал»/«подъезжаю»/«Пассажир сел» → push пассажиру. status: "departed"|"arriving"|"boarded"|"done". */
-    suspend fun driverStatus(bookingId: Int, status: String): Result<Unit> =
-        OfflineTripSnapshotHooks.driverStatus(bookingId, status, queueSessionGeneration()) { generation ->
-            call("POST", "/bookings/$bookingId/driver-status", JSONObject().put("status", status), auth = true, expectedGeneration = generation) }
+    suspend fun driverStatus(bookingId: Int, status: String): Result<Unit> = BoardingApi.driverStatus(bookingId, status)
+    internal suspend fun driverStatus(action: OutboxAction, owner: Long): Result<Unit> = BoardingApi.driverStatus(
+        action.bookingId, action.payload, owner, action.meetingVersion, action.requestKey.ifBlank { null },
+    )
 
     /** Мой реферал: код, сколько привёл, бонусы, вводил ли чей-то код. */
     suspend fun getReferral(): Result<ReferralDto> = cachedGet("referral", TTL_PERSONAL) {

@@ -49,6 +49,7 @@ class LockedJointDetourCapQuote:
 
 def lock_joint_detour_cap_intent(
     session: Session, intent: JointDetourCapIntent, user: User, *, role: JointDetourRole, config: Settings,
+    require_passage: bool = True,
 ) -> LockedJointDetourCapRequest | None:
     if type(intent.booking_id) is not int or intent.booking_id < 1:
         return None
@@ -56,6 +57,7 @@ def lock_joint_detour_cap_intent(
         session, intent.booking_id, user, pickup_proposal_id=intent.pickup_proposal_id,
         pickup_proposal_version=intent.pickup_proposal_version, dropoff_proposal_id=intent.dropoff_proposal_id,
         dropoff_proposal_version=intent.dropoff_proposal_version, role=role, config=config,
+        require_passage=require_passage,
     )
 
 

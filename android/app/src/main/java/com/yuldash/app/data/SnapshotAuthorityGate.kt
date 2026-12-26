@@ -137,9 +137,16 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         entry.restoreBlocked = false
         return true
     }
-    @Synchronized fun revokeCold(ticket: SnapshotTicket, bookingId: Int): SnapshotColdRevocation? {
+    @Synchronized fun revokeCold(ticket: SnapshotTicket, bookingId: Int, invalidateLiveReads: Boolean = false): SnapshotColdRevocation? {
         if (!current(ticket) || bookingId <= 0) return null
         val value = entry(ticket.owner, bookingId)
+        if (invalidateLiveReads && !value.closed) {
+            // Neither a held details read nor a held boarding code can authorize the old point.
+            value.epoch++
+            value.live = null
+            value.privateDetails = null
+            value.write = null
+        }
         revokeColdEntry(value)
         return SnapshotColdRevocation(ticket, bookingId, value.coldEpoch)
     }

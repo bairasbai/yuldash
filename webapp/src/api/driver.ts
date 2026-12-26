@@ -174,12 +174,14 @@ export type DriverPhase = "departed" | "arriving" | "done";
 
 export function setDriverStatus(
   bookingId: number,
-  status: DriverPhase
+  status: DriverPhase,
+  arrival?: { version: number; key: string },
 ): Promise<{ ok?: boolean; status?: string }> {
   const owner = client.getAccountSession();
   return driverStep(bookingId, status === "done", async () => {
+    const body = arrival ? { status, meeting_version: arrival.version } : { status };
     const result = await apiPost<{ ok?: boolean; status?: string }>(
-      `/bookings/${bookingId}/driver-status`, { status }, { _generation: owner?.generation });
+      `/bookings/${bookingId}/driver-status`, body, { _generation: owner?.generation, idempotencyKey: arrival?.key });
     if (result.status === "done") await observeTripPass(owner, bookingId, { status: "done" }, undefined);
     return result;
   });

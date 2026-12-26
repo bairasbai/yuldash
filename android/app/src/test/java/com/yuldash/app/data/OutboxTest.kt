@@ -4,6 +4,7 @@ import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,6 +97,28 @@ class OutboxTest {
         assertEquals("/bookings/7/driver-status", server.takeRequest().path)
         assertEquals(2, server.requestCount)
         assertEquals(listOf(legacy), Outbox.legacyPassengerStatuses(ctx, 7, ApiClient.queueSessionGeneration()))
+    }
+
+    @Test
+    fun arrivingKeepsItsPointVersionAndKeyAcrossQueueRestart() = runBlocking {
+        ApiClient.saveToken(COMMAND_TEST_TOKEN)
+        val action = Outbox.newDriverStatus(7, "arriving", meetingVersion = 2)
+        server.enqueue(ok())
+        ApiClient.driverStatus(action, ApiClient.queueSessionGeneration()).getOrThrow()
+        assertTrue(Outbox.enqueue(ctx, Outbox.newDriverStatus(7, "arriving")))
+        assertTrue(Outbox.enqueue(ctx, action))
+        Outbox.init(ctx)
+        server.enqueue(ok())
+        assertTrue(Outbox.flush(ctx))
+        val initial = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        val replay = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals(action.requestKey, initial.getHeader("Idempotency-Key"))
+        assertEquals(initial.getHeader("Idempotency-Key"), replay.getHeader("Idempotency-Key"))
+        val body = initial.body.readUtf8()
+        assertEquals(2, JSONObject(body).getInt("meeting_version"))
+        assertEquals(body, replay.body.readUtf8())
+        assertEquals(2, server.requestCount)
+        assertFalse(Outbox.hasPending(ctx))
     }
 
     @Test

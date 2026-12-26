@@ -38,7 +38,7 @@ export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revisi
   const command = snapshot && !view.failed && !expired && canCheckCurrent
     ? jointDetourAction(role, snapshot.scope, snapshot.state, Date.now())
     : undefined;
-  const retry = snapshot && canCheckCurrent && view.canRepeat && !expired ? view.pending : undefined;
+  const retry = snapshot && canCheckCurrent && view.canRepeat && !offer?.branch_paused && !expired ? view.pending : undefined;
   const action = view.pending ? retry?.command : command;
   let actionLabel: string | undefined;
   if (retry) actionLabel = appText("Повторить", "Ҡабатлау");
@@ -65,7 +65,7 @@ export function JointDetourCapActions({ bookingId, role, canCheckCurrent, revisi
       {!view.failed && amount !== undefined && <p className="act-card__text">
         {appText("Максимум за заезд", "Өҫтәмә инеү өсөн иң ҙур сумма")} · {rideshareFareLabel(amount)}
       </p>}
-      {canCheckCurrent && !view.failed && !busy && !expired && visibleOffer?.may_decrease === true &&
+      {canCheckCurrent && !view.failed && !busy && !expired && !visibleOffer?.branch_paused && visibleOffer?.may_decrease === true &&
         visibleOffer.maximum_rubles > 0 && <p className="act-card__text">{appText(...detourCapReductionCopy)}</p>}
       {fixedShares}
       {message && <p className={failed && !busy ? "form-error" : "muted"}

@@ -293,6 +293,7 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
         val map = retainedSemanticsClick(text(w, "Маршрут к месту посадки"))
         val application = Shadows.shadowOf(context as Application)
         compose.runOnIdle { map() }
+        awaitUi { application.peekNextStartedActivity() != null }
         assertEquals(Intent.ACTION_CHOOSER, requireNotNull(application.nextStartedActivity).action)
         scroll(w, hasText("Изменить место посадки"))
         node(w, "Изменить место посадки").performClick()
@@ -365,7 +366,8 @@ internal class OfflineTripParentAuthorityTest : SnapshotWiringFixture() {
         assertNull(b.vm.pendingBookingNavigation.value)
         assertNull(b.vm.pendingScreenNavigation.value)
         assertNull(b.vm.pendingPublicRideNavigation.value)
-        assertEquals(otherReads, reads(b))
+        assertEquals(otherReads, reads(b).take(otherReads.size))
+        assertTrue(reads(b).drop(otherReads.size).all { it == "/bookings/${b.id}/details" })
         if (chain == Chain.BOOKING) {
             assertEquals(Screen.Booking, b.vm.screen.value)
             assertSame(otherDetails, OfflineTripSnapshots.projection(22)?.details)

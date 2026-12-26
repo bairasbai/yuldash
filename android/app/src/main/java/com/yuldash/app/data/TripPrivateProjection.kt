@@ -41,11 +41,15 @@ internal fun tripPassFromDetails(d: BookingDetailsDto, code: String = ""): TripP
     bookingId = d.bookingId, fromCity = d.fromCity, toCity = d.toCity, departAt = d.departAt,
     driverName = d.driverName, driverCar = listOf(d.driverCarColor, d.driverCar).filter { it.isNotBlank() }.joinToString(" "),
     driverPlate = d.driverPlate, driverPhone = d.driverPhone, boardingCode = code,
-    pickup = d.pickup, pickupLat = d.pickupLat, pickupLng = d.pickupLng, price = d.price, seats = d.seats,
+    pickup = d.pickup.takeUnless { "pickup" in d.pausedMeetingPoints }.orEmpty(),
+    pickupLat = d.pickupLat.takeUnless { "pickup" in d.pausedMeetingPoints },
+    pickupLng = d.pickupLng.takeUnless { "pickup" in d.pausedMeetingPoints },
+    price = d.price, seats = d.seats,
     paymentNote = "", savedAt = System.currentTimeMillis(), payMethod = d.payMethod, payAmount = d.payAmount,
     pickupStop = d.pickupStop, dropoffStop = d.dropoffStop, rideHasStops = d.rideHasStops,
     meetLat = d.meetLat, meetLng = d.meetLng, meetNote = d.meetNote,
     meetLandmarkRu = d.meetLandmarkRu, meetLandmarkBa = d.meetLandmarkBa,
+    pausedMeetingPoints = d.pausedMeetingPoints,
 )
 
 private fun canonicalPrivateJson(value: Any?): Any = when (value) {

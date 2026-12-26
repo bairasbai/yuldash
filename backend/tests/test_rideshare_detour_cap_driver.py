@@ -15,7 +15,8 @@ from app.models import Booking, BookingStatus
 from app.rideshare_detour_cap_models import DetourCapReceipt, PendingDetourCap
 from app.rideshare_detour_osrm import DetourMeasurementUnavailable, configured_osrm_router
 from app.routers import meeting, meeting_detour_cap
-from test_rideshare_detour_cap_api import _accept, _osrm, _quote, api_case, measured_trip, trip  # noqa: F401
+from test_rideshare_detour_cap_api import _accept, _configure_shared_proposal, _osrm, _quote, _read  # noqa: F401
+from test_rideshare_detour_cap_api import api_case, measured_trip, trip  # noqa: F401
 from test_rideshare_detour_measurement_answer import ANCHORS
 from test_rideshare_detour_osrm import _reply
 
@@ -223,9 +224,11 @@ def test_cap_failure_after_meeting_cas_rolls_back_every_write(client, cap_answer
 
 
 @POSTGRES
-@pytest.mark.parametrize("change", ["route_withdrawn", "rate", "expires", "composition"])
+@pytest.mark.parametrize("change", ["route_withdrawn", "rate", "expires", "composition", "seasonal_pause"])
 def test_driver_must_recheck_after_osrm_before_any_write(client, cap_answer_case, monkeypatch, change):
     driver, passenger, _, booking_id, point, scope, clock = cap_answer_case
+    if change == "seasonal_pause":
+        _configure_shared_proposal(monkeypatch, booking_id, point, gap=None)
     offer, body, _ = _start(client, cap_answer_case, monkeypatch)
 
     def change_before_response():
@@ -234,6 +237,8 @@ def test_driver_must_recheck_after_osrm_before_any_write(client, cap_answer_case
             assert withdrawn.status_code == 200, withdrawn.text
         elif change == "rate":
             monkeypatch.setattr(settings, "rideshare_detour_cap_rate_generation", 6)
+        elif change == "seasonal_pause":
+            monkeypatch.setattr(settings, "rideshare_detour_seasonal_branches", '{"east":[]}')
         elif change == "composition":
             with Session(engine) as session:
                 booking = session.get(Booking, booking_id)
@@ -245,8 +250,15 @@ def test_driver_must_recheck_after_osrm_before_any_write(client, cap_answer_case
 
     requests = _osrm(monkeypatch, point, update=change_before_response)
     monkeypatch.setattr(driver_cap, "configured_osrm_router", meeting_detour_cap.configured_osrm_router)
-    assert _answer(client, booking_id, driver, body).status_code == 409
+    answer = _answer(client, booking_id, driver, body)
+    assert answer.status_code == 409
     assert len(requests) == 2
+    if change == "seasonal_pause":
+        for response in (answer, _quote(client, booking_id, passenger, scope)):
+            assert (response.status_code, response.json()["detail"]["code"]) == (409, "detour_branch_paused")
+        for response in (_accept(client, booking_id, passenger, scope, offer), _read(client, booking_id, driver, scope)):
+            assert response.status_code == 200 and response.json()["passenger_confirmed"] is True
+            assert response.json()["offer_id"] == offer["offer_id"]
     with Session(engine) as session:
         booking = session.get(Booking, booking_id)
         assert rideshare_detour.agreements(booking) == {}
