@@ -68,7 +68,7 @@ import { YuMoon, YuWomenOnly } from "../components/BrandIcons";
 import { priceLabel, kopExactLabel } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
 import { taxiRequest } from "../utils/taxiRequest";
-import { validTaxiPoints } from "../utils/taxiPoints";
+import { taxiMapPoint, validTaxiPoints } from "../utils/taxiPoints";
 import { minDateTimeNow, maxDateTimeInDays } from "../utils/dateInput";
 import { setActiveTaxiOrder, setTaxiOrderOnScreen } from "../navSignals";
 import TaxiTripProgress from "../components/TaxiTripProgress";
@@ -434,7 +434,6 @@ export default function InstantOrderScreen() {
           if (current !== ownerGeneration || trip?.id !== order.id) return;
           navigate("/sos", { state: taxiSosState(trip.orderId, ownerGeneration, current) });
         }}
-        from={from}
         onClosed={applyRefresh}
         onCancelled={backToCompose}
         onNewOrder={backToCompose}
@@ -1462,7 +1461,6 @@ function PlacePicker({
 export function TrackingView({
   order,
   onSafety,
-  from,
   onClosed,
   onCancelled,
   onNewOrder,
@@ -1471,7 +1469,6 @@ export function TrackingView({
 }: {
   order: InstantOrder;
   onSafety: () => void;
-  from: Point | null;
   onClosed: (order: InstantOrder) => void;
   onCancelled: () => void;
   onNewOrder: () => void;
@@ -1499,9 +1496,8 @@ export function TrackingView({
   const enRoute = s === "accepted" || s === "arriving";
   const unlocked = isUnlocked(s);
 
-  const fromPt: GeoPoint | null =
-    order.from_lat != null && order.from_lng != null ? { lat: order.from_lat, lng: order.from_lng } : from;
-  const toPt: GeoPoint | null = order.to_lat != null && order.to_lng != null ? { lat: order.to_lat, lng: order.to_lng } : null;
+  const fromPt = taxiMapPoint(order.from_lat, order.from_lng);
+  const toPt = taxiMapPoint(order.to_lat, order.to_lng);
 
   // Пока ищем — спрашиваем сервер, есть ли что предложить в соседнем класcе.
   // Сервер сам решает, когда пора (after_sec); молчаливой подмены класса нет.

@@ -187,10 +187,10 @@ for (const lang of ["ru", "ba"]) {
   });
 }
 
-await checks.test("Отмена доступна до и после согласия, истёкшее предложение не сохраняет сумму", async () => {
+await checks.test("Восстановление без точки подачи сохраняет поездку и кнопку отмены", async () => {
   const Tracking = await bundleComponent(screenPath, {
     exportName: "TrackingView",
-    real: ["/utils/format"],
+    real: ["/utils/format", "/utils/taxiPoints"],
     mocks: {
       "/i18n/lang": langMock("ru"),
       "/api/instant": `
@@ -207,18 +207,23 @@ await checks.test("Отмена доступна до и после соглас
     },
   });
   const base = { id: 7, role: "passenger", status: "offered", passenger_price_kop: 15000 };
-  const view = mount(Tracking, { order: { ...base, price_consent: { id: "proposal" } } });
+  const view = mount(Tracking, { from, order: { ...base, price_consent: { id: "proposal" } } });
   const sheet = () => ofType(view.tree, "TaxiSheet")[0].props;
   const cancel = () => ofType(sheet().footer, "button")[0];
   const previousWindow = globalThis.window;
   globalThis.window = { clearTimeout };
   try {
     view.render();
+    assert.equal(ofType(sheet().map, "YandexMap")[0].props.from, null);
     assert.equal(ofType(sheet().body, "TaxiPriceConsent").length, 1);
     assert.equal(cancel().props.disabled, false);
     assert.equal(cancel().props.onClick(), true);
-    view.props.order = { ...base, price_consent_approved_kop: 17500 };
+    view.props.order = { ...base, from_lat: 0, from_lng: 0 };
     view.render();
+    assert.equal(ofType(sheet().map, "YandexMap")[0].props.from, null);
+    view.props.order = { ...base, from_lat: 0, from_lng: a.lng, price_consent_approved_kop: 17500 };
+    view.render();
+    assert.deepEqual(ofType(sheet().map, "YandexMap")[0].props.from, { lat: 0, lng: a.lng });
     assert.match(text(sheet().body), /Подтверждено до 175 ₽, ждём водителя/);
     assert.doesNotMatch(text(sheet().body), /150/);
     assert.equal(cancel().props.onClick(), true);

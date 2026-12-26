@@ -7,3 +7,9 @@ function validPoint(lat, lng) {
 export function validTaxiPoints(order) {
   return validPoint(order.from_lat, order.from_lng) && validPoint(order.to_lat, order.to_lng);
 }
+
+// (0, 0) — прежнее серверное значение для отсутствующей точки.
+export function taxiMapPoint(lat, lng) {
+  if (lat == null || lng == null || (lat === 0 && lng === 0) || !validPoint(lat, lng)) return null;
+  return { lat, lng };
+}

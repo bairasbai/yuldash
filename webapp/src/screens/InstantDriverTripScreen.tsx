@@ -81,6 +81,7 @@ import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
 import { serverMs } from "../utils/serverTime";
 import { taxiRequest as assignmentRequest } from "../utils/taxiRequest";
+import { taxiMapPoint } from "../utils/taxiPoints";
 import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
 import { track } from "../analytics";
 import {
@@ -1473,8 +1474,8 @@ function OfferOverlay({
     if (remaining <= 0 && expiryRef.current.expire(order.id)) onSkipRef.current(true);
   }, [remaining <= 0, order.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fromPt: GeoPoint | null = order.from_lat != null && order.from_lng != null && (order.from_lat !== 0 || order.from_lng !== 0) ? { lat: order.from_lat, lng: order.from_lng } : null;
-  const toPt: GeoPoint | null = order.to_lat != null && order.to_lng != null && (order.to_lat !== 0 || order.to_lng !== 0) ? { lat: order.to_lat, lng: order.to_lng } : null;
+  const fromPt = taxiMapPoint(order.from_lat, order.from_lng);
+  const toPt = taxiMapPoint(order.to_lat, order.to_lng);
 
   const km = order.offer_pickup_km ?? null;
   const eta = order.offer_pickup_eta_min ?? null;
@@ -1760,8 +1761,8 @@ function DriverTrip({
     );
   }
 
-  const fromPt: GeoPoint | null = order.from_lat != null && order.from_lng != null ? { lat: order.from_lat, lng: order.from_lng } : null;
-  const toPt: GeoPoint | null = order.to_lat != null && order.to_lng != null ? { lat: order.to_lat, lng: order.to_lng } : null;
+  const fromPt = taxiMapPoint(order.from_lat, order.from_lng);
+  const toPt = taxiMapPoint(order.to_lat, order.to_lng);
   const primary =
     s === "accepted"
       ? { label: appText("Я на месте", "Мин урында"), next: "arrived" as const }
@@ -1857,7 +1858,7 @@ function DriverTrip({
             )}
 
             {/* «Навигатор»: до посадки ведём к подаче (А). */}
-            <button type="button" className="ttrip-navi" onClick={() => openNavigator(order.from_lat, order.from_lng)}>
+            <button type="button" className="ttrip-navi" disabled={!fromPt} onClick={() => openNavigator(order.from_lat, order.from_lng)}>
               <YuRoute size={17} />
               {appText("Навигатор · к пассажиру", "Навигатор · пассажирға")}
             </button>

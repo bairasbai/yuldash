@@ -8,6 +8,7 @@ import { useLang } from "../i18n/lang";
 import { type InstantOrder } from "../api/instant";
 import TaxiSheet, { TaxiSheetOverlayButton } from "../components/TaxiSheet";
 import YandexMap, { type GeoPoint } from "../components/YandexMap";
+import { taxiMapPoint } from "../utils/taxiPoints";
 import RouteTimeline from "../components/RouteTimeline";
 import { IconChat, IconChevron, IconLocate, IconPhone, IconPin, IconShield } from "../components/Icons";
 import { YuRoute } from "../components/BrandIcons";
@@ -45,8 +46,8 @@ export default function TaxiDriverOnboardNavigator({
 
   const eta = Math.max(0, Math.round(order.eta_min));
   const arrival = eta > 0 ? hhmm(new Date(Date.now() + eta * 60_000)) : null;
-  const fromPt: GeoPoint | null = order.from_lat != null ? { lat: order.from_lat, lng: order.from_lng ?? 0 } : null;
-  const toPt: GeoPoint | null = order.to_lat != null ? { lat: order.to_lat, lng: order.to_lng ?? 0 } : null;
+  const fromPt = taxiMapPoint(order.from_lat, order.from_lng);
+  const toPt = taxiMapPoint(order.to_lat, order.to_lng);
   const name = order.passenger_name.trim() || appText("Пассажир", "Пассажир");
   const initial = order.passenger_name.trim().charAt(0).toUpperCase() || "?";
   const stops = (order.stops ?? []).filter((s) => !s.done);
@@ -124,7 +125,7 @@ export default function TaxiDriverOnboardNavigator({
             <span>{appText("Пассажир платит", "Пассажир түләй")}</span>
             <b>{kopExactLabel(passengerPayKop(order))}</b>
           </div>
-          <button type="button" className="tdn-navi" onClick={onOpenExternalNavigator}>
+          <button type="button" className="tdn-navi" disabled={!toPt} onClick={onOpenExternalNavigator}>
             <YuRoute size={18} />
             {appText("Открыть голосовой навигатор", "Тауышлы навигаторҙы асыу")}
           </button>
