@@ -41,7 +41,10 @@ const reads = {
   },
   "/driver/status": { online: true, verified: true, docs_status: "verified" },
   "/taxi/pretrip": { confirmed: true },
-  "/driver/debt": { pay_now_kop: 0 },
+  "/driver/debt": {
+    unpaid_kop: 0, pending_kop: 0, due_at: null, overdue: false, blocked: false, block_reason: null,
+    threshold_kop: 50000, sbp: { phone: "", name: "" }, weeks: [], pay_now_kop: 0, pay_now_due_at: null,
+  },
   "/instant/workday": { net_today_kop: 0, seconds_online: 120, remaining_sec: 3600, orders_today: 0 },
   "/instant/zone": { work_city: "Уфа" },
   "/instant/demand": { zones: [] },
@@ -63,6 +66,7 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
   const polls = [];
   let heartbeatReplies = 0;
   let statusChecked = false;
+  let driverOnline = reads["/driver/status"].online;
   const context = await browser.newContext({
     serviceWorkers: "block", colorScheme: theme, reducedMotion: "reduce",
     isMobile: !!priceCase, hasTouch: !!priceCase,
@@ -70,6 +74,8 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
   });
   const writes = [];
   const page = await context.newPage();
+  const pageErrors = [];
+  page.on("pageerror", error => pageErrors.push(error.message));
   const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
   const now = new Date("2026-12-13T07:29:00Z");
   let offer = waiting ? null : {
@@ -125,8 +131,20 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
       const method = request.method();
       if (!url.pathname.startsWith(api + "/")) return method === "GET" ? route.continue() : route.abort();
       const path = url.pathname.slice(api.length);
-      if (path === "/me" || path === "/me/update") return route.fulfill({ json: reads["/me"] });
-      if (path === "/driver/status" && method === "GET" && writes.length === 1) statusChecked = true;
+      if (path === "/me") return route.fulfill({ json: reads["/me"] });
+      if (path === "/me/update" && method === "POST") {
+        return route.fulfill({ json: { ok: true, language: request.postDataJSON().language } });
+      }
+      if (path === "/driver/status" && method === "GET") {
+        if (writes.length === 1) statusChecked = true;
+        return route.fulfill({ json: { ...reads[path], online: driverOnline } });
+      }
+      if (path === "/driver/debt" && method === "GET" && debtBlocked) {
+        return route.fulfill({ json: {
+          ...reads[path], pending_kop: 15050, blocked: true, block_reason: "declare_stale",
+          weeks: [{ week: "2026-12-07", amount_kop: 15050, status: "pending" }],
+        } });
+      }
       if (method === "GET" && Object.hasOwn(reads, path)) return route.fulfill({ json: reads[path] });
       if (method === "GET" && path === "/instant/driver/offer") {
         if (heartbeat) {
@@ -152,7 +170,8 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
       if (debtBlocked && method === "POST" && path === "/driver/online") {
         assert.deepEqual(request.postDataJSON(), { online: false });
         if (writes.length === 1) return route.fulfill({ status: 503, json: { detail: offlineError } });
-        return route.fulfill({ json: { online: false } });
+        driverOnline = false;
+        return route.fulfill({ json: { online: driverOnline } });
       }
       if (path === "/instant/orders/701/accept") {
         offer = null;
@@ -244,6 +263,11 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
       if (debtBlocked) {
         await exit.click();
         await page.getByRole("switch", { name: ru ? /Я на линии/ : /Мин эштә/, checked: false }).waitFor();
+        const debtCard = page.locator("section.debt-card");
+        await debtCard.getByText(ru ? "Перевод не подтверждён" : "Күсереү раҫланмаған", { exact: true }).waitFor();
+        assert.equal(await debtCard.getByText("150,50 ₽", { exact: true }).first().isVisible(), true);
+        assert.match(await debtCard.innerText(), ru ? /Напиши в поддержку и приложи чек/ : /Ярҙам хеҙмәтенә яҙ һәм чекты ебәр/);
+        assert.equal(await debtCard.getByRole("button", { name: ru ? "Я оплатил" : "Түләнем" }).count(), 0);
         assert.deepEqual(writes, ["/driver/online", "/driver/online"]);
         assert.equal(await page.getByText(offlineError[lang]).count(), 0);
       } else assert.deepEqual(writes, []);
@@ -325,6 +349,7 @@ async function run(browser, lang, theme, code, message, priceCase, offerHeight =
     console.log(lang, theme, code, "terminal refusal passed");
   } finally {
     await context.close();
+    assert.deepEqual(pageErrors, [], `${lang} ${theme} ${code}: uncaught browser errors`);
   }
 }
 
