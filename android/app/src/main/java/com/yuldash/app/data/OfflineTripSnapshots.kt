@@ -1,8 +1,6 @@
 package com.yuldash.app.data
 
 import android.content.Context
-import android.os.SystemClock
-import android.provider.Settings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -115,22 +113,11 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     }
     fun clock(): SnapshotClock? {
         suppliedClock?.let { return it() }
-        return runCatching {
-            val context = app ?: return null
-            val boot = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT)
-            val before = SystemClock.elapsedRealtime()
-            val wall = System.currentTimeMillis()
-            val after = SystemClock.elapsedRealtime()
-            require(boot == Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT))
-            SnapshotClock(boot, wall, before, after).takeIf { it.valid }
-        }.getOrNull()
+        return app?.let(::readBootSnapshotClock)
     }
     /** Memory projections cannot cross a boot/process. No optional BOOT_COUNT read is needed. */
     fun processClock(): SnapshotClock = clockInBoot(0).let { if (it.boot == 0) it else it.copy(boot = 0) }
-    fun clockInBoot(boot: Int): SnapshotClock = suppliedClock?.invoke() ?: run {
-        val before = SystemClock.elapsedRealtime()
-        SnapshotClock(boot, System.currentTimeMillis(), before, SystemClock.elapsedRealtime())
-    }
+    fun clockInBoot(boot: Int): SnapshotClock = suppliedClock?.invoke() ?: sampleSnapshotClock(boot)
     private suspend fun publish(epoch: Long = storageEpoch, durableAck: Boolean = false, action: suspend () -> SnapshotPersistence): SnapshotPersistence {
         val write: suspend () -> SnapshotPersistence = {
             diskAccess.withLock {
