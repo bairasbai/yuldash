@@ -28,6 +28,7 @@ import com.yuldash.app.data.BookingCreatedDto
 import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.bookingCompositionCounts
 import com.yuldash.app.data.restorePublicCompositionWire
+import com.yuldash.app.data.restoreRoadwayBookingWire
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -49,7 +50,7 @@ internal class BookingRecoveryState(val generation: Long) {
     val preparedRetry: PreparedBookingRequest? get() =
         preparedRequest?.takeIf { retry && slot?.key == it.key && slot?.rideId == it.rideId }
     val needsOriginalBody: Boolean get() = retry &&
-        (slot?.bookingTerms?.let { it.forAnother || it.hasComposition } == true) && preparedRetry == null
+        (slot?.bookingTerms?.let { it.forAnother || it.hasComposition || it.roadwayPin } == true) && preparedRetry == null
     val canSubmit: Boolean get() = !loading && !needsFreshTerms && !needsOriginalBody &&
         knownBooking?.status.let { it == null || it == "cancelled" }
     val guardianPhoneRejected: Boolean get() = !loading && when (problem) {
@@ -62,7 +63,8 @@ internal class BookingRecoveryState(val generation: Long) {
         slot = saved
         if (preparedRetry == null) {
             preparedRequest = saved?.let { command ->
-                restorePublicCompositionWire(command)?.let { PreparedBookingRequest(command.rideId, command.key, it) }
+                (restorePublicCompositionWire(command) ?: restoreRoadwayBookingWire(command))
+                    ?.let { PreparedBookingRequest(command.rideId, command.key, it) }
             }
         }
     }
@@ -286,6 +288,8 @@ internal fun guardianPhoneBookingError(): String =
 
 @Composable
 private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? = null): String = if (
+    code?.startsWith("roadway_pin_") == true
+) roadwayPinMessage(code) else if (
     code == BOOKING_BAGGAGE_UNAVAILABLE
 ) appText("Согласование доплаты за багаж пока недоступно.", "Багаж өсөн өҫтәмә хаҡты килешеү әлегә мөмкин түгел.") else if (
     code == BOOKING_COMPOSITION_UNAVAILABLE

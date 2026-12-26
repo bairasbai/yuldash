@@ -88,6 +88,7 @@ data class BookingDetailsDto(
     val codriver: RideshareCodriverDto? = null,
     val codriverCrewVersion: Long? = null,
     val pausedMeetingPoints: Set<String> = emptySet(),
+    val roadwayPin: RoadwayBookingReceipt? = null,
 )
 
 /** RS-03 Б: активное предложение смены места (публичные поля — без автора). */
@@ -187,6 +188,7 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         meetingVersion = o.optInt("meeting_version", 0),
         meetingProposal = parseMeetingProposal(o.optJSONObject("meeting_proposal")),
         pausedMeetingPoints = o.readDetourSides("paused_points"),
+        roadwayPin = o.optJSONObject("roadway_pin")?.let { runCatching { parseRoadwayReceipt(it) }.getOrNull() },
         boardingUndo = parseBoardingUndo(o),
         canRate = o.optBoolean("can_rate", false),
         myStars = o.optInt("my_stars", 0),

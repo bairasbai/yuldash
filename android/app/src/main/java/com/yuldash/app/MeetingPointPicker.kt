@@ -91,8 +91,10 @@ private fun OwnMeetingPoint(
     val ru = if (pickup) d.meetLandmarkRu else d.alightLandmarkRu
     val ba = if (pickup) d.meetLandmarkBa else d.alightLandmarkBa
     val note = if (pickup) d.meetNote else d.alightNote
-    val text = listOf(if (LocalAppLanguageSafe()) ba.ifBlank { ru } else ru, note)
-        .filter { it.isNotBlank() }.joinToString(" · ")
+    val roadway = d.roadwayPin?.let { if (pickup) it.pickup else it.dropoff }
+    val text = if (roadway != null) roadwayPointLabel(roadway)
+        else listOf(if (LocalAppLanguageSafe()) ba.ifBlank { ru } else ru, note)
+            .filter { it.isNotBlank() }.joinToString(" · ")
     val lat = if (pickup) d.meetLat else d.alightLat
     val lng = if (pickup) d.meetLng else d.alightLng
     if (text.isBlank() && (lat == null || lng == null)) return
@@ -152,6 +154,7 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
         d.pausedMeetingPoints.forEach { SeasonalDetourNotice(it) }
         OwnMeetingPoints(d, ::current, onChanged)
         detourActions?.invoke()
+        if (d.roadwayPin != null) return@Column
         BookingMeetingActions(d, busy = busy, error = error, isCurrent = ::current,
             onPropose = { kind, point, onSaved -> submit(onSaved) {
                 com.yuldash.app.data.ApiClient.proposeMeetingPoint(d.bookingId, kind, point, d.meetingVersion, owner = session)

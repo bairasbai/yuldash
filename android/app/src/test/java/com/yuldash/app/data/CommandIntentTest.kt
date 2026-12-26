@@ -101,6 +101,31 @@ class CommandIntentTest {
         }
     }
 
+    @Test fun roadwayBookingRestoresTheConfirmedBodyAcrossColdStartAndDropsItWhenSettled() {
+        val rideId = 41
+        val verifiedBody = JSONObject().put("ride_id", rideId).put("seats", 2).put("catalog_version", "pilot-v1")
+            .put("ride_terms_version", 9).put("pickup_id", "west").put("dropoff_id", "middle")
+            .put("expected_price_rub", 290).put("pay_method", "cash").put("expected_booking_mode", "instant")
+        assertTrue(validRoadwayBookingBody(rideId, verifiedBody))
+        assertFalse(validRoadwayBookingBody(rideId, JSONObject(verifiedBody.toString()).put("latitude", 52.2)))
+        val snapshot = bookingCommandSnapshot(rideId, verifiedBody, null)
+        val terms = CommandIntent.BookingTerms(null, expectedMode = "instant", roadwayPin = true, publicRoadwayWire = snapshot.wireBody)
+        val original = store().prepare(account, rideId, snapshot.payloadHash, null, retry = false, bookingTerms = terms)
+
+        val restarted = store()
+        val saved = restarted.list(account).single()
+        assertEquals(original.key, saved.key)
+        assertEquals(snapshot.wireBody, restoreRoadwayBookingWire(saved, now))
+        val different = bookingCommandSnapshot(rideId, verifiedBody.put("expected_price_rub", 300), null)
+        assertEquals(CommandIntent.Problem.Changed, assertThrows(CommandIntent.Failure::class.java) {
+            restarted.prepare(account, rideId, different.payloadHash, saved.key, retry = true, bookingTerms = terms)
+        }.problem)
+
+        assertTrue(restarted.settle(account, saved, CommandIntent.State.Applied))
+        assertNull(restarted.list(account).single().bookingTerms?.publicRoadwayWire)
+        assertNull(restoreRoadwayBookingWire(restarted.list(account).single(), now))
+    }
+
     @Test fun boundedStoreRetainsUnknownAndSettlesOnlyTheCapturedKey() {
         val commands = store()
         val first = (1..64).map { commands.prepare(account, it, hash, null, false) }.first()
