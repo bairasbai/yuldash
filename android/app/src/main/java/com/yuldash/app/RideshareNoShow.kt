@@ -49,8 +49,13 @@ import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.BoardingApi
 import com.yuldash.app.data.BookingDecisionOutcome
 import com.yuldash.app.data.NoShowTerms
+import com.yuldash.app.data.Outbox
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Неявка пассажира попутки в кабинете водителя («Едут с тобой»). Вынесено из InstantOrderScreen.kt
 // (храповик размера файлов, 14.10.2026): это домен брони попутки, а не такси-заказа.
@@ -181,7 +186,7 @@ internal fun NoShowNeedsArrivingNote(modifier: Modifier = Modifier, arrivingFrom
  * «Подъезжаю» на карточке «Едут с тобой» — на поездке с остановками это шаг перед «Не пришёл».
  * Раньше «Подъезжаю» была только на экране поездки («Открыть поездку»), и водитель у остановки
  * читал бы «Сначала нажми «Подъезжаю»», не видя кнопки. Тот же запрос, что на экране поездки:
- * пассажиру уходит «Водитель подъезжает», ответ несёт новый срок — его и показывает карточка.
+ * пассажиру уходит «Водитель подъезжает», карточка перечитывает срок неявки.
  *
  * [locked] — раньше чем за 30 минут до выезда (приёмка PR184): кнопка на месте, но неактивна; отказ
  * сервера `arriving_too_early` (часы телефона спешат) уходит в [onRefused] — карточка снова её закроет.
@@ -195,36 +200,58 @@ internal fun ArrivingButton(
     modifier: Modifier = Modifier,
     locked: Boolean = false,
     onRefused: (ApiException) -> Unit = {},
+    meetingVersion: Int? = null,
+    owner: Long,
+    work: CoroutineScope,
+    actions: DriverCabinetBoardingActions,
+    onChanged: () -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
+    val rowScope = rememberCoroutineScope()
     val gpsAction = rememberDriverGpsAction(bookingId)
     val ctx = LocalContext.current
-    var sending by remember(bookingId) { mutableStateOf(false) }
     val failMsg = appText("Не удалось сохранить статус. Проверь сеть.", "Хәлде һаҡлап булманы. Селтәрҙе тикшер.")
     val sentMsg = appText("Пассажир уведомлён", "Пассажир хәбәрҙар ителде")
+    val queuedMsg = appText("Нет сети — отправим позже", "Селтәр юҡ — һуңыраҡ ебәрербеҙ")
+    val queueSaveFailMsg = appText("Не получилось сохранить. Повтори попытку.", "Һаҡлап булманы. Ҡабатлап ҡара.")
     val tint by animateColorAsState(if (locked) CanonMuted else CanonGreen2, tween(CanonMotion.NORMAL), label = "arrivingTint")
     val edge by animateColorAsState(if (locked) CanonBorder else CanonGreen2, tween(CanonMotion.NORMAL), label = "arrivingEdge")
     OutlinedButton(
         onClick = {
-            if (!sending) {
-                sending = true
-                val gpsTicket = gpsAction.begin(bookingId)
-                scope.launch {
-                    BoardingApi.markArriving(bookingId)
-                        .also { gpsAction.finish(gpsTicket, it.isSuccess) }
-                        .onSuccess { terms ->
-                            Toast.makeText(ctx, sentMsg, Toast.LENGTH_SHORT).show()
-                            onArrived(terms)
+            if (locked || !rowScope.isActive || !work.isActive || !ApiClient.isCurrentSession(owner) ||
+                !actions.start(bookingId)) return@OutlinedButton
+            val gpsTicket = gpsAction.begin(bookingId)
+            val arrival = meetingVersion?.let { Outbox.newDriverStatus(bookingId, "arriving", it) }
+            work.launch {
+                try {
+                    val result: Result<NoShowTerms?> = if (arrival == null) BoardingApi.markArriving(bookingId, owner)
+                        else ApiClient.driverStatus(arrival, owner).map { null }
+                    gpsAction.finish(gpsTicket, result.isSuccess)
+                    if (!ApiClient.isCurrentSession(owner)) return@launch
+                    result.onSuccess { terms ->
+                        if (terms == null) onChanged() else if (rowScope.isActive) onArrived(terms)
+                        if (rowScope.isActive) Toast.makeText(ctx, sentMsg, Toast.LENGTH_SHORT).show()
+                    }.onFailure { error ->
+                        val message = if (error !is ApiException && arrival != null) {
+                            val saved = withContext(Dispatchers.IO) { Outbox.enqueue(ctx, arrival, owner) }
+                            if (saved) queuedMsg else queueSaveFailMsg
+                        } else {
+                            if (error is ApiException) {
+                                if (error.detailCode in setOf("detour_branch_paused", "meeting_point_stale")) onChanged()
+                                if (rowScope.isActive) onRefused(error)
+                            }
+                            serverSaid(error, failMsg)
                         }
-                        .onFailure { e ->
-                            if (e is ApiException) onRefused(e)
-                            Toast.makeText(ctx, serverSaid(e, failMsg), Toast.LENGTH_LONG).show()
+                        if (rowScope.isActive && ApiClient.isCurrentSession(owner)) {
+                            Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
                         }
-                    sending = false
+                    }
+                } finally {
+                    DriverGpsActions.fail(gpsTicket)
+                    actions.finish(bookingId)
                 }
             }
         },
-        enabled = !sending && !locked,
+        enabled = !actions.isPending(bookingId) && !locked,
         shape = CanonFieldShape,
         border = BorderStroke(1.dp, edge),
         contentPadding = PaddingValues(horizontal = CanonSpace.sm),

@@ -15,7 +15,9 @@ export interface JointDetourCapReceipt extends DetourCapValue {
   dropoff_proposal_version: number;
 }
 
-export interface JointDetourCapOffer extends JointDetourCapReceipt, DetourCapOfferDetails {}
+export interface JointDetourCapOffer extends JointDetourCapReceipt, DetourCapOfferDetails {
+  branch_paused?: true;
+}
 
 export type JointDetourCapState =
   | { state: "available" | "waiting_passenger" }
@@ -56,7 +58,8 @@ function checkedReceipt(value: unknown, scope: JointDetourCapScope): JointDetour
 
 function checkedOffer(value: unknown, scope: JointDetourCapScope): JointDetourCapOffer {
   const receipt = checkedReceipt(value, scope);
-  return { ...receipt, ...parseDetourCapOfferDetails(value, true) };
+  const paused = (value as { branch_paused?: unknown }).branch_paused === true;
+  return { ...receipt, ...parseDetourCapOfferDetails(value, true), ...(paused ? { branch_paused: true } : {}) };
 }
 
 function checkedState(value: unknown, scope: JointDetourCapScope): JointDetourCapState {
@@ -100,7 +103,8 @@ export async function readJointDetourCap(id: number, owner: TripPassOwner, signa
   try {
     return checkedState(await apiCommand<unknown>(`${capPath(id)}?${query}`, owner, { method: "GET", signal }), checked);
   } catch (error) {
-    if (unavailable(error, 404) || unavailable(error, 409)) return null;
+    if (unavailable(error, 404) || unavailable(error, 409) ||
+        (error instanceof ApiError && error.status === 409 && error.code === "detour_branch_paused")) return null;
     throw error;
   }
 }

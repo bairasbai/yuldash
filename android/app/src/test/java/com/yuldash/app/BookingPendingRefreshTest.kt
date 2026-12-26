@@ -64,6 +64,8 @@ class BookingPendingRefreshTest {
     @Volatile private var serverStatus = "pending"
     @Volatile private var withComposition = false
     @Volatile private var detailsDenied = false
+    @Volatile private var customPickup = false
+    @Volatile private var pickupPaused = false
     private val phone = "+7 900 111-22-33"
     private val statuses = CopyOnWriteArrayList<String>()   // что экран сообщил наверх (YuldashApp.selectedBookingStatus)
 
@@ -157,6 +159,13 @@ class BookingPendingRefreshTest {
             .put("driver_name", "Айдар").put("driver_car", "Lada Vesta").put("price", 700)
             .put("seats", if (withComposition) 2 else 1)
             .apply { if (withComposition) put("traveler_count", 1).put("baggage_seats", 1) }
+            .apply {
+                if (customPickup) {
+                    put("ride_has_stops", true).put("pickup_stop", "Ургаза").put("dropoff_stop", "Бурибай")
+                    if (pickupPaused) put("paused_points", org.json.JSONArray(listOf("pickup")))
+                    else put("meet_lat", 52.1).put("meet_lng", 58.2).put("meet_landmark_ru", "Тестовые ворота")
+                }
+            }
             .put("driver_phone", if (open) phone else "").put("pickup", if (open) "Остановка «Школа»" else "")
             .toString()
     }
@@ -248,6 +257,27 @@ class BookingPendingRefreshTest {
         render("confirmed")
         pump(40_000)
         assertEquals(1, detailsCalls())
+    }
+
+    @Test fun confirmedBookingWithMeetingRefreshesPauseWithoutReopening() {
+        serverStatus = "confirmed"
+        customPickup = true
+        render("confirmed")
+        compose.waitUntil(15000) { TripPassStore.load(context, 42)?.boardingCode == "4821" }
+        val before = detailsCalls()
+        pump(15_000)
+        assertTrue(detailsCalls() > before)
+        assertEquals("4821", TripPassStore.load(context, 42)?.boardingCode)
+
+        pickupPaused = true
+        pump(15_000)
+        compose.waitUntil(15000) { TripPassStore.load(context, 42)?.pausedMeetingPoints == setOf("pickup") }
+        val notice = "Посадка · Заезд приостановлен. Уточни место в чате."
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(notice))
+        compose.onNodeWithText(notice).assertIsDisplayed()
+        compose.onAllNodesWithText("Посадка: Ургаза").assertCountEquals(0)
+        assertEquals("Ургаза", TripPassStore.load(context, 42)?.pickupStop)
+        assertEquals(700, TripPassStore.load(context, 42)?.price)
     }
 
     @Test fun waitingBookingIsNotPolledInBackgroundAndResumesWhenVisible() {

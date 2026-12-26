@@ -34,7 +34,10 @@ internal fun LazyListScope.pickupStopItem(
 ) {
     item(key = "pickup-stop") {
         if (bookingId == null) BookingSegmentPicker(ride, picked, dropoff, onPick, onDropoff)
-        else details?.let { BookingSegmentNote(it.pickupStop, it.dropoffStop, it.rideHasStops, it.fromCity, it.toCity) }
+        else details?.let {
+            BookingSegmentNote(it.pickupStop, it.dropoffStop, it.rideHasStops, it.fromCity, it.toCity,
+                pausedMeetingPoints = it.pausedMeetingPoints)
+        }
     }
 }
 
@@ -170,12 +173,15 @@ internal fun DropoffStopNote(dropoffStop: String?, to: String = "", rideHasStops
 }
 
 @Composable
-internal fun BookingSegmentNote(pickup: String?, dropoff: String?, hasStops: Boolean, from: String = "", to: String = "", showSegmentLabel: Boolean = true) {
+internal fun BookingSegmentNote(
+    pickup: String?, dropoff: String?, hasStops: Boolean, from: String = "", to: String = "",
+    showSegmentLabel: Boolean = true, pausedMeetingPoints: Set<String> = emptySet(),
+) {
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
         val boarding = pickup?.ifEmpty { from }?.takeIf(String::isNotBlank)
         val alighting = dropoff?.ifEmpty { to }?.takeIf(String::isNotBlank)
         if (showSegmentLabel && boarding != null && alighting != null) Text(appText("Участок: $boarding → $alighting", "Юл өлөшө: $boarding → $alighting"), style = CanonBodyStrong, color = CanonText)
-        PickupStopNote(pickup, hasStops, from)
-        DropoffStopNote(dropoff, to, hasStops)
+        if ("pickup" !in pausedMeetingPoints) PickupStopNote(pickup, hasStops, from)
+        if ("dropoff" !in pausedMeetingPoints) DropoffStopNote(dropoff, to, hasStops)
     }
 }

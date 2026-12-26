@@ -119,7 +119,10 @@ internal class ActiveTripDetailsState(private val bookingId: Int?, private val o
     }
     fun retry() {
         // Старое нажатие/сигнал после успеха и уже запланированный повтор не создают ещё один GET.
-        if (failure == null || loading || needsReload) return
+        if (failure != null) refresh()
+    }
+    fun refresh() {
+        if (loading || needsReload || !ApiClient.isCurrentSession(owner)) return
         loading = true
         reloadTick++
     }
