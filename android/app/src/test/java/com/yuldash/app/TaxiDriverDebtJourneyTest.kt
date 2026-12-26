@@ -9,12 +9,14 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import okhttp3.mockwebserver.Dispatcher
@@ -42,6 +44,7 @@ class TaxiDriverDebtJourneyTest {
     private val mounted = mutableStateOf(true)
     private val writes = CopyOnWriteArrayList<String>()
     private val debtReads = AtomicInteger()
+    private val firstDebtResponse = CountDownLatch(1)
     private lateinit var paymentReply: MockResponse
 
     @Before fun setup() {
@@ -59,7 +62,9 @@ class TaxiDriverDebtJourneyTest {
                     }
                     return when (path) {
                         "/driver/debt" -> {
-                            debtReads.incrementAndGet()
+                            if (debtReads.incrementAndGet() == 1 && !firstDebtResponse.await(12, TimeUnit.SECONDS)) {
+                                return json("{}", 503)
+                            }
                             json("""{"unpaid_kop":12075,"pending_kop":15050,"blocked":false}""")
                         }
                         "/driver/status" -> json("""{"online":false,"verified":false}""")
@@ -73,10 +78,11 @@ class TaxiDriverDebtJourneyTest {
             start()
         }
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
-        ApiClient.testTimeoutMs = 1000
+        ApiClient.testTimeoutMs = 15_000
     }
 
     @After fun cleanup() {
+        firstDebtResponse.countDown()
         compose.runOnIdle { mounted.value = false }
         ApiClient.logout()
         ApiClient.resetForTest()
@@ -115,7 +121,11 @@ class TaxiDriverDebtJourneyTest {
             }
         }
         await { debtReads.get() >= 1 }
+        compose.onNodeWithText(button).assertDoesNotExist()
         val readsBeforeClick = debtReads.get()
+        firstDebtResponse.countDown()
+        val debtTitle = if (language == AppLanguage.Ru) "Долг сервису" else "Сервисҡа бурыс"
+        await { compose.onAllNodesWithText(debtTitle).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasScrollAction()).performScrollToNode(hasText(button))
         compose.onNodeWithText(button).assertIsEnabled().performClick()
         await { ShadowToast.getTextOfLatestToast() == expected }
