@@ -1,8 +1,9 @@
 import { apiGet, apiPost, getAccountSession, isAccountSession } from "./client";
 import type { InstantOrder, OrderInput } from "./instant";
+import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
 
 type Owner = NonNullable<ReturnType<typeof getAccountSession>>;
-const marker = (owner: Owner) => "yuldash.taxi.attempt.v1." + owner.userId;
+const marker = (owner: Owner) => TAXI_ATTEMPT_PREFIX + owner.userId;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export class TaxiAttemptUnknown extends Error {}

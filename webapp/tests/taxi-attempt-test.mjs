@@ -90,6 +90,9 @@ const commands = await load(
     export const getAccountSession = () => ({userId:7, generation:"one"}), isAccountSession = () => true;
   `]]);
 const ride = {id:91, role:"passenger", status:"accepted", passenger_id:7};
+h.rows = [{...ride, status:"expired"}];
+await assert.rejects(() => commands.fetchMyOrders(5, undefined, true), "Missing wait_until cannot end a queue");
+assert.equal(await commands.fetchMyOrders(5), h.rows);
 for (const wait_until of [null, "2031-01-01T00:00:00", "2031-01-01T00:00:00+05:00"]) {
   h.rows = [{...ride, status:"expired", wait_until}];
   assert.equal(await commands.fetchMyOrders(5, undefined, true), h.rows);
@@ -162,7 +165,7 @@ console.log("✓ Полоса находит активную поездку и 
 for (const status of [null, undefined, "unknown", "cancelled", "done", "expired", "scheduled", "searching"]) {
   const bar = globalThis.__bar = {
     generation:"one", order:ride,
-    detail: async () => status === undefined ? {id:91, role:"passenger"} : {...ride, status},
+    detail: async () => status === undefined ? {id:91, role:"passenger"} : {...ride, status, wait_until:null},
   };
   const view = mount(ActiveTaxiBar, {visible:true});
   await settle(view);
@@ -170,6 +173,14 @@ for (const status of [null, undefined, "unknown", "cancelled", "done", "expired"
   view.unmount();
 }
 console.log("✓ Неизвестный статус не скрывает поездку, подтверждённый конец снимает полосу");
+
+{
+  const bar = globalThis.__bar = { generation:"one", order:ride, detail:async () => ({...ride, status:"expired"}) };
+  const view = mount(ActiveTaxiBar, {visible:true});
+  await settle(view);
+  assert.equal(bar.order, ride, "Missing queue deadline cannot release a known order");
+  view.unmount();
+}
 
 for (const failed of [false, true]) {
   const older = Promise.withResolvers(), newer = Promise.withResolvers();

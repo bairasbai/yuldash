@@ -53,6 +53,7 @@ async function loadScreen(relative) {
   );
   delete stubs["../utils/taxiAdmission"];
   delete stubs["../utils/driverActiveOrder"];
+  delete stubs["../utils/privacy"];
   const runtime = {
     ...stubs,
     react,
@@ -411,6 +412,7 @@ for (const slow of ["accept", "assignment", "detail"]) {
       const result = component("OfferOverlay").props.onAccept();
       await settle(TaxiDrive);
       assert.ok([...f.storage.values()].includes("91"), "mark intent before waiting for the reply");
+      assert.equal(f.storage.get("yuldash.taxi.attempt.v1.driver.5.original"), "91");
       assert.equal(timers.size, 1);
       const [[timeout, ms]] = timers;
       assert.ok(ms > 0 && ms <= 30000);
@@ -431,6 +433,10 @@ for (const slow of ["accept", "assignment", "detail"]) {
       await reload();
       assert.ok(!button("Проверить"), "another account cannot inherit this intent");
       f.userId = 5;
+      f.generation = "another-login";
+      await reload();
+      assert.ok(!button("Проверить"), "a new login cannot adopt the earlier pending command");
+      f.generation = "original";
       await reload();
       assert.ok(!component("OfferOverlay") && !component("DriverWaiting"));
       f.fetchTaxiDriverAssignment = async () => 91;

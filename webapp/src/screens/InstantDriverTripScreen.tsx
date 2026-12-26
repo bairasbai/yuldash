@@ -80,6 +80,7 @@ import DebtCard from "../components/DebtCard";
 import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
 import { serverMs } from "../utils/serverTime";
+import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
 import { track } from "../analytics";
 import {
   canRestoreDriverOrder,
@@ -255,7 +256,7 @@ export default function InstantDriverTripScreen() {
   const account = useRef(getAccountSession()).current;
   const generation = useRef(getSessionGeneration()).current;
   // Приватный префикс очищается при выходе. Другой вход не наследует незавершённую команду.
-  const assignmentKey = account ? `yuldash.taxi.attempt.v1.driver.${account.userId}.${generation}` : null;
+  const assignmentKey = account ? `${TAXI_ATTEMPT_PREFIX}driver.${account.userId}.${generation}` : null;
   const [application, setApplication] = useState<TaxiApplication | null>(null);
   const [lineError, setLineError] = useState("");
   const lineChanging = useRef(false);

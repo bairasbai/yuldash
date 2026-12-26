@@ -657,7 +657,7 @@ const PASSENGER_ORDER_STATUSES = new Set<InstantStatus>([
 export function isPassengerOrderSnapshot(order: InstantOrder, userId?: number): boolean {
   return Number.isSafeInteger(order?.id) && order.id > 0 && order.role === "passenger" &&
     (order.passenger_id == null || order.passenger_id === userId) && PASSENGER_ORDER_STATUSES.has(order.status) &&
-    (order.status !== "expired" || order.wait_until == null ||
+    (order.status !== "expired" || order.wait_until === null ||
       (typeof order.wait_until === "string" && Number.isFinite(serverMs(order.wait_until))));
 }
 

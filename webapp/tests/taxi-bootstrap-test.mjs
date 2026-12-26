@@ -28,6 +28,7 @@ export const getAccountSession=()=>({userId:7,generation:getSessionGeneration()}
 export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
 delete mocks['../utils/sosLink'];
 delete mocks['../utils/driverActiveOrder'];
+delete mocks['../utils/privacy'];
 mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked=()=>null;',
   "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
 mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
