@@ -35,6 +35,7 @@ class TaxiAdmissionInstrumentedTest {
 
     private fun verify(language: AppLanguage, dark: Boolean) {
         val stage = mutableStateOf("error")
+        val verified = mutableStateOf(false)
         val russian = language == AppLanguage.Ru
         compose.setContent {
             YuldashTheme(darkTheme = dark) {
@@ -44,7 +45,7 @@ class TaxiAdmissionInstrumentedTest {
                         carColor = "", onColorChange = {}, plate = "", onPlateChange = {},
                         seats = "4", onSeatsChange = {}, licenseUrl = null, carPhotoUrl = null,
                         uploadingLicense = false, uploadingCar = false, submitting = false,
-                        docsStatus = stage.value, verified = stage.value == "verified",
+                        docsStatus = stage.value, verified = verified.value,
                         submitError = false, statusFailed = stage.value == "error",
                         statusKnown = stage.value != "error", onRetryStatus = { stage.value = "pending" },
                         autocheckResult = "", autocheckData = "", canSubmit = false,
@@ -58,8 +59,15 @@ class TaxiAdmissionInstrumentedTest {
         compose.onNodeWithText(if (russian) "На проверке" else "Тикшереүҙә").assertIsDisplayed()
         compose.runOnIdle { stage.value = "rejected" }
         compose.onNodeWithText(if (russian) "Отклонено" else "Кире ҡағылды").assertIsDisplayed()
-        compose.runOnIdle { stage.value = "verified" }
-        compose.onNodeWithText(if (russian) "Профиль подтверждён" else "Профиль раҫланды").assertIsDisplayed()
+        val badgeText = if (russian) "Профиль подтверждён" else "Профиль раҫланды"
+        compose.runOnIdle {
+            verified.value = true
+            stage.value = "verified"
+        }
+        compose.onNodeWithText(badgeText).assertIsDisplayed()
+        compose.runOnIdle { stage.value = "pending" }
+        compose.onNodeWithText(if (russian) "На проверке" else "Тикшереүҙә").assertIsDisplayed()
+        compose.onNodeWithText(badgeText).assertDoesNotExist()
     }
 
     @Test fun largePhotoEncodingFromMain() {

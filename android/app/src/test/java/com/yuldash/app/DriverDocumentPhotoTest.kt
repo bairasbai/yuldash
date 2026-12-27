@@ -34,6 +34,40 @@ class DriverDocumentPhotoTest {
     }
 
     @Test
+    fun refreshReplacesTheSavedPhotoAndClearsItAfterRevocation() {
+        val photo = DriverDocumentPhoto("previous")
+        photo.refreshSaved("previous", "replacement")
+        assertEquals("replacement", photo.url)
+
+        photo.refreshSaved("replacement", "")
+        assertNull(photo.url)
+    }
+
+    @Test
+    fun refreshKeepsANewPhotoThatHasNotBeenSubmitted() {
+        val photo = DriverDocumentPhoto("previous")
+        assertTrue(photo.replace())
+        photo.finish("local")
+
+        photo.refreshSaved("previous", "")
+        assertEquals("local", photo.url)
+    }
+
+    @Test
+    fun refreshDoesNotReplaceAPhotoWhileUploadingOrAfterAnError() {
+        val photo = DriverDocumentPhoto(null)
+        assertTrue(photo.replace())
+        photo.refreshSaved("", "server")
+        assertTrue(photo.loading)
+        assertNull(photo.url)
+
+        photo.finish(null)
+        photo.refreshSaved("", "server")
+        assertTrue(photo.failed)
+        assertNull(photo.url)
+    }
+
+    @Test
     fun interruptedOptionalReplacementRequiresAnExplicitDecision() {
         val photo = DriverDocumentPhoto(null, interrupted = true)
         assertFalse(photo.ready)

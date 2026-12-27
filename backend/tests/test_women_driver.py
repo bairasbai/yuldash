@@ -15,6 +15,7 @@
 """
 from datetime import timedelta
 
+from test_driver_review_version import resubmit_car, review_version
 from app.timeutil import utcnow
 from app.models import UserRole
 
@@ -24,7 +25,7 @@ def _confirm_gender(client, admin, drv):
     if not client.get("/driver/status", headers=drv["auth"]).json()["car_photo_url"]:
         _submit_docs(client, drv)
     r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                    json={"approve": True, "gender_verified": True})
+                    json={"review_version": review_version(client, admin, drv["id"]), "approve": True, "gender_verified": True})
     assert r.status_code == 200, r.text
     assert r.json()["gender_verified"] is True
 
@@ -312,8 +313,9 @@ def test_rejected_docs_burn_gender_confirmation(client, user_factory):
     _set_gender(client, drv, "female")
     _confirm_gender(client, admin, drv)
     assert client.get("/driver/status", headers=drv["auth"]).json()["gender_verified"] is True
+    resubmit_car(client, drv)
 
-    r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"], json={"approve": False})
+    r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"], json={"review_version": review_version(client, admin, drv["id"]), "approve": False})
     assert r.status_code == 200, r.text
     st = client.get("/driver/status", headers=drv["auth"]).json()
     assert st["docs_status"] == "rejected"

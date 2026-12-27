@@ -179,9 +179,10 @@ export default function VerifyDriverScreen() {
 
   const needsReplacement = driver?.docs_status === "rejected" &&
     driver.license_url === licenseUrl && driver.car_photo_url === carPhotoUrl;
+  const photoActionsDisabled = busy || uploadingLic || uploadingCar;
   const canSubmit = status === "ready" && !!licenseUrl && !!carPhotoUrl && !carNeedsPhoto && !needsReplacement &&
     Number.isInteger(car.seats) && car.seats >= 1 && car.seats <= 8 &&
-    !busy && !uploadingLic && !uploadingCar;
+    !photoActionsDisabled;
 
   async function submit() {
     if (!canSubmit || !driver || writing.current || !isCurrent()) return;
@@ -366,7 +367,7 @@ export default function VerifyDriverScreen() {
             hint={appText("Нажми, чтобы выбрать фото", "Фото һайлар өсөн баҫ")}
             url={licenseUrl}
             uploading={uploadingLic}
-            disabled={busy}
+            disabled={photoActionsDisabled}
             onPick={file => pick("license", file)}
           />
           <PhotoSlot
@@ -374,7 +375,7 @@ export default function VerifyDriverScreen() {
             hint={appText("Машина целиком, виден госномер", "Машина тулыһынса, номер күренә")}
             url={carNeedsPhoto ? "" : carPhotoUrl}
             uploading={uploadingCar}
-            disabled={busy}
+            disabled={photoActionsDisabled}
             onPick={file => pick("car", file)}
           />
           {carNeedsPhoto && (

@@ -1547,11 +1547,11 @@ object ApiClient {
         }
 
     /** genderVerified=null — не трогать подтверждение пола (обычное одобрение документов). */
-    suspend fun moderateDriver(userId: Int, approve: Boolean, genderVerified: Boolean? = null): Result<Unit> =
+    suspend fun moderateDriver(userId: Int, approve: Boolean, reviewVersion: String, genderVerified: Boolean? = null): Result<Unit> =
         call("POST", "/admin/drivers/$userId/moderate",
-            JSONObject().put("approve", approve).apply {
+            JSONObject().put("approve", approve).put("review_version", reviewVersion).apply {
                 if (genderVerified != null) put("gender_verified", genderVerified)
-            }, auth = true).map { }
+            }, auth = true, retryOnNetwork = false, singleAttemptMutation = true, withoutAuthReplay = true).map { }
 
     /** Помеченные тексты (модерация). kind — фильтр по виду метки, пусто = все. */
     suspend fun getTextFlags(kind: String = ""): Result<List<TextFlagDto>> =
@@ -6630,7 +6630,8 @@ data class PendingDriverDto(val userId: Int, val name: String, val phone: String
     val autocheckResult: String = "", val autocheckScore: Double = 0.0, val autocheckData: String = "",
     // Что водитель ЗАЯВИЛ о поле ("" / female / male) и подтвердил ли это модератор. Бейдж
     // «женщина за рулём» и женские заказы включает только подтверждение — не самодекларация.
-    val genderClaimed: String = "", val genderVerified: Boolean = false)
+    val genderClaimed: String = "", val genderVerified: Boolean = false,
+    val reviewVersion: String? = null)
 /** Помеченный текст для админа. Самого текста тут НЕТ — только ссылка (place/refId):
  *  текст лежит в своей записи, админ открывает её и видит в контексте (приватность §8). */
 data class TextFlagDto(
@@ -6683,11 +6684,14 @@ internal fun parseReviewItem(o: JSONObject): ReviewItem {
     return ReviewItem(o.optInt("id"), o.optString("name"), o.optString("city"), o.optInt("stars", 5), o.optString("text"))
 }
 
+private val driverReviewVersionPattern = Regex("[0-9a-f]{32}")
+
 /** Водитель, ждущий проверки документов. */
 internal fun parsePendingDriverDto(o: JSONObject): PendingDriverDto {
     return PendingDriverDto(o.optInt("user_id"), o.optString("name"), o.optString("phone"), o.optString("car"), o.optString("license_url"), o.optString("car_photo_url"),
         o.optString("autocheck_result"), o.optDouble("autocheck_score", 0.0), o.optString("autocheck_data"),
-        o.optString("gender_claimed"), o.optBoolean("gender_verified"))
+        o.optString("gender_claimed"), o.optBoolean("gender_verified"),
+        o.optNullableString("review_version")?.takeIf(driverReviewVersionPattern::matches))
 }
 
 /** Жалоба в кабинете админа. */

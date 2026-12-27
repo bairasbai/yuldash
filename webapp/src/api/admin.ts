@@ -65,6 +65,7 @@ export async function adminAcceptResponse(
 // ----------------------------- 4. Модерация водителей -----------------------------
 export interface PendingDriver {
   user_id: number;
+  review_version?: string | null;
   name: string;
   phone: string;
   car: string;
@@ -80,13 +81,14 @@ export interface PendingDriver {
 
 /** GET /admin/drivers/pending — водители на проверке (docs_status=pending). */
 export function fetchPendingDrivers(signal?: AbortSignal): Promise<PendingDriver[]> {
-  return apiGet<PendingDriver[]>("/admin/drivers/pending", { signal });
+  return apiGet<PendingDriver[]>("/admin/drivers/pending", { signal, cache: "no-store" });
 }
 
 /**
  * POST /admin/drivers/{id}/moderate — подтвердить (verified) или отклонить.
  *
- * Третий параметр — подтверждение пола по фото прав. Оно отдельно от одобрения
+ * Версия связывает решение с показанными модератору документами.
+ * Подтверждение пола по фото прав отдельно от одобрения
  * документов, потому что решает не то же самое: пока пол не подтверждён живым
  * человеком, бейдж «женщина за рулём» не показывается и женские заказы такси
  * такому водителю не приходят. Слова самого водителя тут недостаточно —
@@ -95,11 +97,16 @@ export function fetchPendingDrivers(signal?: AbortSignal): Promise<PendingDriver
 export function moderateDriver(
   userId: number,
   approve: boolean,
-  genderVerified?: boolean
+  reviewVersion: string,
+  genderVerified?: boolean,
+  signal?: AbortSignal,
 ): Promise<{ user_id: number; verified: boolean; docs_status: string; gender_verified: boolean }> {
-  const body: { approve: boolean; gender_verified?: boolean } = { approve };
+  const body: { approve: boolean; review_version: string; gender_verified?: boolean } = {
+    approve,
+    review_version: reviewVersion,
+  };
   if (genderVerified !== undefined) body.gender_verified = genderVerified;
-  return apiPost(`/admin/drivers/${userId}/moderate`, body);
+  return apiPost(`/admin/drivers/${userId}/moderate`, body, { signal, oneShot: true });
 }
 
 /**

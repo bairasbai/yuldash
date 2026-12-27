@@ -691,6 +691,58 @@ await check("старый вердикт без бейджа требует но
   assert.equal(submit.props.disabled, false);
 });
 
+for (const [first, second] of [
+  ["license", "car"],
+  ["car", "license"],
+]) {
+  await check(`замена фото водителя (${first}) блокирует оба слота и отправляет только новые снимки`, async f => {
+    let status = { ...driver, docs_status: "rejected", car_photo_url: "/old-car" };
+    f.fetchDriverStatus = async () => ({ ...status });
+    const submitted = [];
+    f.submitDriverVerify = async payload => {
+      submitted.push(payload);
+      status = { ...status, ...payload, docs_status: "pending" };
+    };
+    let finishFirstUpload;
+    const firstUpload = new Promise(resolve => { finishFirstUpload = resolve; });
+    f.uploadDoc = async file => {
+      if (file.name === first + ".jpg") return firstUpload;
+      if (file.name === "unavailable.jpg") throw new DriverApiError(503, "Фото недоступно");
+      return { url: "/new-" + second };
+    };
+    const titles = { license: "Водительские права", car: "Фото автомобиля" };
+    const slot = key => find(f.tree, node => node.type?.name === "PhotoSlot" && node.props.title === titles[key]);
+    const submit = () => button("Отправить на проверку");
+
+    await settle(VerifyDriver);
+    assert.equal(submit().props.disabled, true);
+    const replacing = slot(first).props.onPick({ name: first + ".jpg" });
+    try {
+      await settle(VerifyDriver);
+      assert.ok(slot(first).props.disabled || slot(first).props.uploading);
+      assert.ok(slot(second).props.disabled || slot(second).props.uploading);
+      assert.equal(submit().props.disabled, true);
+    } finally {
+      finishFirstUpload({ url: "/new-" + first });
+      await replacing;
+    }
+    await settle(VerifyDriver);
+    assert.equal(slot(second).props.disabled || slot(second).props.uploading, false);
+    await slot(second).props.onPick({ name: "unavailable.jpg" });
+    await settle(VerifyDriver);
+    assert.equal(slot(second).props.url, "");
+    assert.equal(submit().props.disabled, true);
+    assert.equal(submitted.length, 0);
+
+    await slot(second).props.onPick({ name: second + ".jpg" });
+    await settle(VerifyDriver);
+    assert.equal(submit().props.disabled, false);
+    await submit().props.onClick();
+    await settle(VerifyDriver);
+    assert.deepEqual(submitted, [{ license_url: "/new-license", car_photo_url: "/new-car" }]);
+  });
+}
+
 const zoneDraft = {
   work_zone: "district", work_city: null, work_district: "", work_intercity: false, work_regions: false,
 };

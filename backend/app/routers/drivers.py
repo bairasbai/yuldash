@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-from urllib.parse import urlparse
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
@@ -19,9 +18,11 @@ from ..antifraud import moderate_open_text
 from ..card_payments import card_blockers, reject_card_enable
 from ..config import settings
 from ..db import get_session
+from ..driver_doc_files import doc_name_from_url as _doc_name_from_url
+from ..driver_doc_files import drop_unreferenced_docs, lock_doc_owner, require_driver_docs_removable
 from ..driver_pay_settings import DIRECT_METHODS, decode_methods
+from ..driver_docs_review import driver_review_version, require_driver_review
 from ..logs import admin_action
-from ..account import _safe_unlink_media
 from ..errors import herr
 from ..models import Booking, BookingStatus, DriverPaySettings, DriverProfile, Rating, Ride, TaxiApplication, User, UserRole
 from ..rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, bank_switches
@@ -32,7 +33,7 @@ from ..rideshare_child_restraint_stock import lock_vehicle_profile, require_vehi
 from ..security import bearer, current_user, lock_authenticated_user, require_telegram_admin
 from ..services import (
     DOC_DIR, clear_driver_docs, enforce_upload_quota, notify_admin_telegram, push_notification, read_upload,
-    driver_docs_complete, revoke_verification_on_car_change, secure_docs_url, set_driver_docs_verdict,
+    revoke_verification_on_car_change, secure_docs_url, set_driver_docs_verdict,
     set_user_gender, tell_driver_docs_verdict, short_name, user_rating,
 )
 from ..storage import get_storage
@@ -158,11 +159,6 @@ def put_driver_pay_settings(body: DriverPaySettingsIn, cred: HTTPAuthorizationCr
     return saved
 
 
-def _doc_name_from_url(url: str) -> str:
-    value = (url or "").strip().split("?", 1)[0].split("#", 1)[0].rstrip("/")
-    return os.path.basename(value)
-
-
 def _profile_doc_names(profile: DriverProfile | None) -> set[str]:
     if not profile:
         return set()
@@ -202,28 +198,10 @@ def _ensure_owned_doc_url(url: str, user: User, profile: DriverProfile | None) -
     return url.strip()
 
 
-def drop_replaced_doc(old_url: str, new_url: str) -> None:
-    """Старый документ заменили новым — стираем прежний файл.
-
-    Документы лежат в приватной области `docs/`, и ретеншен её НЕ трогает намеренно: пока
-    человек работает, 580-ФЗ требует хранить действующие документы. Но ПРЕЖНЯЯ версия —
-    просроченные права, старое ОСАГО, устаревшее селфи — цели больше не служит и оставалась
-    на диске навсегда (аудит 2026-08-08, волна 11). Ст. 5 п. 7 152-ФЗ: хранить ровно столько,
-    сколько нужно.
-
-    Зовётся ПОСЛЕ commit: пока строка не сохранена, файл ещё нужен. Ничего не делает, если
-    ссылка не изменилась (обычный случай — человек прислал ту же) или старой не было.
-    """
-    old, new = (old_url or "").strip(), (new_url or "").strip()
-    if not old or _doc_name_from_url(old).casefold() == _doc_name_from_url(new).casefold():
-        return
-    name = os.path.basename(urlparse(old).path)
-    if not name or name in (".", ".."):
-        return
-    try:
-        get_storage().delete(f"docs/{name}")
-    except Exception:  # noqa: BLE001 — уборка мусора не вправе ронять сохранение документов
-        pass
+def _drop_unused_driver_photos(session: Session, submitted: DriverProfile, previous: tuple[str, str]) -> None:
+    kept = {name.casefold() for name in _profile_doc_names(submitted)}
+    obsolete = (url for url in previous if url and _doc_name_from_url(url).casefold() not in kept)
+    drop_unreferenced_docs(session, submitted.user_id, obsolete)
 
 
 class OnlineIn(BaseModel):
@@ -505,7 +483,7 @@ def _worth_telling_admin(prev_status: str, prev_sent_at, prev_license: str, prev
     Говорим админу, когда это для него новость:
       • заявки на разборе ещё не было (первая подача или после отказа) — всегда;
       • документы реально заменили — значит смотреть надо заново;
-      • но не чаще раза в полчаса: перезаливать одни и те же права десять раз подряд человеку
+      • но не чаще раза в пять минут: перезаливать одни и те же права десять раз подряд человеку
         незачем, а модератору тем более.
     """
     if prev_status != "pending":
@@ -533,7 +511,9 @@ def delete_driver_docs(user: User = Depends(current_user), session: Session = De
     На проверке — не даём: админ разбирает заявку, и вынимать из-под него документы
     посреди разбора нечестно к обоим. Сначала дождись ответа.
     """
-    dp = _get_or_create_profile(session, user.id)
+    user_id = user.id
+    lock_doc_owner(session, user_id)
+    dp = _get_or_create_profile(session, user_id)
     if not (dp.license_url or dp.car_photo_url):
         raise herr(404, "Документов нет", "Документтар юҡ")
     if dp.online:
@@ -542,12 +522,14 @@ def delete_driver_docs(user: User = Depends(current_user), session: Session = De
         raise herr(409,
                    "Документы на проверке. Дождись ответа — потом сможешь удалить.",
                    "Документтар тикшереүҙә. Яуапты көт — шунан юя алаһың.")
-    for url in (dp.license_url, dp.car_photo_url):
-        _safe_unlink_media(url)
+    previous = (dp.license_url, dp.car_photo_url)
+    require_driver_docs_removable(session, user_id, previous)
     # Состояние снимает единая дверь в services: бейдж «проверен» нельзя гасить из роутера.
     clear_driver_docs(session, user, dp)
+    result = {"ok": True, "docs_status": dp.docs_status, "verified": user.verified}
     session.commit()
-    return {"ok": True, "docs_status": dp.docs_status, "verified": user.verified}
+    drop_unreferenced_docs(session, user_id, previous)
+    return result
 
 
 @router.post("/driver/verify", response_model=DriverProfile)
@@ -555,6 +537,7 @@ def submit_driver_verify(body: DriverVerifyIn, user: User = Depends(current_user
     """Водитель отправляет документы на проверку → 'pending' + авто-проверка (OCR прав)."""
     if not body.license_url or not body.car_photo_url:
         raise herr(400, "Нужны фото прав и фото автомобиля", "Права һәм машина фотоһы кәрәк")
+    lock_doc_owner(session, user.id)
     dp = _get_or_create_profile(session, user.id)
     prev_license, prev_car = dp.license_url, dp.car_photo_url
     prev_status, prev_sent_at = dp.docs_status, dp.verify_submitted_at
@@ -570,38 +553,47 @@ def submit_driver_verify(body: DriverVerifyIn, user: User = Depends(current_user
     # заново. Фото не менялось (переотправили ту же пару) — подтверждение остаётся.
     if prev_license and dp.license_url != prev_license:
         dp.gender_verified = False
-    dp.verify_submitted_at = utcnow()
-    _run_autocheck(session, dp)   # может сменить статус на verified/rejected (если включено)
+    same_pending_review = prev_status == "pending" and (
+        dp.license_url, dp.car_photo_url
+    ) == (prev_license, prev_car)
+    if not same_pending_review:
+        submitted_at = utcnow()
+        if prev_sent_at is not None and submitted_at <= prev_sent_at:
+            submitted_at = prev_sent_at + timedelta(microseconds=1)
+        dp.verify_submitted_at = submitted_at
+        _run_autocheck(session, dp)   # может сменить статус на verified/rejected (если включено)
     session.add(dp)
+    # Снимок до commit нужен и для ответа, и для уведомления о той же подаче.
+    submitted = dp.model_copy()
+    user_id = user.id
+    notice = None
+    if submitted.docs_status == "pending" and _worth_telling_admin(prev_status, prev_sent_at,
+                                                                   prev_license, prev_car, submitted):
+        car = " ".join(x for x in [submitted.car_make, submitted.car_model, submitted.car_color,
+                                   submitted.car_plate] if x).strip() or "авто не указано"
+        details = f"OCR: {submitted.autocheck_result or 'нет'} · score {submitted.autocheck_score:.2f}"
+        notice = (
+            f"🚗 Проверка водителя\nID: {user_id}\nИмя: {user.name or 'Водитель'}\n"
+            f"Телефон: {user.phone}\nАвто: {car}\n{details}\n\n"
+            "Одобрить или отклонить можно прямо тут:",
+            driver_review_version(user, submitted),
+        )
     session.commit()
-    session.refresh(dp)
-    # Статус выше только что стал 'pending'; другой здесь — значит вердикт вынесла
-    # авто-проверка. Итог водителю — после commit (services.tell_driver_docs_verdict).
-    if dp.docs_status in ("verified", "rejected"):
-        tell_driver_docs_verdict(session, user.id, approved=dp.docs_status == "verified")
-    # Прежние фото прав и авто больше не нужны — стираем, чтобы не копить чужие ПДн навсегда.
-    drop_replaced_doc(prev_license, dp.license_url)
-    drop_replaced_doc(prev_car, dp.car_photo_url)
-    if dp.docs_status == "pending" and _worth_telling_admin(prev_status, prev_sent_at,
-                                                            prev_license, prev_car, dp):
-        car = " ".join(x for x in [dp.car_make, dp.car_model, dp.car_color, dp.car_plate] if x).strip() or "авто не указано"
-        details = f"OCR: {dp.autocheck_result or 'нет'} · score {dp.autocheck_score:.2f}"
+    _drop_unused_driver_photos(session, submitted, (prev_license, prev_car))
+    if submitted.docs_status in ("verified", "rejected"):
+        tell_driver_docs_verdict(session, user_id, approved=submitted.docs_status == "verified")
+    if notice is not None:
+        text, version = notice
         notify_admin_telegram(
-            f"🚗 Проверка водителя\n"
-            f"ID: {user.id}\n"
-            f"Имя: {user.name or 'Водитель'}\n"
-            f"Телефон: {user.phone}\n"
-            f"Авто: {car}\n"
-            f"{details}\n\n"
-            f"Одобрить или отклонить можно прямо тут:",
+            text,
             reply_markup={
                 "inline_keyboard": [[
-                    {"text": "✅ Одобрить", "callback_data": f"drv:ok:{user.id}"},
-                    {"text": "❌ Отклонить", "callback_data": f"drv:no:{user.id}"},
+                    {"text": "✅ Одобрить", "callback_data": f"drv:ok:{user_id}:{version}"},
+                    {"text": "❌ Отклонить", "callback_data": f"drv:no:{user_id}:{version}"},
                 ]]
             },
         )
-    return dp
+    return submitted
 
 
 @router.get("/driver/status")
@@ -749,6 +741,7 @@ def driver_public(driver_id: int, limit: int = 5, session: Session = Depends(get
 
 class PendingDriverOut(BaseModel):
     user_id: int
+    review_version: str
     name: str
     phone: str
     car: str
@@ -766,32 +759,29 @@ class PendingDriverOut(BaseModel):
 @router.get("/admin/drivers/pending", response_model=List[PendingDriverOut])
 def pending_drivers(user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     """Водители, ждущие проверки (docs_status=pending) — для модерации админом."""
-    profs = session.exec(select(DriverProfile).where(DriverProfile.docs_status == "pending")).all()
-    if not profs:
-        return []
-    users = {u.id: u for u in session.exec(select(User).where(User.id.in_({p.user_id for p in profs}))).all()}
+    pending = session.exec(select(DriverProfile, User).join(User, User.id == DriverProfile.user_id)
+                           .where(DriverProfile.docs_status == "pending")).all()
     out: list = []
-    for p in profs:
-        u = users.get(p.user_id)
+    for p, u in pending:
         car = " ".join(x for x in [p.car_make, p.car_model, p.car_color, p.car_plate] if x).strip()
         out.append(PendingDriverOut(
-            user_id=p.user_id, name=(u.name if u and u.name else "Водитель"),
-            phone=(u.phone if u else ""), car=car,
+            user_id=p.user_id, review_version=driver_review_version(u, p),
+            name=u.name or "Водитель", phone=u.phone, car=car,
             license_url=p.license_url, car_photo_url=p.car_photo_url,
             autocheck_result=p.autocheck_result, autocheck_score=p.autocheck_score,
             autocheck_data=p.autocheck_data,
             # Заявленный пол берём у ЧЕЛОВЕКА: он переехал на User (аудит 2026-08-08), а в
             # профиле водителя осталось только подтверждение. Читали бы старое поле — модератор
             # видел бы пустую строку и не понимал, что вообще подтверждает.
-            gender_claimed=((u.gender or "") if u else ""), gender_verified=p.gender_verified,
+            gender_claimed=u.gender or "", gender_verified=p.gender_verified,
         ))
     return out
 
 
 class ModerateIn(BaseModel):
     approve: bool = True
-    # Подтверждение пола по фото прав. None = не трогать (старый клиент шлёт только approve
-    # и ничего не ломает). True включает бейдж «женщина за рулём», False — снимает.
+    review_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # Подтверждение пола по фото прав применяется при одобрении. None сохраняет текущую отметку.
     gender_verified: Optional[bool] = None
 
 
@@ -802,30 +792,21 @@ def moderate_driver(user_id: int, body: ModerateIn, user: User = Depends(require
     Здесь же подтверждается пол: бейдж «женщина за рулём» и фильтр «только женщины» включает
     модератор, сверив с фото прав, а не сам водитель (см. models.DriverProfile.gender_verified).
     """
-    target = session.get(User, user_id)
-    if not target:
-        raise herr(404, "Пользователь не найден", "Ҡулланыусы табылманы")
-    dp = _get_or_create_profile(session, user_id)
-    if dp.docs_status == "car_changed":
-        raise herr(409, "Дождись нового фото машины", "Машинаның яңы фотоһын көт")
-    if (body.approve or body.gender_verified) and not driver_docs_complete(dp):
-        raise herr(409, "Дождись фото прав и машины", "Права һәм машина фотоһын көт")
-    # Вердикт по документам — общим хелпером: отказ там же гасит подтверждение пола
-    # (подтверждали его по этим самым правам).
-    changed = set_driver_docs_verdict(session, target, dp, approved=bool(body.approve))
-    if body.gender_verified is not None:
-        # Подтверждать нечего, если водитель ничего не заявил: пустой пол нигде не показывается.
-        # Заявление читаем с `User.gender` — в профиле водителя это поле устарело и не пишется,
-        # по нему условие всегда было бы ложным и подтверждение не включалось бы никогда.
-        dp.gender_verified = bool(body.gender_verified) and (target.gender or "") in ("female", "male")
-    session.add(target)
-    session.add(dp)
-    session.commit()
-    admin_action(user.id, "driver.moderate", target_user=user_id, approve=bool(body.approve),
-                 gender_verified=dp.gender_verified)
-    if changed:   # итог водителю — только записанный вердикт (после commit)
-        tell_driver_docs_verdict(session, user_id, approved=bool(body.approve))
-    return {
+    target, dp, apply = require_driver_review(session, user_id, body.review_version,
+                                               approve=body.approve, gender_verified=body.gender_verified)
+    if apply:
+        changed = set_driver_docs_verdict(session, target, dp, approved=body.approve)
+        if body.approve and body.gender_verified is not None:
+            dp.gender_verified = body.gender_verified and (target.gender or "") in ("female", "male")
+    result = {
         "user_id": user_id, "verified": target.verified, "docs_status": dp.docs_status,
         "gender_verified": dp.gender_verified,
     }
+    if apply:
+        moderator = user.id
+        session.commit()
+        admin_action(moderator, "driver.moderate", target_user=user_id, approve=body.approve,
+                     gender_verified=result["gender_verified"])
+        if changed:
+            tell_driver_docs_verdict(session, user_id, approved=body.approve)
+    return result
