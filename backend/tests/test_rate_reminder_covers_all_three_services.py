@@ -16,7 +16,7 @@ from datetime import timedelta
 import pytest
 from sqlmodel import Session, select
 
-from app import rate_reminder
+from app import rate_reminder, services
 from app.config import settings
 from app.db import engine
 from app.models import (
@@ -44,8 +44,8 @@ def pushes(monkeypatch):
     ровно та дыра, что была в волне 193."""
     sent: list = []
     monkeypatch.setattr(
-        rate_reminder, "push_notification",
-        lambda session, uid, ntype, title_ru, title_ba, body_ru, body_ba, **kw:
+        services, "_send_notification_push",
+        lambda session, uid, ntype, title_ru, title_ba, body_ru, body_ba, *_ref, **kw:
             sent.append((uid, title_ru, title_ba, body_ru, body_ba)))
     return sent
 

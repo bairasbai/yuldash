@@ -56,18 +56,9 @@ internal fun rideStopLookupQuery(value: String): String? {
     return base.joinToString(" ").takeIf(::plainRideStopText)
 }
 
-private fun foldRideStop(value: String): String = value.trim().lowercase(java.util.Locale.ROOT).map {
-    when (it) {
-        'ё' -> 'е'; 'ә' -> 'а'; 'ө' -> 'о'; 'ү' -> 'у'; 'һ' -> 'х'; 'ҙ' -> 'з'
-        'ҫ' -> 'с'; 'ң' -> 'н'; 'ғ' -> 'г'; 'ҡ' -> 'к'; else -> it
-    }
-}.joinToString("")
+internal fun rideStopName(value: String): String = stripSettlementPrefix(value.substringBefore('('))
 
-internal fun rideStopName(value: String): String = value.substringBefore('(').trim()
-    .replace(Regex("^(?:(?:д|дер|с|п|пос|пгт|г)\\.\\s*|(?:деревня|село|посёлок|поселок|пгт|аул)\\s+)", RegexOption.IGNORE_CASE), "")
-    .trim()
-
-internal fun rideStopKey(value: String): String = foldRideStop(rideStopName(value))
+internal fun rideStopKey(value: String): String = foldSettlementLabel(rideStopName(value))
 
 private fun rideStopDistrict(value: String): String = value.trim().takeIf { it.endsWith(')') }
     ?.substringAfterLast('(', "")?.dropLast(1)?.trim().orEmpty()
@@ -85,7 +76,7 @@ internal fun rideStopIsEndpoint(settlement: SettlementDto, endpoints: List<Strin
         if (rideStopKey(endpoint) !in names) false else {
             val district = rideStopDistrict(endpoint)
             // Без района одинаковое имя не разрешает угадать другой населённый пункт.
-            district.isBlank() || foldRideStop(district) == foldRideStop(settlement.district.orEmpty())
+            district.isBlank() || foldSettlementLabel(district) == foldSettlementLabel(settlement.district.orEmpty())
         }
     }
 }
@@ -107,7 +98,7 @@ internal suspend fun resolveRideStops(
         val district = rideStopDistrict(raw)
         val matches = search(query).filter { s ->
             listOfNotNull(s.nameRu, s.nameBa).any { rideStopKey(it) == name } &&
-                (district.isBlank() || foldRideStop(s.district.orEmpty()) == foldRideStop(district))
+                (district.isBlank() || foldSettlementLabel(s.district.orEmpty()) == foldSettlementLabel(district))
         }.distinctBy { it.id }
         val selected = matches.singleOrNull() ?: throw RideStopException(RideStopProblem.Invalid)
         if (rideStopIsEndpoint(selected, listOf(from, to))) throw RideStopException(RideStopProblem.Endpoint)

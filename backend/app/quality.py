@@ -22,6 +22,7 @@
 from datetime import datetime, timedelta
 from typing import Optional
 
+from sqlalchemy import case, or_, update
 from sqlmodel import Session, select
 
 from .config import settings
@@ -84,38 +85,49 @@ def _profile(session: Session, user_id: int) -> Optional[DriverProfile]:
     return session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)).first()
 
 
-def taxi_pause_until(session: Session, user_id: int, now: Optional[datetime] = None) -> Optional[datetime]:
-    """Действующая пауза такси по качеству: datetime конца или None (можно возить)."""
+def _active_taxi_pause(session: Session, user_id: int, now: Optional[datetime]) -> Optional[DriverProfile]:
     now = now or utcnow()
     prof = _profile(session, user_id)
     if prof is not None and prof.taxi_paused_until is not None and prof.taxi_paused_until > now:
-        return prof.taxi_paused_until
+        return prof
     return None
 
 
-def taxi_pause_message() -> tuple:
-    """Тёплый текст гейта ПАРОЙ (ru, ba).
+def taxi_pause_until(session: Session, user_id: int, now: Optional[datetime] = None) -> Optional[datetime]:
+    """Действующая пауза такси по качеству: datetime конца или None (можно возить)."""
+    prof = _active_taxi_pause(session, user_id, now)
+    return prof.taxi_paused_until if prof is not None else None
 
-    Раньше оба языка склеивались через « · » в одну строку и уходили обычным HTTPException.
-    Клиент такую строку показать не умеет и подменяет её общим «нет доступа» — башкироязычный
-    водитель видел «Был эшкә рөхсәт юҡ» вместо объяснения про паузу (аудит сценариев 30.08).
-    """
-    return ("Такси на паузе до разбора жалоб. Попутка работает как обычно 💚 "
-            "Детали — в кабинете, вопросы — в поддержку.",
-            "Такси ялыуҙарҙы тикшергәнсе паузала. Юлдаш ғәҙәттәгесә эшләй 💚 "
-            "Ентеклеләр — кабинетта, һорауҙар — ярҙам хеҙмәтенә.")
+
+def taxi_pause_message(reason: Optional[str] = None) -> tuple[str, str]:
+    """Текст гейта на русском и башкирском по сохранённой причине паузы."""
+    if reason == PAUSE_REASON_REVIEW:
+        ru = "Пауза такси связана с серьёзной жалобой."
+        ba = "Такси паузаһы етди ялыу менән бәйле."
+    elif reason == PAUSE_REASON_REPORTS:
+        ru = "Такси на паузе из-за нескольких подтверждённых жалоб."
+        ba = "Бер нисә раҫланған ялыу арҡаһында такси паузала."
+    elif reason == PAUSE_REASON_ADMIN:
+        ru = "Поддержка поставила такси на паузу."
+        ba = "Ярдам хеҙмәте таксины паузаға ҡуйҙы."
+    else:
+        ru = "Такси на паузе."
+        ba = "Такси паузала."
+    return (f"{ru} Попутка работает как обычно 💚 Детали — в кабинете, вопросы — в поддержку.",
+            f"{ba} Юлдаш ғәҙәттәгесә эшләй 💚 Ентеклеләр — кабинетта, һорауҙар — ярҙам хеҙмәтенә.")
 
 
 def guard_taxi_quality(session: Session, driver_id: int, now: Optional[datetime] = None) -> None:
     """Гейт такси по качеству (в стиле долгового/отдыха): presence/offer/accept.
     Активный заказ НЕ рубим (переходы arrived/onboard/done через гейт не ходят)."""
-    if taxi_pause_until(session, driver_id, now) is not None:
-        raise herr(403, *taxi_pause_message())
+    prof = _active_taxi_pause(session, driver_id, now)
+    if prof is not None:
+        raise herr(403, *taxi_pause_message(prof.taxi_pause_reason))
 
 
 def under_severe_review(session: Session, user_id: int,
                         now: Optional[datetime] = None) -> bool:
-    """Идёт ли прямо сейчас разбор ТЯЖЁЛОЙ жалобы на этого человека.
+    """Действует ли ограничение платной работы из-за тяжёлой жалобы.
 
     Тяжёлая — это `SEVERE_CATEGORIES`: угроза безопасности, высадил в пути, опасное вождение.
     По ним сервис не ждёт накопления, а снимает человека с работы немедленно и зовёт живого
@@ -131,22 +143,20 @@ def under_severe_review(session: Session, user_id: int,
 
 
 def severe_review_message() -> tuple:
-    """Текст для платной работы на время разбора — ПАРОЙ (ru, ba).
+    """Двуязычное объяснение активного ограничения платной работы.
 
     Пришёл из волны 214 одной склеенной строкой «RU · BA». Такую строку клиент показать не
     умеет и подменяет общим «нет доступа»: башкироязычный водитель видел «Был эшкә рөхсәт
     юҡ» вместо объяснения — ровно то, что чинилось у отдыха и паузы по качеству
     (аудит сценариев 30.08). Правило одно на все отказы: пара, а не склейка.
     """
-    return ("Идёт разбор жалобы — решает живой человек. Пока он не закончил, платные рейсы "
-            "на паузе. Попутка работает как обычно 💚",
-            "Ялыу тикшерелә — тере кеше хәл итә. Ул бөткәнсе түләүле рейстар паузала. "
-            "Юлдаш ғәҙәттәгесә эшләй 💚")
+    return ("Платные рейсы на паузе из-за серьёзной жалобы. Попутка работает как обычно 💚",
+            "Етди ялыу арҡаһында түләүле рейстар паузала. Юлдаш ғәҙәттәгесә эшләй 💚")
 
 
 def guard_not_under_severe_review(session: Session, user_id: int,
                                   now: Optional[datetime] = None) -> None:
-    """Гейт платной работы на время разбора тяжёлой жалобы (волна 214).
+    """Гейт платной работы при действующей паузе из-за тяжёлой жалобы.
 
     Стоит на такси (через `guard_taxi_quality`, где перекрыто более широкой паузой) И на
     курьерской двери. Раньше пауза жила только в такси-гейте: на человека жаловались
@@ -171,19 +181,35 @@ def pause_taxi(session: Session, user_id: int, hours: Optional[int] = None,
                reason: str = PAUSE_REASON_ADMIN, now: Optional[datetime] = None) -> Optional[DriverProfile]:
     """Поставить такси на паузу (пауза только УДЛИНЯЕТСЯ — короткая не съедает длинную).
     hours=None → «до разбора» (REVIEW_PAUSE_DAYS). Нет профиля водителя → None (пассажир)."""
-    now = now or utcnow()
-    prof = _profile(session, user_id)
-    if prof is None:
-        return None
+    profile, applied = _extend_taxi_pause(session, user_id, hours, reason, now or utcnow())
+    if applied is not None:
+        _tell_about_pause(session, user_id, applied, hours)
+    return profile
+
+
+def _extend_taxi_pause(session: Session, user_id: int, hours: Optional[int], reason: str,
+                       now: datetime, *, defer_commit: bool = False) -> tuple[Optional[DriverProfile], Optional[str]]:
     until = now + (timedelta(hours=hours) if hours is not None else timedelta(days=REVIEW_PAUSE_DAYS))
-    if prof.taxi_paused_until is None or until > prof.taxi_paused_until:
-        prof.taxi_paused_until = until
-        prof.taxi_pause_reason = reason
-        session.add(prof)
+    pause_reason = reason
+    if reason == PAUSE_REASON_REPORTS:
+        # Разбор тяжёлой жалобы продолжает ограничивать и такси, и курьерскую работу.
+        pause_reason = case((
+            (DriverProfile.taxi_pause_reason == PAUSE_REASON_REVIEW) & (DriverProfile.taxi_paused_until > now),
+            PAUSE_REASON_REVIEW,
+        ), else_=reason)
+    applied = session.execute(
+        update(DriverProfile)
+        .where(
+            DriverProfile.user_id == user_id,
+            or_(DriverProfile.taxi_paused_until.is_(None), DriverProfile.taxi_paused_until < until),
+        )
+        .values(taxi_paused_until=until, taxi_pause_reason=pause_reason)
+        .returning(DriverProfile.taxi_pause_reason)
+        .execution_options(synchronize_session=False)
+    ).scalar_one_or_none()
+    if not defer_commit:
         session.commit()
-        session.refresh(prof)
-        _tell_about_pause(session, user_id, reason, hours)
-    return prof
+    return _profile(session, user_id), applied
 
 
 def _tell_about_pause(session: Session, user_id: int, reason: str, hours: Optional[int]) -> None:
@@ -228,16 +254,18 @@ def unpause_taxi(session: Session, user_id: int) -> Optional[DriverProfile]:
         session.add(prof)
         session.commit()
         session.refresh(prof)
-        # И о снятии тоже говорим. Молчание тут стоит человеку денег: пауза кончилась или
-        # её сняли как ошибочную, а он про это не знает и не выходит на линию (волна 83).
-        push_notification(
-            session, user_id, "safety",
-            "Такси снова доступно", "Такси кире асыҡ",
-            "Пауза снята — можно принимать заказы 💚",
-            "Пауза алынды — заказдарҙы ала алаһың 💚",
-            ref_kind="debt", ref_id=user_id,
-        )
+        tell_taxi_available(session, user_id)
     return prof
+
+
+def tell_taxi_available(session: Session, user_id: int) -> None:
+    push_notification(
+        session, user_id, "safety",
+        "Такси снова доступно", "Такси кире асыҡ",
+        "Пауза снята — можно принимать заказы 💚",
+        "Пауза алынды — заказдарҙы ала алаһың 💚",
+        ref_kind="debt", ref_id=user_id,
+    )
 
 
 # ------------------------------ жалобы: создание / разбор ------------------------------
@@ -293,8 +321,8 @@ def tell_report_decision(session: Session, report: Report, confirmed: bool) -> N
         push_notification(
             session, report.target_user_id, "safety",
             "Жалоба не подтвердилась", "Ялыу раҫланманы",
-            "Разбор закончен, нарушения не нашли. Ограничений нет — работай спокойно 💚",
-            "Тикшереү тамамланды, боҙоу табылманы. Сикләүҙәр юҡ — тыныс эшлә 💚",
+            "Разбор этой жалобы закончен, нарушения не нашли. Статус ограничений — в кабинете.",
+            "Был ялыуҙы тикшереү тамамланды, боҙоу табылманы. Сикләүҙәр тураһында — кабинетта.",
         )
 
 
@@ -324,7 +352,21 @@ def escalate_severe(session: Session, report: Report, reporter: User) -> None:
         parcel_id=report.parcel_id,
     )
     if tied_to_trip:
-        pause_taxi(session, report.target_user_id, hours=None, reason=PAUSE_REASON_REVIEW)
+        _lock_review_profile(session, report.target_user_id)
+        profile, applied = _extend_taxi_pause(session, report.target_user_id, None, PAUSE_REASON_REVIEW, utcnow())
+        if applied is not None:
+            _tell_about_pause(session, report.target_user_id, applied, None)
+            pause_info = "Такси цели на паузе до разбора."
+        elif profile is None:
+            pause_info = "Пауза такси не поставлена, профиля водителя нет. / Йөрөтөүсе профиле юҡ."
+        else:
+            pause_info = "Действует прежняя пауза такси. / Таксиҙың элекке паузаһы ғәмәлдә."
+    else:
+        session.commit()
+        pause_info = (
+            "⚠️ Жалоба БЕЗ общей поездки — паузу автоматически не ставим (иначе так можно "
+            "выключить любого водителя). Реши вручную."
+        )
     target = session.get(User, report.target_user_id)
     ru, _ = category_label(report.category)
     notify_admin_telegram(
@@ -334,12 +376,7 @@ def escalate_severe(session: Session, report: Report, reporter: User) -> None:
         f"{target.phone if target else '—'})\n"
         f"От: {reporter.name or '—'} (id {reporter.id})\n"
         f"Детали: {report.reason or '—'}\n"
-        # Честная строка вместо всегда-одинаковой: без общей поездки паузы НЕТ, и админ
-        # должен это видеть сразу — иначе решит, что человек уже отстранён, и не поспешит.
-        + ("Такси цели на паузе до разбора. Разбор: /admin/reports"
-           if tied_to_trip else
-           "⚠️ Жалоба БЕЗ общей поездки — паузу автоматически не ставим (иначе так можно "
-           "выключить любого водителя). Реши вручную. Разбор: /admin/reports")
+        f"{pause_info} Разбор: /admin/reports"
     )
 
 
@@ -357,7 +394,8 @@ def resolved_report_times(session: Session, target_id: int, since: datetime,
             if categories is None or r.category in categories]
 
 
-def apply_ladder_after_resolve(session: Session, target_id: int, now: Optional[datetime] = None) -> bool:
+def apply_ladder_after_resolve(session: Session, target_id: int, now: Optional[datetime] = None,
+                               *, defer_commit: bool = False) -> bool:
     """🔴 ≥ quality_pause_reports resolved-жалоб за quality_window_days → авто-пауза такси
     quality_pause_hours + пуш. Возврат: поставили ли паузу этим вызовом."""
     now = now or utcnow()
@@ -365,14 +403,18 @@ def apply_ladder_after_resolve(session: Session, target_id: int, now: Optional[d
     times = resolved_report_times(session, target_id, since)
     if len(times) < settings.quality_pause_reports:
         return False
-    prof = pause_taxi(session, target_id, hours=settings.quality_pause_hours,
-                      reason=PAUSE_REASON_REPORTS, now=now)
-    if prof is None:
-        return False
     h = settings.quality_pause_hours
+    _, applied = _extend_taxi_pause(session, target_id, h, PAUSE_REASON_REPORTS, now, defer_commit=defer_commit)
+    if applied is not None and not defer_commit:
+        tell_ladder_pause(session, target_id)
+    return applied is not None
+
+
+def tell_ladder_pause(session: Session, target_id: int) -> None:
     # Это наказание: человека отключили от заработка. Проверено пробой — записей у него было
     # НОЛЬ, он узнавал о паузе, упершись в закрытые заказы (аудит 2026-08-08, волна 20).
     # Заодно тексты разъехались по языкам: раньше в одном пуше шли оба через « · ».
+    h = settings.quality_pause_hours
     push_notification(
         session, target_id, "safety",
         "Такси на паузе", "Такси паузала",
@@ -382,24 +424,61 @@ def apply_ladder_after_resolve(session: Session, target_id: int, now: Optional[d
         f"Юлдаш ғәҙәттәгесә эшләй 💚 Үҙ һүҙең булһа — ярҙам хеҙмәтенә яҙ.",
         ref_kind="debt", ref_id=target_id,
     )
-    return True
 
 
-def maybe_release_review_pause(session: Session, target_id: int) -> None:
-    """После reject тяжёлой жалобы: если пауза стояла «до разбора» и других открытых
-    тяжёлых жалоб на цель нет — снимаем (честность: отклонили → не наказываем)."""
-    prof = _profile(session, target_id)
-    if prof is None or prof.taxi_pause_reason != PAUSE_REASON_REVIEW:
-        return
-    open_severe = session.exec(
-        select(Report).where(
-            Report.target_user_id == target_id,
-            Report.status.in_(["new", "reviewing"]),
+def _lock_review_profile(session: Session, target_id: int) -> None:
+    # В PostgreSQL следующий запрос увидит жалобы, сохранённые владельцем этого замка.
+    session.exec(select(DriverProfile.id).where(DriverProfile.user_id == target_id).with_for_update()).first()
+
+
+def _open_severe_reports(target_id: int):
+    return select(Report.id).where(
+        Report.target_user_id == target_id,
+        Report.status.in_(["new", "reviewing"]),
+        Report.category.in_(SEVERE_CATEGORIES),
+    ).exists()
+
+
+def keep_review_pause(session: Session, target_id: int, resolved_at: datetime) -> bool:
+    """Ограничить срок паузы в транзакции решения по тяжёлой жалобе."""
+    _lock_review_profile(session, target_id)
+    until = resolved_at + timedelta(hours=settings.quality_pause_hours)
+    return session.execute(
+        update(DriverProfile)
+        .where(
+            DriverProfile.user_id == target_id,
+            DriverProfile.taxi_pause_reason == PAUSE_REASON_REVIEW,
+            or_(DriverProfile.taxi_paused_until.is_(None), DriverProfile.taxi_paused_until > until),
+            ~_open_severe_reports(target_id),
         )
-    ).all()
-    if any(r.category in SEVERE_CATEGORIES for r in open_severe):
-        return
-    unpause_taxi(session, target_id)
+        .values(taxi_paused_until=until)
+        .returning(DriverProfile.id)
+        .execution_options(synchronize_session=False)
+    ).scalar_one_or_none() is not None
+
+
+def maybe_release_review_pause(session: Session, target_id: int, *,
+                               now: Optional[datetime] = None, defer_commit: bool = False) -> bool:
+    """Снять действующую паузу, если открытых тяжёлых жалоб больше нет."""
+    now = now or utcnow()
+    _lock_review_profile(session, target_id)
+    released = session.execute(
+        update(DriverProfile)
+        .where(
+            DriverProfile.user_id == target_id,
+            DriverProfile.taxi_pause_reason == PAUSE_REASON_REVIEW,
+            DriverProfile.taxi_paused_until > now,
+            ~_open_severe_reports(target_id),
+        )
+        .values(taxi_paused_until=None, taxi_pause_reason=None)
+        .returning(DriverProfile.id)
+        .execution_options(synchronize_session=False)
+    ).scalar_one_or_none() is not None
+    if not defer_commit:
+        session.commit()
+        if released:
+            tell_taxi_available(session, target_id)
+    return released
 
 
 # ------------------------------ пассажирские страйки (механика B3) ------------------------------
@@ -465,33 +544,37 @@ def maybe_low_rating_advice(session: Session, ratee_id: int, avg: float,
 
 # ------------------------------ право объяснения: /me/restrictions ------------------------------
 def restrictions_payload(session: Session, user: User, now: Optional[datetime] = None) -> dict:
-    """Активные ограничения пользователя — что, почему (категория, БЕЗ автора), до когда.
+    """Активные ограничения пользователя — что, почему и до когда.
     Пусто → items=[]. Попутка не ограничивается никогда — это прямо написано в тексте."""
     now = now or utcnow()
     items: list[dict] = []
-    prof = _profile(session, user.id)
-    if prof is not None and prof.taxi_paused_until is not None and prof.taxi_paused_until > now:
-        # Категория последней жалобы, породившей паузу (актуальная причина — без автора).
-        last = session.exec(
-            select(Report).where(
-                Report.target_user_id == user.id,
-                Report.status.in_(["new", "reviewing", "resolved"]),
-            ).order_by(Report.id.desc())
-        ).first()
-        ru, ba = category_label(last.category) if last else ("", "")
-        review = prof.taxi_pause_reason == PAUSE_REASON_REVIEW
+    review = session.exec(
+        select(DriverProfile, _open_severe_reports(user.id)).where(
+            DriverProfile.user_id == user.id, DriverProfile.taxi_paused_until > now,
+        )
+    ).first()
+    if review is not None:
+        prof, has_open_severe = review
+        reason = prof.taxi_pause_reason or PAUSE_REASON_ADMIN
+        review_pending = reason == PAUSE_REASON_REVIEW and has_open_severe
+        note_ru, note_ba = "Попутка работает как обычно.", "Юлдаш ғәҙәттәгесә эшләй."
+        if review_pending:
+            note_ru = f"Пауза связана с разбором жалобы. {note_ru}"
+            note_ba = f"Пауза ялыуҙы тикшереү менән бәйле. {note_ba}"
+        elif reason == PAUSE_REASON_REVIEW:
+            note_ru = f"Пауза связана с серьёзной жалобой. {note_ru}"
+            note_ba = f"Пауза етди ялыу менән бәйле. {note_ba}"
+        elif reason == PAUSE_REASON_REPORTS:
+            note_ru = f"Пауза из-за нескольких подтверждённых жалоб. {note_ru}"
+            note_ba = f"Пауза бер нисә раҫланған ялыу арҡаһында. {note_ba}"
         items.append({
             "kind": "taxi_pause",
-            "reason": prof.taxi_pause_reason or PAUSE_REASON_ADMIN,
-            "category": (last.category if last else None),
-            "category_ru": ru, "category_ba": ba,
-            # «до разбора» не показываем как дату через 10 лет — until=None, ждём человека.
-            "until": (None if review else prof.taxi_paused_until.isoformat()),
+            "reason": reason,
+            # У профиля нет связи с жалобой, вызвавшей эту паузу.
+            "category": None, "category_ru": "", "category_ba": "",
+            "until": None if review_pending else prof.taxi_paused_until.isoformat(),
             "title_ru": "Такси на паузе", "title_ba": "Такси паузала",
-            "note_ru": ("Идёт разбор жалобы — решает живой человек. Попутка работает как обычно."
-                        if review else "Попутка работает как обычно."),
-            "note_ba": ("Ялыу тикшерелә — тере кеше хәл итә. Юлдаш ғәҙәттәгесә эшләй."
-                        if review else "Юлдаш ғәҙәттәгесә эшләй."),
+            "note_ru": note_ru, "note_ba": note_ba,
         })
     # Пауза офферов за брошенные ПРИНЯТЫЕ заказы (разбор №2). Без этой строки водитель стоял бы
     # на линии с зелёным тумблером три часа тишины и не понял бы, что это не сбой связи:

@@ -25,9 +25,10 @@ const copy = {
   },
 };
 class FixtureApiError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code = "") {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 globalThis.__support277 = { errorClass: FixtureApiError };
@@ -147,6 +148,22 @@ for (const [language, words] of Object.entries(copy)) {
       } finally {
         close();
       }
+    }
+  });
+
+  await checks.test(language + ": ожидающий счёт объясняет отказ без нового перевода", async () => {
+    const conflict = language === "ru" ? "Платёж №27737 ещё не подтверждён." : "№27737 түләүе әле раҫланмаған.";
+    for (const code of ["prior_invoice_pending", ""]) {
+      const { view, state, close } = open(Screen, () => { throw new FixtureApiError(409, conflict, code); });
+      try {
+        await submit(view.tree).props.onClick();
+        await view.settle();
+        assert.equal(alert(view.tree), code ? conflict : words.uncertain);
+        assert.equal(Boolean(submit(view.tree).props.disabled), !code);
+        assert.deepEqual(state.calls, [preset]);
+        assert.deepEqual(state.remembers, []);
+        assert.deepEqual(state.redirects, []);
+      } finally { close(); }
     }
   });
 

@@ -12,9 +12,13 @@
 from __future__ import annotations
 
 import enum
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import Boolean, Column, DateTime, Float, Integer, Numeric, String, Text
+from sqlalchemy import Boolean, Column, DateTime, Float, Integer, MetaData, Numeric, String, Table, Text, inspect
+
+from sqlalchemy.exc import ProgrammingError
 
 from app import db
 
@@ -78,6 +82,110 @@ def test_инициализация_базы_повторяема():
     # init_db зовётся при каждом старте процесса; на нескольких воркерах — одновременно.
     db.init_db()
     db.init_db()
+
+
+@pytest.fixture
+def schema_startup(monkeypatch):
+    engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+    calls = []
+    monkeypatch.setattr(db, "engine", engine)
+    monkeypatch.setattr(db, "settings", SimpleNamespace(is_prod=True))
+    monkeypatch.setattr(db, "_migrate_sqlite_add_columns", lambda: calls.append("migrate"))
+    return engine, calls
+
+
+def ddl_error(code):
+    original = RuntimeError("synthetic driver diagnostic")
+    original.pgcode = code
+    return ProgrammingError("synthetic statement", None, original)
+
+
+def test_startup_retries_duplicate_table_then_migrates(monkeypatch, schema_startup, caplog):
+    engine, calls = schema_startup
+
+    def create_all(target):
+        assert target is engine
+        calls.append("create")
+        if len(calls) == 1:
+            raise ddl_error("42P07")
+
+    monkeypatch.setattr(db.SQLModel.metadata, "create_all", create_all)
+    db.init_db()
+
+    assert calls == ["create", "create", "migrate"]
+    assert "42P07" in caplog.text
+    assert "synthetic driver diagnostic" not in caplog.text
+
+
+@pytest.mark.parametrize(("dialect", "code"), [
+    ("postgresql", "42501"),
+    ("postgresql", None),
+    ("sqlite", "42P07"),
+])
+def test_startup_propagates_other_programming_errors(monkeypatch, schema_startup, dialect, code):
+    engine, calls = schema_startup
+    engine.dialect.name = dialect
+    failure = ddl_error(code)
+
+    def create_all(_engine):
+        calls.append("create")
+        raise failure
+
+    monkeypatch.setattr(db.SQLModel.metadata, "create_all", create_all)
+    with pytest.raises(ProgrammingError) as raised:
+        db.init_db()
+
+    assert raised.value is failure
+    assert calls == ["create"]
+
+
+def test_startup_propagates_duplicate_table_after_one_retry(monkeypatch, schema_startup):
+    _engine, calls = schema_startup
+    first = ddl_error("42P07")
+    second = ddl_error("42P07")
+
+    def create_all(_engine):
+        calls.append("create")
+        raise first if len(calls) == 1 else second
+
+    monkeypatch.setattr(db.SQLModel.metadata, "create_all", create_all)
+    with pytest.raises(ProgrammingError) as raised:
+        db.init_db()
+
+    assert raised.value is second
+    assert calls == ["create", "create"]
+
+
+@pytest.mark.skipif(db.engine.dialect.name != "postgresql", reason="requires transactional PostgreSQL DDL")
+def test_postgres_startup_recreates_a_table_rolled_back_with_duplicate(monkeypatch):
+    engine = db.engine
+    metadata = MetaData()
+    suffix = uuid4().hex
+    missing = Table(f"startup_missing_{suffix}", metadata, Column("id", Integer, primary_key=True))
+    existing = Table(f"startup_exists_{suffix}", metadata, Column("id", Integer, primary_key=True))
+    attempts = []
+
+    def create_all(target):
+        assert target is engine
+        attempts.append(target)
+        if len(attempts) == 1:
+            with engine.begin() as connection:
+                missing.create(connection)
+                existing.create(connection)
+        else:
+            assert not inspect(engine).has_table(missing.name)
+            metadata.create_all(engine)
+
+    existing.create(engine)
+    try:
+        monkeypatch.setattr(db, "settings", SimpleNamespace(database_url="postgresql://", is_prod=True))
+        monkeypatch.setattr(db.SQLModel.metadata, "create_all", create_all)
+        db.init_db()
+        assert attempts == [engine, engine]
+        assert inspect(engine).has_table(missing.name)
+        assert inspect(engine).has_table(existing.name)
+    finally:
+        metadata.drop_all(engine)
 
 
 def test_сессия_отдаётся_и_закрывается():

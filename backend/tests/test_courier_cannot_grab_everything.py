@@ -17,7 +17,8 @@ from sqlmodel import Session
 
 from app.config import settings
 from app.db import engine
-from app.models import ParcelDelivery, UserRole
+from app.models import ParcelDelivery, User, UserRole
+from app.routers import parcels
 from app.timeutil import utcnow
 
 
@@ -103,3 +104,33 @@ def test_other_couriers_parcels_do_not_count(client, user_factory, low_cap):
 
     assert client.post(f"/parcels/{_parcel(sender['id'])}/accept",
                        headers=mine["auth"]).status_code == 200, "чужие посылки посчитали моими"
+
+
+@pytest.mark.skipif(engine.dialect.name != "sqlite", reason="SQLite has no row locks")
+def test_sqlite_rechecks_the_cap_when_another_accept_commits(client, user_factory, low_cap, monkeypatch):
+    sender = user_factory("Synthetic Sender")
+    courier = user_factory("Synthetic Courier", role=UserRole.driver)
+    for _ in range(low_cap - 1):
+        _parcel(sender["id"], courier_id=courier["id"], status="returning")
+    first_id, other_id = (_parcel(sender["id"]) for _ in range(2))
+    check_evidence = parcels.guard_own_evidence
+    accepted_elsewhere = []
+
+    def finish_other_accept(*args, **kwargs):
+        if not accepted_elsewhere:
+            accepted_elsewhere.append(other_id)
+            with Session(engine) as other:
+                user = other.get(User, courier["id"])
+                accepted = parcels.parcel_accept(other_id, user=user, session=other)
+                assert accepted["courier_id"] == courier["id"]
+        check_evidence(*args, **kwargs)
+
+    monkeypatch.setattr(parcels, "guard_own_evidence", finish_other_accept)
+    response = client.post(f"/parcels/{first_id}/accept", headers=courier["auth"])
+
+    assert response.status_code == 429, response.text
+    assert accepted_elsewhere == [other_id]
+    with Session(engine) as session:
+        first, other = (session.get(ParcelDelivery, pid) for pid in (first_id, other_id))
+        assert (first.status, first.courier_id) == ("created", None)
+        assert (other.status, other.courier_id) == ("accepted", courier["id"])

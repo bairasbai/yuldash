@@ -37,15 +37,21 @@ from test_api import _ride
 APP = Path(__file__).resolve().parents[1] / "app"
 
 
+def _город_витрины(водитель) -> str:
+    return f"ВитринаОт{водитель['id']}"
+
+
 @pytest.fixture
 def поездка(client, user_factory):
     водитель = user_factory("ВитринаВодитель", role=UserRole.driver)
     пассажир = user_factory("ВитринаПассажир")
     посторонний = user_factory("ВитринаПосторонний")
-    ride_id = _ride(client, водитель, comment=ЛИЧНОЕ)
-    bid = client.post("/bookings", headers=пассажир["auth"],
-                      json={"ride_id": ride_id, "seats": 1}).json()["id"]
-    client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    ride_id = _ride(client, водитель, from_city=_город_витрины(водитель), comment=ЛИЧНОЕ)
+    бронь = client.post("/bookings", headers=пассажир["auth"], json={"ride_id": ride_id, "seats": 1})
+    assert бронь.status_code == 200, бронь.text
+    bid = бронь.json()["id"]
+    подтверждение = client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    assert подтверждение.status_code == 200, подтверждение.text
     return водитель, пассажир, посторонний, ride_id, bid
 
 
@@ -53,15 +59,19 @@ def _следы(текст: str) -> list[str]:
     return [с for с in СЛЕДЫ if с in текст]
 
 
-@pytest.mark.parametrize("дверь", [
-    "/rides",
-    "/rides/near?lat=52.9&lng=58.6",
+@pytest.mark.parametrize(("дверь", "параметры"), [
+    ("/rides", {}),
+    ("/rides/near", {"lat": 52.9, "lng": 58.6}),
 ])
-def test_гость_не_выкачивает_адреса_района_лентой(client, поездка, дверь):
-    """Главное: без аккаунта нельзя собрать адреса и телефоны водителей списком."""
-    r = client.get(дверь)
+def test_гость_не_выкачивает_адреса_района_лентой(client, поездка, дверь, параметры):
+    """Сначала убеждаемся, что публикация видна, затем проверяем очистку."""
+    водитель, _, _, ride_id, _ = поездка
+    r = client.get(дверь, params={**параметры, "from_city": _город_витрины(водитель)})
 
     assert r.status_code == 200, r.text
+    данные = r.json()
+    поездки = данные["items"] if дверь == "/rides/near" else данные
+    assert any(item["id"] == ride_id for item in поездки), "тестовая поездка не попала в ответ"
     assert not _следы(r.text), (
         f"{дверь} отдаёт гостю {_следы(r.text)}: адреса и телефоны водителей района "
         "выкачиваются одним запросом, без регистрации"
@@ -70,11 +80,15 @@ def test_гость_не_выкачивает_адреса_района_лент
 
 def test_страница_для_шеринга_тоже_молчит(client, поездка):
     """Ссылкой на поездку делятся в общем чате села — она заведомо уходит дальше своих."""
-    *_, ride_id, _ = поездка
+    водитель, _, _, ride_id, _ = поездка
 
     превью = client.get(f"/r/{ride_id}/preview")
     страница = client.get(f"/r/{ride_id}")
 
+    assert превью.status_code == 200, превью.text
+    assert превью.json()["id"] == ride_id
+    assert страница.status_code == 200, страница.text
+    assert _город_витрины(водитель) in страница.text
     assert not _следы(превью.text), f"превью для шеринга сливает {_следы(превью.text)}"
     assert not _следы(страница.text), f"страница поездки сливает {_следы(страница.text)}"
 
@@ -85,7 +99,8 @@ def test_посторонний_с_аккаунтом_тоже_не_видит(c
 
     r = client.get(f"/rides/{ride_id}", headers=посторонний["auth"])
 
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
+    assert r.json()["id"] == ride_id
     assert not _следы(r.text), (
         f"зарегистрированный посторонний видит {_следы(r.text)} — защита стоит ровно "
         "до бесплатной регистрации"
@@ -113,21 +128,32 @@ def test_свой_видит_ориентир_целиком(client, поезд�
 
 
 def test_отменённая_бронь_доступа_не_даёт(client, user_factory):
-    """Иначе адреса района собираются так: забронировал → прочитал → отменил → следующий."""
+    """После отмены прежде доступный ориентир снова скрыт."""
     водитель = user_factory("ВитринаВодитель2", role=UserRole.driver)
-    хитрец = user_factory("ВитринаХитрец")
+    пассажир = user_factory("ВитринаОтмена")
     ride_id = _ride(client, водитель, comment=ЛИЧНОЕ)
-    bid = client.post("/bookings", headers=хитрец["auth"],
-                      json={"ride_id": ride_id, "seats": 1}).json()["id"]
-    client.post(f"/bookings/{bid}/cancel", headers=хитрец["auth"],
-                json={"reason": "plans_changed"})
+    бронь = client.post("/bookings", headers=пассажир["auth"], json={"ride_id": ride_id, "seats": 1})
+    assert бронь.status_code == 200, бронь.text
+    bid = бронь.json()["id"]
 
-    r = client.get(f"/rides/{ride_id}", headers=хитрец["auth"])
+    подтверждение = client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    assert подтверждение.status_code == 200, подтверждение.text
+    assert подтверждение.json()["status"] == "confirmed"
 
-    assert not _следы(r.text), (
-        f"после отмены брони адрес всё ещё виден ({_следы(r.text)}): чтобы собрать адреса "
-        "района, хватит бронировать и сразу отменять"
-    )
+    до_отмены = client.get(f"/rides/{ride_id}", headers=пассажир["auth"])
+    assert до_отмены.status_code == 200, до_отмены.text
+    assert до_отмены.json()["id"] == ride_id
+    assert _следы(до_отмены.json()["comment"]) == list(СЛЕДЫ)
+
+    отмена = client.post(f"/bookings/{bid}/cancel", headers=пассажир["auth"],
+                        json={"reason": "plans_changed"})
+    assert отмена.status_code == 200, отмена.text
+    assert отмена.json()["status"] == "cancelled"
+
+    после_отмены = client.get(f"/rides/{ride_id}", headers=пассажир["auth"])
+    assert после_отмены.status_code == 200, после_отмены.text
+    assert после_отмены.json()["id"] == ride_id
+    assert not _следы(после_отмены.text), "после отмены ориентир всё ещё виден"
 
 
 def test_неподтверждённая_бронь_доступа_не_даёт(client, user_factory):
@@ -147,6 +173,7 @@ def test_неподтверждённая_бронь_доступа_не_даё�
     r = client.get(f"/rides/{ride_id}", headers=ждущий["auth"])
 
     assert r.status_code == 200, r.text
+    assert r.json()["id"] == ride_id
     assert not _следы(r.text), (
         f"бронь «ожидает» открыла {_следы(r.text)}: адрес и телефон водителя видны раньше, "
         "чем он принял пассажира"
@@ -159,14 +186,16 @@ def test_лента_заявок_не_раздаёт_адрес_заявител
     водитель = user_factory("ВитринаВодитель3", role=UserRole.driver)
     заявка = client.post("/requests", headers=пассажирка["auth"], json={
         "from_city": "Баймак", "to_city": "Сибай",
-        "desired_at": "2030-11-02T08:00:00", "seats": 1,
+        "seats": 1,
         "comment": "жду у дома, Баймак ул. Ленина 12, звони +7 999 111-22-33",
     })
     assert заявка.status_code == 200, заявка.text
+    request_id = заявка.json()["id"]
 
     лента = client.get("/requests/feed", headers=водитель["auth"])
 
     assert лента.status_code == 200, лента.text
+    assert any(item["id"] == request_id for item in лента.json()), "тестовая заявка не попала в ответ"
     assert not _следы(лента.text), (
         f"лента заявок отдаёт {_следы(лента.text)}: адрес и телефон женщины читает любой, "
         "кто завёл аккаунт, — ещё до того, как она выбрала водителя"
@@ -180,14 +209,15 @@ def test_заявки_на_карте_моются_так_же_как_лента
     пассажирка = user_factory("КартаЗаявитель")
     водитель = user_factory("КартаВодитель", role=UserRole.driver)
     текст = "за маму, жду у дома, Баймак ул. Ленина 12, звони 917 111-22-33"
-    assert client.post("/requests", headers=пассажирка["auth"], json={
-        "from_city": "Баймак", "to_city": "Сибай",
-        "desired_at": "2030-11-02T08:00:00", "seats": 1, "comment": текст,
-    }).status_code == 200
+    заявка = client.post("/requests", headers=пассажирка["auth"], json={
+        "from_city": "Баймак", "to_city": "Сибай", "seats": 1, "comment": текст,
+    })
+    assert заявка.status_code == 200, заявка.text
+    request_id = заявка.json()["id"]
 
     карта = client.get("/requests/near", headers=водитель["auth"], params={"from_city": "Баймак"})
     assert карта.status_code == 200, карта.text
-    свои = [i for i in карта.json()["items"] if i["from_city"] == "Баймак"]
+    свои = [i for i in карта.json()["items"] if i["id"] == request_id]
     assert свои, "заявка не попала на карту — проверять нечего"
     assert not _следы(карта.text), (
         f"карта заявок отдаёт {_следы(карта.text)}: адрес и телефон видит любой вошедший"
@@ -195,7 +225,10 @@ def test_заявки_на_карте_моются_так_же_как_лента
     assert "за маму" in свои[0]["comment"], "смысл заявки пропал вместе с номером"
 
     сама = client.get("/requests/near", headers=пассажирка["auth"], params={"from_city": "Баймак"})
-    assert any(i["comment"] == текст for i in сама.json()["items"]), "свой текст человек видит целиком"
+    assert сама.status_code == 200, сама.text
+    assert any(i["id"] == request_id and i["comment"] == текст for i in сама.json()["items"]), (
+        "свой текст человек видит целиком"
+    )
 
 
 @pytest.mark.parametrize("номер", [
@@ -239,20 +272,12 @@ def test_номер_через_тире_или_из_контактов_не_ра
     )
 
 
-def test_лента_из_кеша_чистится_так_же():
-    """Вторая дверь той же витрины — и её легко не заметить.
+def test_словарь_поездки_сохраняет_id_и_скрывает_личный_текст():
+    """Публичная проекция принимает словарь, как при чтении кеша."""
+    публичная = public_ride_payload({"id": 1, "comment": ЛИЧНОЕ})
 
-    Лента без фильтров отдаётся из кеша, а там поездка — уже не объект, а простой словарь.
-    Ветка кода другая, и на тестах она молчит: Redis в прогоне выключен, лента идёт напрямую.
-    На проде всё наоборот — из кеша приходит почти каждый запрос ленты. Значит защита,
-    поставленная только в одной ветке, на сервере не работала бы вовсе.
-    """
-    из_кеша = public_ride_payload({"id": 1, "comment": ЛИЧНОЕ})
-
-    assert not _следы(из_кеша["comment"]), (
-        f"поездка из кеша отдаёт {_следы(из_кеша['comment'])}: на сервере лента идёт именно "
-        "этим путём, и защита обошлась бы сама собой"
-    )
+    assert публичная["id"] == 1
+    assert not _следы(публичная["comment"])
 
 
 def test_водитель_после_правки_видит_свой_текст(client, поездка):

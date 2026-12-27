@@ -996,11 +996,11 @@ def create_report(body: ReportIn,
         parcel_id=body.parcel_id,          # привязка к доставке (волна 191)
     )
     session.add(report)
-    session.commit()
-    session.refresh(report)
     # ⛔ Тяжёлая — железно и сразу: пауза такси цели до разбора + Telegram админу (синхронно
     # ставим паузу, уведомления — как есть; notify внутри не роняет запрос).
     quality.escalate_severe(session, report, user)
+    session.commit()
+    session.refresh(report)
     # 🧼 «Грязная машина» разбирается не словами, а фотографией: водителю уходит требование
     # прислать снимок салона за сутки. Прислал чистое — жалоба закрыта без последствий; не
     # прислал или грязно — обычная лестница. Работу требование не ограничивает (решение 30.08).
@@ -1038,87 +1038,38 @@ def admin_resolve_report(report_id: int, body: ResolveIn,
         return _admin_report_out(session, r)
     r.status = "resolved"
     r.resolution = body.resolution or r.resolution
-    r.resolved_at = utcnow()
+    resolved_at = utcnow()
+    r.resolved_at = resolved_at
     session.add(r)
+    target_id = r.target_user_id
+    severe = target_id is not None and r.category in quality.SEVERE_CATEGORIES
+    kept = released = applied = False
+    if severe:
+        if body.keep_pause:
+            kept = quality.keep_review_pause(session, target_id, resolved_at)
+        else:
+            released = quality.maybe_release_review_pause(session, target_id, now=resolved_at, defer_commit=True)
+        applied = quality.apply_ladder_after_resolve(session, target_id, now=resolved_at, defer_commit=True)
     session.commit()
     session.refresh(r)
-    # След в журнале пишем СРАЗУ после решения, до побочных эффектов (списание комиссии,
-    # паузы, письма). Так запись точно останется, даже если побочка упадёт, — и сторож
-    # «каждое админское действие оставляет след» видит её рядом с ручкой (волна 191).
+    # После сохранения решения и паузы пишем журнал до уведомлений и денежных операций.
     admin_action(user.id, "report.resolve", report_id=report_id,
                  target_user=r.target_user_id, category=r.category)
-    # 🔴 Лестница: накопленные resolved-жалобы за окно → авто-пауза (+пуш).
-    #
-    # Было (круг 1): лестница стояла ПОСЛЕ блока «оставить» ниже. На третьей подтверждённой
-    # жалобе за 30 дней (`quality_pause_reports`) она сама зовёт `pause_taxi(72ч,
-    # reason="reports")` своим, чуть более поздним `now` — `pause_taxi` видел это как «нужно
-    # удлинить» и заодно переписывал причину на "reports". Курьерская дверь
-    # (`under_severe_review`) смотрит только на reason=="review" — дверь открывалась в ТОМ ЖЕ
-    # запросе, где админ её только что закрыл.
-    #
-    # Было (круг 2, Б2 повторного ревью): звать лестницу раньше + восстанавливать "review" в
-    # блоке «оставить» помогало только когда лестницу толкает ЭТА ЖЕ (тяжёлая) жалоба. Лестница
-    # считает ЛЮБЫЕ resolved-жалобы за окно — она может перевести reason на "reports" и в
-    # СОВСЕМ ДРУГОМ, не тяжёлом запросе, если прежняя (уже укороченная до 72ч) review-пауза
-    # давно стоит, а лестничные «+72ч от сейчас» успели её перегнать. Блок «оставить» в такой
-    # запрос даже не заходит (категория не тяжёлая) — reason так и оставался "reports".
-    #
-    # Правка: reason="review" — залог того, что ТЕКУЩАЯ тяжёлая жалоба ещё разбирается или
-    # только что подтверждена с «оставить». Лестница не должна его трогать НИКОГДА, независимо
-    # от того, какую жалобу она считает и в каком запросе сработала — запоминаем reason ДО её
-    # вызова и, если был "review", возвращаем обратно после: более строгая причина не слабее от
-    # постороннего порога «3 жалобы за 30 дней».
-    #
-    # Было (круг 3, найдено ревью 12.10): лестница стояла ЗДЕСЬ, до блока «тяжёлая жалоба»
-    # ниже. Подтверждение третьей тяжёлой жалобы обычной кнопкой (keep_pause=false) звало
-    # maybe_release_review_pause ПОСЛЕ лестницы — и та стирала свежую 72-часовую паузу:
-    # водитель получал «пауза 72 ч», а следом «Такси снова доступно». Лестница снова в конце
-    # разбора, как до обхода, — после снятия паузы разбора; защита reason="review" осталась.
-    if r.category in quality.SEVERE_CATEGORIES and r.target_user_id is not None:
-        if body.keep_pause:
-            # «Оставить»: подтверждённая тяжёлая жалоба не должна ОСЛАБИТЬ наказание (N1,
-            # независимое ревью). Старый код звал unpause_taxi() + pause_taxi(72ч,
-            # reason="reports") — тройная дыра:
-            #   1) курьерская дверь (`quality.under_severe_review`) смотрит ТОЛЬКО на
-            #      reason=="review" — смена причины на "reports" открывала платную доставку
-            #      в ту же минуту, хотя опасное вождение только что подтвердили;
-            #   2) unpause_taxi() стирает ЛЮБУЮ паузу безусловно — вторая, ещё не разобранная
-            #      тяжёлая жалоба или более длинная ручная пауза админа слетали к 72 часам;
-            #   3) unpause_taxi() сам шлёт «Такси снова доступно — пауза снята», хотя она
-            #      остаётся — водитель читает «можно работать» и упирается в 403.
-            # Правка: причину не меняем (reason="review" защищён от лестницы ниже), трогаем
-            # только СВОЮ "review"-паузу, и только если других нерешённых тяжёлых жалоб на цель
-            # нет. Ручную ПОСТОРОННЮЮ паузу админа (reason="admin") не трогаем — это не наша
-            # дверь.
-            prof = session.exec(select(DriverProfile).where(
-                DriverProfile.user_id == r.target_user_id)).first()
-            other_open_severe = session.exec(select(Report.id).where(
-                Report.target_user_id == r.target_user_id,
-                Report.id != r.id,
-                Report.status.in_(["new", "reviewing"]),
-                Report.category.in_(quality.SEVERE_CATEGORIES),
-            )).first()
-            if (prof is not None and other_open_severe is None
-                    and prof.taxi_pause_reason == quality.PAUSE_REASON_REVIEW):
-                short_until = utcnow() + timedelta(hours=quality.settings.quality_pause_hours)
-                if prof.taxi_paused_until is None or prof.taxi_paused_until > short_until:
-                    prof.taxi_paused_until = short_until
-                    session.add(prof)
-                    session.commit()
-                    h = quality.settings.quality_pause_hours
-                    push_notification(
-                        session, r.target_user_id, "safety",
-                        "Такси на паузе", "Такси паузала",
-                        f"Жалоба подтверждена. Такси на паузе ещё {h} ч. "
-                        "Попутка работает как обычно 💚",
-                        f"Ялыу раҫланды. Такси тағы {h} сәғәт паузала. "
-                        "Юлдаш ғәҙәттәгесә эшләй 💚",
-                        ref_kind="debt", ref_id=r.target_user_id,
-                    )
-            # Иначе: пауза не наша (admin) или есть ещё одна открытая тяжёлая жалоба —
-            # «оставить» и значит ничего не трогать.
-        else:
-            quality.maybe_release_review_pause(session, r.target_user_id)
+    if kept:
+        h = quality.settings.quality_pause_hours
+        push_notification(
+            session, target_id, "safety",
+            "Такси на паузе", "Такси паузала",
+            f"Жалоба подтверждена. Такси на паузе ещё {h} ч. "
+            "Попутка работает как обычно 💚",
+            f"Ялыу раҫланды. Такси тағы {h} сәғәт паузала. "
+            "Юлдаш ғәҙәттәгесә эшләй 💚",
+            ref_kind="debt", ref_id=target_id,
+        )
+    elif applied:
+        quality.tell_ladder_pause(session, target_id)
+    elif released and quality.taxi_pause_until(session, target_id) is None:
+        quality.tell_taxi_available(session, target_id)
     # 💸 «Пассажир не заплатил» подтверждена → снимаем с водителя комиссию за ЭТУ поездку.
     # Раньше жалоба ставила только пометку на заказе, а долг оставался: водителя кинули на
     # 300 ₽, и он ещё должен нам 24 ₽ сверху (аудит 2026-07-26). Одна такая история в
@@ -1196,20 +1147,8 @@ def admin_resolve_report(report_id: int, body: ResolveIn,
                     )
         except Exception as e:  # noqa: BLE001 — разбор важнее побочки со списанием
             log.warning(f"[DEBT] списание комиссии по доставке {r.parcel_id}: {type(e).__name__}: {scrub_exc(e)}")
-    # 🔴 Лестница: накопленные resolved-жалобы за окно → авто-пауза (+пуш). Строго ПОСЛЕ
-    # снятия паузы разбора выше — иначе снятие стирает только что поставленные 72 ч.
-    if r.target_user_id is not None:      # аккаунт обвиняемого удалён — наказывать некого
-        prof_before = session.exec(select(DriverProfile).where(
-            DriverProfile.user_id == r.target_user_id)).first()
-        was_review = prof_before is not None and prof_before.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
-        quality.apply_ladder_after_resolve(session, r.target_user_id)
-        if was_review:
-            prof_after = session.exec(select(DriverProfile).where(
-                DriverProfile.user_id == r.target_user_id)).first()
-            if prof_after is not None and prof_after.taxi_pause_reason != quality.PAUSE_REASON_REVIEW:
-                prof_after.taxi_pause_reason = quality.PAUSE_REASON_REVIEW
-                session.add(prof_after)
-                session.commit()
+    if target_id is not None and not severe:
+        quality.apply_ladder_after_resolve(session, target_id, now=resolved_at)
     quality.tell_report_decision(session, r, confirmed=True)   # автор узнаёт исход (волна 85)
     return _admin_report_out(session, r)
 
@@ -1231,9 +1170,14 @@ def admin_reject_report(report_id: int, body: ResolveIn | None = None,
         r.resolution = body.resolution
     r.resolved_at = utcnow()
     session.add(r)
+    target_id = r.target_user_id
+    released = target_id is not None and r.category in quality.SEVERE_CATEGORIES and quality.maybe_release_review_pause(
+        session, target_id, now=r.resolved_at, defer_commit=True,
+    )
     session.commit()
     session.refresh(r)
-    quality.maybe_release_review_pause(session, r.target_user_id)
+    if released and quality.taxi_pause_until(session, target_id) is None:
+        quality.tell_taxi_available(session, target_id)
     quality.tell_report_decision(session, r, confirmed=False)   # обе стороны узнают исход (волна 85)
     admin_action(user.id, "report.reject", report_id=report_id, target_user=r.target_user_id)
     return _admin_report_out(session, r)

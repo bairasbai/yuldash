@@ -129,6 +129,14 @@ export function rideshareFareLabel(rubles: number): string {
   return rubLabel(rubles * 100, false);
 }
 
+export function parseRublesToKop(input: string, limit: number): number | null {
+  const value = input.trim();
+  if (!Number.isSafeInteger(limit) || limit < 0 || !/^[0-9]+(?:[.,][0-9]{1,2})?$/.test(value)) return null;
+  const [whole, tail = ""] = value.split(/[.,]/);
+  const amount = BigInt(whole) * 100n + BigInt(tail.padEnd(2, "0"));
+  return amount > 0n && amount <= BigInt(limit) ? Number(amount) : null;
+}
+
 /**
  * Копейки → «188,50 ₽» / «1 200 ₽» — копейки показываем, только если они есть.
  *

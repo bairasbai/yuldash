@@ -240,8 +240,8 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
                         Text(payLabel, color = CanonMutedStrong, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
                     Text(
-                        appText("Это запись о поездке, как вы договорились. Оплата — напрямую между вами.",
-                            "Был — килешкәнсә сәфәр яҙмаһы. Түләү — туранан-тура араларҙа."),
+                        appText("Это запись о поездке, как вы договорились.",
+                            "Был — килешкәнсә сәфәр яҙмаһы."),
                         color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp,
                     )
                 }

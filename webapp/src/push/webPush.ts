@@ -14,7 +14,10 @@ import { sendWebPushSubscription, PushBackendMissing, unsubscribeWebPush } from 
 import {
   ApiError, authSessionId, getAccountSession, getSessionGeneration, getToken, reconcileSession, refreshRejectedToken,
 } from "../api/client";
-import { notifyPushScopeChanged, readWebPushBinding, writeWebPushBinding } from "../utils/sessionRecord";
+import {
+  isOldWebPushEndpoint, notifyPushScopeChanged, readLocalWebPushMarker, readWebPushBinding,
+  replaceLocalWebPushMarker, writeWebPushBinding,
+} from "../utils/sessionRecord";
 import { sessionMutation } from "../utils/storageHealth";
 
 const ENABLED_KEY = "yuldash.push.web.enabled";
@@ -57,17 +60,17 @@ export function permission(): NotificationPermission {
   return pushSupported() ? Notification.permission : "denied";
 }
 
+function readStoredPushMarker(): string | null | undefined {
+  try { return localStorage.getItem(ENABLED_KEY); }
+  catch { return undefined; }
+}
+
 function readPushMarker(generation: string): string | null | undefined {
   if (unsavedStatus?.generation === generation) return unsavedStatus.marker;
-  try {
-    const marker = localStorage.getItem(ENABLED_KEY);
-    if (pendingFallback?.generation === generation && pendingFallback.marker !== marker) {
-      pendingFallback = undefined;
-    }
-    return marker;
-  } catch {
-    return pendingFallback?.generation === generation ? pendingFallback.marker : undefined;
-  }
+  const marker = readStoredPushMarker();
+  if (marker === undefined) return pendingFallback?.generation === generation ? pendingFallback.marker : undefined;
+  if (pendingFallback?.generation === generation && pendingFallback.marker !== marker) pendingFallback = undefined;
+  return marker;
 }
 
 function isConfirmedMarker(marker: string | null | undefined, generation: string): boolean {
@@ -82,6 +85,35 @@ export function isWebPushEnabled(): boolean | null {
   // У старого флага «1» нет привязки к входу.
   if (marker === undefined || marker === "1") return null;
   return isConfirmedMarker(marker, generation) || !!marker?.startsWith(`pending:${generation}:`);
+}
+
+/** Recover browser push ownership after a document restart. */
+export async function restoreWebPushEnabled(): Promise<boolean | null> {
+  const generation = getSessionGeneration();
+  const current = () => generation === getSessionGeneration();
+  try {
+    if (!pushSupported()) return isWebPushEnabled();
+    await reconcileSession();
+    if (!current()) return null;
+    const durable = await readLocalWebPushMarker(generation);
+    if (!current()) return null;
+    const marker = durable ?? readPushMarker(generation);
+    if (!durable && !marker?.startsWith(`pending:${generation}:`)) return isWebPushEnabled();
+    const registration = await navigator.serviceWorker.getRegistration();
+    const subscription = await registration?.pushManager.getSubscription();
+    const binding = await currentWebPushBinding(generation, subscription?.endpoint);
+    if (!current()) return null;
+    if (binding) return isWebPushEnabled();
+    if (!subscription) return false;
+    const proof = await localOnlyMarker(generation, subscription.endpoint);
+    const matches = marker === proof || marker === markerState(proof, "legacy");
+    await reconcileSession();
+    if (!current()) return null;
+    const latest = await readLocalWebPushMarker(generation);
+    return current() && matches && marker === (latest ?? readPushMarker(generation)) ? true : null;
+  } catch {
+    return current() ? isWebPushEnabled() : null;
+  }
 }
 
 function setWebPushEnabled(enabled: boolean, pendingMarker?: string): void {
@@ -103,6 +135,15 @@ function setWebPushEnabled(enabled: boolean, pendingMarker?: string): void {
 async function localOnlyMarker(generation: string, endpoint: string): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint));
   return `pending:${generation}:${btoa(String.fromCharCode(...new Uint8Array(digest)))}`;
+}
+
+function markerState(marker: string, state: "legacy" | "checking" | "checking-legacy"): string {
+  return state + marker.slice("pending".length);
+}
+
+async function currentWebPushBinding(generation: string, endpoint: string | undefined) {
+  const binding = await readWebPushBinding();
+  if (binding && !isOldWebPushEndpoint(binding, generation, endpoint)) return binding;
 }
 
 /** Итог попытки включить пуши — экран решает, что показать. */
@@ -144,17 +185,118 @@ function supportsScopedPush(worker: ServiceWorker | null): Promise<boolean> {
   });
 }
 
-/**
- * Включить Web Push: разрешение → подписка PushManager → отправка на бэк.
- * Честная мягкая деградация на каждом шаге (см. EnableResult).
- */
+// Ordering is separate from the session lock, which an HTTP refresh may need.
+async function withPushLock<T>(work: () => Promise<T>): Promise<T> {
+  return navigator.locks ? await navigator.locks.request("yuldash-web-push", work) : work();
+}
+
+async function readyForPush(): Promise<ServiceWorkerRegistration | undefined> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<undefined>(resolve => { timeout = setTimeout(resolve, 5000); }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function enableCurrentPush(
+  generation: string, key: string, reg: ServiceWorkerRegistration,
+): Promise<EnableResult> {
+  const currentSession = () => generation === getSessionGeneration();
+  await reconcileSession();
+  if (!currentSession()) return "error";
+  let sessionId = authSessionId();
+  const access = getToken();
+  if (!sessionId && access && getAccountSession()) {
+    await refreshRejectedToken(access);
+    if (!currentSession()) return "error";
+    sessionId = authSessionId();
+  }
+  if (sessionId && !await supportsScopedPush(reg.active)) return "error";
+  if (!currentSession()) return "error";
+  // Переиспользуем существующую подписку, если она уже есть.
+  let sub = await reg.pushManager.getSubscription();
+  if (!currentSession()) return "error";
+  const created = !sub;
+  if (!sub) {
+    sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(key),
+    });
+    if (!currentSession()) return "error";
+  }
+
+  let local = await readLocalWebPushMarker(generation);
+  const pending = await localOnlyMarker(generation, sub.endpoint);
+  if (!currentSession()) return "error";
+  const legacy = markerState(pending, "legacy");
+  const scopedCheck = markerState(pending, "checking");
+  const legacyCheck = markerState(pending, "checking-legacy");
+  const checking = sessionId ? scopedCheck : legacyCheck;
+  const wasChecking = local === scopedCheck || local === legacyCheck;
+  const wasPending = local === pending || wasChecking || (!local && readPushMarker(generation) === pending);
+  const cachedConfirmation = () => isConfirmedMarker(readStoredPushMarker(), generation);
+  if (wasPending && !wasChecking) {
+    // A lost response or failed binding write must not leave proof that no server subscription exists.
+    const next = !sessionId && cachedConfirmation() ? legacy : checking;
+    if (!await replaceLocalWebPushMarker(generation, sub.endpoint, local, next)) return "error";
+    local = next;
+  }
+
+  try {
+    if (sessionId) {
+      const previous = await readWebPushBinding();
+      if (!currentSession()) return "error";
+      const expectedBindingId = previous?.endpoint === sub.endpoint ? previous.bindingId : undefined;
+      let bindingId: string | undefined;
+      try {
+        bindingId = await sendWebPushSubscription(sub, { expectedBindingId });
+      } catch (error) {
+        // A completed logout may already have removed the binding kept by this device.
+        if (!(error instanceof ApiError && error.status === 409 && expectedBindingId && currentSession())) throw error;
+        bindingId = await sendWebPushSubscription(sub, {});
+      }
+      if (!currentSession() || !bindingId || !await writeWebPushBinding(generation, {
+        generation, endpoint: sub.endpoint, sessionId, bindingId,
+      })) return "error";
+    } else {
+      await sendWebPushSubscription(sub);
+      if (!currentSession()) return "error";
+      if ((local === scopedCheck || local === legacyCheck) &&
+        !await replaceLocalWebPushMarker(generation, sub.endpoint, local, legacy)) return "error";
+    }
+    if (!currentSession()) return "error";
+    setWebPushEnabled(true);
+    return "ok";
+  } catch (error) {
+    if (!currentSession() || !(error instanceof PushBackendMissing)) throw error;
+    if (cachedConfirmation()) {
+      if (!sessionId && local === checking) await replaceLocalWebPushMarker(generation, sub.endpoint, local, legacy);
+      return "error";
+    }
+    if (wasChecking || local === legacy || (!created && (!wasPending || !sessionId))) {
+      return "error";
+    }
+    if (!await replaceLocalWebPushMarker(generation, sub.endpoint, local, pending) || !currentSession()) return "error";
+    if (cachedConfirmation()) {
+      // A cached client may have confirmed the same endpoint during the storage write.
+      await replaceLocalWebPushMarker(generation, sub.endpoint, pending, sessionId ? checking : legacy);
+      return "error";
+    }
+    setWebPushEnabled(true, pending);
+    return "ok-pending-server";
+  }
+}
+
+/** Включить Web Push от имени сеанса, открывшего настройки. */
 export async function enableWebPush(): Promise<EnableResult> {
   const generation = getSessionGeneration();
-  const currentSession = () => generation === getSessionGeneration();
   if (!pushSupported()) {
     // iOS в обычном табе Safari: PushManager появляется только в standalone.
-    if (isIos() && !isStandalone()) return "need-standalone";
-    return "unsupported";
+    return isIos() && !isStandalone() ? "need-standalone" : "unsupported";
   }
   if (isIos() && !isStandalone()) return "need-standalone";
 
@@ -163,111 +305,84 @@ export async function enableWebPush(): Promise<EnableResult> {
 
   try {
     const perm = await Notification.requestPermission();
-    if (!currentSession()) return "error";
+    if (generation !== getSessionGeneration()) return "error";
     if (perm !== "granted") return "denied";
-
-    const reg = await navigator.serviceWorker.ready;
-    if (!currentSession()) return "error";
-    let sessionId = authSessionId();
-    const access = getToken();
-    if (!sessionId && access && getAccountSession()) {
-      await refreshRejectedToken(access);
-      if (!currentSession()) return "error";
-      sessionId = authSessionId();
-    }
-    if (sessionId && !await supportsScopedPush(reg.active)) return "error";
-    if (!currentSession()) return "error";
-    // Переиспользуем существующую подписку, если она уже есть.
-    let sub = await reg.pushManager.getSubscription();
-    if (!currentSession()) return "error";
-    const created = !sub;
-    if (!sub) {
-      sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(key),
-      });
-      if (!currentSession()) return "error";
-    }
-
-    try {
-      if (sessionId) {
-        const previous = await readWebPushBinding();
-        if (!currentSession()) return "error";
-        const expectedBindingId = previous?.endpoint === sub.endpoint ? previous.bindingId : undefined;
-        let bindingId: string | undefined;
-        try {
-          bindingId = await sendWebPushSubscription(sub, { expectedBindingId });
-        } catch (error) {
-          // A completed logout may already have removed the binding kept by this device.
-          if (!(error instanceof ApiError && error.status === 409 && expectedBindingId && currentSession())) throw error;
-          bindingId = await sendWebPushSubscription(sub, {});
-        }
-        if (!currentSession() || !bindingId || !await writeWebPushBinding(generation, {
-          generation, endpoint: sub.endpoint, sessionId, bindingId,
-        })) return "error";
-      } else {
-        await sendWebPushSubscription(sub);
-      }
-      if (!currentSession()) return "error";
-      setWebPushEnabled(true);
-      return "ok";
-    } catch (e) {
-      if (!currentSession()) return "error";
-      if (e instanceof PushBackendMissing) {
-        const marker = await localOnlyMarker(generation, sub.endpoint);
-        if (!currentSession() || (!created && readPushMarker(generation) !== marker)) return "error";
-        setWebPushEnabled(true, marker);
-        return "ok-pending-server";
-      }
-      throw e;
-    }
+    const reg = await readyForPush();
+    if (!reg || generation !== getSessionGeneration()) return "error";
+    return await withPushLock(() => enableCurrentPush(generation, key, reg));
   } catch {
     // Ошибка включения ничего не подтверждает о прежней подписке.
     return "error";
   }
 }
 
+async function disableCurrentPush(generation: string): Promise<boolean> {
+  const currentSession = () => generation === getSessionGeneration();
+  if (!currentSession()) return false;
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (!currentSession()) return false;
+  const sub = await reg?.pushManager.getSubscription();
+  if (!currentSession()) return false;
+  const sessionId = authSessionId();
+  const binding = await currentWebPushBinding(generation, sub?.endpoint);
+  if (!currentSession()) return false;
+  if (binding && (binding.generation !== generation || binding.sessionId !== sessionId ||
+    (sub && binding.endpoint !== sub.endpoint))) return false;
+
+  const durable = binding ? undefined : await readLocalWebPushMarker(generation);
+  const marker = readPushMarker(generation);
+  const stored = readStoredPushMarker();
+  const local = durable ?? marker;
+  const proof = sub && await localOnlyMarker(generation, sub.endpoint);
+  if (!currentSession()) return false;
+  const confirmed = isConfirmedMarker(stored, generation) || isConfirmedMarker(marker, generation);
+  const cachedLegacy = !sessionId && confirmed;
+  // A cached legacy client may register on the server without persisting its confirmation.
+  const needsLegacyUnsubscribe = !sessionId && !!proof &&
+    (local === proof || local === markerState(proof, "checking-legacy"));
+  const legacy = !binding && !!proof &&
+    (needsLegacyUnsubscribe || durable === markerState(proof, "legacy") ||
+      (cachedLegacy && (!durable || durable === proof)));
+  const pending = !!sessionId && !binding && !confirmed && !!local?.startsWith(`pending:${generation}:`) &&
+    (!sub || local === proof);
+  if (!binding && !pending && !legacy) {
+    return !!sessionId && !sub && !durable && isWebPushEnabled() === false;
+  }
+  const endpoint = binding?.endpoint ?? sub?.endpoint;
+  if (!pending && (!endpoint || (await unsubscribeWebPush(endpoint, binding?.bindingId))?.ok !== true)) return false;
+
+  return await sessionMutation(async () => {
+    await reconcileSession();
+    if (!currentSession()) return false;
+    const latestSub = await reg?.pushManager.getSubscription();
+    if (!currentSession() || latestSub?.endpoint !== sub?.endpoint) return false;
+    const latestBinding = await currentWebPushBinding(generation, latestSub?.endpoint);
+    if (!currentSession() || latestBinding?.bindingId !== binding?.bindingId) return false;
+    const latestLocal = binding ? undefined : await readLocalWebPushMarker(generation);
+    if (!currentSession() || latestLocal !== durable) return false;
+    if ((pending || legacy) &&
+      (readPushMarker(generation) !== marker || readStoredPushMarker() !== stored)) return false;
+    if (latestSub && !await latestSub.unsubscribe()) return false;
+    if (!currentSession()) return false;
+    if (binding) {
+      if (!await writeWebPushBinding(generation, undefined, binding.bindingId) || !currentSession()) return false;
+      notifyPushScopeChanged();
+    } else if (latestLocal) {
+      if (!await replaceLocalWebPushMarker(generation, latestSub?.endpoint, latestLocal, undefined) || !currentSession()) {
+        return false;
+      }
+    }
+    setWebPushEnabled(false);
+    return true;
+  });
+}
+
 /** Подтвердить отключение подписки этого аккаунта на сервере и в браузере. */
 export async function disableWebPush(): Promise<boolean> {
   const generation = getSessionGeneration();
-  const currentSession = () => generation === getSessionGeneration();
   if (!pushSupported()) return false;
   try {
-    const reg = await navigator.serviceWorker.getRegistration();
-    if (!currentSession()) return false;
-    const sub = await reg?.pushManager.getSubscription();
-    if (!currentSession()) return false;
-    const sessionId = authSessionId();
-    const binding = await readWebPushBinding();
-    if (!currentSession()) return false;
-    if (binding && (binding.generation !== generation || binding.sessionId !== sessionId ||
-      (sub && binding.endpoint !== sub.endpoint))) return false;
-    const marker = readPushMarker(generation);
-    const pending = !binding && !!marker?.startsWith(`pending:${generation}:`) &&
-      (!sub || marker === await localOnlyMarker(generation, sub.endpoint));
-    if (!currentSession()) return false;
-    const legacy = !binding && !sessionId && sub && isConfirmedMarker(marker, generation);
-    if (!binding && !pending && !legacy) {
-      return !sub && isWebPushEnabled() === false;
-    }
-    const endpoint = binding?.endpoint ?? sub?.endpoint;
-    if (!pending && (!endpoint || (await unsubscribeWebPush(endpoint, binding?.bindingId))?.ok !== true)) return false;
-
-    return await sessionMutation(async () => {
-      await reconcileSession();
-      if (!currentSession()) return false;
-      const latestBinding = await readWebPushBinding();
-      if (!currentSession() || latestBinding?.bindingId !== binding?.bindingId) return false;
-      if ((pending || legacy) && readPushMarker(generation) !== marker) return false;
-      if (sub && !await sub.unsubscribe()) return false;
-      if (!currentSession()) return false;
-      if (binding) {
-        if (!await writeWebPushBinding(generation, undefined, binding.bindingId) || !currentSession()) return false;
-        notifyPushScopeChanged();
-      }
-      setWebPushEnabled(false);
-      return true;
-    });
+    return await withPushLock(() => disableCurrentPush(generation));
   } catch {
     return false;
   }
@@ -275,17 +390,19 @@ export async function disableWebPush(): Promise<boolean> {
 
 /** Drop the browser subscription if it still belongs to the signed-out device. */
 export async function disableLocalPushAfterLogout(guestGeneration: string): Promise<void> {
-  if (guestGeneration !== getSessionGeneration()) return;
-  setWebPushEnabled(false);
-  if (!pushSupported()) return;
   try {
-    const registration = await navigator.serviceWorker.getRegistration();
-    const subscription = await registration?.pushManager.getSubscription();
-    if (subscription) await sessionMutation(async () => {
-      await reconcileSession();
-      if (guestGeneration === getSessionGeneration() && isWebPushEnabled() !== true) {
-        await subscription.unsubscribe();
-      }
+    await withPushLock(async () => {
+      if (guestGeneration !== getSessionGeneration()) return;
+      setWebPushEnabled(false);
+      if (!pushSupported()) return;
+      const registration = await navigator.serviceWorker.getRegistration();
+      const subscription = await registration?.pushManager.getSubscription();
+      if (subscription) await sessionMutation(async () => {
+        await reconcileSession();
+        if (guestGeneration === getSessionGeneration() && isWebPushEnabled() !== true) {
+          await subscription.unsubscribe();
+        }
+      });
     });
   } catch { /* Local sign-out is already saved. */ }
 }

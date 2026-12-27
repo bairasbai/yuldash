@@ -35,13 +35,7 @@ const isOperation = (value: BankOperation) => value && typeof value.id === "stri
   typeof value.resource === "string" && typeof value.state === "string" &&
   (value.amount_kop === null || isCount(value.amount_kop));
 
-export function parseSettlementKop(input: string, limit: number): number | null {
-  const value = input.trim();
-  if (!isCount(limit) || !/^[0-9]+(?:[.,][0-9]{1,2})?$/.test(value)) return null;
-  const [whole, tail = ""] = value.split(/[.,]/);
-  const amount = BigInt(whole) * 100n + BigInt(tail.padEnd(2, "0"));
-  return amount > 0n && amount <= BigInt(limit) ? Number(amount) : null;
-}
+export { parseRublesToKop as parseSettlementKop } from "../utils/format";
 
 export function decodeBankCommand(command: BankCommand): BankCommandBody {
   if (!isCount(command?.checkoutId) || command.checkoutId === 0 || typeof command.wire !== "string" ||

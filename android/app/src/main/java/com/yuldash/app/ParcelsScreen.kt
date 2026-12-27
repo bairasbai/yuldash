@@ -116,8 +116,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.CourierEstimateDto
-import com.yuldash.app.data.GeoHit
-import com.yuldash.app.data.GeocoderClient
 import com.yuldash.app.data.PARCEL_ADDRESS_MAX_LEN
 import com.yuldash.app.data.ParcelDto
 import kotlinx.coroutines.Dispatchers
@@ -151,19 +149,6 @@ internal val DeliveryBody = 16.sp
 internal val DeliveryBodyLine = 23.sp
 internal val DeliveryCaption = 14.sp
 internal val DeliveryCaptionLine = 20.sp
-
-/**
- * Город/село для расчёта доставки — из НАШЕГО справочника, в формате геокодера.
- * Деревень там тысячи вместе с координатами, а геокодер про «Кузяново (Ишимбайский р-н)»
- * знает хуже. Название возвращаем вместе с районом: иначе в посылке останется «Берёзовка»,
- * и через день никто не вспомнит, какая из четырёх. Не нашли — null, дальше геокодер.
- */
-private suspend fun settlementHit(city: String): GeoHit? =
-    ApiClient.settlementByName(city)?.let { s ->
-        val d = s.district?.trim().orEmpty()
-        val title = if (s.kind == "village" && d.isNotEmpty()) "${s.nameRu} ($d)" else s.nameRu
-        GeoHit(title, s.lat, s.lng)
-    }
 
 /** Заголовок раздела формы. Один вид на все три экрана доставки — раньше каждый раздел
  *  подписывался вручную своим кеглем (15/17/20), и разделы выглядели разной важности. */
@@ -1312,6 +1297,7 @@ internal fun SendParcelTab(onSent: () -> Unit, poputkaOn: Boolean = true, courie
     val sendErr = appText("Не получилось отправить. Проверь сеть и повтори.", "Ебәреп булманы. Селтәрҙе тикшереп ҡабатла.")
     val geoErr = appText("Не удалось определить города. Проверь названия.", "Ҡалаларҙы билдәләп булманы. Атамаларҙы тикшер.")
     val estErr = appText("Не удалось рассчитать. Проверь сеть.", "Иҫәпләп булманы. Селтәрҙе тикшер.")
+    val districtErr = appText("Уточни населённый пункт и район.", "Тораҡ пунктын һәм районды аныҡла.")
 
     val isCourier = deliveryType != "poputka"
     val productRubInt = productRub.filter(Char::isDigit).toIntOrNull()
@@ -1765,12 +1751,23 @@ internal fun SendParcelTab(onSent: () -> Unit, poputkaOn: Boolean = true, courie
                         if (working || !(baseFilled && buyBringOk)) return@AppButton
                         working = true; error = null
                         scope.launch {
-                            // Сначала наш справочник (там все сёла РБ и приграничья с координатами),
-                            // и только потом геокодер: «Кузяново (Ишимбайский р-н)» он ищет хуже.
-                            val fromHit = settlementHit(fromCity) ?: GeocoderClient.suggest(fromCity.trim()).firstOrNull()
-                            val toHit = settlementHit(toCity) ?: GeocoderClient.suggest(toCity.trim()).firstOrNull()
+                            val fromInput = fromCity
+                            val toInput = toCity
+                            val fromPoint = parcelEstimatePoint(fromInput)
+                            val toPoint = parcelEstimatePoint(toInput)
+                            if (fromInput != fromCity || toInput != toCity) {
+                                working = false; return@launch
+                            }
+                            val fromHit = fromPoint.getOrNull()
+                            val toHit = toPoint.getOrNull()
                             if (fromHit == null || toHit == null) {
-                                error = geoErr; working = false; return@launch
+                                error = when {
+                                    fromPoint.isFailure || toPoint.isFailure -> estErr
+                                    fromHit == null && hasExplicitParcelDistrict(fromInput) ||
+                                        toHit == null && hasExplicitParcelDistrict(toInput) -> districtErr
+                                    else -> geoErr
+                                }
+                                working = false; return@launch
                             }
                             // Показываем, ЧТО распозналось (канонизируем поля) — чтобы опечатка в городе
                             // не ушла тихо в неверный НП: пользователь видит подставленное название.
@@ -2919,7 +2916,8 @@ private fun MyParcelCard(p: ParcelDto, busy: Boolean, rated: Boolean, onCancel: 
             }
             if (p.status == "delivered" && p.courier != null) {
                 if (rated) ParcelRatedRow() else ParcelRateButton(onClick = onRate)
-                // Чек за доставку — такой же, как за попутку и за такси (аудит 2026-08-06).
+            }
+            if (p.status == "delivered" || p.status == "returned") {
                 TextButton(onClick = onReceipt, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         appText("Квитанция за доставку", "Илтеү өсөн квитанция"),
