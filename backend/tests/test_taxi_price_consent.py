@@ -1,11 +1,16 @@
 """Server-side ceilings and renewed consent for v2 taxi orders."""
+import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Queue
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 from sqlmodel import Session, select
 
-from app import instant_service as isv, pricing, taxi_worker
+from app import instant_service as isv, pricing, promo_ride, quality, taxi_worker
 from app.config import settings
 from app.db import engine
 from app.models import InstantOrder, InstantOrderStatus as S, TaxiOrderAttempt, UserRole
@@ -53,6 +58,56 @@ def _passenger_order(client, passenger, path):
 def _consent(client, passenger, path, proposal, **changes):
     data = {"proposal_id": proposal["id"], "max_price_kop": proposal["total_kop"]}
     return client.post(path + "/price-consent", headers=passenger["auth"], json={**data, **changes})
+
+
+@pytest.mark.usefixtures("fake_redis")
+def test_pg_scheduled_price_consent_waits_before_locking_order(client, user_factory, monkeypatch):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL transaction locks")
+
+    passenger = user_factory("PriceConsentCancelRace")
+    passenger_id = passenger["id"]
+    proposal = {"id": str(uuid4()), "reason": "scheduled", "previous_kop": 50000, "total_kop": 60000}
+    with Session(engine) as session:
+        order = InstantOrder(
+            passenger_id=passenger_id, status=S.scheduled, price_estimate=500,
+            from_lat=ORIG[0], from_lng=ORIG[1], to_lat=ORIG[0] + 0.1, to_lng=ORIG[1] + 0.1,
+            scheduled_at=utcnow() + timedelta(hours=1), fare_consent=json.dumps(proposal),
+        )
+        session.add(order)
+        session.commit()
+        order_id = order.id
+
+    monkeypatch.setattr(quality, "passenger_pause_until", lambda *_: utcnow() + timedelta(hours=1))
+    monkeypatch.setattr(isv, "_notify_cancel", lambda *_: None)
+    approval_pid = Queue()
+    original_lock = promo_ride.lock_for_order_change
+
+    with ThreadPoolExecutor(max_workers=1) as executor, Session(engine) as cancellation:
+        original_lock(cancellation, passenger_id)
+
+        def identify_approval(session, user_id):
+            if session is not cancellation:
+                approval_pid.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            return original_lock(session, user_id)
+
+        monkeypatch.setattr(promo_ride, "lock_for_order_change", identify_approval)
+        approval = executor.submit(_consent, client, passenger, f"/instant/orders/{order_id}", proposal)
+        try:
+            pid = approval_pid.get(timeout=5)
+            with Session(engine) as observer:
+                deadline = time.monotonic() + 5
+                while not observer.execute(
+                    text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"), {"pid": pid}
+                ).scalar_one():
+                    assert not approval.done() and time.monotonic() < deadline
+                    time.sleep(0.02)
+            cancellation.execute(text("SET LOCAL lock_timeout = '2s'"))
+            cancelled = isv.cancel_order(cancellation, order_id, isv.Actor.passenger, passenger_id)
+            assert cancelled.status == S.cancelled
+        finally:
+            cancellation.rollback()
+        _error(approval.result(timeout=8), "price_changed")
 
 
 @pytest.mark.parametrize("path", [NOW, SCHEDULE])
