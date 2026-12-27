@@ -20,6 +20,7 @@ import {
   type CourierUrgency,
 } from "../api/courier";
 import { searchSettlements } from "../api/geo";
+import { foldSettlementName, stripSettlementPrefix } from "../settlementNames";
 import { geocode } from "../api/discovery";
 import { track } from "../analytics";
 import type { DeliveryType } from "../featureRules";
@@ -69,16 +70,29 @@ interface GeoPoint {
 async function resolveCity(city: string): Promise<GeoPoint | null> {
   const q = city.trim();
   if (!q) return null;
+  const districtStart = q.lastIndexOf("(");
+  const district = districtStart > 0 && q.endsWith(")") ? q.slice(districtStart + 1, -1).trim() : "";
   try {
-    const s = (await searchSettlements(q, 1)).find((x) => x.lat != null && x.lng != null);
+    // Для полного имени справочник уже сопоставил район. Двух совпадений достаточно для неоднозначности.
+    const hits = await searchSettlements(q, district ? 2 : 1);
+    if (district && hits.length !== 1) return null;
+    const s = hits.find((x) => x.lat != null && x.lng != null);
     if (s && s.lat != null && s.lng != null) {
+      if (district) {
+        const names = [s.name_ru, s.name_ba ?? ""].map(foldSettlementName).filter(Boolean);
+        const literalName = names.includes(foldSettlementName(q));
+        const name = stripSettlementPrefix(q.slice(0, districtStart));
+        const matchesDistrict = foldSettlementName(district) === foldSettlementName(s.district ?? "");
+        if (!literalName && !(matchesDistrict && names.includes(foldSettlementName(name)))) return null;
+      }
       const d = s.district?.trim() ?? "";
-      const title = s.kind === "village" && d ? `${s.name_ru} (${d})` : s.name_ru;
-      return { title, lat: s.lat, lng: s.lng };
+      const catalogName = s.kind === "village" && d ? `${s.name_ru} (${d})` : s.name_ru;
+      return { title: district ? q : catalogName, lat: s.lat, lng: s.lng };
     }
-  } catch {
-    /* справочник недоступен — пробуем геокодер */
+  } catch (error) {
+    if (district) throw error;
   }
+  if (district) return null;
   try {
     const hit = (await geocode(q)).items?.[0];
     if (hit) return { title: hit.title, lat: hit.lat, lng: hit.lon };
@@ -225,20 +239,18 @@ export default function ParcelSendWizard({ onSent, allowed }: { onSent: () => vo
       setToCity(t.title);
       setFromPt(f);
       setToPt(t);
-      try {
-        const est = await estimateCourier({
-          from_lat: f.lat,
-          from_lng: f.lng,
-          to_lat: t.lat,
-          to_lng: t.lng,
-          size,
-          urgency,
-          delivery_type: deliveryType === "buy_bring" ? "buy_bring" : "courier",
-        });
-        setEstimate(est);
-      } catch (e) {
-        setError(apiMessage(e, estErr));
-      }
+      const est = await estimateCourier({
+        from_lat: f.lat,
+        from_lng: f.lng,
+        to_lat: t.lat,
+        to_lng: t.lng,
+        size,
+        urgency,
+        delivery_type: deliveryType === "buy_bring" ? "buy_bring" : "courier",
+      });
+      setEstimate(est);
+    } catch (e) {
+      setError(apiMessage(e, estErr));
     } finally {
       setWorking(false);
     }

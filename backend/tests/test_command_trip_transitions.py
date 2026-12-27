@@ -89,7 +89,10 @@ def _family_share(client, driver, passenger, ride_id, booking_id):
         contact = TrustedContact(user_id=passenger["id"], name="Тестовый близкий", phone="+79990001051")
         session.add(contact)
         session.flush()
-        share = TripShare(booking_id=booking_id, contact_id=contact.id, token=uuid4().hex, last_status="sat")
+        share = TripShare(
+            booking_id=booking_id, contact_id=contact.id, token=uuid4().hex,
+            expires_at=utcnow() + timedelta(hours=24), last_status="sat",
+        )
         session.add(share)
         session.flush()
         share_id = share.id
