@@ -840,12 +840,21 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                             }
                         }
                     }
+                    val childCase = i.type == CHILD_RESTRAINT_INCIDENT_TYPE
                     if (i.resolution.isNotBlank()) {
                         item(key = "verdict") { Box(Modifier.appearIn(3)) { IncidentVerdictCard(i) } }
                     }
+                    if (childCase && i.appealText.isNotBlank()) {
+                        item(key = "child-appeal") {
+                            IncidentSideCard(
+                                title = appText("Апелляция", "Ялыу"),
+                                text = i.appealText,
+                                photos = emptyList(),
+                            )
+                        }
+                    }
 
                     // 1. Право объясниться — главное в системе. Показываем крупно и первым из действий.
-                    val childCase = i.type == CHILD_RESTRAINT_INCIDENT_TYPE
                     val canRespond = if (childCase) {
                         i.myRole == "respondent" && i.status in setOf("open", "awaiting_response", "under_review")
                     } else i.type != AGREED_DETOUR_INCIDENT_TYPE && i.needsMyStatement
