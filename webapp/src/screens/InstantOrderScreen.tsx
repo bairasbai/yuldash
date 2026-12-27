@@ -15,12 +15,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { loadTaxiRoute, saveTaxiRoute, discardTaxiRoute } from "../utils/taxiRouteDraft";
 import { classPickupMinutes, pickupObservationRemaining, startPickupObservation } from "../utils/taxiPickupTiming";
 import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
-import { useNavigate, type NavigateFunction } from "react-router-dom";
+import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
 import { taxiCancellation } from "../utils/taxiCancellation";
 import { taxiSosState } from "../utils/sosLink";
-import { ApiError, getSessionGeneration } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
 import {
   fetchTaxiAvailability,
@@ -32,6 +32,7 @@ import {
   createScheduledOrder,
   fetchMyOrders,
   fetchInstantOrder,
+  isPassengerOrderSnapshot,
   ACTIVE_PASSENGER_STATUSES,
   isUnlocked,
   fetchAlternatives,
@@ -179,6 +180,10 @@ export default function InstantOrderScreen() {
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
   const [ownerGeneration] = useState(getSessionGeneration);
+  const { state } = useLocation();
+  const scheduledOrderId: number | null = state?.generation === ownerGeneration
+    && Number.isSafeInteger(state.scheduledOrderId) && state.scheduledOrderId > 0
+    ? state.scheduledOrderId : null;
   const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
   useLayoutEffect(() => {
     sosTrip.current = view === "tracking" && order && isUnlocked(order.status)
@@ -241,12 +246,25 @@ export default function InstantOrderScreen() {
       }
       // Сначала — есть ли уже живой заказ (восстановление экрана).
       taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
-        .then((list) => {
+        .then(async (list) => {
           if (!current()) return;
           const live = list.find(passengerOrderIsActive);
           if (live) {
             discardTaxiRoute(ownerGeneration, bootRevision);
             setOrder(live);
+            setView("tracking");
+            return;
+          }
+          if (scheduledOrderId !== null) {
+            const owner = getAccountSession();
+            if (!owner || owner.generation !== ownerGeneration) throw new Error("Session changed");
+            const selected = await taxiRequest(signal => fetchInstantOrder(scheduledOrderId, signal, ownerGeneration), controller.signal);
+            if (!current()) return;
+            if (getAccountSession()?.userId !== owner.userId || selected?.id !== scheduledOrderId
+              || !isPassengerOrderSnapshot(selected, owner.userId) || !Number.isFinite(serverMs(selected.scheduled_at))
+              || selected.status === "scheduled") throw new Error("Unexpected scheduled order");
+            if (passengerOrderIsActive(selected)) discardTaxiRoute(ownerGeneration, bootRevision);
+            setOrder(selected);
             setView("tracking");
             return;
           }
@@ -308,7 +326,7 @@ export default function InstantOrderScreen() {
     } else {
       proceed(null);
     }
-  }, [appText, ownerGeneration]);
+  }, [appText, ownerGeneration, scheduledOrderId]);
 
   useEffect(() => {
     boot();

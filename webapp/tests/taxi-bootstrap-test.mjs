@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {fileURLToPath} from 'node:url';
+import {load} from './fake-react.mjs';
+const {isPassengerOrderSnapshot}=await load('export {isPassengerOrderSnapshot} from "./src/api/instant";',[
+  [/\/client$/,'export const apiGet=()=>null, apiPost=()=>null, apiCommand=()=>null, getAccountSession=()=>null, isAccountSession=()=>false;'],
+]);
 async function loadTaxiScreen(file){
 const entry=fileURLToPath(new URL('../src/screens/'+file,import.meta.url));
 const source=await readFile(entry,'utf8'), mocks={};
@@ -22,15 +26,17 @@ export const useLayoutEffect=useEffect;`;
 mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
 mocks['../i18n/lang']=`export const useLang=()=>({lang:'ru',appText:globalThis.__taxiBoot.appText});`;
 mocks['../features']=`export const useFeatures=()=>({taxi:globalThis.__taxiBoot.taxi!==false,ready:true});`;
-mocks['react-router-dom']=`export const useNavigate=()=>(path,opts)=>globalThis.__taxiBoot.nav.push([path,opts?.state??null]);`;
+mocks['react-router-dom']=`export const useNavigate=()=>(path,opts)=>globalThis.__taxiBoot.nav.push([path,opts?.state??null]);
+export const useLocation=()=>({state:globalThis.__taxiBoot.route});`;
 mocks['../api/client']=`export const getSessionGeneration=()=>globalThis.__taxiBoot.generation;
-export const getAccountSession=()=>({userId:7,generation:getSessionGeneration()});
+export const getAccountSession=()=>({userId:globalThis.__taxiBoot.userId??7,generation:getSessionGeneration()});
 export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
 delete mocks['../utils/sosLink'];
 delete mocks['../utils/driverActiveOrder'];
 delete mocks['../utils/privacy'];
 delete mocks['../utils/taxiRequest'];
 delete mocks['../utils/taxiPoints'];
+delete mocks['../utils/serverTime'];
 mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked=()=>null;',
   "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
 mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
@@ -51,7 +57,13 @@ export const fetchMyOrders=(...args)=>{const h=globalThis.__taxiBoot;h.orderCall
 export const fetchTaxiAvailability=()=>{const h=globalThis.__taxiBoot;h.availabilityCalls++;return h.availability();};`;
 // Replace the placeholder exports for controlled APIs, leaving other imports as fixtures.
 mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchMyOrders=()=>null;','').replace('export const fetchTaxiAvailability=()=>null;','').replace('export const ACTIVE_PASSENGER_STATUSES=()=>null;',`export const ACTIVE_PASSENGER_STATUSES=['searching','accepted','arriving','onboard'];`);
-mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchInstantOrder=()=>null;', 'export const fetchInstantOrder=()=>globalThis.__taxiBoot.pending.promise;');
+mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchInstantOrder=()=>null;', `export const fetchInstantOrder=(id,signal,generation)=>{
+  const h=globalThis.__taxiBoot;
+  h.reads.push([id,generation,signal]);
+  return h.pending.promise;
+};`);
+mocks['../api/instant']=mocks['../api/instant'].replace('export const isPassengerOrderSnapshot=()=>null;',
+  'export const isPassengerOrderSnapshot=(...args)=>globalThis.__taxiBoot.isPassengerOrderSnapshot(...args);');
 mocks['../api/discovery']=`export const reverseGeocode=()=>globalThis.__taxiBoot.address.promise;export const geocode=()=>null;`;
 }
 const result=await build({entryPoints:[entry],bundle:true,write:false,platform:'node',format:'esm',jsx:'automatic',plugins:[{name:'taxi-fixtures',setup(b){b.onResolve({filter:/.*/},a=>a.path in mocks?{path:a.path,namespace:'fixture'}:undefined);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:mocks[a.path],loader:'js'}));}}]});
@@ -66,10 +78,11 @@ function text(n){return typeof n==='string'?n:!n||typeof n!=='object'?'':[n.prop
 async function settle(h,Screen=Passenger){for(let i=0;i<25;i++){if(h.dirty){h.dirty=false;h.cursor=0;h.effects=[];h.tree=Screen();for(const effect of h.effects)effect();}await Promise.resolve();}assert.equal(h.dirty,false);}
 let total=0,failed=0;
 async function check(name,fn){total++;const h=globalThis.__taxiBoot={slots:[],cursor:0,effects:[],dirty:true,appText:ru=>ru,address:deferred(),orderCalls:0,availabilityCalls:0,orders:async()=>[],availability:async()=>({enabled:true}),gps:null};
- h.generation='owner';h.nav=[];
+ h.generation='owner';h.nav=[];h.reads=[];h.isPassengerOrderSnapshot=isPassengerOrderSnapshot;
  globalThis.localStorage={getItem:()=>null};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{geolocation:{getCurrentPosition:(yes,no)=>{h.gps={yes,no};}}}});globalThis.window={setInterval:()=>1,clearInterval:()=>{}};
- try{await fn(h);console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);}}
+ try{await fn(h);console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);}
+ finally{for(const slot of h.slots)slot?.cleanup?.();}}
 async function start(h,geo=false){await settle(h);geo?h.gps.yes({coords:{latitude:54,longitude:55}}):h.gps.no();await settle(h);}
 function safetyButton(trip){
   const tree=trip.type(trip.props);
@@ -241,6 +254,82 @@ await check('late cancellation after session change cannot clear storage or repl
   await settle(h,Driver);
   assert.equal(h.stored,'51');
   assert.equal(trip().order.status,'accepted');
+});
+const route={scheduledOrderId:21,generation:'owner'};
+const reservation={id:21,role:'passenger',passenger_id:7,status:'expired',scheduled_at:'2026-12-20T05:00:00Z',wait_until:null};
+for(const status of ['expired','cancelled','done','accepted']){
+  await check('selected scheduled result outside mine opens '+status,async h=>{
+    h.route=route;h.pending=deferred();
+    await start(h);
+    assert.equal(h.reads.length,1);
+    assert.deepEqual(h.reads[0].slice(0,2),[21,'owner']);
+    assert.ok(h.reads[0][2] instanceof AbortSignal);
+    const result={...reservation,status};
+    h.pending.resolve(result);
+    await settle(h);
+    assert.deepEqual(screen(h,'TrackingView')?.props.order,result);
+    assert.equal(h.availabilityCalls,0);
+  });
+}
+for(const live of [{...reservation,id:42,status:'accepted'},{...reservation,id:43,wait_until:'2099-01-01T00:00:00Z'}]){
+  await check('current trip or queue wins over previous scheduled result '+live.id,async h=>{
+    h.route=route;h.orders=async()=>[reservation,live];
+    await start(h);
+    assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
+    assert.equal(h.reads.length,0);
+  });
+}
+for(const wrong of [{id:12},{passenger_id:9},{role:'driver'},{scheduled_at:'bad'},{status:'scheduled'},{from_lat:54,from_lng:null}]){
+  await check('wrong scheduled result cannot open a new order: '+JSON.stringify(wrong),async h=>{
+    h.route=route;h.pending=deferred();h.pending.resolve({...reservation,...wrong});
+    await start(h);
+    assert.match(text(h.tree),/Не получилось/);
+    assert.equal(screen(h,'TrackingView'),undefined);
+    assert.equal(screen(h,'ComposeView'),undefined);
+  });
+}
+for(const changed of [{generation:'other'},{userId:9}]){
+  await check('late scheduled result ignored after account switch '+JSON.stringify(changed),async h=>{
+    h.route=route;h.pending=deferred();
+    await start(h);
+    assert.equal(h.reads.length,1);
+    Object.assign(h,changed);
+    h.pending.resolve(reservation);
+    await settle(h);
+    assert.equal(screen(h,'TrackingView'),undefined);
+    assert.equal(screen(h,'ComposeView'),undefined);
+  });
+}
+await check('old account link does not request its scheduled order',async h=>{
+  h.route={...route,generation:'previous'};
+  await start(h);
+  assert.deepEqual(h.reads,[]);
+});
+await check('retry after scheduled read error first restores the live trip',async h=>{
+  h.route=route;h.pending=deferred();
+  await start(h);
+  h.pending.reject(Error('offline'));
+  await settle(h);
+  assert.equal(screen(h,'ComposeView'),undefined);
+  const live={...reservation,id:52,status:'accepted'};
+  h.orders=async()=>[live];
+  nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить').props.onClick();
+  await settle(h);h.gps.no();await settle(h);
+  assert.equal(h.reads.length,1);
+  assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
+});
+await check('older scheduled read cannot replace a later active trip',async h=>{
+  h.route=route;h.pending=deferred();
+  await start(h);
+  const live={...reservation,id:52,status:'accepted'};
+  h.orders=async()=>[live];
+  h.route={...route,scheduledOrderId:53};
+  h.dirty=true;
+  await start(h);
+  assert.equal(h.reads[0][2].aborted,true);
+  h.pending.resolve(reservation);
+  await settle(h);
+  assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
 });
 await check('restoring the passenger trip after an account switch cannot bind it to the new session',async h=>{
   h.orders=async()=>[{id:51,status:'accepted',role:'passenger'}];

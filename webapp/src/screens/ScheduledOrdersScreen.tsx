@@ -18,6 +18,8 @@ import { ApiError, getAccountSession, getSessionGeneration } from "../api/client
 import {
   fetchScheduled,
   fetchMyOrders,
+  fetchInstantOrder,
+  isPassengerOrderSnapshot,
   activateScheduled,
   cancelScheduled,
   type InstantOrder,
@@ -31,13 +33,13 @@ import { IconClock, IconCloudOff, IconInfo } from "../components/Icons";
 import { serverDate, serverMs } from "../utils/serverTime";
 
 type Status = "loading" | "ready";
-const REFRESH_DEADLINE_MS = 12_000; // Обе части списка вместе; меньше интервала опроса.
+const REFRESH_DEADLINE_MS = 12_000; // Оба списка и детали вместе, меньше интервала опроса.
 
 /** Воркер мог активировать предзаказ до открытия экрана — подхватываем его из истории. */
 export function shouldShowActivatedScheduled(status: string, scheduledAt: string | null, waitUntil?: string | null): boolean {
   if (!scheduledAt || status === "scheduled") return false;
   const terminal = status === "done" || status === "cancelled" || status === "expired";
-  const waitingQueue = !!waitUntil && status !== "done" && status !== "cancelled";
+  const waitingQueue = status === "expired" && serverMs(waitUntil) > Date.now();
   return !terminal || waitingQueue;
 }
 
@@ -88,6 +90,15 @@ export default function ScheduledOrdersScreen() {
   const action = useRef<symbol | null>(null);
   const owner = useRef(getSessionGeneration());
   const confirmedScheduled = useRef(new Set<number>());
+  // /scheduled выдаёт результат автоактивации один раз, /mine ограничен пятью строками.
+  const shown = useRef(new Map<number, InstantOrder>());
+  const [unverified, setUnverified] = useState<Set<number>>(new Set());
+  const rowGeneration = owner.current;
+  function openOrder(id: number) {
+    if (rowGeneration === getSessionGeneration() && Number.isSafeInteger(id) && id > 0) {
+      navigate("/taxi", { state: { scheduledOrderId: id, generation: rowGeneration } });
+    }
+  }
 
   const load = useCallback(async (showLoading = true) => {
     request.current?.abort();
@@ -96,6 +107,8 @@ export default function ScheduledOrdersScreen() {
     const generation = getSessionGeneration();
     if (owner.current !== generation) {
       owner.current = generation;
+      shown.current.clear();
+      setUnverified(new Set());
       confirmedScheduled.current.clear();
       setRows([]);
       setActivated([]);
@@ -126,27 +139,67 @@ export default function ScheduledOrdersScreen() {
         recent = null; // сбой запроса активных заказов не означает пустой список
       }
       if (!current()) return;
-      confirmedScheduled.current = new Set(recent ? loaded.scheduled.map(row => row.id) : []);
-      setCancelTarget(target => target && confirmedScheduled.current.has(target.id) ? target : null);
-      setRows(loaded.scheduled);
-      setActionNote(note => note && loaded.scheduled.some(o => o.id === note.id) ? note : null);
-      const already = recent?.filter((o) => shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until));
-      setActivated((previous) => {
-        const seen = new Set(loaded.scheduled.map((o) => o.id));
-        return [...loaded.activated, ...(already ?? previous)].filter((o) => {
-          if (seen.has(o.id)) return false;
-          seen.add(o.id);
-          return true;
-        });
+      const session = getAccountSession();
+      if (!session || session.generation !== generation) throw new ApiError(401, "Session changed");
+      const own = (o: InstantOrder) => isPassengerOrderSnapshot(o, session.userId)
+        && Number.isFinite(serverMs(o.scheduled_at)) && typeof o.from_text === "string" && typeof o.to_text === "string";
+      const live = (o: InstantOrder) => shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until);
+      const visible = new Map<number, InstantOrder>();
+      for (const o of loaded.activated) if (own(o)) visible.set(o.id, o);
+      for (const o of recent ?? []) {
+        if (own(o) && o.status !== "scheduled" && (live(o) || shown.current.has(o.id) || visible.has(o.id))) {
+          visible.set(o.id, o);
+        }
+      }
+      for (const o of loaded.scheduled) if (own(o) && o.status === "scheduled") visible.set(o.id, o);
+      const missing: InstantOrder[] = [];
+      for (const previous of shown.current.values()) {
+        if (visible.has(previous.id)) continue;
+        if (previous.status === "scheduled" || live(previous)) missing.push(previous);
+        else visible.set(previous.id, previous); // уже показанный итог остаётся до ухода с экрана
+      }
+      const failed = new Set<number>();
+      const batch = recent && !ac.signal.aborted ? missing.splice(0, 5) : [];
+      const details = await Promise.all(batch.map(async ({ id }) => {
+        try {
+          const o = await Promise.race([fetchInstantOrder(id, ac.signal, generation), deadline]);
+          if (o?.id === id && own(o)) return o;
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 401) throw e;
+          if (e instanceof ApiError && (e.status === 403 || e.status === 404)) return null;
+        }
+        return undefined;
+      }));
+      if (!current()) return;
+      if (session.userId !== getAccountSession()?.userId) throw new ApiError(401, "Session changed");
+      details.forEach((o, index) => {
+        if (o) visible.set(o.id, o);
+        else if (o === undefined) missing.push(batch[index]); // сбой не задержит следующую пятёрку
       });
+      for (const previous of missing) {
+        failed.add(previous.id);
+        visible.set(previous.id, previous);
+      }
+      shown.current = visible;
+      setUnverified(failed);
+      const all = Array.from(visible.values());
+      const scheduled = all.filter(o => o.status === "scheduled" && !failed.has(o.id));
+      confirmedScheduled.current = new Set(recent ? scheduled.map(row => row.id) : []);
+      setCancelTarget(target => target && confirmedScheduled.current.has(target.id) ? target : null);
+      setRows(scheduled);
+      setActionNote(note => note && scheduled.some(o => o.id === note.id) ? note : null);
+      setActivated(all.filter(o => o.status !== "scheduled" || failed.has(o.id)));
       setStale(recent == null);
       setStatus("ready");
     } catch (e) {
       if (request.current !== ac) return;
+      ac.abort();
       confirmedScheduled.current.clear();
       setCancelTarget(null);
       // 404: старый сервер. 401 и смена сессии: не оставляем карточки прошлого аккаунта.
       if (generation !== getSessionGeneration() || (e instanceof ApiError && (e.status === 404 || e.status === 401))) {
+        shown.current.clear();
+        setUnverified(new Set());
         setRows([]);
         setActivated([]);
         setActionNote(null);
@@ -190,7 +243,7 @@ export default function ScheduledOrdersScreen() {
   }
 
   async function act(id: number, kind: "activate" | "cancel") {
-    if (action.current || !confirmedScheduled.current.has(id)) return;
+    if (action.current || rowGeneration !== owner.current || !confirmedScheduled.current.has(id)) return;
     const generation = getSessionGeneration();
     if (generation !== owner.current) {
       void load();
@@ -211,20 +264,21 @@ export default function ScheduledOrdersScreen() {
           throw new Error(actionFail);
         }
         confirmedScheduled.current.delete(id);
+        shown.current.delete(id);
         setRows((cur) => cur.filter((r) => r.id !== id));
         void load(false);
         return;
       }
       const result = await activateScheduled(id);
       if (!current()) return;
+      const session = getAccountSession();
+      if (!session || session.generation !== generation || result.id !== id || result.role !== "passenger"
+        || (result.passenger_id != null && result.passenger_id !== session.userId)) {
+        void load(false);
+        return;
+      }
       if (result.status === "scheduled") {
         if (result.price_consent) {
-          const session = getAccountSession();
-          if (!session || session.generation !== generation || result.id !== id || result.role !== "passenger"
-            || (result.passenger_id != null && result.passenger_id !== session.userId)) {
-            void load(false);
-            return;
-          }
           setRows(rows => rows.map(row => row.id === id ? result : row));
           restartPoll();
           return;
@@ -233,7 +287,7 @@ export default function ScheduledOrdersScreen() {
         restartPoll();
         return;
       }
-      navigate("/taxi");
+      openOrder(id);
     } catch (e) {
       if (!current()) return;
       setActionNote({ id, message: serverSaid(e) });
@@ -253,13 +307,25 @@ export default function ScheduledOrdersScreen() {
   }
 
   const empty = rows.length === 0 && activated.length === 0;
+  const uncertain = stale || unverified.size > 0;
+  function resultTitle(o: InstantOrder) {
+    if (stale || unverified.has(o.id)) return appText("Проверить заказ", "Заказды тикшерергә");
+    if (o.status === "cancelled") return o.no_show ? appText("Поездка не состоялась", "Сәфәр булманы")
+      : appText("Заказ отменён", "Заказ кире алынды");
+    if (o.status === "done") return appText("Поездка завершена", "Сәфәр тамамланды");
+    if (o.status === "expired") return serverMs(o.wait_until) > nowMs
+      ? appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ") : appText("Поиск завершён", "Эҙләү тамамланды");
+    if (o.status === "accepted" || o.status === "arriving") return appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә");
+    if (o.status === "onboard") return appText("Поездка началась", "Сәфәр башланды");
+    return appText("Пора ехать — ищем машину", "Барыр ваҡыт — машина эҙләйбеҙ");
+  }
 
   return (
     <>
       <SubHeader title={appText("Мои предзаказы", "Минең алдан заказдар")} onBack={() => navigate(-1)} />
 
       <div className="sched">
-        {stale && !empty && (
+        {uncertain && !empty && (
           <p className="app-notice" role="status">
             <IconCloudOff size={20} />
             <span>{appText("Не удалось обновить — время могло измениться. Повторим через полминуты.", "Яңырта алманыҡ — ваҡыт үҙгәргән булыуы мөмкин. Ярты минуттан ҡабатлайбыҙ.")}</span>
@@ -302,24 +368,21 @@ export default function ScheduledOrdersScreen() {
             {/* «Пора ехать» — активированные ко времени (сервер уже перевёл в поиск). */}
             {activated.length > 0 && (
               <>
-                <h2 className="sched__title">{stale ? appText("Статус уточняется", "Статус асыҡлана") : appText("Пора ехать", "Барыр ваҡыт")}</h2>
+                <h2 className="sched__title">{uncertain ? appText("Статус уточняется", "Статус асыҡлана")
+                  : activated.some(o => !shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until))
+                    ? appText("Мои предзаказы", "Минең алдан заказдар") : appText("Пора ехать", "Барыр ваҡыт")}</h2>
                 {activated.map((o) => (
-                  <button key={`act-${o.id}`} type="button" className="sched-live" onClick={() => navigate("/taxi")}>
-                    <span className="sched-live__dot" aria-hidden />
+                  <button key={`act-${o.id}`} type="button" className="sched-live"
+                    onClick={() => unverified.has(o.id) ? void load(false) : openOrder(o.id)}>
+                    {!stale && !unverified.has(o.id) && shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until)
+                      && <span className="sched-live__dot" aria-hidden />}
                     <span className="sched-live__text">
-                      <strong>
-                        {stale ? appText("Проверить заказ", "Заказды тикшерергә")
-                          : o.status === "accepted" || o.status === "arriving"
-                          ? appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
-                          : o.status === "onboard"
-                            ? appText("Поездка началась", "Сәфәр башланды")
-                            : appText("Пора ехать — ищем машину", "Барыр ваҡыт — машина эҙләйбеҙ")}
-                      </strong>
+                      <strong>{resultTitle(o)}</strong>
                       <small>
                         {o.from_text.trim() || appText("Точка А", "А нөктәһе")} → {o.to_text.trim() || appText("Точка Б", "Б нөктәһе")}
                       </small>
                     </span>
-                    <span className="sched-live__open">{appText("Открыть", "Асыу")}</span>
+                    <span className="sched-live__open">{unverified.has(o.id) ? appText("Повторить", "Ҡабатлау") : appText("Открыть", "Асыу")}</span>
                   </button>
                 ))}
               </>
@@ -348,7 +411,7 @@ export default function ScheduledOrdersScreen() {
                       )}
                       {o.price_consent ? (
                         <TaxiPriceConsent key={o.price_consent.id} order={o} generation={owner.current}
-                          onActivated={() => { if (!action.current) navigate("/taxi"); }}
+                          onActivated={() => { if (!action.current) openOrder(o.id); }}
                           disabled={busyId !== 0 || stale} refresh={() => { if (!action.current) void load(false); }} />
                       ) : o.price_estimate > 0 && (
                         <p className="sched-card__price">

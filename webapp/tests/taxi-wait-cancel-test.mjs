@@ -322,14 +322,20 @@ await historyCheck.test("Предзаказ остаётся в списке п�
   const row = { id: 21, role: "passenger", from_text: "Точка А", to_text: "Точка Б", status: "scheduled", scheduled_at: "2030-03-01T14:00:00Z" };
   const h = globalThis.__scheduled = {
     owner: "one", gets: [], posts: [], routes: [],
-    get(path) {
+    get(path, opts) {
       this.gets.push(path);
+      if (/^\/instant\/orders\/\d+$/.test(path)) {
+        this.details.push([path, opts._generation, opts.signal]);
+        return this.detail(Number(path.split("/").pop()));
+      }
+      if (path === "/instant/scheduled" && this.pending) return { scheduled: this.pending, activated: this.activated || [] };
       if (path === "/instant/scheduled" && this.scheduleReadFailed) throw new Error("scheduled list offline");
       if (path === "/instant/scheduled" && this.cancelled) return { scheduled: [], activated: [] };
       if (path === "/instant/scheduled") return this.active
         ? { scheduled: [], activated: [{ ...row, status: "searching" }] }
         : { scheduled: [row], activated: [] };
       if (this.offline) throw new Error("offline");
+      if (this.history) return this.history;
       return [{ ...row, id: 22, status: "accepted" }];
     },
   };
@@ -339,14 +345,14 @@ await historyCheck.test("Предзаказ остаётся в списке п�
       real: ["/api/instant", "/utils/serverTime"],
       mocks: {
         "/i18n/lang": langMock("ru"),
-        "react-router-dom": "export const useNavigate = () => path => globalThis.__scheduled.routes.push(path);",
+        "react-router-dom": "export const useNavigate = () => (path,opts) => globalThis.__scheduled.routes.push([path,opts?.state]);",
         "client": `
           const h = globalThis.__scheduled;
           export function apiCommand() { throw new Error("Unexpected command"); }
           export const getAccountSession = () => ({ generation: h.owner, userId: 5 }), isAccountSession = () => false;
           export const getSessionGeneration = () => h.owner;
           export class ApiError extends Error {}
-          export const apiGet = async path => h.get(path);
+          export const apiGet = async (path,opts) => h.get(path,opts);
           export const apiPost = async (path, body, opts) => {
             h.posts.push(path);
             if (!opts?.oneShot) throw new Error("Automatic retry of activation");
@@ -358,7 +364,7 @@ await historyCheck.test("Предзаказ остаётся в списке п�
             if (h.posts.length === 1) throw Object.assign(new ApiError("Поиск не начат"), {
               status: 409, code: "scheduled_return_unavailable"
             });
-            return h.proposal || { status: h.posts.length === 2 ? "scheduled" : "searching" };
+            return h.proposal || { id:21, role:"passenger", status: h.posts.length === 2 ? "scheduled" : "searching" };
           };
         `,
       },
@@ -409,7 +415,7 @@ await historyCheck.test("Предзаказ остаётся в списке п�
     await view.settle();
     start().props.onClick();
     await view.settle();
-    assert.deepEqual(h.routes, ["/taxi"]);
+    assert.deepEqual(h.routes.pop(),["/taxi",{scheduledOrderId:21,generation:"one"}]);
 
     const findCancel = () => historyNodes(view.tree).find(n => n.type === "button" && historyText(n) === "Отменить");
     const cancel = findCancel();
@@ -438,6 +444,84 @@ await historyCheck.test("Предзаказ остаётся в списке п�
     await view.settle();
     assert.deepEqual(h.posts.slice(posts), ["/instant/scheduled/21/cancel"]);
     assert.equal(findCancel(), undefined);
+    const refresh=async()=>{advance(30_000);await view.settle();};
+    const cards=()=>historyNodes(view.tree).filter(n=>n.props?.className==="sched-live");
+    h.owner="visible";
+    h.details=[];
+    h.history=Array.from({length:5},(_,i)=>({...row,id:60+i,status:"done"}));
+    h.pending=[{...row,id:31},{...row,id:32}];
+    await refresh();
+    assert.equal(cards().length,0);
+    h.pending=[];
+    h.detail=id=>({...row,id,status:id===31?"expired":"cancelled",wait_until:null});
+    await refresh();
+    assert.deepEqual(h.details.map(([path])=>path).sort(),["/instant/orders/31","/instant/orders/32"],
+      "видимые предзаказы за пределами истории нужно дочитать по номеру");
+    for(const [,generation,signal] of h.details) {
+      assert.equal(generation,"visible");
+      assert.ok(signal instanceof AbortSignal);
+    }
+    await refresh();
+    assert.equal(h.details.length,2,"итог сохраняется без повторной загрузки");
+    assert.equal(cards().length,2,"не добавляем посторонние завершённые поездки");
+    for(const [id,label] of [[31,"Поиск завершён"],[32,"Заказ отменён"]]){
+      cards().find(n=>historyText(n).includes(label)).props.onClick();
+      assert.deepEqual(h.routes.pop(),["/taxi",{scheduledOrderId:id,generation:h.owner}]);
+    }
+    const oldLink=cards()[0].props.onClick;
+    h.owner="other";
+    h.pending=[{...row,id:41}];
+    await refresh();
+    oldLink();
+    assert.deepEqual(h.routes,[]);
+    assert.equal(cards().length,0);
+    findCancel().props.onClick();
+    await view.settle();
+    const confirm=findCancelDialog().props.confirm.onClick;
+    h.pending=[];
+    h.detail=()=>{throw Error("offline");};
+    await refresh();
+    assert.equal(findCancelDialog(),undefined);
+    assert.equal(start(),undefined);
+    assert.match(historyText(view.tree),/Проверить заказ/);
+    confirm();
+    await view.settle();
+    h.detail=id=>({...row,id});
+    await refresh();
+    assert.ok(start(),"подтверждённый действующий предзаказ остаётся доступен");
+    let finish;
+    h.detail=()=>new Promise(resolve=>{finish=resolve;});
+    await refresh();
+    h.owner="next";
+    finish({...row,id:41,status:"cancelled"});
+    await view.settle();
+    assert.equal(cards().length,0);
+    await refresh();
+    h.pending=[{...row,id:51},{...row,id:52}];
+    await refresh();
+    h.pending=[];
+    let timeout;
+    window.setTimeout=(fn,ms)=>{assert.equal(ms,12_000);timeout=fn;return 1;};
+    window.clearTimeout=()=>{};
+    h.detail=id=>id===51?new Promise(()=>{}):{...row,id,status:"done"};
+    await refresh();
+    timeout();
+    await view.settle();
+    assert.ok(h.details.at(-1)[2].aborted);
+    assert.equal(cards().length,2);
+    assert.match(historyText(view.tree),/Поездка завершена/);
+    assert.match(historyText(view.tree),/Проверить заказ/);
+    for(const wrong of [{passenger_id:9},{id:22},{role:"driver"},{scheduled_at:null},{from_lat:54,from_lng:null}]){
+      h.detail=id=>({...row,id,status:"cancelled",...wrong});
+      await refresh();
+      assert.equal(h.details.at(-1)[0],"/instant/orders/51");
+      assert.doesNotMatch(historyText(view.tree),/Заказ отменён/);
+    }
+    h.detail=id=>({...row,id,status:"expired",wait_until:"2026-01-01T00:00:00Z"});
+    await refresh();
+    assert.match(historyText(view.tree),/Поиск завершён/);
+    assert.equal(cards().length,2);
+    assert.deepEqual(h.posts.slice(posts),["/instant/scheduled/21/cancel"],"опрос не повторяет команды");
   } finally {
     view?.unmount();
     delete globalThis.__scheduled;
