@@ -40,6 +40,7 @@ export function CookieConsent() {
           exit={{ y: 80, opacity: 0 }}
           transition={{ type: "spring", stiffness: 300, damping: 30 }}
           role="dialog"
+          aria-label={tr("cookie_title")}
           aria-live="polite"
           className="fixed inset-x-0 bottom-0 z-[55] p-3 md:bottom-4 md:left-1/2 md:right-auto md:w-[min(92vw,560px)] md:-translate-x-1/2"
         >
