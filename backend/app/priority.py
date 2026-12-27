@@ -38,7 +38,7 @@ from sqlmodel import Session, select
 
 from .config import settings
 from .models import (Block, CourierApplication, CourierProfile, InstantOrder,
-                     InstantOrderStatus, ParcelDelivery, Rating, TaxiApplication, TaxiApplicationStatus)
+                     InstantOrderStatus, ParcelDelivery, Rating, Settlement, TaxiApplication, TaxiApplicationStatus)
 from .timeutil import utcnow
 
 TAXI, COURIER = "taxi", "courier"
@@ -219,7 +219,7 @@ def courier_ratings(session: Session, courier_ids: Collection[int]) -> dict[int,
             Rating.ratee_id.in_(courier_ids),
             Rating.excluded.is_(False),
             ParcelDelivery.courier_id == Rating.ratee_id,
-        )
+        ).order_by(Rating.id)
     )
     for courier_id, rater_id, stars, at in rows:
         rows_by_courier.setdefault(courier_id, []).append((rater_id, stars, at))
@@ -247,15 +247,17 @@ def _courier_points_for(
             ).group_by(ParcelDelivery.courier_id)
         )
     }
-    # Бонус даётся с первоначального допуска, повторное одобрение его не обновляет.
-    first_approval = select(func.min(CourierApplication.id).label("application_id")).where(
-        CourierApplication.user_id.in_(courier_ids), CourierApplication.status == "approved",
-    ).group_by(CourierApplication.user_id).subquery()
+    # Первая сохранившаяся дата одобрения, независимо от порядка подачи заявок.
     approved = {
-        user_id: reviewed_at or created_at
-        for user_id, reviewed_at, created_at in session.exec(
-            select(CourierApplication.user_id, CourierApplication.reviewed_at, CourierApplication.created_at)
-            .join(first_approval, CourierApplication.id == first_approval.c.application_id)
+        user_id: first_approved_at
+        for user_id, first_approved_at in session.exec(
+            select(
+                CourierApplication.user_id,
+                func.min(func.coalesce(CourierApplication.reviewed_at, CourierApplication.created_at)),
+            ).where(
+                CourierApplication.user_id.in_(courier_ids),
+                CourierApplication.status == "approved",
+            ).group_by(CourierApplication.user_id)
         )
     }
 
@@ -302,7 +304,7 @@ def courier_feed_delay_sec(points: int) -> int:
 
 def hidden_courier_order_ids(
     session: Session, rows: list[ParcelDelivery], viewer_id: int, now: datetime,
-    matches_zone: Callable[[ParcelDelivery, CourierProfile], bool],
+    matches_zone: Callable[[ParcelDelivery, CourierProfile, dict[int, Settlement]], bool],
     window_for_courier: Callable[[int], set[int]],
 ) -> set[int]:
     """Свежие заказы с форой у курьера, которому эта карточка доступна в ленте."""
@@ -330,9 +332,14 @@ def hidden_courier_order_ids(
         return set()
 
     from . import carphoto
+    from .geo import load_direction_targets
     from .safety_logic import suspended_user_ids
 
     suspended = suspended_user_ids(session)
+    candidates = [profile for profile in candidates if profile.user_id not in suspended]
+    directions = load_direction_targets(
+        session, (profile.work_direction_id for profile in candidates if profile.zone and profile.work_intercity),
+    )
     senders = {row.sender_id for row in fresh}
     blocked = set(session.exec(select(Block.user_id, Block.blocked_user_id).where(
         Block.user_id.in_(senders) | Block.blocked_user_id.in_(senders),
@@ -340,13 +347,11 @@ def hidden_courier_order_ids(
     visible_by_courier: dict[int, set[int]] = {}
     for profile in candidates:
         courier_id = profile.user_id
-        if courier_id in suspended:
-            continue
         visible = {
             row.id for row in fresh if row.sender_id != courier_id
             and (courier_id, row.sender_id) not in blocked
             and (row.sender_id, courier_id) not in blocked
-            and matches_zone(row, profile)
+            and matches_zone(row, profile, directions)
         }
         if visible:
             in_window = visible & window_for_courier(courier_id)

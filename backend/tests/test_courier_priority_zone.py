@@ -2,12 +2,13 @@
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from app import carphoto, geo, priority
 from app.config import settings
 from app.db import engine
-from app.models import Block, CourierApplication, CourierProfile, ParcelDelivery, SafetyProfile
+from app.models import Block, CourierApplication, CourierProfile, ParcelDelivery, SafetyProfile, Settlement
 from app.routers import courier
 from app.timeutil import utcnow
 
@@ -124,6 +125,52 @@ def test_priority_requires_card_to_fit_in_competitors_feed_window(feed, monkeypa
     finally:
         with Session(engine) as session:
             session.get(ParcelDelivery, newer_id).status = "canceled"
+            session.commit()
+
+
+def test_competitor_directions_are_loaded_in_a_single_query(feed, user_factory):
+    fetch, viewer, contender, _, _, _, _, other, old = feed
+    another = user_factory("Ещё один курьер с направлением")
+    origin = f"Район тестовой ленты {viewer['id']}"
+    with Session(engine) as session:
+        targets = [
+            Settlement(name_ru=f"Направление {viewer['id']}-{index}", district=origin, kind="village")
+            for index in range(2)
+        ]
+        session.add_all(targets)
+        session.flush()
+        target_ids = tuple(target.id for target in targets)
+        contender_profile = session.exec(select(CourierProfile).where(
+            CourierProfile.user_id == contender["id"],
+        )).one()
+        contender_profile.work_direction_id = target_ids[0]
+        contender_profile.work_intercity = True
+        session.add(CourierApplication(user_id=another["id"], status="approved"))
+        session.add(CourierProfile(
+            user_id=another["id"], zone="district", work_district=origin, online=True,
+            work_direction_id=target_ids[1], work_intercity=True,
+        ))
+        session.commit()
+
+    direction_queries = []
+
+    def record_direction(_conn, _cursor, statement, parameters, _context, _many):
+        if "from settlement where settlement.id in (" in " ".join(statement.lower().split()):
+            direction_queries.append(parameters)
+
+    event.listen(engine, "before_cursor_execute", record_direction)
+    try:
+        assert fetch() == [old, other]
+        assert len(direction_queries) == 1
+        bound = direction_queries[0]
+        assert set(bound.values() if isinstance(bound, dict) else bound) == set(target_ids)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_direction)
+        with Session(engine) as session:
+            other_profile = session.exec(select(CourierProfile).where(
+                CourierProfile.user_id == another["id"],
+            )).one()
+            other_profile.online = False
             session.commit()
 
 

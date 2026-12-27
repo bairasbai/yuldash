@@ -36,7 +36,7 @@ from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
 from ..errors import herr
-from ..models import (CourierApplication, CourierProfile, ParcelDelivery, Payment, Rating,
+from ..models import (CourierApplication, CourierProfile, ParcelDelivery, Payment, Rating, Settlement,
                       User)
 from ..safety_logic import ensure_active
 from .drivers import _ensure_owned_doc_url
@@ -1084,6 +1084,7 @@ def courier_offline(user: User = Depends(current_user), session: Session = Depen
 def _order_matches_zone(
     session: Session, p: ParcelDelivery, prof: CourierProfile,
     area_cache: dict | None = None,
+    direction_targets: dict[int, Settlement] | None = None,
 ) -> bool:
     """Подходит ли заказ под зону курьера. Правила общие с такси (`geo.zone_allows`):
     база — свой НП или свой район, выезд за неё — по тумблерам «загород»/«соседние регионы».
@@ -1107,7 +1108,7 @@ def _order_matches_zone(
         session,
         zone=prof.zone, work_city=prof.work_city, work_district=prof.work_district,
         intercity=bool(prof.work_intercity), regions=bool(prof.work_regions),
-        direction_id=prof.work_direction_id,
+        direction_id=prof.work_direction_id, direction_targets=direction_targets,
         a=место(p.from_city),
         b=место(p.to_city),
         local_km=settings.instant_intercity_km,   # общий порог «местная поездка / межгород»
@@ -1160,7 +1161,8 @@ def courier_available(from_city: Optional[str] = None, to_city: Optional[str] = 
         # Один словарь городов на всю ленту: «Сибай» переводится в справочник один раз,
         # а не на каждую посылку. Пересчитывать его между запросами нельзя — справочник
         # общий, но живёт он ровно на время этого ответа.
-        rows = [p for p in rows if _order_matches_zone(session, p, prof, area_cache)]
+        direction_targets = geo_mod.load_direction_targets(session, [prof.work_direction_id])
+        rows = [p for p in rows if _order_matches_zone(session, p, prof, area_cache, direction_targets)]
     # Заблокированных не показываем — как в обычной ленте посылок. Раньше этой витрине про
     # блокировку не сказали: курьер видел заказ человека, который его заблокировал, жал
     # «Взять» и получал 403 без объяснения (аудит 2026-08-08, волна 73).
@@ -1168,7 +1170,7 @@ def courier_available(from_city: Optional[str] = None, to_city: Optional[str] = 
     now = utcnow()
     hidden = prio.hidden_courier_order_ids(
         session, rows, user.id, now,
-        lambda order, rival: _order_matches_zone(session, order, rival, area_cache),
+        lambda order, rival, directions: _order_matches_zone(session, order, rival, area_cache, directions),
         window_for_courier,
     )
     rows = [p for p in rows if p.id not in hidden]

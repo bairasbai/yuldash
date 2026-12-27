@@ -296,17 +296,21 @@ def test_courier_scores_scale_by_batches_and_match_profiles(client, user_factory
     monkeypatch.setattr(settings, "car_photo_courier_enabled", False)
     monkeypatch.setattr(settings, "priority_orders_week", 1)
     monkeypatch.setattr(settings, "priority_newbie_days", 7)
+    monkeypatch.setattr(settings, "priority_rating_min", 4.8)
     with Session(engine) as s:
+        s.add(CourierApplication(user_id=ids[0], status="approved", reviewed_at=now))
         for courier_id in ids:
             s.add(CourierApplication(user_id=courier_id, status="approved", reviewed_at=now - timedelta(days=14)))
-        s.add(CourierApplication(user_id=ids[0], status="approved", reviewed_at=now))
-        parcel = ParcelDelivery(
-            sender_id=sender, courier_id=ids[0], status="delivered",
-            delivered_at=now - timedelta(days=1), pickup_fee_kop=50,
-        )
-        s.add(parcel)
-        s.flush()
-        s.add(Rating(rater_id=sender, ratee_id=ids[0], parcel_id=parcel.id, stars=5))
+        for days, stars in ((1, 5), (8, 5), (9, 5), (10, 1)):
+            parcel = ParcelDelivery(
+                sender_id=sender, courier_id=ids[0], status="delivered",
+                delivered_at=now - timedelta(days=days), pickup_fee_kop=50,
+            )
+            s.add(parcel)
+            s.flush()
+            s.add(Rating(
+                rater_id=sender, ratee_id=ids[0], parcel_id=parcel.id, stars=stars, created_at=now,
+            ))
         s.commit()
 
     def scored(courier_ids):
