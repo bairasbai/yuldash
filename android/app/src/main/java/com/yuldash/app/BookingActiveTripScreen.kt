@@ -1922,6 +1922,14 @@ internal fun ActiveTripContent(
         bookingStatus in CONTACT_STATUSES && isTripChatActive() && com.yuldash.app.data.TripLocationBus.landmarkNeededFor ==
         com.yuldash.app.data.TripLocationBus.Scope(bookingId, tripSession, role == "driver")
     controlCallContent?.confirmation?.invoke()
+    val roadside = bookingId?.let {
+        rememberRoadsideHelpState(it, tripSession) { isTripChatActive() && bookingStatusAllowsBoarding(bookingStatus) }
+    }
+    if (bookingId != null && roadside != null && !showChat && bookingStatusAllowsBoarding(bookingStatus)) {
+        RoadsideHelpDialog(roadside) { lat, lng, generation ->
+            ApiClient.roadsideHelp(bookingId, lat, lng, "", expectedGeneration = generation)
+        }
+    }
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
     AnimatedContent(targetState = showChat, transitionSpec = { tripChatTransition(opening = targetState) }, label = "trip-chat") { chatShown ->
@@ -2414,17 +2422,8 @@ internal fun ActiveTripContent(
             // Чат по поездке — карточкой: последнее сообщение и новые. Сама переписка — отдельным
             // экраном (TripChatScreen): там строка ввода прибита к низу, как в мессенджерах.
             item(key = "trip-chat") { TripChatCard(chat, onOpen = { showChatView(true) }, modifier = Modifier.appearIn(4)) }
-            // F12 «Застрял на трассе» — уровень мягче паники SOS: зовём своих на помощь в дороге.
-            // Только в реальной активной поездке (есть бронь и посадка подтверждена).
-            if (bookingId != null && bookingStatusAllowsBoarding(bookingStatus)) {
-                item {
-                    // Блок общий с такси и доставкой (RoadsideHelp.kt): копии разошлись текстами.
-                    RoadsideHelpAction(key = bookingId, modifier = Modifier.appearIn(5),
-                        ownerGeneration = tripSession,
-                        isCurrentParent = { isTripChatActive() && bookingStatusAllowsBoarding(bookingStatus) }) { lat, lng, generation ->
-                        ApiClient.roadsideHelp(bookingId, lat, lng, "", expectedGeneration = generation)
-                    }
-                }
+            if (roadside != null && bookingStatusAllowsBoarding(bookingStatus)) {
+                item(key = "roadside-help") { RoadsideHelpControl(roadside, Modifier.appearIn(5)) }
             }
             item {
                 Button(
