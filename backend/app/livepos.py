@@ -12,11 +12,34 @@ Redis-клиент — общий с presence/matcher (instant_service._redis): 
 _redis_override для тестов (fakeredis), тот же _cache_client в проде.
 """
 import json
+import logging
+from collections import Counter
 from datetime import datetime, timezone
+from threading import Lock
+from time import monotonic
 
 from .timeutil import utcnow
 
 LIVEPOS_TTL_SEC = 120   # позиция «живёт» 2 мин без обновления — дальше car=null
+_FAILURE_LOG_INTERVAL = 60
+_failure_counts: Counter[str] = Counter()
+_failure_lock = Lock()
+_next_failure_log = 0.0
+log = logging.getLogger("yuldash")
+
+
+def _record_cache_failure(operation: str) -> None:
+    global _next_failure_log
+    with _failure_lock:
+        _failure_counts[operation] += 1
+        now = monotonic()
+        if now < _next_failure_log:
+            return
+        reads, writes, deletes = (_failure_counts[name] for name in ("read", "write", "delete"))
+        _failure_counts.clear()
+        _next_failure_log = now + _FAILURE_LOG_INTERVAL
+    # Только счётчики: без исключения, идентификатора поездки и содержимого кэша.
+    log.warning("[LIVEPOS] cache failures reads=%s writes=%s deletes=%s", reads, writes, deletes)
 
 
 def _redis():
@@ -65,7 +88,7 @@ def livepos_set(kind: str, ref_id: int, lat: float, lng: float, bearing=None) ->
         payload = {"lat": lat, "lng": lng, "bearing": bearing, "ts": utcnow().isoformat()}
         r.set(_key(kind, ref_id), json.dumps(payload), ex=LIVEPOS_TTL_SEC)
     except Exception:  # noqa: BLE001 — кэш best-effort
-        pass
+        _record_cache_failure("write")
 
 
 def livepos_get(kind: str, ref_id: int):
@@ -77,6 +100,7 @@ def livepos_get(kind: str, ref_id: int):
         v = r.get(_key(kind, ref_id))
         return json.loads(v) if v else None
     except Exception:  # noqa: BLE001
+        _record_cache_failure("read")
         return None
 
 
@@ -147,6 +171,7 @@ def driver_points_for_ride(session, ride, now=None, *, with_ride_point: bool = F
     try:
         raw = r.mget(keys)
     except Exception:  # noqa: BLE001 — кэш best-effort: Redis молчит → проверить нечем
+        _record_cache_failure("read")
         return []
     now = now or utcnow()
     found = []
@@ -175,4 +200,4 @@ def livepos_clear(kind: str, ref_id: int) -> None:
     try:
         r.delete(_key(kind, ref_id))
     except Exception:  # noqa: BLE001
-        pass
+        _record_cache_failure("delete")

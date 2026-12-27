@@ -16,7 +16,13 @@ const deferred = () => { let resolve, reject; const promise = new Promise((r, j)
 const ok = () => Response.json({ ok: true });
 const pushFlag = 'yuldash.push.web.enabled';
 let serial = 0;
+let passed = 0;
 let failed = 0;
+async function loadApi() {
+  const source = bundle.outputFiles[0].text + `\n// case ${serial++}`;
+  return import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+}
+
 async function environment() {
   globalThis.indexedDB = new IDBFactory();
   const store = new Map();
@@ -42,13 +48,17 @@ async function environment() {
     env.calls.push(call);
     return env.reply(call);
   };
-  const source = bundle.outputFiles[0].text + `\n// case ${serial++}`;
-  env.api = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  env.api = await loadApi();
+  env.reload = async () => {
+    env.api = await loadApi();
+    await env.api.initializeSessionStorage();
+    return env.api;
+  };
   return env;
 }
 async function changeToB(api) { await api.setSession(null, null); await api.setSession('B', 'refresh-B'); }
 async function check(name, run) {
-  try { await run(await environment()); console.log(`PASS ${name}`); }
+  try { await run(await environment()); passed++; console.log(`PASS ${name}`); }
   catch (error) { failed++; console.error(`FAIL ${name}\n${error.stack}`); }
 }
 
@@ -422,6 +432,405 @@ await check("a saved local-only subscription stays removable if reading its mark
   assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe"]);
 });
 
+
+for (const method of ["getItem", "setItem"]) {
+  await check(`the device can disable its pending push after a reload when localStorage.${method} fails`, async env => {
+    await env.api.setSession(scopedAccess(idA), "refresh-A");
+    const generation = env.api.getSessionGeneration();
+    env.registration.pushManager.getSubscription = async () => null;
+    const original = localStorage[method];
+    localStorage[method] = (key, ...args) => {
+      if (key === pushFlag) throw new DOMException("Synthetic push storage unavailable", "SecurityError");
+      return original(key, ...args);
+    };
+    env.reply = async () => new Response(null, { status: 404 });
+    assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+    env.registration.pushManager.getSubscription = async () => env.subscription;
+    await env.reload();
+    assert.equal(env.api.getSessionGeneration(), generation);
+    assert.equal(await (env.api.restoreWebPushEnabled?.() ?? env.api.isWebPushEnabled()), true);
+    assert.equal(await env.api.disableWebPush(), true);
+    assert.equal(env.browserUnsubscribes, 1);
+    assert.equal(await env.api.readLocalWebPushMarker(generation), undefined);
+    assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe"]);
+  });
+}
+
+await check("the recovered local marker cannot remove a replaced endpoint or change accounts", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  const generation = env.api.getSessionGeneration();
+  env.registration.pushManager.getSubscription = async () => null;
+  const set = localStorage.setItem;
+  localStorage.setItem = (key, value) => {
+    if (key === pushFlag) throw new DOMException("Synthetic write unavailable", "SecurityError");
+    return set(key, value);
+  };
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  await env.reload();
+  assert.match(await env.api.readLocalWebPushMarker(generation), /^pending:/);
+  env.registration.pushManager.getSubscription = async () => ({
+    ...env.subscription, endpoint: "https://push.invalid/replacement",
+  });
+  assert.equal(await env.api.restoreWebPushEnabled(), null);
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+  await env.api.setSession(null, null);
+  await env.api.setSession(scopedAccess(idB), "refresh-B");
+  env.registration.pushManager.getSubscription = async () => env.subscription;
+  assert.equal(await env.api.readLocalWebPushMarker(generation), undefined);
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+});
+
+await check("server confirmation clears the earlier pending ownership", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  const generation = env.api.getSessionGeneration();
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => env.subscription;
+  assert.match(await env.api.readLocalWebPushMarker(generation), /^pending:/);
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  assert.equal(await env.api.readLocalWebPushMarker(generation), undefined);
+  assert.equal((await env.api.readWebPushBinding()).bindingId, bindA);
+});
+
+for (const canWriteFlag of [true, false]) {
+  await check(`legacy confirmation after 404 still calls server unsubscribe after reload (flag writable: ${canWriteFlag})`, async env => {
+    await env.api.setSession("legacy-user", "refresh-legacy");
+    env.registration.pushManager.getSubscription = async () => null;
+    if (!canWriteFlag) {
+      const set = localStorage.setItem;
+      localStorage.setItem = (key, value) => {
+        if (key === pushFlag) throw new DOMException("Synthetic write unavailable", "SecurityError");
+        return set(key, value);
+      };
+    }
+    env.reply = async () => new Response(null, { status: 404 });
+    assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+    env.registration.pushManager.getSubscription = async () => env.subscription;
+    env.reply = async () => ok();
+    assert.equal(await env.api.enableWebPush(), "ok");
+    await env.reload();
+    assert.equal(await env.api.restoreWebPushEnabled(), true);
+    assert.equal(await env.api.disableWebPush(), true);
+    assert.equal(env.browserUnsubscribes, 1);
+    assert.deepEqual(env.calls.map(call => call.path), [
+      "/push/web/subscribe", "/push/web/subscribe", "/push/web/unsubscribe",
+    ]);
+  });
+}
+
+await check("the cached legacy flag still requires server unsubscribe", async env => {
+  await env.api.setSession("legacy-user", "refresh-legacy");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => env.subscription;
+  localStorage.setItem(pushFlag, `enabled:${env.api.getSessionGeneration()}`);
+  env.reply = async () => ok();
+  assert.equal(await env.api.disableWebPush(), true);
+  assert.equal(env.browserUnsubscribes, 1);
+  assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe", "/push/web/unsubscribe"]);
+});
+
+await check("legacy confirmation by a cached tab during browser lookup stops local-only unsubscribe", async env => {
+  await env.api.setSession("legacy-user", "refresh-legacy");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  let reads = 0;
+  env.registration.pushManager.getSubscription = async () => {
+    if (++reads === 2) localStorage.setItem(pushFlag, `enabled:${env.api.getSessionGeneration()}`);
+    return env.subscription;
+  };
+  env.reply = async () => ok();
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+  assert.equal(await env.api.disableWebPush(), true);
+  assert.equal(env.browserUnsubscribes, 1);
+  assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe", "/push/web/unsubscribe", "/push/web/unsubscribe"]);
+});
+
+for (const whenCachedTabConfirms of ["before", "during"]) {
+  await check(`legacy confirmation ${whenCachedTabConfirms} retry survives another 404`, async env => {
+    await env.api.setSession("legacy-user", "refresh-legacy");
+    env.registration.pushManager.getSubscription = async () => null;
+    env.reply = async () => new Response(null, { status: 404 });
+    assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+    env.registration.pushManager.getSubscription = async () => env.subscription;
+    const flag = `enabled:${env.api.getSessionGeneration()}`;
+    if (whenCachedTabConfirms === "before") localStorage.setItem(pushFlag, flag);
+    env.reply = async () => {
+      if (whenCachedTabConfirms === "during") localStorage.setItem(pushFlag, flag);
+      return new Response(null, { status: 404 });
+    };
+    assert.equal(await env.api.enableWebPush(), "error");
+    assert.equal(localStorage.getItem(pushFlag), flag);
+    env.reply = async () => ok();
+    assert.equal(await env.api.disableWebPush(), true);
+    assert.equal(env.browserUnsubscribes, 1);
+    assert.deepEqual(env.calls.map(call => call.path), [
+      "/push/web/subscribe", "/push/web/subscribe", "/push/web/unsubscribe",
+    ]);
+  });
+}
+
+await check("a failed flag write cannot hide a cached tab confirming during disable", async env => {
+  await env.api.setSession("legacy-user", "refresh-legacy");
+  env.registration.pushManager.getSubscription = async () => null;
+  const set = localStorage.setItem;
+  localStorage.setItem = (key, value) => {
+    if (key === pushFlag) throw new DOMException("Synthetic flag write failure", "SecurityError");
+    return set(key, value);
+  };
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  localStorage.setItem = set;
+  let reads = 0;
+  env.registration.pushManager.getSubscription = async () => {
+    if (++reads === 2) localStorage.setItem(pushFlag, `enabled:${env.api.getSessionGeneration()}`);
+    return env.subscription;
+  };
+  env.reply = async () => ok();
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+  assert.equal(await env.api.disableWebPush(), true);
+  assert.equal(env.browserUnsubscribes, 1);
+  assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe", "/push/web/unsubscribe", "/push/web/unsubscribe"]);
+});
+
+await check("legacy ownership after a reload needs the server when cached confirmation cannot be read", async env => {
+  await env.api.setSession("legacy-user", "refresh-legacy");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => env.subscription;
+  const flag = `enabled:${env.api.getSessionGeneration()}`;
+  localStorage.setItem(pushFlag, flag);
+  const read = localStorage.getItem;
+  localStorage.getItem = key => {
+    if (key === pushFlag) throw new DOMException("Synthetic key read failure", "SecurityError");
+    return read(key);
+  };
+  await env.reload();
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+  env.reply = async () => ok();
+  assert.equal(await env.api.disableWebPush(), true);
+  assert.equal(env.browserUnsubscribes, 1);
+  assert.deepEqual(env.calls.map(call => call.path), [
+    "/push/web/subscribe", "/push/web/unsubscribe", "/push/web/unsubscribe",
+  ]);
+});
+
+await check("another 404 cannot overwrite an unreadable legacy server flag", async env => {
+  await env.api.setSession("legacy-user", "refresh-legacy");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => env.subscription;
+  const flag = `enabled:${env.api.getSessionGeneration()}`;
+  localStorage.setItem(pushFlag, flag);
+  const read = localStorage.getItem;
+  localStorage.getItem = key => {
+    if (key === pushFlag) throw new DOMException("Synthetic key read failure", "SecurityError");
+    return read(key);
+  };
+  await env.reload();
+  assert.equal(await env.api.enableWebPush(), "error");
+  assert.equal(read(pushFlag), flag);
+  assert.equal(env.browserUnsubscribes, 0);
+  env.reply = async () => ok();
+  assert.equal(await env.api.disableWebPush(), true);
+  assert.equal(env.browserUnsubscribes, 1);
+  assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe", "/push/web/subscribe", "/push/web/unsubscribe"]);
+});
+
+await check("legacy server uncertainty requires backend confirmation even with a readable pending flag", async env => {
+  await env.api.setSession("legacy-user", "refresh-legacy");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => env.subscription;
+  assert.match(localStorage.getItem(pushFlag), /^pending:/);
+  await env.reload();
+  assert.equal(await env.api.enableWebPush(), "error");
+  assert.equal(env.browserUnsubscribes, 0);
+});
+
+await check("a readable legacy pending flag cannot skip server unsubscription or erase a confirmed flag without the endpoint", async env => {
+  await env.api.setSession("legacy-user", "refresh-legacy");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => env.subscription;
+  await env.reload();
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+  assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe", "/push/web/unsubscribe"]);
+  const flag = `enabled:${env.api.getSessionGeneration()}`;
+  localStorage.setItem(pushFlag, flag);
+  env.registration.pushManager.getSubscription = async () => null;
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(localStorage.getItem(pushFlag), flag);
+  assert.equal(env.browserUnsubscribes, 0);
+});
+
+await check("an unknown legacy server state cannot confirm removal without an endpoint", async env => {
+  await env.api.setSession("legacy-user", "refresh-legacy");
+  env.registration.pushManager.getSubscription = async () => null;
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.deepEqual(env.calls, []);
+  assert.equal(env.browserUnsubscribes, 0);
+});
+
+await check("waiting for an active worker does not reserve the push lock", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  const readiness = deferred(), started = deferred();
+  const requests = [];
+  let tail = Promise.resolve();
+  navigator.locks = { request(name, work) {
+    requests.push(name);
+    const task = tail.then(work);
+    tail = task.catch(() => {});
+    return task;
+  } };
+  Object.defineProperty(navigator.serviceWorker, "ready", {
+    get() { started.resolve(); return readiness.promise; },
+  });
+  const enabling = env.api.enableWebPush();
+  await started.promise;
+  const whileWaiting = requests.length;
+  env.reply = async () => ok();
+  const disabling = env.api.disableWebPush();
+  if (whileWaiting) readiness.resolve(env.registration);
+  assert.equal(await disabling, true);
+  readiness.resolve(env.registration);
+  await enabling;
+  assert.equal(whileWaiting, 0);
+  assert.equal(env.browserUnsubscribes, 1);
+});
+
+await check("an unconfirmed scoped upgrade cannot reuse proof of local-only ownership", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => env.subscription;
+  env.reply = async () => ok();
+  assert.equal(await env.api.enableWebPush(), "error");
+  await env.reload();
+  assert.equal(await env.api.restoreWebPushEnabled(), null);
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "error");
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  assert.equal((await env.api.readWebPushBinding()).bindingId, bindA);
+});
+
+await check("enabling returns an error when service worker readiness times out", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  navigator.serviceWorker.ready = new Promise(() => {});
+  const realTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (work, duration, ...args) => realTimeout(work, duration === 5000 ? 0 : duration, ...args);
+  let guard;
+  try {
+    const safety = new Promise(resolve => { guard = realTimeout(() => resolve("stalled"), 250); });
+    assert.equal(await Promise.race([env.api.enableWebPush(), safety]), "error");
+    assert.deepEqual(env.calls, []);
+  } finally {
+    clearTimeout(guard);
+    globalThis.setTimeout = realTimeout;
+  }
+});
+
+await check("an old account's binding only blocks reuse of its own endpoint", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  const oldBinding = await env.api.readWebPushBinding();
+  await env.api.setSession(null, null);
+  await env.api.setSession(scopedAccess(idB), "refresh-B");
+  env.registration.pushManager.getSubscription = async () => null;
+  const next = { ...env.subscription, endpoint: "https://push.invalid/next-account" };
+  env.registration.pushManager.subscribe = async () => next;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => next;
+  await env.reload();
+  assert.equal(await env.api.restoreWebPushEnabled(), true);
+  assert.equal(await env.api.disableWebPush(), true);
+  assert.deepEqual(await env.api.readWebPushBinding(), oldBinding);
+  assert.equal(env.browserUnsubscribes, 1);
+  assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe", "/push/web/subscribe"]);
+});
+
+await check("unavailable proof storage cannot report a verified local subscription", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.registration.pushManager.getSubscription = async () => null;
+  const set = localStorage.setItem;
+  localStorage.setItem = (key, value) => {
+    if (key === pushFlag) throw new DOMException("Synthetic write unavailable", "SecurityError");
+    return set(key, value);
+  };
+  env.reply = async () => {
+    indexedDB.open = () => { throw new DOMException("Synthetic ownership store unavailable", "SecurityError"); };
+    return new Response(null, { status: 404 });
+  };
+  assert.equal(await env.api.enableWebPush(), "error");
+  assert.notEqual(env.api.isWebPushEnabled(), true);
+  assert.equal(env.browserUnsubscribes, 0);
+});
+
+await check("a new enable waits for local unsubscribe under the same browser lock", async env => {
+  let tail = Promise.resolve();
+  navigator.locks = { request(name, work) {
+    assert.equal(name, "yuldash-web-push");
+    const task = tail.then(work);
+    tail = task.catch(() => {});
+    return task;
+  } };
+  const started = deferred(), unblock = deferred();
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  let active = env.subscription;
+  active.unsubscribe = async () => {
+    started.resolve();
+    await unblock.promise;
+    env.browserUnsubscribes++;
+    active = null;
+    return true;
+  };
+  env.registration.pushManager.getSubscription = async () => active;
+  env.registration.pushManager.subscribe = async () => {
+    active = { ...env.subscription, endpoint: "https://push.invalid/new-owner-state" };
+    return active;
+  };
+  const disabling = env.api.disableWebPush();
+  await started.promise;
+  env.reply = async () => bindingReply(bindA);
+  const enabling = env.api.enableWebPush();
+  await new Promise(resolve => setImmediate(resolve));
+  const callsWhileUnsubscribing = env.calls.length;
+  unblock.resolve();
+  assert.equal(await disabling, true);
+  assert.equal(await enabling, "ok");
+  assert.equal(callsWhileUnsubscribing, 1, "An in-flight unsubscribe must precede new registration");
+  assert.equal(env.browserUnsubscribes, 1);
+  assert.equal((await env.api.readWebPushBinding()).endpoint, active.endpoint);
+});
+
 await check("an unreadable enabled flag cannot cause removal of another account's subscription", async env => {
   await env.api.setSession(scopedAccess(idA), "refresh-A");
   env.reply = async () => bindingReply(bindA);
@@ -710,5 +1119,5 @@ await check("replacing the browser binding during auth refresh blocks the second
   assert.equal(env.calls.filter(call => call.path === "/bookings/17/rate").length, 1);
 });
 
-console.log(`Web Push session cases: ${serial - failed} passed, ${failed} failed`);
+console.log(`Web Push session cases: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

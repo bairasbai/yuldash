@@ -5,10 +5,10 @@
 //  Сверху — сводка подтверждённых (GET /admin/payments/summary).
 //  Как в приложении (AdminPaymentRequestsScreen, SecondaryScreens.kt), здесь же
 //  раздел «Долги за такси»: водитель нажал «Я оплатил» — подтвердить, отклонить
-//  или списать с причиной (GET /admin/debts + confirm/reject/forgive). Отдельный
+//  или списать проверенную группу с причиной (GET/POST forgive-group). Отдельный
 //  веб-экран /admin/debts остался и переиспользует карточку DebtCard отсюда.
 // ================================================================
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
@@ -20,19 +20,23 @@ import {
   fetchAdminDebts,
   confirmDebt,
   rejectDebt,
-  forgiveDebt,
   type AdminDebt,
+  type AdminQueueWriteOptions,
 } from "../api/admin";
+import { fetchDebtForgivenessGroup, forgiveDebtGroup, type DebtForgivenessGroup } from "../api/adminDebtForgiveness";
 import { SubHeader } from "./ConsentsScreen";
 import { AdminIntro, ListedEmpty, ListedError, ListedLoading } from "../components/adminUi";
 import { kopExactLabel } from "../utils/format";
-import { DEBT_ALREADY, isDebtAlreadySettled, type DebtAction } from "../utils/debtAlready";
+import { DEBT_ALREADY, isDebtAlreadySettled, isExpectedDebtResult, type DebtAction } from "../utils/debtAlready";
+import { taxiRequest } from "../utils/taxiRequest";
 
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   isAdminDebtList,
   isPaymentsSummary,
   isPendingPaymentList,
+  sendAdminQueueAction,
+  shouldRecheckAdminAction,
   useAdminDebtActions,
   useAdminQueueLifetime,
   useAdminQueueRead,
@@ -46,6 +50,11 @@ const PURPOSE: Record<string, [string, string]> = {
   ad: ["Реклама", "Реклама"],
 };
 
+type ForgivenessRequest = { controller: AbortController; isCurrent: () => boolean };
+type Forgiveness = ({ phase: "loading" | "error" } | { phase: "ready"; group: DebtForgivenessGroup })
+  & { request: ForgivenessRequest };
+type ReadyForgiveness = Extract<Forgiveness, { phase: "ready" }>;
+
 /**
  * Карточка долга за такси: «Долг за такси» жёлтым + сумма 19 Bold с копейками
  * (админ сверяет её с переводом), водитель · телефон, недели, «Подтвердить» /
@@ -55,93 +64,180 @@ export function DebtCard({
   debt,
   busy,
   actions,
+  isCurrent,
   onDone,
 }: {
   debt: AdminDebt;
   busy: boolean;
   actions: AdminDebtActions;
-  onDone: (msg: string) => void;
+  isCurrent: () => boolean;
+  onDone: (msg: string, needsReview?: boolean) => Promise<void>;
 }) {
   const { appText } = useLang();
-  const [forgiving, setForgiving] = useState(false);
+  const [preview, setPreview] = useState<Forgiveness | null>(null);
+  const previewRequest = useRef<ForgivenessRequest | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const { lifetime } = actions;
+  const disabled = actions.pending.has(debt.driver_id) || busy;
+  const noName = appText("Без имени", "Исемһеҙ");
+  const forgiveness = preview?.request.isCurrent() ? preview : null;
+  const group = forgiveness?.phase === "ready" ? forgiveness.group : null;
 
-  async function run(fn: () => Promise<unknown>, ok: string, action: DebtAction) {
-    if (busy || !actions.begin(debt.driver_id)) return;
+  useLayoutEffect(() => () => {
+    previewRequest.current?.controller.abort();
+    previewRequest.current = null;
+  }, []);
+
+  useLayoutEffect(() => {
+    // Быстрое перечитывание очереди может сохранить карточку с тем же ключом.
+    if (previewRequest.current && !previewRequest.current.isCurrent()) closeForgiveness();
+  });
+
+  function closeForgiveness() {
+    previewRequest.current?.controller.abort();
+    previewRequest.current = null;
+    setPreview(null);
+    setReason("");
+  }
+
+  function reviewMessage(e: unknown) {
+    if (e instanceof ApiError && e.status === 409) {
+      if (e.code === "debt_group_changed") {
+        return appText("Состав или сумма долгов изменились. Сверь свежий список и открой списание снова.",
+          "Бурыстарҙың составы йәки суммаһы үҙгәрҙе. Яңы исемлекте тикшер ҙә һүндереүҙе яңынан ас.");
+      }
+      if (e.message) return e.message;
+    }
+    return appText("Результат не подтверждён. Сверь свежий список долгов.",
+      "Һөҙөмтә раҫланманы. Бурыстарҙың яңы исемлеген тикшер.");
+  }
+
+  async function loadForgiveness() {
+    const scope = lifetime.getSignal();
+    if (!scope || disabled || !isCurrent()) return;
+    previewRequest.current?.controller.abort();
+    const controller = new AbortController();
+    const request = { controller, isCurrent };
+    previewRequest.current = request;
+    const abort = () => controller.abort();
+    scope.addEventListener("abort", abort, { once: true });
+    const current = () => previewRequest.current === request && !controller.signal.aborted && request.isCurrent();
+    setError(null);
+    setPreview({ phase: "loading", request });
+    try {
+      const group = await taxiRequest(signal => fetchDebtForgivenessGroup(debt.debt_id, signal), controller.signal);
+      if (current()) setPreview({ phase: "ready", group, request });
+    } catch (e) {
+      if (!current() || lifetime.denyIfForbidden(e)) return;
+      if (e instanceof ApiError && e.status === 409) {
+        closeForgiveness();
+        await onDone(reviewMessage(e), true);
+      } else {
+        setPreview({ phase: "error", request });
+      }
+    } finally {
+      scope.removeEventListener("abort", abort);
+    }
+  }
+
+  async function run(send: (options: AdminQueueWriteOptions) => Promise<string | null>, preview: ReadyForgiveness | null = null) {
+    const current = () => isCurrent() && previewRequest.current === (preview?.request ?? null)
+      && (!preview || preview.request.isCurrent());
+    if (busy || !current() || !actions.begin(debt.driver_id)) return;
     setError(null);
     try {
-      const res = await fn();
-      if (!actions.isLive()) return;
-      setForgiving(false);
-      setReason("");
-      // «Уже оплачено» — не «подтверждено»: долг закрыли другим путём, пока админ смотрел
-      // на строку, и ничего не изменилось (лист 1.2c, ответ `already: true`).
-      const already = DEBT_ALREADY[action];
-      onDone(isDebtAlreadySettled(res) ? appText(already.ru, already.ba) : ok);
+      const message = await sendAdminQueueAction(lifetime, current, send);
+      if (!lifetime.isLive()) return;
+      if (!message || (preview && !current())) throw new Error("Debt receipt does not confirm the current action");
+      closeForgiveness();
+      void onDone(message);
     } catch (e) {
-      if (!actions.isLive()) return;
-      setError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Сетте тикшереп ҡабатла.")
-      );
+      if (!lifetime.isLive() || lifetime.denyIfForbidden(e)) return;
+      if (shouldRecheckAdminAction(e)) {
+        closeForgiveness();
+        await onDone(reviewMessage(e), true);
+      } else {
+        setError(e instanceof ApiError && e.message ? e.message : null);
+      }
     } finally {
       actions.finish(debt.driver_id);
     }
   }
 
-  const disabled = actions.pending.has(debt.driver_id) || busy;
-  const noName = appText("Без имени", "Исемһеҙ");
+  function decide(action: Exclude<DebtAction, "forgive">) {
+    return run(async options => {
+      const confirm = action === "confirm";
+      const result = await (confirm ? confirmDebt : rejectDebt)(debt.debt_id, debt.amount_kop, options);
+      if (!isExpectedDebtResult(result, action, debt.amount_kop)) return null;
+      const already = DEBT_ALREADY[action];
+      if (isDebtAlreadySettled(result)) return appText(already.ru, already.ba);
+      return confirm ? appText("Оплата подтверждена", "Түләү раҫланды") : appText("Отклонено", "Кире ҡағылды");
+    });
+  }
+
+  function confirmForgiveness(preview: ReadyForgiveness) {
+    const explanation = reason.trim();
+    if (!explanation) return;
+    return run(async options => {
+      await forgiveDebtGroup(preview.group, explanation, options);
+      return appText("Группа долгов списана", "Бурыстар төркөмө һүндерелде");
+    }, preview);
+  }
 
   return (
     <article className="acard">
       <div className="acard__row acard__row--between">
         <span className="atext atext--warn">{appText("Долг за такси", "Такси бурысы")}</span>
-        <b className="acard__amount">{kopExactLabel(debt.amount_kop)}</b>
+        <b className="acard__amount">{kopExactLabel(group?.amount_kop ?? debt.amount_kop)}</b>
       </div>
       <span className="acard__sub">
         {(debt.driver_name || noName) + (debt.driver_phone ? ` · ${debt.driver_phone}` : "")}
       </span>
-      {debt.weeks.length > 0 && (
+      {!group && debt.weeks.length > 0 && (
         <small className="acard__date">{appText("Недели: ", "Аҙналар: ") + debt.weeks.join(", ")}</small>
       )}
 
       {error && <div className="auth__error">{error}</div>}
 
-      {forgiving ? (
-        /* Списание необратимо и про деньги: причина обязательна и уходит в журнал. */
+      {forgiveness ? (
         <div className="settings-confirm settings-confirm--card">
-          <strong>{appText("Списать долг?", "Бурысты һүндерергәме?")}</strong>
-          <span>
-            {appText(
-              `${debt.driver_name || "Водитель"} · ${kopExactLabel(debt.amount_kop)}. Долг исчезнет, такси разблокируется. Отменить это нельзя.`,
-              `${debt.driver_name || "Йөрөтөүсе"} · ${kopExactLabel(debt.amount_kop)}. Бурыс юғала, такси асыла. Кире ҡайтарып булмай.`
-            )}
-          </span>
-          <label className="field">
-            <span className="field__label">{appText("Причина (останется в журнале)", "Сәбәп (журналда ҡала)")}</span>
-            <input
-              className="field__input"
-              value={reason}
-              onChange={(e) => setReason(e.target.value.slice(0, 300))}
-              autoFocus
-            />
-          </label>
+          <strong>{appText("Списать группу долгов?", "Бурыстар төркөмөн һүндерергәме?")}</strong>
+          {forgiveness.phase === "loading" && <ListedLoading />}
+          {forgiveness.phase === "error" && (
+            <ListedError message={appText("Не удалось загрузить состав долгов.", "Бурыстарҙың составын йөкләп булманы.")}
+              onRetry={loadForgiveness} />
+          )}
+          {group && (
+            <>
+              <ul aria-label={appText("Долги к списанию", "Һүндереләсәк бурыстар")}>
+                {group.debts.map(row => <li key={row.debt_id}>№{row.debt_id}{row.week && ` · ${row.week}`} · {kopExactLabel(row.amount_kop)}</li>)}
+              </ul>
+              <strong>{appText("Итого к списанию", "Бөтәһе һүндерелә")} · {kopExactLabel(group.amount_kop)}</strong>
+              <span>{appText("Списываются все долги из списка. Отменить списание нельзя.",
+                "Исемлектәге бөтә бурыстар һүндерелә. Һүндереүҙе кире ҡайтарып булмай.")}</span>
+              <label className="field">
+                <span className="field__label">{appText("Причина (останется в журнале)", "Сәбәп (журналда ҡала)")}</span>
+                <input
+                  className="field__input"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value.slice(0, 300))}
+                  disabled={disabled}
+                  autoFocus
+                />
+              </label>
+            </>
+          )}
           <div className="settings-confirm__row">
-            <button type="button" className="btn-ghost settings-confirm__muted" onClick={() => setForgiving(false)}>
+            <button type="button" className="btn-ghost settings-confirm__muted" disabled={disabled} onClick={closeForgiveness}>
               {appText("Отмена", "Кире ҡағыу")}
             </button>
-            <button
-              type="button"
-              className="btn-ghost settings-confirm__danger"
-              disabled={!reason.trim() || disabled}
-              onClick={() =>
-                run(() => forgiveDebt(debt.debt_id, reason.trim()), appText("Долг списан", "Бурыс һүндерелде"), "forgive")
-              }
-            >
-              {appText("Списать", "Һүндереү")}
-            </button>
+            {forgiveness.phase === "ready" && (
+              <button type="button" className="btn-ghost settings-confirm__danger" disabled={!reason.trim() || disabled}
+                onClick={() => confirmForgiveness(forgiveness)}>
+                {appText("Списать группу", "Төркөмдө һүндереү")}
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -151,7 +247,7 @@ export function DebtCard({
               type="button"
               className="abtn"
               disabled={disabled}
-              onClick={() => run(() => confirmDebt(debt.debt_id), appText("Оплата подтверждена", "Түләү раҫланды"), "confirm")}
+              onClick={() => decide("confirm")}
             >
               {appText("Подтвердить", "Раҫлау")}
             </button>
@@ -159,14 +255,14 @@ export function DebtCard({
               type="button"
               className="abtn abtn--outline abtn--red"
               disabled={disabled}
-              onClick={() => run(() => rejectDebt(debt.debt_id), appText("Отклонено", "Кире ҡағылды"), "reject")}
+              onClick={() => decide("reject")}
             >
               {appText("Отклонить", "Кире ҡағыу")}
             </button>
           </div>
           {/* Бывает, что долга по-человечески быть не должно: пассажир не заплатил,
               поездка сорвалась не по вине водителя. */}
-          <button type="button" className="abtn abtn--text abtn--muted" disabled={disabled} onClick={() => setForgiving(true)}>
+          <button type="button" className="abtn abtn--text abtn--muted" disabled={disabled} onClick={loadForgiveness}>
             {appText("Списать долг", "Бурысты һүндереү")}
           </button>
         </>
@@ -183,11 +279,12 @@ export default function AdminPaymentRequestsScreen() {
 function AdminPaymentRequestsSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
-  const isLive = useAdminQueueLifetime(generation);
-  const paymentsRead = useAdminQueueRead(isLive, fetchPendingPayments, isPendingPaymentList);
-  const debtsRead = useAdminQueueRead(isLive, fetchAdminDebts, isAdminDebtList);
-  const summaryRead = useAdminQueueRead(isLive, fetchPaymentsSummary, isPaymentsSummary);
-  const debtActions = useAdminDebtActions(isLive);
+  const lifetime = useAdminQueueLifetime(generation);
+  const { isLive } = lifetime;
+  const paymentsRead = useAdminQueueRead(lifetime, fetchPendingPayments, isPendingPaymentList);
+  const debtsRead = useAdminQueueRead(lifetime, fetchAdminDebts, isAdminDebtList);
+  const summaryRead = useAdminQueueRead(lifetime, fetchPaymentsSummary, isPaymentsSummary);
+  const debtActions = useAdminDebtActions(lifetime);
   const items = paymentsRead.state.phase === "ready" ? paymentsRead.state.data : [];
   const debts = debtsRead.state.phase === "ready" ? debtsRead.state.data : [];
   const summary = summaryRead.state.phase === "ready" ? summaryRead.state.data : null;
@@ -195,27 +292,36 @@ function AdminPaymentRequestsSession({ generation }: { generation: string }) {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [rowError, setRowError] = useState<{ id: number; msg: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [debtReviewNote, setDebtReviewNote] = useState<string | null>(null);
+  const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
 
   async function decide(paymentId: number, confirm: boolean) {
-    if (!isLive() || lockedPayment.current !== null || !items.some(row => row.payment_id === paymentId)) return;
+    if (!paymentsRead.isCurrent() || lockedPayment.current !== null || !items.some(row => row.payment_id === paymentId)) return;
     lockedPayment.current = paymentId;
     setBusyId(paymentId);
     setRowError(null);
+    setPaymentNotice(null);
     try {
-      if (confirm) await confirmPayment(paymentId);
-      else await rejectPayment(paymentId);
+      const result = await sendAdminQueueAction(lifetime, paymentsRead.isCurrent, options =>
+        confirm ? confirmPayment(paymentId, options) : rejectPayment(paymentId, options));
       if (!isLive()) return;
-      paymentsRead.reload();
-      if (confirm) summaryRead.reload();
+      if (result?.payment_id !== paymentId || result.status !== (confirm ? "succeeded" : "canceled")) {
+        throw new Error("Payment receipt does not confirm the action");
+      }
+      void paymentsRead.reload();
+      if (confirm) void summaryRead.reload();
     } catch (e) {
-      if (!isLive()) return;
-      setRowError({
-        id: paymentId,
-        msg:
-          e instanceof ApiError && e.message
-            ? e.message
-            : appText("Не получилось. Попробуй ещё раз.", "Булманы. Ҡабат ҡара."), // DRAFT
-      });
+      if (!isLive() || lifetime.denyIfForbidden(e)) return;
+      if (shouldRecheckAdminAction(e)) {
+        setPaymentNotice(e instanceof ApiError && e.status === 409 && e.message
+          ? e.message
+          : appText("Результат не подтверждён. Сверь свежий список заявок.",
+            "Һөҙөмтә раҫланманы. Заявкаларҙың яңы исемлеген тикшер."));
+        if (confirm) void summaryRead.reload();
+        await paymentsRead.reload();
+      } else if (e instanceof ApiError) {
+        setRowError({ id: paymentId, msg: e.message });
+      }
     } finally {
       lockedPayment.current = null;
       if (isLive()) setBusyId(null);
@@ -223,10 +329,22 @@ function AdminPaymentRequestsSession({ generation }: { generation: string }) {
   }
 
   const noName = appText("Без имени", "Исемһеҙ");
+  const header = <SubHeader title={appText("Заявки на оплату", "Түләү заявкалары")} onBack={() => navigate(-1)} />;
+
+  if (lifetime.denied) {
+    return (
+      <>
+        {header}
+        <div className="alist">
+          <p className="dl-hint" role="status">{appText("Доступ к заявкам на оплату закрыт.", "Түләү заявкаларына инеү ябылған.")}</p>
+        </div>
+      </>
+    );
+  }
 
   return (
     <>
-      <SubHeader title={appText("Заявки на оплату", "Түләү заявкалары")} onBack={() => navigate(-1)} />
+      {header}
       <div className="alist">
         <AdminIntro>
           {appText(
@@ -257,7 +375,9 @@ function AdminPaymentRequestsSession({ generation }: { generation: string }) {
           </div>
         )}
 
-        {toast && <p className="dl-hint">{toast}</p>}
+        {toast && <p className="dl-hint" role="status">{toast}</p>}
+        {debtReviewNote && <p className="dl-hint" role="status">{debtReviewNote}</p>}
+        {paymentNotice && <p className="dl-hint" role="status">{paymentNotice}</p>}
 
         {/* Долги водителей по комиссии за такси (Модель А «на доверии») — на подтверждение. */}
         {debtsRead.state.phase === "error" && (
@@ -281,9 +401,11 @@ function AdminPaymentRequestsSession({ generation }: { generation: string }) {
                 debt={g}
                 busy={busyId !== null}
                 actions={debtActions}
-                onDone={(msg) => {
-                  setToast(msg);
-                  debtsRead.reload();
+                isCurrent={debtsRead.isCurrent}
+                onDone={(msg, needsReview) => {
+                  if (needsReview) setDebtReviewNote(msg);
+                  else setToast(msg);
+                  return debtsRead.reload();
                 }}
               />
             ))}

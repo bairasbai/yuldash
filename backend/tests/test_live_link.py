@@ -15,11 +15,13 @@ from sqlmodel import Session, select
 
 from app.db import engine
 from app.livepos import LIVEPOS_TTL_SEC, livepos_set, taxi_family_position_kind
-from app.models import InstantOrder, InstantOrderStatus as S, TripShare, User, UserRole
+from app.models import Booking, InstantOrder, InstantOrderStatus as S, Ride, TripShare, User, UserRole
 from app.routers import location
+from app.timeutil import utcnow
 
 from test_api import _ride
 from test_instant import fake_redis  # noqa: F401 — fixture реэкспорт
+from test_parcels import _create_parcel
 from test_taxi_polish import _accepted_order
 from test_taxi_polish2 import _contact
 
@@ -496,7 +498,7 @@ def test_taxi_public_link_only_reads_the_current_assignment(
     assert client.get(state_url).json()["car"] is None
 
 
-@pytest.mark.parametrize("during_read", ["next_assignment", "search", "done", "revoke"])
+@pytest.mark.parametrize("during_read", ["next_assignment", "search", "done", "revoke", "remove_deadline", "reach_deadline"])
 def test_taxi_public_link_rechecks_access_and_assignment_after_cache_read(
     client, user_factory, fake_redis, monkeypatch, during_read, finish_fixture_taxi_searches,
 ):
@@ -507,6 +509,8 @@ def test_taxi_public_link_rechecks_access_and_assignment_after_cache_read(
     token = _share(client, pax, oid, cid)["token"]
     new_driver = user_factory("NextRaceCchDrv", role=UserRole.driver)
     late_point = {"lat": 52.60, "lng": 58.32, "bearing": 20}
+    now = utcnow()
+    monkeypatch.setattr("app.routers.share.utcnow", lambda: now)
 
     def late_position(_kind, _order_id):
         with Session(engine) as db:
@@ -519,13 +523,17 @@ def test_taxi_public_link_rechecks_access_and_assignment_after_cache_read(
             elif during_read == "done":
                 row.status = S.done
             else:
-                db.delete(db.exec(select(TripShare).where(TripShare.token == token)).one())
+                link = db.exec(select(TripShare).where(TripShare.token == token)).one()
+                if during_read == "revoke":
+                    db.delete(link)
+                else:
+                    link.expires_at = None if during_read == "remove_deadline" else now
             db.commit()
         return late_point
 
     monkeypatch.setattr("app.routers.share.livepos_get", late_position)
     result = client.get(f"/t/{token}/state.json")
-    if during_read == "revoke":
+    if during_read in ("revoke", "remove_deadline", "reach_deadline"):
         assert result.status_code == 404
     else:
         assert result.status_code == 200
@@ -644,3 +652,71 @@ def test_legacy_share_without_token_gets_one_on_reshare(client, user_factory, fa
         s.commit()
     again = _share(client, pax, order["id"], cid)
     assert again["id"] == share["id"] and again["token"] and len(again["token"]) >= 22
+
+
+@pytest.mark.parametrize("kind", ["booking", "taxi", "parcel"])
+def test_legacy_live_link_requires_owner_to_supply_a_deadline(client, user_factory, request, monkeypatch, kind):
+    from app.routers import family, share
+
+    sent = []
+    monkeypatch.setattr(family, "send_text", lambda *_: sent.append("sms"))
+    owner = user_factory("LegacyLinkOwner")
+    driver = None
+    params = {}
+    if kind == "taxi":
+        driver, owner, order = _accepted_order(
+            client, user_factory, request.getfixturevalue("fake_redis"), "LegacyLinkDriver", "LegacyLinkPax",
+        )
+        params = {"json": {"contact_id": _contact(client, owner, phone="+79990001011")}}
+        endpoint = f"/instant/orders/{order['id']}/share"
+    elif kind == "booking":
+        driver = user_factory("LegacyLinkRideDriver", role=UserRole.driver)
+        ride_id = _ride(client, driver)
+        booking = client.post("/bookings", headers=owner["auth"], json={"ride_id": ride_id, "seats": 1})
+        assert booking.status_code == 200
+        booking_id = booking.json()["id"]
+        params = {"json": {"contact_id": _contact(client, owner, phone="+79990001011")}}
+        endpoint = f"/bookings/{booking_id}/share"
+    else:
+        parcel = _create_parcel(client, owner, receiver_phone="+79990001011")
+        assert parcel.status_code == 200
+        endpoint = f"/parcels/{parcel.json()['id']}/track-link"
+
+    created = client.post(endpoint, headers=owner["auth"], **params)
+    assert created.status_code == 200
+    token = created.json()["token"]
+    assert client.get(f"/t/{token}/state.json").status_code == 200
+    sent.clear()
+    now = utcnow().replace(microsecond=0)
+    monkeypatch.setattr(family, "utcnow", lambda: now)
+    monkeypatch.setattr(share, "utcnow", lambda: now)
+
+    with Session(engine) as session:
+        row = session.exec(select(TripShare).where(TripShare.token == token)).one()
+        share_id = row.id
+        row.expires_at = None
+        session.commit()
+        if kind == "booking":
+            booking = session.get(Booking, booking_id)
+            expected = max(now, session.get(Ride, booking.ride_id).depart_at) + timedelta(hours=24)
+        else:
+            expected = now + timedelta(hours=72 if kind == "parcel" else 24)
+
+    stranger = driver or user_factory("LegacyLinkStranger")
+    refused = client.post(endpoint, headers=stranger["auth"], **params)
+    assert refused.status_code in (403, 404)
+    if kind == "taxi":
+        listed = client.get(f"/instant/orders/{order['id']}/shares", headers=owner["auth"])
+        assert listed.status_code == 200
+        assert listed.json()[0]["expires_at"] is None
+    assert [client.get(f"/t/{token}{suffix}").status_code for suffix in ("", "/state.json")] == [404, 404]
+
+    reissued = client.post(endpoint, headers=owner["auth"], **params)
+    assert reissued.status_code == 200
+    assert reissued.json()["token"] == token
+    assert sent == []
+    with Session(engine) as session:
+        assert session.get(TripShare, share_id).expires_at == expected
+    assert client.get(f"/t/{token}/state.json").status_code == 200
+    monkeypatch.setattr(share, "utcnow", lambda: expected)
+    assert client.get(f"/t/{token}/state.json").status_code == 404
