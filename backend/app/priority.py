@@ -30,14 +30,15 @@
 Роли считаются РАЗДЕЛЬНО: человек может отлично возить людей и плохо обращаться с посылками.
 Общий счёт дал бы ему фору в том, чего он ещё не умеет, за счёт того, кто именно это и делает.
 """
-from datetime import timedelta
+from collections.abc import Callable, Collection
+from datetime import datetime, timedelta
 
 from sqlalchemy import func
 from sqlmodel import Session, select
 
 from .config import settings
-from .models import (CourierApplication, CourierProfile, InstantOrder,
-                     InstantOrderStatus, ParcelDelivery, TaxiApplication, TaxiApplicationStatus)
+from .models import (Block, CourierApplication, CourierProfile, InstantOrder,
+                     InstantOrderStatus, ParcelDelivery, Rating, TaxiApplication, TaxiApplicationStatus)
 from .timeutil import utcnow
 
 TAXI, COURIER = "taxi", "courier"
@@ -104,7 +105,7 @@ def _hard_trip_done(session: Session, driver_id: int, since, now) -> bool:
             InstantOrder.driver_id == driver_id,
             InstantOrder.status == InstantOrderStatus.done,
             InstantOrder.done_at >= since,
-        ).limit(100)
+        ).order_by(InstantOrder.done_at.desc(), InstantOrder.id.desc()).limit(100)
     ).all()
     for o in rows:
         if (getattr(o, "weather_kind", "") or "").strip():
@@ -204,52 +205,87 @@ def score_bonus(points: int) -> float:
 
 
 # ============================ Курьер ============================
-def _courier_approved_at(session: Session, courier_id: int):
-    app = session.exec(select(CourierApplication).where(
-        CourierApplication.user_id == courier_id,
-        CourierApplication.status == "approved",
-    )).first()
-    return (app.reviewed_at or app.created_at) if app else None
+def courier_ratings(session: Session, courier_ids: Collection[int]) -> dict[int, tuple[float, int]]:
+    """Рейтинг за доставки по тем же правилам, что в профиле курьера."""
+    from .services import _rating_from_rows
+
+    if not courier_ids:
+        return {}
+    rows_by_courier: dict[int, list] = {}
+    rows = session.exec(
+        select(Rating.ratee_id, Rating.rater_id, Rating.stars, Rating.created_at)
+        .join(ParcelDelivery, Rating.parcel_id == ParcelDelivery.id)  # type: ignore[arg-type]
+        .where(
+            Rating.ratee_id.in_(courier_ids),
+            Rating.excluded.is_(False),
+            ParcelDelivery.courier_id == Rating.ratee_id,
+        )
+    )
+    for courier_id, rater_id, stars, at in rows:
+        rows_by_courier.setdefault(courier_id, []).append((rater_id, stars, at))
+    return {courier_id: _rating_from_rows(group) for courier_id, group in rows_by_courier.items()}
+
+
+def _courier_points_for(
+    session: Session, courier_ids: Collection[int], now: datetime, photo_stages: dict[int, str],
+) -> dict[int, dict]:
+    if not courier_ids:
+        return {}
+
+    ratings = courier_ratings(session, courier_ids)
+    deliveries = {
+        courier_id: (completed, hard)
+        for courier_id, completed, hard in session.exec(
+            select(
+                ParcelDelivery.courier_id,
+                func.count(),
+                func.count().filter(ParcelDelivery.pickup_fee_kop > 0),
+            ).where(
+                ParcelDelivery.courier_id.in_(courier_ids),
+                ParcelDelivery.status == "delivered",
+                ParcelDelivery.delivered_at >= _window_start(now),
+            ).group_by(ParcelDelivery.courier_id)
+        )
+    }
+    # Бонус даётся с первоначального допуска, повторное одобрение его не обновляет.
+    first_approval = select(func.min(CourierApplication.id).label("application_id")).where(
+        CourierApplication.user_id.in_(courier_ids), CourierApplication.status == "approved",
+    ).group_by(CourierApplication.user_id).subquery()
+    approved = {
+        user_id: reviewed_at or created_at
+        for user_id, reviewed_at, created_at in session.exec(
+            select(CourierApplication.user_id, CourierApplication.reviewed_at, CourierApplication.created_at)
+            .join(first_approval, CourierApplication.id == first_approval.c.application_id)
+        )
+    }
+
+    results = {}
+    for courier_id in courier_ids:
+        parts = []
+        rating, count = ratings.get(courier_id, (0.0, 0))
+        if count and rating >= float(settings.priority_rating_min):
+            parts.append({"code": GOOD_RATING, "points": 1, "value": round(rating, 2)})
+        completed, hard = deliveries.get(courier_id, (0, 0))
+        if completed >= int(settings.priority_orders_week):
+            parts.append({"code": ACTIVE_WEEK, "points": 1, "value": completed})
+        if hard:
+            parts.append({"code": HARD_TRIPS, "points": 1, "value": hard})
+        bonus = _newbie_bonus(approved.get(courier_id), now)
+        if bonus > 0:
+            parts.append({"code": NEWBIE, "points": bonus, "value": int(settings.priority_newbie_days)})
+        minus = int(settings.priority_photo_late_penalty) if photo_stages.get(courier_id) == "slow" else 0
+        results[courier_id] = _pack(parts, minus)
+    return results
 
 
 def courier_points(session: Session, courier_id: int, now=None) -> dict:
-    """Расклад приоритета курьера. Считается отдельно от такси: работа разная."""
+    """Расклад приоритета одного курьера."""
+    from . import carphoto
+
     now = now or utcnow()
-    since = _window_start(now)
-    parts, minus = [], 0
-
-    # Рейтинг курьера считается по его доставкам (в профиле его нет — только у водителя).
-    from .routers.courier import courier_rating
-    рейтинг, оценок = courier_rating(session, courier_id)
-    if оценок > 0 and рейтинг >= float(settings.priority_rating_min):
-        parts.append({"code": GOOD_RATING, "points": 1, "value": round(рейтинг, 2)})
-
-    сделано = int(session.exec(
-        select(func.count()).select_from(ParcelDelivery).where(
-            ParcelDelivery.courier_id == courier_id,
-            ParcelDelivery.status == "delivered",
-            ParcelDelivery.delivered_at >= since,
-        )
-    ).one() or 0)
-    if сделано >= int(settings.priority_orders_week):
-        parts.append({"code": ACTIVE_WEEK, "points": 1, "value": сделано})
-
-    трудные = int(session.exec(
-        select(func.count()).select_from(ParcelDelivery).where(
-            ParcelDelivery.courier_id == courier_id,
-            ParcelDelivery.status == "delivered",
-            ParcelDelivery.delivered_at >= since,
-            ParcelDelivery.pickup_fee_kop > 0,     # ездил за посылкой далеко
-        )
-    ).one() or 0)
-    if трудные > 0:
-        parts.append({"code": HARD_TRIPS, "points": 1, "value": трудные})
-
-    аванс = _newbie_bonus(_courier_approved_at(session, courier_id), now)
-    if аванс > 0:
-        parts.append({"code": NEWBIE, "points": аванс, "value": int(settings.priority_newbie_days)})
-    minus += _photo_late_penalty(session, courier_id, COURIER, now)
-    return _pack(parts, minus)
+    courier_ids = [courier_id]
+    stages = carphoto.stages_for(session, courier_ids, COURIER, now)
+    return _courier_points_for(session, courier_ids, now, stages)[courier_id]
 
 
 def courier_feed_delay_sec(points: int) -> int:
@@ -264,28 +300,68 @@ def courier_feed_delay_sec(points: int) -> int:
     return max(int(settings.courier_feed_delay_sec), 0)
 
 
-def any_priority_courier_online(session: Session, now=None) -> bool:
-    """Есть ли сейчас на линии хоть один приоритетный курьер.
+def hidden_courier_order_ids(
+    session: Session, rows: list[ParcelDelivery], viewer_id: int, now: datetime,
+    matches_zone: Callable[[ParcelDelivery, CourierProfile], bool],
+    window_for_courier: Callable[[int], set[int]],
+) -> set[int]:
+    """Свежие заказы с форой у курьера, которому эта карточка доступна в ленте."""
+    delay = courier_feed_delay_sec(0)
+    if not delay:
+        return set()
 
-    Если соревноваться не с кем, фора превращается в пустую паузу: заказ полминуты не виден
-    никому, отправитель смотрит на «ищем курьера», а заказ просто лежит (решение Александра).
-    """
-    now = now or utcnow()
-    online = session.exec(select(CourierProfile).where(
-        CourierProfile.online == True)).all()        # noqa: E712
-    порог = int(settings.courier_priority_min_points)
-    for prof in online:
-        if courier_points(session, prof.user_id, now)["points"] >= порог:
-            return True
-    return False
+    cutoff = now - timedelta(seconds=delay)
+    fresh = [row for row in rows if row.created_at and row.created_at > cutoff]
+    if not fresh or not courier_feed_delay_sec(courier_points(session, viewer_id, now)["points"]):
+        return set()
 
+    last_application_status = (
+        select(CourierApplication.status)
+        .where(CourierApplication.user_id == CourierProfile.user_id)
+        .order_by(CourierApplication.id.desc()).limit(1).scalar_subquery()
+    )
+    candidates = session.exec(select(CourierProfile).where(
+        CourierProfile.online.is_(True),
+        CourierProfile.user_id != viewer_id,
+        last_application_status == "approved",
+        CourierProfile.paused_until.is_(None) | (CourierProfile.paused_until <= now),
+    )).all()
+    if not candidates:
+        return set()
 
-def visible_delay_sec(session: Session, points: int, now=None) -> int:
-    """Сколько секунд заказ прячется от ЭТОГО курьера с учётом того, есть ли конкуренты."""
-    задержка = courier_feed_delay_sec(points)
-    if задержка <= 0:
-        return 0
-    return задержка if any_priority_courier_online(session, now) else 0
+    from . import carphoto
+    from .safety_logic import suspended_user_ids
+
+    suspended = suspended_user_ids(session)
+    senders = {row.sender_id for row in fresh}
+    blocked = set(session.exec(select(Block.user_id, Block.blocked_user_id).where(
+        Block.user_id.in_(senders) | Block.blocked_user_id.in_(senders),
+    )).all())
+    visible_by_courier: dict[int, set[int]] = {}
+    for profile in candidates:
+        courier_id = profile.user_id
+        if courier_id in suspended:
+            continue
+        visible = {
+            row.id for row in fresh if row.sender_id != courier_id
+            and (courier_id, row.sender_id) not in blocked
+            and (row.sender_id, courier_id) not in blocked
+            and matches_zone(row, profile)
+        }
+        if visible:
+            in_window = visible & window_for_courier(courier_id)
+            if in_window:
+                visible_by_courier[courier_id] = in_window
+
+    stages = carphoto.stages_for(session, list(visible_by_courier), COURIER, now)
+    eligible = [courier_id for courier_id in visible_by_courier if stages.get(courier_id) != "blocked"]
+    scores = _courier_points_for(session, eligible, now, stages)
+    minimum = int(settings.courier_priority_min_points)
+    return {
+        order_id
+        for courier_id, score in scores.items() if score["points"] >= minimum
+        for order_id in visible_by_courier[courier_id]
+    }
 
 
 def points_of(session: Session, user_id: int, kind: str = TAXI, now=None) -> dict:

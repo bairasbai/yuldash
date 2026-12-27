@@ -14,14 +14,16 @@
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 
+from app import geo
 from app import priority as prio
 from app import instant_service as isv
 from app.config import settings
 from app.db import engine
-from app.models import (DriverProfile, InstantOrder, InstantOrderStatus, TaxiApplication,
-                        TaxiApplicationStatus, User, UserRole)
+from app.models import (CourierApplication, DriverProfile, InstantOrder, InstantOrderStatus,
+                        ParcelDelivery, Rating, TaxiApplication, TaxiApplicationStatus, User, UserRole)
 from app.timeutil import utcnow
 
 
@@ -140,6 +142,33 @@ def test_hard_trips_give_a_point(client, user_factory):
     assert prio.HARD_TRIPS in коды
 
 
+def test_only_latest_completed_trips_count_as_hard(client, user_factory, monkeypatch):
+    d = _driver(user_factory, "ПриорСвежиеПоездки")
+    monkeypatch.setattr(isv, "in_night_window", lambda *_: False)
+    monkeypatch.setattr(geo, "nearest_settlement", lambda *_: None)
+    now = utcnow()
+    with Session(engine) as s:
+        # Сначала вставляем старую поездку: выборка по порядку вставки её захватит.
+        s.add(InstantOrder(
+            passenger_id=d["id"], driver_id=d["id"], status=InstantOrderStatus.done,
+            done_at=now - timedelta(hours=2), weather_kind="blizzard",
+        ))
+        for minute in range(100):
+            recent = InstantOrder(
+                passenger_id=d["id"], driver_id=d["id"], status=InstantOrderStatus.done,
+                done_at=now - timedelta(minutes=minute),
+            )
+            s.add(recent)
+        s.commit()
+
+        since = now - timedelta(days=7)
+        assert not prio._hard_trip_done(s, d["id"], since, now)
+        recent.weather_kind = "blizzard"
+        s.add(recent)
+        s.commit()
+        assert prio._hard_trip_done(s, d["id"], since, now)
+
+
 # ============================ 2. Кнут — только за вред другому ============================
 def test_dropping_an_accepted_order_costs_points(client, user_factory):
     """Бросил заказ, который уже принял: человек ждал машину и потерял время."""
@@ -240,31 +269,70 @@ def test_delay_applies_to_everyone_else(client):
     assert prio.courier_feed_delay_sec(0) == settings.courier_feed_delay_sec
 
 
-def test_no_priority_courier_online_means_no_delay(client):
-    """Соревноваться не с кем — заказ уходит в ленту немедленно.
-
-    Иначе фора превращается в пустую паузу: заказ полминуты не виден никому, а отправитель
-    смотрит на «ищем курьера» (решение Александра).
-
-    Линию чистим руками: база общая на весь прогон, и курьер, оставшийся онлайн от соседнего
-    теста, превратил бы проверку в лотерею — зелёную или красную в зависимости от порядка.
-    """
-    from app.models import CourierProfile
+def test_courier_counts_only_recent_completed_deliveries(client, user_factory, monkeypatch):
+    courier = user_factory("ПриорСвежиеДоставки")
+    sender = user_factory("ПриорОтправитель")
+    monkeypatch.setattr(settings, "priority_orders_week", 2)
+    now = utcnow()
     with Session(engine) as s:
-        было = [p for p in s.exec(select(CourierProfile).where(
-            CourierProfile.online == True)).all()]        # noqa: E712
-        for prof in было:
-            prof.online = False
-            s.add(prof)
+        for status, age_days, fee in [
+            ("delivered", 1, 0), ("delivered", 1, 50),
+            ("delivered", 8, 50), ("created", 1, 50),
+        ]:
+            s.add(ParcelDelivery(
+                courier_id=courier["id"], sender_id=sender["id"], status=status,
+                delivered_at=now - timedelta(days=age_days), pickup_fee_kop=fee,
+            ))
         s.commit()
+        parts = {p["code"]: p["value"] for p in prio.courier_points(s, courier["id"], now)["parts"]}
+
+    assert parts[prio.ACTIVE_WEEK] == 2
+    assert parts[prio.HARD_TRIPS] == 1
+
+def test_courier_scores_scale_by_batches_and_match_profiles(client, user_factory, monkeypatch):
+    ids = [user_factory(f"ПриоритетПакет {i}")["id"] for i in range(4)]
+    sender = user_factory("ПриоритетПакетОтправитель")["id"]
+    now = utcnow()
+    monkeypatch.setattr(settings, "car_photo_courier_enabled", False)
+    monkeypatch.setattr(settings, "priority_orders_week", 1)
+    monkeypatch.setattr(settings, "priority_newbie_days", 7)
+    with Session(engine) as s:
+        for courier_id in ids:
+            s.add(CourierApplication(user_id=courier_id, status="approved", reviewed_at=now - timedelta(days=14)))
+        s.add(CourierApplication(user_id=ids[0], status="approved", reviewed_at=now))
+        parcel = ParcelDelivery(
+            sender_id=sender, courier_id=ids[0], status="delivered",
+            delivered_at=now - timedelta(days=1), pickup_fee_kop=50,
+        )
+        s.add(parcel)
+        s.flush()
+        s.add(Rating(rater_id=sender, ratee_id=ids[0], parcel_id=parcel.id, stars=5))
+        s.commit()
+
+    def scored(courier_ids):
+        queries = []
+
+        def record_query(*_args):
+            queries.append(1)
+
+        event.listen(engine, "before_cursor_execute", record_query)
         try:
-            assert prio.any_priority_courier_online(s) is False
-            assert prio.visible_delay_sec(s, 0) == 0
+            with Session(engine) as s:
+                points = prio._courier_points_for(s, courier_ids, now, {})
         finally:
-            for prof in было:
-                prof.online = True
-                s.add(prof)
-            s.commit()
+            event.remove(engine, "before_cursor_execute", record_query)
+        return points, len(queries)
+
+    first, single_queries = scored(ids[:1])
+    all_points, batch_queries = scored(ids)
+    assert batch_queries == single_queries == 3
+    assert set(all_points) == set(ids)
+    assert all_points[ids[0]] == first[ids[0]]
+    assert {p["code"] for p in all_points[ids[0]]["parts"]} == {
+        prio.GOOD_RATING, prio.ACTIVE_WEEK, prio.HARD_TRIPS,
+    }
+    with Session(engine) as s:
+        assert all_points == {courier_id: prio.courier_points(s, courier_id, now) for courier_id in ids}
 
 
 # ============================ 7. Расклад показывается человеку ============================

@@ -17,6 +17,7 @@
 (они уже курьер-сторона); для courier/buy_bring-типов accept гейтится _guard_courier (см. parcels.py).
 """
 from datetime import date, datetime, timedelta
+from itertools import islice
 from typing import Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -227,17 +228,7 @@ def courier_rating(session: Session, courier_id: int) -> Tuple[float, int]:
     «оценил–оценённый» и то же окно свежести. Другой здесь только НАБОР строк — не все
     оценки человека, а те, где он был курьером доставки.
     """
-    from ..services import _rating_from_rows
-    rows = list(session.exec(
-        select(Rating.rater_id, Rating.stars, Rating.created_at)
-        .join(ParcelDelivery, Rating.parcel_id == ParcelDelivery.id)      # type: ignore[arg-type]
-        .where(
-            Rating.ratee_id == courier_id,
-            Rating.excluded == False,        # noqa: E712 — снятые оценки вне среднего
-            ParcelDelivery.courier_id == courier_id,
-        )
-    ).all())
-    return _rating_from_rows(rows)
+    return prio.courier_ratings(session, [courier_id]).get(courier_id, (0.0, 0))
 
 
 def _maybe_courier_soft_ladder(session: Session, courier_id: int, avg: float, cnt: int) -> None:
@@ -1132,43 +1123,60 @@ def courier_available(from_city: Optional[str] = None, to_city: Optional[str] = 
     ensure_active(session, user.id)   # отстранённому разбором витрина заказов не нужна (волна 61)
     prof = _my_profile(session, user.id)
     _guard_not_paused(prof)   # C3: на мягкой паузе заказы не берём
+    feed_conditions = (*live_parcel_conds(), ParcelDelivery.delivery_type.in_(_COURIER_TYPES))
     rows = session.exec(
         select(ParcelDelivery).where(
-            *live_parcel_conds(),                   # протухшие в ленту не попадают (см. parcels.py)
-            ParcelDelivery.sender_id != user.id,
-            ParcelDelivery.delivery_type.in_(_COURIER_TYPES),
-        ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)   # потолок витрины (волна 89)
+            *feed_conditions, ParcelDelivery.sender_id != user.id,
+        ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)
     ).all()
-    # ⭐ Фора приоритетным (app/priority.py): свежий заказ первые секунды виден только тем,
-    # кто работает много и хорошо. Никто заказа не теряет — через полминуты он у всех.
-    # Задержка включается ТОЛЬКО если на линии есть приоритетный курьер: иначе это была бы
-    # пустая пауза, когда заказ не виден никому, а отправитель смотрит на «ищем курьера».
-    задержка = prio.visible_delay_sec(session, prio.courier_points(session, user.id)["points"])
-    if задержка > 0:
-        порог = utcnow() - timedelta(seconds=задержка)
-        rows = [p for p in rows if (p.created_at or порог) <= порог]
+    viewer_window = [(p.id, p.sender_id) for p in rows]
+    priority_window = None
+
+    def window_for_courier(courier_id: int) -> set[int]:
+        nonlocal priority_window
+        if priority_window is None:
+            # В исходное окно не вошли заявки наблюдателя. Для соперника они могут
+            # заполнить потолок ленты. Старее последней карточки наблюдателя не нужны.
+            newer_own_ids = session.exec(select(ParcelDelivery.id).where(
+                *feed_conditions, ParcelDelivery.sender_id == user.id,
+                ParcelDelivery.id > viewer_window[-1][0],
+            ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)).all()
+            priority_window = sorted(
+                [*viewer_window, *((order_id, user.id) for order_id in newer_own_ids)],
+                reverse=True,
+            )
+        return set(islice(
+            (order_id for order_id, sender_id in priority_window if sender_id != courier_id),
+            FEED_MAX,
+        ))
     if from_city:
         fc = from_city.strip().casefold()
         rows = [p for p in rows if (p.from_city or "").strip().casefold() == fc]
     if to_city:
         tc = to_city.strip().casefold()
         rows = [p for p in rows if (p.to_city or "").strip().casefold() == tc]
+    area_cache: dict = {}
     if prof is not None:
         # Один словарь городов на всю ленту: «Сибай» переводится в справочник один раз,
         # а не на каждую посылку. Пересчитывать его между запросами нельзя — справочник
         # общий, но живёт он ровно на время этого ответа.
-        area_cache: dict = {}
         rows = [p for p in rows if _order_matches_zone(session, p, prof, area_cache)]
     # Заблокированных не показываем — как в обычной ленте посылок. Раньше этой витрине про
     # блокировку не сказали: курьер видел заказ человека, который его заблокировал, жал
     # «Взять» и получал 403 без объяснения (аудит 2026-08-08, волна 73).
     rows = visible_parcels(rows, user, session)
+    now = utcnow()
+    hidden = prio.hidden_courier_order_ids(
+        session, rows, user.id, now,
+        lambda order, rival: _order_matches_zone(session, order, rival, area_cache),
+        window_for_courier,
+    )
+    rows = [p for p in rows if p.id not in hidden]
     # Комиссию в списке пересчитываем под СТАЖ ЭТОГО курьера. В заказе она сохранена по дефолтной
     # ступени (8%) — при создании курьер ещё не назначен. Курьеру на промо/tier1 показывался чужой,
     # заниженный доход: в кабинете «ты платишь 3%», а на карточке заказа вычиталось 8%. Финальная
     # комиссия по-прежнему считается при вручении (finalize_commission_kop) — здесь только витрина,
     # сохранённое значение не трогаем. Процент берём один раз на тип, а не на каждую заявку.
-    now = utcnow()
     pct_by_type = {t: courier_commission_percent(session, user.id, t, now)[0] for t in _COURIER_TYPES}
     out = []
     for p in rows:
