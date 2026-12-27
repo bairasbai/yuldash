@@ -5,37 +5,26 @@ import { AnimatePresence, m } from "framer-motion";
 import { useLang } from "./lang";
 import { useDownload } from "./DownloadProvider";
 import { APK_URL } from "./config";
-import { track } from "./analytics";
+import { analyticsEnabled, track, useAnalyticsChoice, useAnalyticsSettingsOpen } from "./analytics";
 
 // Залипающая кнопка «Скачать» внизу — только мобайл, появляется после героя
-// и ТОЛЬКО когда cookie-баннер уже принят (чтобы не накладывались).
+// Буфер внизу оставляем свободным, пока видны настройки аналитики.
 export function StickyDownloadBar() {
   const { tr } = useLang();
   const { request, ready } = useDownload();
   const [scrolledPast, setScrolledPast] = useState(false);
-  const [cookieDone, setCookieDone] = useState(false);
+  const choice = useAnalyticsChoice();
+  const settingsOpen = useAnalyticsSettingsOpen();
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try {
-        setCookieDone(!!localStorage.getItem("yuldash_cookie_ok"));
-      } catch {
-        setCookieDone(true);
-      }
-    }, 0);
     const onScroll = () => setScrolledPast(window.scrollY > 700);
-    const onCookie = () => setCookieDone(true);
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
-    window.addEventListener("yuldash-cookie-ok", onCookie);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("scroll", onScroll);
-      window.removeEventListener("yuldash-cookie-ok", onCookie);
-    };
+    return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  const show = scrolledPast && cookieDone;
+  const hasChoice = choice === "allow" || choice === "deny";
+  const show = scrolledPast && !settingsOpen && (!analyticsEnabled || hasChoice);
   const content = (
     <>
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

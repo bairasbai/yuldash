@@ -1,5 +1,8 @@
 package com.yuldash.app.data
 
+import org.json.JSONArray
+import org.json.JSONObject
+
 // ═══════════ M3: Доставка посылок ═══════════
 
 /** Курьер, взявший посылку (виден отправителю после accept).
@@ -92,6 +95,41 @@ data class ParcelDto(
     // overdue считает сервер («срок вышел, а доставка не завершена») — клиент его не выводит сам.
     val deliverBy: String? = null,
     val overdue: Boolean = false,
+    val courierServicePriceKop: Int? = null,
+    val courierExpenseReview: ParcelCourierExpenseReviewDto? = null,
+    val canReleaseCourier: Boolean? = null,
+)
+
+/** Расходы по каждому назначению доступны только в списке поддержки. */
+data class ParcelCourierExpenseDto(
+    val courierId: Int?,
+    val pickupFeeKop: Int,
+    val waitingSenderKop: Int,
+    val waitingReceiverKop: Int,
+    val openWaitingKop: Int?,
+)
+
+data class ParcelCourierExpenseReviewDto(
+    val released: List<ParcelCourierExpenseDto>,
+    val current: ParcelCourierExpenseDto?,
+)
+
+internal fun JSONObject.toParcelCourierExpenseReviewDto(): ParcelCourierExpenseReviewDto {
+    val released = optJSONArray("released") ?: JSONArray()
+    return ParcelCourierExpenseReviewDto(
+        released = (0 until released.length()).mapNotNull { index ->
+            released.optJSONObject(index)?.toParcelCourierExpenseDto()
+        },
+        current = optJSONObject("current")?.toParcelCourierExpenseDto(),
+    )
+}
+
+private fun JSONObject.toParcelCourierExpenseDto() = ParcelCourierExpenseDto(
+    courierId = if (isNull("courier_id")) null else optInt("courier_id"),
+    pickupFeeKop = optInt("pickup_fee_kop"),
+    waitingSenderKop = optInt("waiting_sender_kop"),
+    waitingReceiverKop = optInt("waiting_receiver_kop"),
+    openWaitingKop = if (isNull("open_waiting_kop")) null else optInt("open_waiting_kop"),
 )
 
 /** C2: расчёт «купи и привези» — сколько получатель вернёт курьеру (товар + доставка).

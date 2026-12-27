@@ -71,8 +71,11 @@ def test_validate_stop_prices_codes(client, user_factory):
 # ---------- публикация: контракт ----------
 
 def test_publish_get_contract(client, user_factory):
+    # Отдельный день, чтобы общие фикстуры не вытеснили поездку с первой страницы.
+    trip_date = "2030-07-19"
     driver = _pax(user_factory, "Price driver", role=UserRole.driver)
-    r = _post_ride(client, driver, waypoints="Ургаза", price=500, stop_prices=[300])
+    r = _post_ride(client, driver, waypoints="Ургаза", price=500, stop_prices=[300],
+                   depart_at=f"{trip_date}T10:00:00")
     assert r.status_code == 200, r.text
     rid = r.json()["id"]
     # Хранение — JSON-список в порядке частей.
@@ -83,14 +86,14 @@ def test_publish_get_contract(client, user_factory):
     assert card.status_code == 200, card.text
     assert card.json()["stop_prices"] == [{"stop": "Ургаза", "price": 300}]
     assert card.json()["segment_price"] == 500   # участок не выбран — полная цена
-    feed = client.get("/rides", params={"from_city": "Ургаза", "to_city": "Акъяр", "date": "2030-01-01"})
+    feed = client.get("/rides", params={"from_city": "Ургаза", "to_city": "Акъяр", "date": trip_date})
     assert feed.status_code == 200, feed.text
     hits = [x for x in feed.json() if x["id"] == rid]
     assert hits and hits[0]["stop_prices"] == [{"stop": "Ургаза", "price": 300}]
     assert hits[0]["segment_price"] == 200       # участок запроса Ургаза→Акъяр
 
     nearby = client.get("/rides/near", params={
-        "from_cities": "Ургаза", "to_cities": "Акъяр", "date": "2030-01-01",
+        "from_cities": "Ургаза", "to_cities": "Акъяр", "date": trip_date,
     })
     assert nearby.status_code == 200, nearby.text
     found, = (item for item in nearby.json()["items"] if item["id"] == rid)
