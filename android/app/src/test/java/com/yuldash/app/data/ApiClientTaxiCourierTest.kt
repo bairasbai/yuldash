@@ -54,6 +54,171 @@ class ApiClientTaxiCourierTest {
     private fun json(body: String) = MockResponse().setResponseCode(200).setBody(body)
 
     @Test
+    fun taxiRestoreDistinguishesEmptyListFromUnreadableOrder() = runBlocking {
+        val generation = ApiClient.queueSessionGeneration()
+        val path = "/instant/orders/mine?limit=5&active_first=true"
+        for (malformed in listOf(
+            """[{}]""",
+            """[{"id":91,"role":"driver","status":"accepted"}]""",
+            """[{"id":91,"role":"passenger","status":"new-unknown-state"}]""",
+            """[{"id":91,"role":"passenger","status":"expired","wait_until":"garbage"}]""",
+            """[{"id":91,"role":"passenger","status":"expired"}]""",
+            """[{"id":91,"role":"passenger","passenger_id":9,"status":"accepted"}]""",
+            """[{"id":91,"role":"passenger","status":"accepted","from_lat":"broken"}]""",
+            """[{"id":91,"role":"passenger","status":"accepted","from_lat":null}]""",
+            """[{"id":91,"role":"passenger","status":"accepted","to_lng":181}]""",
+            """[{"id":-1,"role":"passenger","status":"accepted"}]""",
+            """[null]""",
+        )) {
+            server.enqueue(json(malformed))
+            val restored = ApiClient.restoreTaxiOrder(generation)
+            assertTrue("Recovery must fail for $malformed", restored.isFailure)
+            assertEquals(path, server.takeRequest().path)
+        }
+
+        server.enqueue(json("[]"))
+        assertNull(ApiClient.restoreTaxiOrder(generation).getOrThrow())
+        assertEquals(path, server.takeRequest().path)
+
+        server.enqueue(json("""[{"id":90,"role":"passenger","status":"expired","wait_until":null}]"""))
+        assertNull(ApiClient.restoreTaxiOrder(generation).getOrThrow())
+        assertEquals(path, server.takeRequest().path)
+
+        val ride = """{"id":91,"role":"passenger","status":"arriving","from_lat":52.51,"from_lng":58.11,
+            "to_lat":52.52,"to_lng":58.12,"from_text":"Test pickup","to_text":"Test destination"}"""
+        val scheduled = """{"id":92,"role":"passenger","status":"scheduled","scheduled_at":"2031-01-01T12:00:00Z"}"""
+        server.enqueue(json("[$ride,$scheduled]"))
+        val recovered = checkNotNull(ApiClient.restoreTaxiOrder(generation).getOrThrow()).order
+        assertEquals(91, recovered.id)
+        assertEquals("arriving", recovered.status)
+        assertEquals(listOf(52.51, 58.11, 52.52, 58.12),
+            listOf(recovered.fromLat, recovered.fromLng, recovered.toLat, recovered.toLng))
+        assertEquals(path, server.takeRequest().path)
+
+        server.enqueue(json("[$ride,$scheduled]"))
+        val orders = ApiClient.getMyInstantOrders(activeFirst = true).getOrThrow()
+        assertEquals(listOf("arriving", "scheduled"), orders.map { it.status })
+        assertEquals(path, server.takeRequest().path)
+
+        server.enqueue(json("""[{"id":93,"role":"passenger","status":"expired","wait_until":"2099-01-01T12:00:00"}]"""))
+        val queued = checkNotNull(ApiClient.restoreTaxiOrder(generation).getOrThrow()).order
+        assertEquals(93, queued.id)
+        assertTrue(queued.isWaitingQueue)
+        assertEquals(path, server.takeRequest().path)
+    }
+
+    @Test
+    fun taxiRoutePointsRequireCompletePairsForRecoveryAndDetail() {
+        fun row() = JSONObject().put("id", 91).put("role", "passenger").put("status", "accepted")
+        fun recover(order: JSONObject) = JSONObject().put("items", org.json.JSONArray().put(order))
+            .toMyInstantOrders(activeFirst = true, ownerId = 11).single()
+        fun reject(order: JSONObject) {
+            assertTrue("Recovery accepted $order", runCatching { recover(order) }.exceptionOrNull() is java.io.IOException)
+            assertTrue("Detail accepted $order", runCatching { order.toInstantOrderSnapshot() }.exceptionOrNull() is java.io.IOException)
+        }
+        for (point in listOf("from", "to")) {
+            val lat = "${point}_lat"
+            val lng = "${point}_lng"
+            reject(row().put(lat, 54.735))
+            reject(row().put(lng, 55.958))
+            reject(row().put(lat, JSONObject.NULL).put(lng, 55.958))
+            reject(row().put(lat, 54.735).put(lng, JSONObject.NULL))
+            reject(row().put(lat, -90.1).put(lng, 55.958))
+            reject(row().put(lat, 54.735).put(lng, 180.1))
+            val valid = row().put(lat, -90.0).put(lng, 180.0)
+            for (order in listOf(recover(valid), valid.toInstantOrderSnapshot())) {
+                val pair = if (point == "from") order.fromLat to order.fromLng else order.toLat to order.toLng
+                assertEquals(-90.0 to 180.0, pair)
+            }
+        }
+        assertEquals(91, recover(row()).id)
+        assertEquals(91, row().toInstantOrderSnapshot().id)
+    }
+
+    @Test
+    fun compatibleTaxiDecoderDropsOnlyTheInvalidPoint() {
+        val order = JSONObject("""
+            {"id":91,"role":"driver","status":"arriving","from_lat":52.51,"to_lat":0.0,"to_lng":58.12}
+        """.trimIndent()).toInstantOrderDto()
+        assertEquals(0.0 to 0.0, order.fromLat to order.fromLng)
+        assertEquals(0.0 to 58.12, order.toLat to order.toLng)
+
+        val invalid = JSONObject("""
+            {"from_lat":52.51,"from_lng":"invalid","to_lat":-91.0,"to_lng":58.12}
+        """.trimIndent()).toInstantOrderDto()
+        assertEquals(0.0 to 0.0, invalid.fromLat to invalid.fromLng)
+        assertEquals(0.0 to 0.0, invalid.toLat to invalid.toLng)
+    }
+
+    @Test
+    fun partialTaxiCreateReplyRecoversCommittedOrderWithoutRepeatingCreate() = runBlocking {
+        server.enqueue(json("""
+            {"id":41,"role":"passenger","status":"searching","to_lat":52.6}
+        """.trimIndent()))
+        server.enqueue(json("""{"status":"committed","order_id":41}"""))
+        server.enqueue(json("""
+            {"id":41,"role":"passenger","status":"searching","to_lat":52.6,"to_lng":58.4}
+        """.trimIndent()))
+
+        val delivery = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).getOrThrow()
+        assertEquals(41, delivery.order.id)
+        assertEquals(52.6 to 58.4, delivery.order.toLat to delivery.order.toLng)
+        assertEquals(3, server.requestCount)
+        val create = server.takeRequest()
+        assertEquals("POST", create.method)
+        assertEquals("/instant/orders/attempt/v2", create.path)
+        val key = JSONObject(create.body.readUtf8()).getString("request_key")
+        val resolve = server.takeRequest()
+        assertEquals("POST", resolve.method)
+        assertEquals("/instant/orders/close-attempt/v1", resolve.path)
+        assertEquals(key, JSONObject(resolve.body.readUtf8()).getString("request_key"))
+        val details = server.takeRequest()
+        assertEquals("GET", details.method)
+        assertEquals("/instant/orders/41", details.path)
+    }
+
+    @Test
+    fun partialDriverTransitionRepliesFailAndReadbackKeepsTheServerStage() = runBlocking {
+        val transitions = listOf(
+            Triple("arrived", "arriving", ApiClient::instantArrived),
+            Triple("onboard", "onboard", ApiClient::instantOnboard),
+            Triple("done", "done", ApiClient::instantDone),
+        )
+        for ((path, status, send) in transitions) {
+            server.enqueue(json("""
+                {"id":91,"role":"driver","driver_id":11,"status":"$status","to_lng":58.4}
+            """.trimIndent()))
+            assertTrue("The $path reply cannot confirm the route", send(91).exceptionOrNull() is java.io.IOException)
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/instant/orders/91/$path", post.path)
+
+            server.enqueue(json("""
+                {"id":91,"role":"driver","driver_id":11,"status":"$status","to_lat":52.6,"to_lng":58.4}
+            """.trimIndent()))
+            val confirmed = ApiClient.getInstantOrder(91).getOrThrow()
+            assertEquals(status, confirmed.status)
+            assertEquals(52.6 to 58.4, confirmed.toLat to confirmed.toLng)
+            val details = server.takeRequest()
+            assertEquals("GET", details.method)
+            assertEquals("/instant/orders/91", details.path)
+        }
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test
+    fun unreadableTaxiDetailsCannotSupplyActionOrRoute() = runBlocking {
+        for (badFields in listOf(""""id":91.9""", """"id":91,"driver_id":11.9""", """"id":91,"from_lat":null""")) {
+            server.enqueue(json("""{$badFields,"status":"accepted","role":"driver"}"""))
+            assertTrue("Invalid taxi details must be rejected: $badFields", ApiClient.getInstantOrder(91).isFailure)
+            assertEquals("/instant/orders/91", server.takeRequest().path)
+        }
+        server.enqueue(json("""{"id":91,"driver_id":11,"status":"accepted","role":"driver"}"""))
+        assertEquals(11, ApiClient.getInstantOrder(91).getOrThrow().driverId)
+        assertEquals("/instant/orders/91", server.takeRequest().path)
+    }
+
+    @Test
     fun explicitLogoutClearsTaxiMarkersAndRejectsLateSubmission() = runBlocking {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val prefs = context.getSharedPreferences("taxi_attempt_v1", android.content.Context.MODE_PRIVATE)

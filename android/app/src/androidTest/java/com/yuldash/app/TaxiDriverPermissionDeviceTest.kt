@@ -193,6 +193,6 @@ class TaxiDriverPermissionDeviceTest {
     private companion object {
         const val TAG = "TaxiGeoDevice"
         const val ORDER_ID = 90_327
-        const val TOKEN = "taxi-geo-fixture-memory-only"
+        const val TOKEN = "header.eyJzdWIiOiI3NyJ9.signature"
     }
 }

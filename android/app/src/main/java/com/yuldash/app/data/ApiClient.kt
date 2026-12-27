@@ -2869,9 +2869,10 @@ object ApiClient {
         return TaxiOrderAttempt.send(appCtx, expectedGeneration ?: queueSessionGeneration(), body)
     }
 
-    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long) =
+    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long, timeoutMs: Long = 0) =
         call("POST", path, body, auth = true, expectedGeneration = generation, retryOnNetwork = false,
-            singleAttemptMutation = true, withoutAuthReplay = path != "/instant/orders/close-attempt/v1")
+            singleAttemptMutation = true, mutationTimeoutMs = timeoutMs,
+            withoutAuthReplay = path != "/instant/orders/close-attempt/v1")
     internal suspend fun restoreTaxiOrder(generation: Long) =
         TaxiOrderAttempt.restore(appCtx, generation)
 
@@ -3019,10 +3020,9 @@ object ApiClient {
     /** Мои быстрые заказы (свежие сверху) — восстановить активный заказ при возврате на экран. */
     suspend fun getMyInstantOrders(limit: Int = 5, expectedGeneration: Long? = null, activeFirst: Boolean = false): Result<List<InstantOrderDto>> {
         val path = "/instant/orders/mine?limit=$limit" + if (activeFirst) "&active_first=true" else ""
-        return call("GET", path, null, auth = true, expectedGeneration = expectedGeneration).mapCatching { obj ->
-            val arr = if (activeFirst) obj.getJSONArray("items") else obj.optJSONArray("items") ?: JSONArray()
-            (0 until arr.length()).map { arr.getJSONObject(it).toInstantOrderDto() }
-        }
+        val ownerId = if (activeFirst) myUserId() else null
+        return call("GET", path, null, auth = true, expectedGeneration = expectedGeneration, freshRead = activeFirst)
+            .mapCatching { it.toMyInstantOrders(activeFirst, ownerId) }
     }
 
     internal fun recoverableTaxiDriverOrder(generation: Long): Int? = synchronized(sessionLock) {
@@ -3048,7 +3048,7 @@ object ApiClient {
         id: Int, expectedGeneration: Long? = null, freshRead: Boolean = false,
     ): Result<InstantOrderDto> =
         call("GET", "/instant/orders/$id", null, auth = true, expectedGeneration = expectedGeneration, freshRead = freshRead)
-            .map { it.toInstantOrderDto() }
+            .mapCatching { it.toInstantOrderSnapshot() }
 
     /** Активный оффер для водителя (поллинг-фолбэк к пушу). null = нет входящего заказа. */
     suspend fun getDriverOffer(): Result<InstantOrderDto?> =
@@ -3076,8 +3076,8 @@ object ApiClient {
 
     /** Водитель принимает оффер. Гонка/протух → 409 (ApiException) — экран покажет «оффер ушёл». */
     suspend fun instantAccept(id: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantOrderDto> =
-        taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration)
-            .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
+        taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration, timeoutMs = readMs.toLong())
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
 
     /** Водитель пропускает оффер → matcher предлагает следующему. */
@@ -3092,15 +3092,18 @@ object ApiClient {
 
     /** Водитель поехал к пассажиру: accepted → arriving. */
     suspend fun instantArrived(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Пассажир сел: arriving → onboard. */
     suspend fun instantOnboard(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/onboard", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/onboard", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Поездка завершена: onboard → done. */
     suspend fun instantDone(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/done", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/done", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Пассажир отзывает свой вопрос про новый адрес: едем по старому. */
     suspend fun withdrawDestination(id: Int, expectedGeneration: Long? = null): Result<Unit> =

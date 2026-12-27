@@ -128,6 +128,29 @@ class TaxiPassengerJourneyTest {
     private fun draftTitle(language: AppLanguage) = if (language == AppLanguage.Ru)
         "Сохранять черновик на этом устройстве" else "Ҡараламаны ошо ҡоролмала һаҡларға"
 
+    @Test fun latePinLabelsCannotReplaceManualPointRepeatedPinOrNewSession() {
+        val generation = ApiClient.queueSessionGeneration()
+        val pickup = TaxiPinLabel(generation)
+        val destination = TaxiPinLabel(generation)
+        var from = "Точка на карте"
+        var to = "Ручной выбор"
+        val oldPickup = pickup.request { from = it }
+        val oldDestination = destination.request { to = it }
+        destination.invalidate()
+        pickup.request { from = it }("Новый адрес")
+        oldPickup("Старый адрес")
+        oldDestination("Старое назначение")
+        assertEquals("Новый адрес", from)
+        assertEquals("Ручной выбор", to)
+        to = "Точка на карте"
+        destination.request { to = it }("")
+        assertEquals("Точка на карте", to)
+        val previousSession = pickup.request { from = it }
+        ApiClient.logout()
+        previousSession("Адрес прошлого входа")
+        assertEquals("Новый адрес", from)
+    }
+
     @Test fun routeDraftRestoresAndRepricesWithoutOrdering() {
         chooseAddress()
         compose.onNodeWithContentDescription("Детали заказа").performClick()

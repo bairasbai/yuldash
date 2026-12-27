@@ -81,6 +81,14 @@ await check('blocked session storage does not crash account synchronization', ({
   assert.doesNotThrow(() => sync(module, 'epoch-B'));
 });
 
+await check('logout removes the driver assignment intent and passenger attempt but keeps preferences', ({ local, module }) => {
+  local.set("yuldash.taxi.attempt.v1.driver.5.epoch-A", "91");
+  local.set("yuldash.taxi.attempt.v1.5", "pending-passenger");
+  local.set("yuldash.lang", "ba");
+  module.clearPersonalLocal();
+  assert.deepEqual([...local], [["yuldash.lang", "ba"]]);
+});
+
 await check('explicit personal data cleanup removes the pending response', ({ session, module }) => {
   sync(module, 'epoch-A');
   seedPrivate(session);

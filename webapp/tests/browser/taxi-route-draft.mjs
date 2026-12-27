@@ -14,7 +14,8 @@ try {
   browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM_PATH,
     args:["--disable-background-networking","--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"]});
   for (const lang of ["ru","ba"]) for (const theme of ["light","dark"]) {
-    const ctx=await browser.newContext({serviceWorkers:"block",viewport:{width:320,height:750},colorScheme:theme});
+    // Маршрут задаём вручную. Не ждём системного диалога о геолокации в headless.
+    const ctx=await browser.newContext({serviceWorkers:"block",permissions:[],viewport:{width:320,height:750},colorScheme:theme});
     const token = "e30." + Buffer.from(JSON.stringify({sub:"19"})).toString("base64url") + ".fixture";
     await ctx.addInitScript(({lang,theme,token})=>{
       localStorage.setItem("yuldash.lang",lang);
@@ -32,7 +33,8 @@ try {
       const path=u.pathname.slice(api.length);
       if(path==="/config/features")return r.fulfill({json:{taxi:true}});
       if(path==="/instant/nearby-drivers")return r.fulfill({json:{drivers:[]}});
-      if(path==="/me"||path==="/me/update")return r.fulfill({json:{id:19,role:"passenger",verified:true}});
+      if(path==="/me/update")return r.fulfill({json:{ok:true,language:lang}});
+      if(path==="/me")return r.fulfill({json:{id:19,role:"passenger",verified:true}});
       if(path==="/instant/availability")return r.fulfill({json:{enabled:true}});
       if(path==="/instant/estimate"){
         estimates.push(r.request().postDataJSON());
@@ -54,6 +56,7 @@ try {
     page.on("pageerror", e=>errors.push(e.message));
     await page.goto(origin+"/taxi");
     const toggle=page.locator(".taxi-draft input");
+    const expand=page.getByRole("button",{name:lang==="ru"?"Развернуть панель":"Панелде йәйеү",exact:true});
     await toggle.waitFor();
     assert.equal(await toggle.isChecked(),false);
     assert.equal(await page.evaluate(k=>localStorage.getItem(k),key),null);
@@ -70,7 +73,7 @@ try {
     await page.reload();
     await page.locator(".taxi-route__chosen").first().waitFor();
     assert.match(await page.locator(".taxi-sheet__header").innerText(),/Альфа/);
-    await page.locator(".taxi-sheet__grip").press("Enter");
+    await expand.press("Enter");
     await toggle.waitFor();
     assert.equal(await toggle.isChecked(),true);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -92,7 +95,7 @@ try {
     const before=estimates.length;
     await page.reload();
     await page.locator(".taxi-route__chosen").first().waitFor();
-    await page.locator(".taxi-sheet__grip").press("Enter");
+    await expand.press("Enter");
     await toggle.waitFor();
     assert.equal(await filter.isChecked(),false);
     assert.equal(await page.locator("input[type=datetime-local]").inputValue(),"2020-01-01T12:00");
