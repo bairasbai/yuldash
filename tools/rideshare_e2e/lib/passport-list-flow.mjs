@@ -1,5 +1,5 @@
 import { A, AF, fault, sleep, wireFrom, wireSince } from "./stand.mjs";
-import { openProfile, PWA } from "./pwa.mjs";
+import { openProfile, PWA, shot } from "./pwa.mjs";
 
 const listPath = "^/bookings/mine$";
 const savedButton = "Открыть сохранённый паспорт";
@@ -35,16 +35,18 @@ async function openAndroidPassport() {
   await A.waitFor("Паспорт поездки", { timeout: 20000 });
 }
 
-async function pwaOffline(profile, bookingId, verify) {
-  const cold = await openProfile(profile);
+async function pwaOffline(sc, profile, bookingId, verify) {
+  const offset = await wireFrom();
+  const cold = await openProfile(profile, { withoutApi: true });
   try {
-    // Keep the harness's existing egress guard. Deliver the local shell without any API access.
-    await cold.ctx.route("http://127.0.0.1:8000/**", route => route.abort("internetdisconnected"));
+    // Reach the local shell, with API and WebSocket blocked before its first navigation.
     await cold.page.addInitScript(() => Object.defineProperty(navigator, "onLine", { get: () => false }));
     await cold.page.goto(PWA, { waitUntil: "domcontentloaded" });
     await cold.page.getByRole("button", { name: "Открыть сохранённую поездку", exact: true }).click({ timeout: 25000 });
     await cold.page.waitForURL(new RegExp(`/trip/${bookingId}$`));
     await verify(cold.page);
+    sc.check(!(await wireSince(offset)).some(event => event.client === "browser"),
+      "no Chromium API request reached the stand during the cold read");
   } finally {
     await cold.ctx.close();
   }
@@ -66,7 +68,7 @@ export async function passportAfterPassengerList(sc, { pair, booking, readBookin
         });
       } else {
         await passengerContext.close();
-        await pwaOffline(profile, booking.id, async page => {
+        await pwaOffline(sc, profile, booking.id, async page => {
           await page.getByText(booking.boarding_code, { exact: true }).waitFor({ state: "visible" });
         });
       }
@@ -128,11 +130,14 @@ export async function passportAfterPassengerList(sc, { pair, booking, readBookin
           "Android shows the offline summary for the same boarded trip");
         sc.check(!text.includes(savedButton) && !text.includes(booking.boarding_code),
           "Android closes the former passport until permitted fields can be refreshed");
+        await A.scrollTo(boardedLabel);
+        A.screencap("android-boarded-offline-summary");
       });
-      else await pwaOffline(profile, booking.id, async page => {
+      else await pwaOffline(sc, profile, booking.id, async page => {
         await page.getByText(route, { exact: true }).first().waitFor({ state: "visible" });
         sc.check(await page.getByText(booking.boarding_code, { exact: true }).count() === 0,
           "PWA retains the permitted trip without the consumed code");
+        await shot(page, "pwa-boarded-offline-passport.png");
       });
       const current = readBooking();
       sc.check(current?.id === booking.id && current.status === "onboard", "the offline read left the server booking onboard");
