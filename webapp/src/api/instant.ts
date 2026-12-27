@@ -485,11 +485,14 @@ export function acceptOrder(id: number, signal?: AbortSignal, generation?: strin
  */
 export type DeclineReason = "far" | "cheap" | "direction" | "busy" | "break" | "other";
 
-export function declineOrder(id: number, reason?: DeclineReason): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(
-    `/instant/orders/${id}/decline`,
-    reason ? { reason } : undefined
-  );
+export function declineOrder(id: number, expiresAt: string, trackReason: boolean, generation: string, signal: AbortSignal) {
+  return apiPost<{ id: number; decline_event_id?: number }>(`/instant/orders/${id}/decline`,
+    { offer_expires_at: expiresAt, track_reason: trackReason }, { oneShot: true, _generation: generation, signal });
+}
+
+export function recordDeclineReason(id: number, declineId: number, reason: DeclineReason, generation: string, signal: AbortSignal) {
+  return apiPost<unknown>(`/instant/orders/${id}/decline-reason`,
+    { decline_id: declineId, reason }, { oneShot: true, _generation: generation, signal });
 }
 
 /** Подписи причин. Порядок неслучаен: сверху то, что называют чаще всего. */

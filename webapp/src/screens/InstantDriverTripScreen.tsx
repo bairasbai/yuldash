@@ -33,6 +33,7 @@ import {
   fetchInstantOrder,
   acceptOrder,
   declineOrder,
+  recordDeclineReason,
   DECLINE_REASONS,
   type DeclineReason,
   arrivedOrder,
@@ -256,6 +257,9 @@ export default function InstantDriverTripScreen() {
   // Запросы опроса могут вернуться в обратном порядке. Только новая карточка
   // меняет владельца ответа на «Принять», а пустой опрос лишь убирает её.
   const offerPoll = useRef({ requested: 0, applied: 0, lastNew: 0, visible: null as string | null });
+  type ReasonPrompt = { orderId: number; eventId: number };
+  const [askWhy, setAskWhy] = useState<ReasonPrompt | null>(null);
+  const lastDecline = useRef<{ window: string; prompt: ReasonPrompt | null } | null>(null);
   /** Заказ берётся прямо сейчас — второй тап не должен слать второй запрос. */
   const [accepting, setAccepting] = useState(false);
   const pendingAccept = useRef(false);
@@ -269,6 +273,8 @@ export default function InstantDriverTripScreen() {
   const [acceptNote, setAcceptNote] = useState("");
   // Ответы старого опроса и действий не должны возвращать закрытую карточку.
   const closeOffer = useCallback(() => {
+    lastDecline.current = null;
+    setAskWhy(null);
     offerPoll.current.applied = offerPoll.current.requested;
     offerPoll.current.visible = null;
     offerPoll.current.lastNew = 0;
@@ -523,7 +529,11 @@ export default function InstantDriverTripScreen() {
           if (pendingAccept.current && !r.offer) return;
           setOfferBlocked(r.blocked ?? null);
           const next = r.offer ? offerWindow(r.offer) : null;
+          // Опрос может обогнать запись отказа. Не возвращаем ту же карточку.
+          if (next && next === lastDecline.current?.window) return;
           if (next && next !== offerPoll.current.visible) {
+            lastDecline.current = null;
+            setAskWhy(null);
             offerPoll.current.lastNew = poll;
             setAcceptNote("");
             ringOffer();
@@ -537,6 +547,7 @@ export default function InstantDriverTripScreen() {
     const iv = window.setInterval(tick, OFFER_POLL_MS);
     return () => {
       alive = false;
+      lastDecline.current = null;
       window.clearInterval(iv);
     };
   }, [online, active, needsCheck]);
@@ -770,28 +781,34 @@ export default function InstantDriverTripScreen() {
    * Без причин платформа видит только «не берут» и продолжает слать те же
    * заказы тем же людям.
    */
-  const [askWhy, setAskWhy] = useState<number | null>(null);
-
-  async function skip(afterFailedAccept = false) {
-    if (!offer || offerPoll.current.visible !== offerWindow(offer) || (accepting && !afterFailedAccept)) return;
-    const id = offer.id;
-    if (!afterFailedAccept) setAcceptNote("");
+  async function skip(automatic = false) {
+    if (!offer || !currentDriver() || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return;
+    const { id, offer_expires_at: expiresAt } = offer;
+    if (!automatic) setAcceptNote("");
     closeOffer();
+    if (typeof expiresAt !== "string" || !expiresAt.trim()) return;
+    const attempt = { window: offerWindow(offer), prompt: null as ReasonPrompt | null };
+    lastDecline.current = attempt;
     try {
-      await declineOrder(id);
-      // Дедлайн истёк сам — спрашивать нечего: водитель ничего не решал.
-      if (!afterFailedAccept) setAskWhy(id);
+      const result = await assignmentRequest(s => declineOrder(id, expiresAt, !automatic, generation, s));
+      if (automatic || lastDecline.current !== attempt || !currentDriver() || result?.id !== id) return;
+      const eventId = result.decline_event_id;
+      if (eventId == null || !Number.isSafeInteger(eventId) || eventId <= 0) return;
+      attempt.prompt = { orderId: id, eventId };
+      setAskWhy(attempt.prompt);
     } catch {
-      /* уже ушёл дальше */
+      /* Без подтверждения нет вопроса и повторного отказа. */
     }
   }
 
-  async function sendWhy(reason: DeclineReason) {
-    const id = askWhy;
+  async function finishReason(reason?: DeclineReason) {
+    const attempt = lastDecline.current;
+    if (!attempt || !askWhy || attempt.prompt !== askWhy || !currentDriver()) return;
+    attempt.prompt = null;
     setAskWhy(null);
-    if (!id) return;
+    if (!reason) return;
     try {
-      await declineOrder(id, reason);
+      await assignmentRequest(s => recordDeclineReason(askWhy.orderId, askWhy.eventId, reason, generation, s));
     } catch {
       /* причина — не критично: отказ уже прошёл */
     }
@@ -1052,9 +1069,10 @@ export default function InstantDriverTripScreen() {
           onGoOffline={() => void toggleOnline()}
           declinePanel={
             <DeclineReasonPanel
-              orderId={!offer ? askWhy : null}
-              onPick={(reason) => void sendWhy(reason)}
-              onDismiss={() => setAskWhy(null)}
+              key={askWhy?.eventId}
+              orderId={!offer && askWhy ? askWhy.orderId : null}
+              onPick={(reason) => void finishReason(reason)}
+              onDismiss={() => void finishReason()}
             />
           }
         />
@@ -1460,7 +1478,7 @@ function OfferOverlay({
   accepting: boolean;
   note: string;
   onAccept: () => Promise<"accepted" | "retry" | "closed">;
-  onSkip: (afterFailedAccept?: boolean) => void;
+  onSkip: (automatic?: boolean) => void;
 }) {
   const { appText } = useLang();
   const dialogRef = useRef<HTMLDialogElement>(null);
