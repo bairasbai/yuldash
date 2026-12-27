@@ -221,6 +221,9 @@ def check(path: Path) -> list:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        print("Укажите хотя бы один файл Kotlin для проверки.", file=sys.stderr)
+        sys.exit(2)
     bad = []
     for arg in sys.argv[1:]:
         bad += check(Path(arg))

@@ -19,7 +19,7 @@ import pytest
 from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import MedicalPartner, UserRole
+from app.models import MedicalPartner, Ride, UserRole
 from app.timeutil import utcnow
 
 
@@ -166,26 +166,59 @@ def test_фильтром_по_больнице_анониму_выборку_н
 
 
 def test_кеш_ленты_не_проносит_связку_мимо_чистки(client, hospital_ride, monkeypatch):
-    """У ленты две дороги: свежий запрос и ответ из кеша. Прикрыть надо обе.
-
-    Первый вызов наполняет кеш, второй идёт коротким путём — и на нём фильтры применяются
-    отдельно, поверх кеша. Ровно там легче всего забыть новый фильтр, поэтому кеш поднимаем
-    настоящий (fakeredis): без него эта ветка в тестах просто не исполняется и «зелёное»
-    ничего не значит.
-    """
+    """Конкретная поездка остаётся видимой после очистки в обеих ветках ленты."""
     import fakeredis
 
     from app import services as svc
-    monkeypatch.setattr(svc, "_cache", fakeredis.FakeStrictRedis(decode_responses=True))
+    from app.routers import rides
+    from test_free_text_is_not_a_billboard import ЛИЧНОЕ, _следы
+
+    ride_id = hospital_ride["id"]
+    with Session(engine) as session:
+        ride = session.get(Ride, ride_id)
+        ride.comment = ЛИЧНОЕ
+        session.add(ride)
+        session.commit()
+
+    original_order = rides.rideshare_feed_rank.passenger_order
+
+    def target_first(*args):
+        # Целевая поездка обязательно входит в штатный лимит даже в полной тестовой базе.
+        return ((Ride.id == ride_id).desc(), *original_order(*args))
+
+    cache = fakeredis.FakeStrictRedis(decode_responses=True)
+    monkeypatch.setattr(svc, "_cache", cache)
     monkeypatch.setattr(svc, "_cache_tried", True)
+    monkeypatch.setattr(rides.rideshare_feed_rank, "passenger_order", target_first)
 
-    first = client.get("/rides")
-    assert first.status_code == 200
-    assert svc.cache_get_json("rides:active:v3") is not None, "кеш не наполнился — тест слеп"
+    def assert_public_response(response):
+        assert response.status_code == 200, response.text
+        items = response.json()
+        visible = next(item for item in items if item["id"] == ride_id)
+        assert visible["category"] == "regular"
+        assert visible["partner_id"] is None
+        assert not _hits(items, hospital_ride["partner_id"])
+        assert not _следы(visible["comment"])
 
-    second = client.get("/rides")
-    assert second.status_code == 200
-    assert not _hits(second.json(), hospital_ride["partner_id"]), "кеш пронёс связку с клиникой"
+    assert_public_response(client.get("/rides"))
+    key, = cache.scan_iter(match="rides:active:v3*")
+    cached = svc.cache_get_json(key)
+    saved = next(item for item in cached if item["id"] == ride_id)
+    assert saved["partner_id"] == hospital_ride["partner_id"]
+    assert not _следы(saved["comment"])
+
+    # Имитируем старую запись только в тестовом кеше. Проверяем очистку при чтении.
+    saved["comment"] = ЛИЧНОЕ
+    svc.cache_set_json(key, cached, 20)
+    restored = svc.cache_get_json(key)
+    assert restored is not None
+    assert next(item for item in restored if item["id"] == ride_id)["comment"] == ЛИЧНОЕ
+
+    def fail_if_rebuilt(*args, **kwargs):
+        pytest.fail("Второй запрос должен читать кеш")
+
+    monkeypatch.setattr(rides, "rides_out", fail_if_rebuilt)
+    assert_public_response(client.get("/rides"))
 
 
 def test_ручка_клиники_анониму_закрыта(client, hospital_ride):

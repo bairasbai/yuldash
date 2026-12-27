@@ -1,6 +1,6 @@
 // ================================================================
 //  Кабинет рекламы (ads.py, self-serve). RequireAuth.
-//  Мои объявления (GET /ads/mine) + статистика (GET /ads/mine/stats):
+//  Страницы моих объявлений со статистикой (GET /ads/mine/page):
 //  статус, пакет, показы/клики/CTR, остаток срока, оплачено/нет.
 //  Действия по статусу: создать (/ads/new), править черновик/отклонённое
 //  (/ads/:id/edit), оплатить размещение (POST /ads/{id}/pay — СБП «на
@@ -15,8 +15,7 @@ import { useAuth } from "../auth/AuthProvider";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchAdPackages,
-  fetchAdsMine,
-  fetchAdsMineStats,
+  fetchAdsMinePage,
   payAd,
   renewAd,
   submitAd,
@@ -31,8 +30,18 @@ import { CabinetMetric } from "../components/cabinetUi";
 import { IconReceipt, IconMegaphone, IconWarn } from "../components/Icons";
 
 type Status = "loading" | "error" | "soon" | "ready";
-type PaymentConfirmation = { amount: number };
+type PaymentConfirmation = { amountKop: number };
 type HelpEntry = { key: string; confirmation: PaymentConfirmation };
+
+function rub(kop: number): string {
+  const rubles = Math.trunc(kop / 100).toLocaleString("ru-RU");
+  const kopecks = Math.abs(kop % 100);
+  return rubles + (kopecks === 0 ? "" : "," + String(kopecks).padStart(2, "0")) + " ₽";
+}
+
+function statsByAd(items: AdStat[]): Record<string, AdStat> {
+  return Object.fromEntries(items.map((stat) => [stat.ad_id, stat]));
+}
 
 /** Двуязычная подпись статуса объявления + тон бейджа (AdStatusBadge в приложении). */
 function statusMeta(s: string, ru: boolean): { label: string; cls: string } {
@@ -76,6 +85,7 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
   const [ads, setAds] = useState<AdMine[]>([]);
   const [stats, setStats] = useState<Record<string, AdStat>>({});
 
+  const paymentRequest = useRef(false);
   const [payBusy, setPayBusy] = useState<string | null>(null);
   const [payError, setPayError] = useState<string | null>(null);
   const [paid, setPaid] = useState<PaymentConfirmation | null>(null);
@@ -83,44 +93,78 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
   const [packages, setPackages] = useState<AdPackage[] | null>(null);
   const [submitBusy, setSubmitBusy] = useState<string | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setStatus("loading");
-    fetchAdPackages(signal)
-      .then(setPackages)
-      .catch(() => setPackages([]));
-    Promise.all([
-      fetchAdsMine(signal),
-      fetchAdsMineStats(signal).catch(() => [] as AdStat[]),
-    ])
-      .then(([mine, st]) => {
-        setAds(mine);
-        const map: Record<string, AdStat> = {};
-        st.forEach((s) => (map[s.ad_id] = s));
-        setStats(map);
-        setStatus("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setStatus(
-          e instanceof ApiError && (e.status === 404 || e.status === 405) ? "soon" : "error"
-        );
-      });
-  }, []);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    lifetime.current = ac;
-    load(ac.signal);
-    return () => {
-      lifetime.current = null;
-      ac.abort();
-    };
-  }, [load]);
-
   const ownsScreen = useCallback((scope: AbortController | null) => (
     scope !== null && scope === lifetime.current && !scope.signal.aborted &&
     userId !== null && isAccountSession({ generation, userId })
   ), [generation, userId]);
+
+  const request = useRef<symbol | null>(null);
+  const packagesRequest = useRef<symbol | null>(null);
+  const [nextPage, setNextPage] = useState<number | null>(null);
+  const [more, setMore] = useState<"idle" | "loading" | "retry" | "refresh">("idle");
+
+  const load = useCallback((scope = lifetime.current) => {
+    if (!scope || !ownsScreen(scope)) return;
+    const stamp = Symbol();
+    request.current = stamp;
+    packagesRequest.current = stamp;
+    const ownsRequest = () => request.current === stamp && ownsScreen(scope);
+    setStatus("loading");
+    setMore("idle");
+    void fetchAdPackages(scope.signal)
+      .catch(() => [])
+      .then((list) => {
+        if (packagesRequest.current === stamp && ownsScreen(scope)) setPackages(list);
+      });
+    void fetchAdsMinePage(null, scope.signal)
+      .then((page) => {
+        if (!ownsRequest()) return;
+        setAds(page.items);
+        setStats(statsByAd(page.stats));
+        setNextPage(page.next_before_id);
+        setStatus("ready");
+      })
+      .catch((error) => {
+        if (!ownsRequest() || error?.name === "AbortError") return;
+        setStatus(error instanceof ApiError && (error.status === 404 || error.status === 405) ? "soon" : "error");
+      })
+      .finally(() => { if (ownsRequest()) request.current = null; });
+  }, [ownsScreen]);
+
+  useEffect(() => {
+    const scope = new AbortController();
+    lifetime.current = scope;
+    load(scope);
+    return () => {
+      lifetime.current = null;
+      request.current = null;
+      scope.abort();
+    };
+  }, [load, ownsScreen]);
+
+  async function loadNextPage() {
+    const scope = lifetime.current;
+    if (!scope || !ownsScreen(scope) || request.current || nextPage === null) return;
+    const stamp = Symbol();
+    request.current = stamp;
+    const ownsRequest = () => request.current === stamp && ownsScreen(scope);
+    setMore("loading");
+    try {
+      const page = await fetchAdsMinePage(nextPage, scope.signal);
+      if (!ownsRequest()) return;
+      setAds((current) => {
+        const loaded = new Set(current.map((ad) => ad.id));
+        return [...current, ...page.items.filter((ad) => !loaded.has(ad.id))];
+      });
+      setStats((current) => ({ ...current, ...statsByAd(page.stats) }));
+      setNextPage(page.next_before_id);
+      setMore("idle");
+    } catch (error) {
+      if (ownsRequest()) setMore(error instanceof ApiError && error.status === 404 ? "refresh" : "retry");
+    } finally {
+      if (ownsRequest()) request.current = null;
+    }
+  }
 
   useLayoutEffect(() => {
     currentLocationKey.current = location.key;
@@ -136,7 +180,7 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
   }, [helpRequested, location.key, navigationType, ownsScreen]);
 
   function showConfirmation(amountKop: number) {
-    const confirmation = { amount: Math.round(amountKop / 100) };
+    const confirmation = { amountKop };
     currentConfirmation.current = confirmation;
     pendingHelp.current = null;
     setHelpEntry(null);
@@ -161,32 +205,31 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
     currentConfirmation.current = null;
     setHelpEntry(null);
     setPaid(null);
-    load(lifetime.current?.signal);
+    load();
   }
 
-  /**
-   * Продлить показ. Заявку создаёт СЕРВЕР, и только после этого показываем реквизиты.
-   *
-   * Раньше кнопка «Продлить» вела в редактор объявления — то есть не продлевала ничего.
-   * В приложении было хуже: она сразу рисовала QR, ничего не сказав серверу, человек
-   * переводил деньги, а заявки не появлялось — и через несколько дней реклама гасла.
-   */
-  async function onRenew(ad: AdMine) {
+  async function requestPayment(ad: AdMine, renewal: boolean) {
     const scope = lifetime.current;
-    if (!ownsScreen(scope)) return;
+    if (!ownsScreen(scope) || paymentRequest.current || currentConfirmation.current !== null) return;
+    paymentRequest.current = true;
     setPayBusy(ad.id);
     setPayError(null);
     try {
-      const res = await renewAd(ad.id);
-      if (ownsScreen(scope)) showConfirmation(res.amount_kop);
+      const res = await (renewal ? renewAd(ad.id) : payAd(ad.id));
+      if (!ownsScreen(scope)) return;
+      if (!Number.isSafeInteger(res.amount_kop) || res.amount_kop <= 0) throw new Error("Invalid ad payment amount");
+      showConfirmation(res.amount_kop);
     } catch (e) {
       if (!ownsScreen(scope)) return;
       setPayError(
         e instanceof ApiError && e.message
           ? e.message
-          : appText("Не получилось продлить. Попробуй снова.", "Оҙайтып булманы. Ҡабат ҡара.")
+          : renewal
+            ? appText("Не получилось продлить. Попробуй снова.", "Оҙайтып булманы. Ҡабат ҡара.")
+            : appText("Не получилось создать оплату. Попробуй снова.", "Түләү булдырырға булманы. Ҡабат ҡара.")
       );
     } finally {
+      paymentRequest.current = false;
       if (ownsScreen(scope)) setPayBusy(null);
     }
   }
@@ -207,26 +250,6 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
     }
   }
 
-  async function onPay(ad: AdMine) {
-    const scope = lifetime.current;
-    if (!ownsScreen(scope)) return;
-    setPayBusy(ad.id);
-    setPayError(null);
-    try {
-      const res = await payAd(ad.id);
-      if (ownsScreen(scope)) showConfirmation(res.amount_kop);
-    } catch (e) {
-      if (!ownsScreen(scope)) return;
-      setPayError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось создать оплату. Попробуй снова.", "Түләү булдырырға булманы. Ҡабат ҡара.")
-      );
-    } finally {
-      if (ownsScreen(scope)) setPayBusy(null);
-    }
-  }
-
   if (paid && helpRequested && helpEntry?.confirmation === paid && helpEntry.key === location.key) {
     return <PaymentInfoScreen />;
   }
@@ -241,8 +264,8 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
           <h2>{appText("Заявка на оплату создана", "Түләү заявкаһы булдырылды")}</h2>
           <p>
             {appText(
-              `Переведи ${paid.amount.toLocaleString("ru-RU")} ₽ по СБП «на доверии». Как получим — объявление уйдёт в показ. Это по-соседски, вручную.`,
-              `${paid.amount.toLocaleString("ru-RU")} ₽ СБП аша «ышаныс менән» күсер. Алғас — иғлан күрһәтелә башлай. Был күршеләрсә, ҡулдан.`
+              `Переведи ${rub(paid.amountKop)} по СБП «на доверии». Как получим — объявление уйдёт в показ. Это по-соседски, вручную.`,
+              `${rub(paid.amountKop)} СБП аша «ышаныс менән» күсер. Алғас — иғлан күрһәтелә башлай. Был күршеләрсә, ҡулдан.`
             )}
           </p>
           <button type="button" className="btn-soft" style={{ minHeight: 48 }} onClick={() => openPaymentHelp(paid)}>
@@ -255,8 +278,6 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
       </>
     );
   }
-
-  const rub = (kop: number) => `${Math.round(kop / 100).toLocaleString("ru-RU")} ₽`;
 
   return (
     <>
@@ -376,7 +397,7 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
                       <small className="ad-card__meta">
                         {appText("Одобрено! Оплати размещение — и объявление пойдёт в показы.", "Раҫланды! Урынлаштырыуҙы түлә — иғлан күрһәтелә башлай.")}
                       </small>
-                      <button type="button" className="btn-primary" onClick={() => onPay(ad)} disabled={payBusy === ad.id}>
+                      <button type="button" className="btn-primary" onClick={() => requestPayment(ad, false)} disabled={payBusy !== null}>
                         {payBusy === ad.id
                           ? appText("Готовим…", "Әҙерләйбеҙ…")
                           : appText(`Оплатить размещение · ${rub(ad.budget_kop)}`, `Урынлаштырыуҙы түләү · ${rub(ad.budget_kop)}`)}
@@ -394,7 +415,7 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
                         </small>
                       )}
                       {/* Продление: период добавляется к остатку, оплаченные дни не сгорают. */}
-                      <button type="button" className="btn-soft" onClick={() => onRenew(ad)} disabled={payBusy === ad.id}>
+                      <button type="button" className="btn-soft" onClick={() => requestPayment(ad, true)} disabled={payBusy !== null}>
                         {payBusy === ad.id
                           ? appText("Готовим…", "Әҙерләйбеҙ…")
                           : appText(`Продлить размещение · ${rub(ad.budget_kop)}`, `Урынлаштырыуҙы оҙайтыу · ${rub(ad.budget_kop)}`)}
@@ -420,6 +441,27 @@ function CabinetForSession({ generation, userId }: { generation: string; userId:
                 </div>
               );
             })}
+              {nextPage !== null && (
+                <>
+                  {(more === "retry" || more === "refresh") && (
+                    <p className="docs-notice is-error" role="alert">
+                      {appText("Не удалось загрузить ещё объявления.", "Өҫтәмә иғландарҙы йөкләп булманы.")}
+                    </p>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-soft submit-btn"
+                    disabled={more === "loading"}
+                    aria-busy={more === "loading"}
+                    onClick={() => more === "refresh" ? load() : void loadNextPage()}
+                  >
+                    {more === "loading" ? appText("Загружаем…", "Йөкмәтелә…")
+                      : more === "refresh" ? appText("Обновить список", "Исемлекте яңыртырға")
+                      : more === "retry" ? appText("Повторить", "Ҡабатларға")
+                      : appText("Показать ещё", "Тағы күрһәтергә")}
+                  </button>
+                </>
+              )}
             <p className="dl-hint">
               {appText(
                 "Оплата размещения — переводом по СБП «на доверии»: как получим, объявление пойдёт в показ. Реклама помечается по закону (ОРД).",
