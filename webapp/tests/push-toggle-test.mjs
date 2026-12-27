@@ -10,6 +10,7 @@ const Toggle = await bundleComponent("src/components/PushToggle.tsx", {
       export const isIos = () => false, isStandalone = () => false;
       export const pushSupported = () => true, permission = () => "granted", vapidKey = () => "fixture";
       export const isWebPushEnabled = () => globalThis.__pushToggleCase.enabled;
+      export const restoreWebPushEnabled = () => globalThis.__pushToggleCase.restore?.() ?? Promise.resolve(globalThis.__pushToggleCase.enabled);
       export const enableWebPush = () => globalThis.__pushToggleCase.call("enable");
       export const disableWebPush = () => globalThis.__pushToggleCase.call("disable");
     `,
@@ -84,6 +85,39 @@ await t.test("a late push result cannot publish into the new session", async () 
     h.unmount();
     delete globalThis.__pushToggleCase;
   }
+});
+
+
+await t.test("a late restored indicator cannot overwrite a completed disable", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  globalThis.__pushToggleCase = {
+    generation: "same", enabled: null, restore: () => pending,
+    call: async method => { assert.equal(method, "disable"); return true; },
+  };
+  const view = mount(Toggle);
+  try {
+    view.render();
+    await button(view.tree, "Выключить пуши").props.onClick();
+    await view.settle();
+    release(true);
+    await view.settle();
+    assert.ok(button(view.tree, "Включить пуши"));
+    assert.equal(button(view.tree, "Выключить пуши"), undefined);
+  } finally { release(true); view.unmount(); delete globalThis.__pushToggleCase; }
+});
+
+await t.test("a pending subscription confirmed after reload exposes the disable action", async () => {
+  globalThis.__pushToggleCase = {
+    generation: "same", enabled: false, restore: async () => true,
+    call: async () => false,
+  };
+  const view = mount(Toggle);
+  try {
+    view.render();
+    await view.settle();
+    assert.ok(button(view.tree, "Выключить пуши"));
+  } finally { view.unmount(); delete globalThis.__pushToggleCase; }
 });
 
 t.done();

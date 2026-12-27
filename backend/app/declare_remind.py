@@ -34,8 +34,10 @@ import logging
 from datetime import timedelta
 from typing import Optional
 
+from sqlalchemy import func, or_, update
 from sqlmodel import Session, select
 
+from . import services
 from .config import settings
 from .debt import DECLARE_TRUST_DAYS
 from .models import CommissionDebt, DebtStatus, User
@@ -50,6 +52,8 @@ WARN_BEFORE_HOURS = 24
 
 def _горит(d: CommissionDebt, now) -> bool:
     """Доверие по этому долгу кончается меньше чем через сутки?"""
+    if (d.declare_count or 0) > settings.debt_max_declares:
+        return False
     заявлено = d.paid_declared_at or d.created_at
     if заявлено is None:
         return False
@@ -57,57 +61,76 @@ def _горит(d: CommissionDebt, now) -> bool:
     return now <= конец <= now + timedelta(hours=WARN_BEFORE_HOURS)
 
 
-def remind_pending_declares(session: Session, dry_run: bool = False) -> list:
+def remind_pending_declares(session: Session, dry_run: bool = False) -> list[int]:
     """Предупредить водителей и Александра о заявках, которые вот-вот протухнут.
 
     Возврат: id водителей, которых предупредили (для лога и тестов).
     """
     now = utcnow()
-    ожидают = session.exec(
-        select(CommissionDebt).where(CommissionDebt.status == DebtStatus.pending)
-    ).all()
-    горящие = [d for d in ожидают if _горит(d, now)]
-    if not горящие:
+    ожидает = CommissionDebt.status == DebtStatus.pending
+    без_напоминания = or_(
+        CommissionDebt.declare_reminded_at.is_(None),
+        CommissionDebt.declare_reminded_at < CommissionDebt.paid_declared_at,
+    )
+    новые = [
+        d for d in session.exec(select(CommissionDebt).where(ожидает, без_напоминания)).all()
+        if d.driver_id is not None and _горит(d, now)
+    ]
+    if not новые:
         return []
+    if dry_run:
+        return list(dict.fromkeys(d.driver_id for d in новые))
 
-    по_водителям: dict = {}
-    for d in горящие:
-        по_водителям.setdefault(d.driver_id, []).append(d)
+    try:
+        всего = session.exec(select(func.count(CommissionDebt.id)).where(ожидает)).one()
+        # Повторно читаем под блокировкой: соседний прогон мог уже предупредить водителя.
+        условия = (CommissionDebt.id.in_([d.id for d in новые]), ожидает, без_напоминания)
+        запрос = select(CommissionDebt).where(*условия).order_by(CommissionDebt.id)
+        if session.get_bind().dialect.name == "sqlite":
+            # SQLite игнорирует FOR UPDATE. Запись без изменения значения берёт блокировку до чтения.
+            session.execute(update(CommissionDebt).where(*условия).values(
+                declare_reminded_at=CommissionDebt.declare_reminded_at,
+            ))
+        else:
+            запрос = запрос.with_for_update()
+        горящие = session.exec(запрос.execution_options(populate_existing=True)).all()
+        now = utcnow()
+        по_водителям: dict[int, list[CommissionDebt]] = {}
+        for d in горящие:
+            if d.driver_id is not None and _горит(d, now):
+                по_водителям.setdefault(d.driver_id, []).append(d)
 
-    предупреждены = []
-    for driver_id, долги in по_водителям.items():
-        if driver_id is None:
-            continue
-        # Второй раз про тот же долг не пишем: предупреждение раз в сутки — забота,
-        # каждую ночь — спам, который перестают читать ровно к нужному моменту.
-        if any(d.declare_reminded_at is not None for d in долги):
-            continue
-        предупреждены.append(driver_id)
-        if dry_run:
-            continue
-        rub = sum(d.amount_kop for d in долги) // 100
-        for d in долги:
-            d.declare_reminded_at = now
-            session.add(d)
-        session.commit()
-        try:
-            from .services import push_notification
-            push_notification(
+        письма = []
+        for driver_id, долги in по_водителям.items():
+            rub = sum(d.amount_kop for d in долги) // 100
+            ref_id = долги[0].id
+            доставить = not services._notify_storm(session, driver_id, "debt", ref_id)
+            for d in долги:
+                d.declare_reminded_at = now
+            письмо = services.stage_notification(
                 session, driver_id, "money",
                 "Перевод пока не подтверждён", "Күсереү әле раҫланмаған",
                 f"Оплату {rub} ₽ ещё не подтвердили. Если ты перевёл — напиши в поддержку "
                 "и приложи чек, так быстрее. Иначе завтра такси закроется до подтверждения.",
                 f"{rub} һумлыҡ түләү әле раҫланмаған. Күсергән булһаң — ярҙам хеҙмәтенә яҙ "
                 "һәм чекты ебәр, шулай тиҙерәк. Юҡһа иртәгә такси раҫлауға тиклем ябыла.",
-                ref_kind="debt", ref_id=долги[0].id,
+                ref_kind="debt", ref_id=ref_id,
             )
-        except Exception as e:  # noqa: BLE001 — уведомление вторично, срок и так идёт
-            log.warning(f"[declare_remind] push failed driver={driver_id}: {e}")
+            if доставить:
+                письма.append(письмо)
+        session.commit()
+    except Exception as exc:  # noqa: BLE001 — следующий запуск повторит попытку
+        session.rollback()
+        log.warning("[declare_remind] не удалось записать напоминания: %s", type(exc).__name__)
+        return []
 
-    if предупреждены and not dry_run:
-        _напомнить_александру(session, по_водителям, len(ожидают))
+    for письмо in письма:
+        services.send_recorded_notification(session, письмо)
+
+    предупреждены = list(по_водителям)
     if предупреждены:
-        log.info(f"[declare_remind] предупреждено водителей: {len(предупреждены)}")
+        _напомнить_александру(session, по_водителям, всего)
+        log.info("[declare_remind] предупреждено водителей: %s", len(предупреждены))
     return предупреждены
 
 

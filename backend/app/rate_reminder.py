@@ -4,7 +4,8 @@
 После завершения поездки часть людей забывает поставить оценку — а рейтинги это
 доверие «между своими» (весь смысл продукта). Фоновая задача раз в N минут находит
 завершённые поездки, по которым напоминание ещё НЕ слали, и шлёт «оцени поездку»
-тем участникам, кто ещё не оценил. Один раз на поездку (флаг `rate_reminded`).
+тем участникам, кто ещё не оценил. Запись в Центре подтверждает результат для конкретного
+получателя. Общий флаг `rate_reminded` завершает обработку поездки.
 
 ТРИ СЕРВИСА, а не один (волна 197). Раньше задача читала только брони попутки: после
 заказа такси и после доставки посылки не напоминали никому. Оценить поездку можно лишь
@@ -17,20 +18,20 @@
     python -m app.rate_reminder            # реально шлёт
     python -m app.rate_reminder --dry-run  # показать, кому бы ушло, ничего не меняя
 
-Свойства: один процесс (без гонок между воркерами API), идемпотентно (флаг ставим
-после отправки → повторный проход не спамит), безопасно (push мёртв без Firebase-ключа).
-Уведомление идёт через единый push_notification → и в Центр уведомлений (двуязычно), и в FCM.
+Уведомление идёт через push_notification. При сбое доставки сохранённая строка
+остаётся в Центре уведомлений (двуязычно).
 """
 import sys
 from dataclasses import dataclass
 from datetime import timedelta, timezone
 from typing import Callable
 
+from sqlalchemy import event, update
 from sqlmodel import Session, select
 
 from .config import settings
 from .db import engine
-from .models import Booking, BookingStatus, InstantOrder, InstantOrderStatus, ParcelDelivery, Rating, Ride
+from .models import Booking, BookingStatus, InstantOrder, InstantOrderStatus, Notification, ParcelDelivery, Rating, Ride
 from .logs import log
 from .rating_service import RATING_WINDOW_DAYS, rating_allowed_fast
 from .safety_logic import suspended_user_ids
@@ -197,7 +198,8 @@ def _оценки_посылок(session: Session, items: list) -> set:
 def rate_reminder_once(session: Session, dry_run: bool = False) -> list[tuple[int, int]]:
     """Один проход по всем трём сервисам: по каждой завершённой не-напомненной поездке —
     напомнить не оценившим сторонам.
-    Возвращает список (id поездки, id человека) — кому напомнили (или напомнилось бы при dry_run).
+    Возвращает пары (id поездки, id человека), сохранённые этим проходом и найденные в Центре.
+    В сухом прогоне возвращает пары, у которых ещё нет напоминания.
     """
     if not settings.rate_reminder_enabled:
         return []
@@ -218,21 +220,77 @@ def rate_reminder_once(session: Session, dry_run: bool = False) -> list[tuple[in
     return reminded
 
 
-def _по_сервису(session: Session, сервис: Сервис, dry_run: bool) -> list:
+def _reminder_records(сервис: Сервис):
+    return select(Notification.ref_id, Notification.user_id).where(
+        Notification.type == "ride", Notification.ref_kind == сервис.ключ,
+        Notification.title_ru == сервис.заголовок[0],
+        Notification.body_ru == сервис.текст[0], _свежие(Notification.created_at),
+    )
+
+
+def _reserve_reminder(session: Session, *, сервис: Сервис, model, item_id: int,
+                      status, user_id: int) -> bool:
+    # Блокировка поездки действует до записи в Центр. UPDATE обеспечивает такой же
+    # порядок в SQLite, как и блокировка строки в PostgreSQL.
+    reserved = session.execute(update(model).where(
+        model.id == item_id, model.status == status, model.rate_reminded.is_(False),
+    ).values(rate_reminded=False).returning(model.id)).scalar_one_or_none()
+    if reserved is None:
+        return False
+    return session.exec(_reminder_records(сервис).where(
+        Notification.ref_id == item_id, Notification.user_id == user_id,
+    )).first() is None
+
+
+def _send_reminder(session: Session, *, сервис: Сервис, model, item_id: int,
+                   status, user_id: int, options: dict) -> bool:
+    committed = False
+
+    def mark_committed(_session: Session) -> None:
+        nonlocal committed
+        committed = True
+
+    def reserve(запись: Session) -> bool:
+        if not _reserve_reminder(
+            запись, сервис=сервис, model=model, item_id=item_id, status=status, user_id=user_id,
+        ):
+            return False
+        # Допуск к записи ещё может закончиться откатом, даже если соседний проход успел записать пару.
+        event.listen(запись, "after_commit", mark_committed, once=True)
+        return True
+
+    try:
+        push_notification(
+            session, user_id, "ride",
+            *сервис.заголовок, *сервис.текст,
+            ref_kind=сервис.ключ, ref_id=item_id, record_if=reserve, **options,
+        )
+    except Exception as exc:  # noqa: BLE001 — сбой доставки не прерывает проход
+        session.rollback()
+        log.warning("[RATE-REMINDER] %s push failed: %s", сервис.ключ, type(exc).__name__)
+    return committed
+
+
+def _по_сервису(session: Session, сервис: Сервис, dry_run: bool) -> list[tuple[int, int]]:
     """Один сервис: найти завершённые поездки без напоминания и написать не оценившим."""
-    reminded: list[tuple[int, int]] = []
     booking_service = сервис.ключ == "booking"
     now = utcnow()
     if booking_service and _is_quiet_hour(now):
-        return reminded
+        return []
     items = сервис.найти(session)
     if not items:
-        return reminded
+        return []
     # Уже поставленные оценки забираем ОДНИМ запросом на весь список, а не по одному
     # на каждого участника: за сутки таких поездок столько же, сколько поездок в городе.
     rated = сервис.оценки(session, items)
     справочник = сервис.справочник(session, items)
     paused = suspended_user_ids(session) if booking_service else set()
+    # Все строки этого сервиса выбираются с одним завершённым статусом.
+    model, completed_status = type(items[0]), items[0].status
+    required: dict[int, set[tuple[int, int]]] = {item.id: set() for item in items}
+    query = _reminder_records(сервис).where(Notification.ref_id.in_(list(required)))
+    recorded = set(session.exec(query).all())
+    pending: dict[tuple[int, int], dict] = {}
     for item in items:
         стороны = сервис.стороны(справочник, item)
         # Нет второй стороны — оценивать некого, молчим обоим. Так было и у попутки
@@ -241,7 +299,8 @@ def _по_сервису(session: Session, сервис: Сервис, dry_run: 
         if any(uid is None for uid in стороны):
             стороны = ()
         for index, uid in enumerate(стороны):
-            if (item.id, uid) in rated:
+            pair = (item.id, uid)
+            if pair in rated:
                 continue              # уже оценил эту поездку → не напоминаем
             options = {}
             if booking_service:
@@ -258,21 +317,30 @@ def _по_сервису(session: Session, сервис: Сервис, dry_run: 
                         "rate_until": str(int(until.replace(tzinfo=timezone.utc).timestamp())),
                     },
                 }
-            if not dry_run:
-                push_notification(
-                    session, uid, "ride",
-                    сервис.заголовок[0], сервис.заголовок[1],
-                    сервис.текст[0], сервис.текст[1],
-                    ref_kind=сервис.ключ, ref_id=item.id, **options,
-                )
-            reminded.append((item.id, uid))
-        # Помечаем ВСЕГДА (даже если оба уже оценили или вторая сторона пропала) →
-        # не пере-сканируем каждый проход.
-        if not dry_run:
-            item.rate_reminded = True
-            session.add(item)
-            session.commit()
-    return reminded
+            required[item.id].add(pair)
+            if pair not in recorded:
+                pending[pair] = options
+
+    if dry_run:
+        return list(pending)
+
+    committed = []
+    for (item_id, uid), options in pending.items():
+        if _send_reminder(
+            session, сервис=сервис, model=model, item_id=item_id,
+            status=completed_status, user_id=uid, options=options,
+        ):
+            committed.append((item_id, uid))
+
+    if pending:
+        recorded = set(session.exec(query).all())
+    finished = [item_id for item_id, expected in required.items() if expected <= recorded]
+    if finished:
+        session.execute(update(model).where(
+            model.id.in_(finished), model.status == completed_status, model.rate_reminded.is_(False),
+        ).values(rate_reminded=True))
+        session.commit()
+    return [pair for pair in committed if pair in recorded]
 
 
 def main():

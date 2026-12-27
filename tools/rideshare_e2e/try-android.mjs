@@ -12,7 +12,8 @@ try {
   }
   console.log("OK");
 } catch (e) {
-  console.log("ERROR", e.message.split("\n")[0]);
-  if (e.screen) console.log(e.screen.join("\n"));
+  process.exitCode = 1;
+  console.log("ERROR", String(e?.message ?? e).split("\n")[0]);
+  if (Array.isArray(e?.screen)) console.log(e.screen.join("\n"));
 }
 console.log(A.texts(A.dump()).join("\n"));
