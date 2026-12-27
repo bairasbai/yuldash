@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
@@ -652,6 +653,10 @@ class AdminPaymentRequestsReadTest {
         compose.onNodeWithText("Долг №17 · 2031-W02 · ${kopToRub(824)}").assertExists()
         compose.onNodeWithText(forgiveConfirm).assertIsNotEnabled()
         compose.onNode(hasSetTextAction()).performTextReplacement("  Синтетическая причина  ")
+        await {
+            compose.onAllNodesWithText(forgiveConfirm).fetchSemanticsNodes()
+                .singleOrNull()?.config?.contains(SemanticsProperties.Disabled) == false
+        }
         val click = requireNotNull(
             compose.onNodeWithText(forgiveConfirm).assertIsEnabled()
                 .fetchSemanticsNode().config[SemanticsActions.OnClick].action,
