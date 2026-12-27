@@ -11,6 +11,7 @@
 from datetime import timedelta
 
 import pytest
+from fastapi import HTTPException
 from sqlmodel import Session, select
 
 from app import models as M
@@ -459,24 +460,28 @@ def test_late_timeout_does_not_discard_replaced_offer(client, user_factory, monk
         assert _get(oid).current_offer_driver_id == (other if change == "driver" else first)
 
 
-def test_decline_reason_commit_cannot_clear_another_drivers_offer(client, user_factory, monkeypatch):
+def test_decline_cannot_clear_or_record_a_concurrently_replaced_offer(client, user_factory, monkeypatch):
     first = user_factory("OfferA", role=M.UserRole.driver)["id"]
     second = user_factory("OfferB", role=M.UserRole.driver)["id"]
+    expires = utcnow() + timedelta(minutes=1)
     oid = _order(user_factory("OwnerAB")["id"], status=S.offered, current_offer_driver_id=first,
-                 offered_at=utcnow(), offer_expires_at=utcnow() + timedelta(minutes=1))
+                 offered_at=utcnow(), offer_expires_at=expires)
+    advance = tw.isv.advance_after_no_accept
+
+    def replace_before_claim(session, order, **kwargs):
+        with Session(engine) as other:
+            other.get(M.InstantOrder, oid).current_offer_driver_id = second
+            other.commit()
+        return advance(session, order, **kwargs)
+
+    monkeypatch.setattr(tw.isv, "advance_after_no_accept", replace_before_claim)
     with Session(engine) as session:
-        commit = session.commit
-
-        def replace_then_commit():
-            monkeypatch.setattr(session, "commit", commit)
-            with Session(engine) as other:
-                other.get(M.InstantOrder, oid).current_offer_driver_id = second
-                other.commit()
-            commit()
-
-        monkeypatch.setattr(session, "commit", replace_then_commit)
-        result = tw.isv.decline_offer(session, oid, first, "far")
+        with pytest.raises(HTTPException) as stale:
+            tw.isv.decline_offer(session, oid, first, offer_expires_at=expires.isoformat(), track_reason=True)
+        assert stale.value.status_code == 409
+        result = session.get(M.InstantOrder, oid)
         assert result.status == S.offered and result.current_offer_driver_id == second
+        assert session.exec(select(M.OfferDecline).where(M.OfferDecline.order_id == oid)).first() is None
 
 
 @pytest.mark.parametrize("extend", [True, False])

@@ -16,6 +16,7 @@
 from datetime import timedelta
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from app import instant_service as isv
@@ -147,15 +148,47 @@ def _offered_to(driver_id: int) -> int:
         return o.id
 
 
+def _offer_version(order_id: int) -> str:
+    with Session(engine) as session:
+        return session.get(InstantOrder, order_id).offer_expires_at.isoformat()
+
+
+def _offer_again(order_id: int, driver_id: int) -> str:
+    now = utcnow()
+    expires = now + timedelta(minutes=2)
+    with Session(engine) as session:
+        order = session.get(InstantOrder, order_id)
+        order.status = S.offered
+        order.current_offer_driver_id = driver_id
+        order.offered_at = now
+        order.offer_expires_at = expires
+        session.commit()
+    return expires.isoformat()
+
+
 def test_decline_reason_is_recorded(client, user_factory):
     """Без причины видно только «не берут». С причиной видно, ЧТО чинить: далеко, дёшево,
     не по пути. Это и есть весь смысл — диагностика матчинга."""
     drv = user_factory(name="ОтказВодитель", role=UserRole.driver)
     oid = _offered_to(drv["id"])
-    r = client.post(f"/instant/orders/{oid}/decline", headers=drv["auth"], json={"reason": "far"})
-    assert r.status_code == 200, r.text
+    path = f"/instant/orders/{oid}"
+    r = client.post(path + "/decline", headers=drv["auth"],
+                    json={"offer_expires_at": _offer_version(oid), "track_reason": True})
+    assert r.status_code == 200 and r.json()["driver_released"] is True, r.text
+    event = r.json()["decline_event_id"]
+    new_version = _offer_again(oid, drv["id"])
+    stranger = user_factory(name="ДругойОтказВодитель", role=UserRole.driver)
+    body = {"decline_id": event, "reason": "far"}
+    assert client.post(path + "/decline-reason", headers=stranger["auth"], json=body).status_code == 404
+    assert client.post(f"/instant/orders/{oid + 1}/decline-reason", headers=drv["auth"], json=body).status_code == 404
+    assert client.post(path + "/decline-reason", headers=drv["auth"], json=body).status_code == 200
+    assert client.post(path + "/decline-reason", headers=drv["auth"],
+                       json={**body, "reason": "busy"}).status_code == 200
     with Session(engine) as s:
         rows = s.exec(select(OfferDecline).where(OfferDecline.order_id == oid)).all()
+        order = s.get(InstantOrder, oid)
+        assert order.status == S.offered and order.current_offer_driver_id == drv["id"]
+        assert order.offer_expires_at.isoformat() == new_version
     assert [x.reason for x in rows] == ["far"]
 
 
@@ -168,12 +201,67 @@ def test_decline_without_reason_still_works(client, user_factory):
         assert s.exec(select(OfferDecline).where(OfferDecline.order_id == oid)).all() == []
 
 
+def test_legacy_late_reason_does_not_decline_a_replacement(client, user_factory):
+    drv = user_factory(name="СтараяПричинаОтказа", role=UserRole.driver)
+    oid = _offered_to(drv["id"])
+    url = f"/instant/orders/{oid}/decline"
+    assert client.post(url, headers=drv["auth"]).status_code == 200
+    new_version = _offer_again(oid, drv["id"])
+
+    r = client.post(url, headers=drv["auth"], json={"reason": "far"})
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert (order.status, order.current_offer_driver_id) == (S.offered, drv["id"])
+        assert order.offer_expires_at.isoformat() == new_version
+        assert session.exec(select(OfferDecline).where(OfferDecline.order_id == oid)).all() == []
+    assert r.status_code == 200 and r.json() == {"id": oid, "recorded": False}
+
+
+def test_decline_requires_the_version_that_was_seen(client, user_factory):
+    drv = user_factory(name="УстаревшееПредложение", role=UserRole.driver)
+    oid = _offered_to(drv["id"])
+    previous = _offer_version(oid)
+    new_version = _offer_again(oid, drv["id"])
+    url = f"/instant/orders/{oid}/decline"
+    assert client.post(url, headers=drv["auth"], json={"track_reason": True}).status_code == 422
+    stale = client.post(url, headers=drv["auth"], json={"offer_expires_at": previous, "track_reason": True})
+    assert stale.status_code == 409 and "decline_event_id" not in stale.json()
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.status == S.offered and order.offer_expires_at.isoformat() == new_version
+        assert session.exec(select(OfferDecline).where(OfferDecline.order_id == oid)).all() == []
+
+
+def test_decline_still_releases_offer_when_the_optional_log_fails(client, user_factory, monkeypatch):
+    drv = user_factory(name="ЖурналОтказаНедоступен", role=UserRole.driver)
+    oid = _offered_to(drv["id"])
+    add = Session.add
+
+    def reject_decline_log(session, instance, *args, **kwargs):
+        if isinstance(instance, OfferDecline):
+            raise SQLAlchemyError("synthetic optional journal failure")
+        return add(session, instance, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "add", reject_decline_log)
+    r = client.post(f"/instant/orders/{oid}/decline", headers=drv["auth"],
+                    json={"offer_expires_at": _offer_version(oid), "track_reason": True})
+    assert r.status_code == 200 and r.json()["driver_released"] is True, r.text
+    assert "decline_event_id" not in r.json()
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.status == S.expired and order.current_offer_driver_id is None
+
+
 def test_unknown_reason_becomes_other(client, user_factory):
     """Мусор в поле не должен мешать водителю отказаться — складываем в «другое»."""
     drv = user_factory(name="ОтказМусор", role=UserRole.driver)
     oid = _offered_to(drv["id"])
-    r = client.post(f"/instant/orders/{oid}/decline", headers=drv["auth"],
-                    json={"reason": "потомучто"})
+    path = f"/instant/orders/{oid}"
+    first = client.post(path + "/decline", headers=drv["auth"],
+                        json={"offer_expires_at": _offer_version(oid), "track_reason": True})
+    assert first.status_code == 200, first.text
+    r = client.post(path + "/decline-reason", headers=drv["auth"],
+                    json={"decline_id": first.json()["decline_event_id"], "reason": "потомучто"})
     assert r.status_code == 200, r.text
     with Session(engine) as s:
         rows = s.exec(select(OfferDecline).where(OfferDecline.order_id == oid)).all()

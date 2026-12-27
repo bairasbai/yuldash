@@ -20,6 +20,7 @@ from enum import Enum
 from typing import Callable, Optional
 
 from sqlalchemy import update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
@@ -3531,7 +3532,8 @@ def _offer_version(order: InstantOrder) -> tuple:
 
 
 def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True, *,
-                            expected_offer: Optional[tuple] = None) -> InstantOrder:
+                            expected_offer: Optional[tuple] = None,
+                            before_commit: Callable[[], None] | None = None) -> InstantOrder:
     """Оффер отклонён/протух → назад в searching → следующий кандидат.
 
     Условие `status = offered` — то же CAS, что в `start_matching`: без него протухший оффер
@@ -3547,6 +3549,8 @@ def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool 
                InstantOrder.offer_expires_at == expires_at)
         .values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None)
     )
+    if result.rowcount and before_commit is not None:
+        before_commit()
     session.commit()
     order = session.get(InstantOrder, order.id)
     if result.rowcount == 0:
@@ -3562,25 +3566,46 @@ def reconcile_offer(session: Session, order: InstantOrder) -> InstantOrder:
     return order
 
 
-def decline_offer(session: Session, order_id: int, driver_id: int, reason: str = "") -> InstantOrder:
-    """Водитель отклонил оффер → следующий кандидат. Идемпотентно."""
+def decline_offer(
+    session: Session, order_id: int, driver_id: int, *,
+    offer_expires_at: str | None = None, track_reason: bool = False,
+) -> tuple[InstantOrder, int | None]:
+    """Вернуть результат отказа и ID события, если клиент запросил запись причины."""
     order = session.get(InstantOrder, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
-    if order.status != S.offered or order.current_offer_driver_id != driver_id:
-        # оффер уже не актуален (принят/протух/отдан другому) — не ошибка
-        return order
-    # Запись причины завершает транзакцию. После неё ORM может вернуть уже новую карточку.
+    current = order.status == S.offered and order.current_offer_driver_id == driver_id
+    if offer_expires_at is not None and (
+        not current or order.offer_expires_at is None or order.offer_expires_at.isoformat() != offer_expires_at
+    ):
+        raise herr(409, "Предложение уже изменилось", "Тәҡдим үҙгәргән инде")
+    if not current:
+        return order, None
+
     expected_offer = _offer_version(order)
-    if reason:
-        # Журнал причин (разбор №2). Пишем ДО перехода, но отдельным try: сорвавшаяся запись
-        # статистики не должна мешать водителю отказаться — отказ важнее аналитики.
+    claimed = False
+    event_id = None
+
+    def remember_decline() -> None:
+        nonlocal claimed, event_id
+        claimed = True
+        if not track_reason:
+            return
+        # Ошибка необязательного журнала не должна откатывать сам отказ.
         try:
-            session.add(OfferDecline(order_id=order_id, driver_id=driver_id, reason=reason[:32]))
-            session.commit()
-        except Exception:  # noqa: BLE001
-            session.rollback()
-    return advance_after_no_accept(session, order, expected_offer=expected_offer)
+            with session.begin_nested():
+                entry = OfferDecline(order_id=order_id, driver_id=driver_id)
+                session.add(entry)
+                session.flush()
+                created_id = entry.id
+        except SQLAlchemyError:
+            return
+        event_id = created_id
+
+    order = advance_after_no_accept(session, order, expected_offer=expected_offer, before_commit=remember_decline)
+    if offer_expires_at is not None and not claimed:
+        raise herr(409, "Предложение уже изменилось", "Тәҡдим үҙгәргән инде")
+    return order, event_id
 
 
 # ============================ Push / приватность ============================

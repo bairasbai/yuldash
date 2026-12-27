@@ -19,7 +19,7 @@ from ..db import get_session
 from ..errors import herr
 from ..ledger import has_instant_online_attempt
 from ..middleware import user_over_limit
-from ..models import (DriverProfile, InstantOrder, InstantOrderStatus as S, PriceComplaint,
+from ..models import (DriverProfile, InstantOrder, InstantOrderStatus as S, OfferDecline, PriceComplaint,
                       Rating, Settlement, TaxiApplication, User)
 from ..safety_logic import account_paused, ensure_active
 from ..security import current_user, require_telegram_admin
@@ -965,14 +965,15 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
 
 
 class DeclineIn(BaseModel):
-    """Почему водитель не взял заказ (опц.: старый клиент тела не шлёт).
-
-    Зачем спрашиваем: без причины платформа видит только «не берут» и продолжает слать те же
-    заказы тем же людям. С причиной становится видно, что чинить — далеко подавать, мало денег,
-    неудобное направление. Это диагностика матчинга, а не наказание: на отказ никаких санкций
-    нет и не будет, иначе водители начнут просто уходить в офлайн вместо честного отказа.
-    """
+    """Версия увиденного предложения. Старый клиент может отказаться без тела."""
     reason: Optional[str] = Field(None, max_length=32)
+    offer_expires_at: str | None = Field(default=None, min_length=1, max_length=64)
+    track_reason: bool = Field(default=False, strict=True)
+
+
+class DeclineReasonIn(BaseModel):
+    decline_id: int = Field(gt=0, strict=True)
+    reason: str = Field(min_length=1, max_length=32)
 
 
 # Причины отказа от оффера. Закрытый список — свободный текст никто не читает и не агрегирует.
@@ -999,12 +1000,33 @@ def decline(order_id: int, body: DeclineIn | None = None,
     исправно возвращала витрину чужого заказа — с точкой подачи и телефоном водителя
     (аудит 2026-08-07). После отказа бывший кандидат получает только подтверждение.
     """
+    if body and body.reason and body.reason.strip():
+        # Этот запрос старых клиентов не указывает, к какому из отказов относится причина.
+        return {"id": order_id, "recorded": False}
+    if body and body.track_reason and body.offer_expires_at is None:
+        raise herr(422, "Нужна версия предложения", "Тәҡдимдең версияһы кәрәк")
     _order_for_view(session, order_id, user)
-    reason = ((body.reason if body else "") or "").strip().lower()
-    if reason and reason not in _DECLINE_REASONS:
-        reason = "other"      # незнакомое значение не роняет отказ: отказаться важнее, чем классифицировать
-    order = isv.decline_offer(session, order_id, user.id, reason=reason)
-    return _after_release(session, order, user)
+    order, event_id = isv.decline_offer(
+        session, order_id, user.id, offer_expires_at=body.offer_expires_at if body else None,
+        track_reason=body.track_reason if body else False,
+    )
+    payload = _after_release(session, order, user)
+    if event_id is not None:
+        payload["decline_event_id"] = event_id
+    return payload
+
+
+@router.post("/instant/orders/{order_id}/decline-reason")
+def record_decline_reason(order_id: int, body: DeclineReasonIn,
+                          user: User = Depends(current_user), session: Session = Depends(get_session)):
+    reason = body.reason.strip().lower()
+    event = (OfferDecline.id == body.decline_id, OfferDecline.order_id == order_id, OfferDecline.driver_id == user.id)
+    updated = session.execute(update(OfferDecline).where(*event, OfferDecline.reason == "")
+                              .values(reason=reason if reason in _DECLINE_REASONS else "other"))
+    if not updated.rowcount and session.exec(select(OfferDecline.id).where(*event)).first() is None:
+        raise herr(404, "Отказ не найден", "Кире ҡағыу табылманы")
+    session.commit()
+    return {"recorded": True}
 
 
 class ArrivedIn(BaseModel):
