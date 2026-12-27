@@ -973,6 +973,17 @@ class DeclineIn(BaseModel):
 _DECLINE_REASONS = {"far", "cheap", "direction", "busy", "break", "other"}
 
 
+def _after_release(session: Session, order: InstantOrder, user: User) -> dict:
+    """Подтверждение для водителя, который перестал быть участником заказа."""
+    if isv.is_order_participant(order, user.id):
+        return isv.order_payload(session, order, user)
+    # Старые клиенты закрывают карточку по cancelled и ожидают строки адресов.
+    return {
+        "id": order.id, "role": "driver", "status": "cancelled", "driver_released": True,
+        "from_text": "", "to_text": "",
+    }
+
+
 @router.post("/instant/orders/{order_id}/decline")
 def decline(order_id: int, body: DeclineIn | None = None,
             user: User = Depends(current_user), session: Session = Depends(get_session)):
@@ -980,15 +991,14 @@ def decline(order_id: int, body: DeclineIn | None = None,
 
     Права проверяем ДО отказа: ручка идемпотентна и постороннему ничего не меняла, но
     исправно возвращала витрину чужого заказа — с точкой подачи и телефоном водителя
-    (аудит 2026-08-07). После отказа заказ уходит следующему кандидату, и отказавшийся
-    перестаёт быть участником — поэтому витрину отдаём с `actor_authorized`.
+    (аудит 2026-08-07). После отказа бывший кандидат получает только подтверждение.
     """
-    order = _order_for_view(session, order_id, user)
+    _order_for_view(session, order_id, user)
     reason = ((body.reason if body else "") or "").strip().lower()
     if reason and reason not in _DECLINE_REASONS:
         reason = "other"      # незнакомое значение не роняет отказ: отказаться важнее, чем классифицировать
     order = isv.decline_offer(session, order_id, user.id, reason=reason)
-    return isv.order_payload(session, order, user, actor_authorized=True)
+    return _after_release(session, order, user)
 
 
 class ArrivedIn(BaseModel):
@@ -1474,11 +1484,7 @@ def cancel(order_id: int, body: CancelIn | None = None, user: User = Depends(cur
     reason = body.reason if body else ""
     order = isv.cancel_order(session, order_id, actor, user.id, reason,
                              max_cancel_fee_kop=body.max_cancel_fee_kop if body else 0)
-    # Права проверены выше, ДО отмены. Водитель, бросивший заказ, может перестать быть его
-    # участником прямо в этом вызове: заказ возвращается в поиск и уходит следующему
-    # (`_reassign_after_driver_cancel`). Ответ на собственный запрос он получить обязан —
-    # тот же случай, что у отказа от оффера, ради которого флаг и заведён.
-    return isv.order_payload(session, order, user, actor_authorized=True)
+    return _after_release(session, order, user)
 
 
 @router.post("/instant/orders/{order_id}/passenger-done")

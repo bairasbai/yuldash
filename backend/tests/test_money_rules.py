@@ -524,6 +524,12 @@ def test_driver_normal_cancel_no_penalty(client, user_factory, fake_redis):
     client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
     r = client.post(f"/instant/orders/{oid}/cancel", headers=d["auth"], json={"reason": "поломка"})
     assert r.status_code == 200
+    assert r.json() == {
+        "id": oid, "role": "driver", "status": "cancelled", "driver_released": True,
+        "from_text": "", "to_text": "",
+    }
+    r = client.get(f"/instant/orders/{oid}", headers=pax["auth"])
+    assert r.status_code == 200
     assert r.json()["cancel_fee_kop"] == 0 and r.json()["no_show"] is False
     with Session(engine) as s:
         assert isv.strike_pause_until(s, pax["id"]) is None

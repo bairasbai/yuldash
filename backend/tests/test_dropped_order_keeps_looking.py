@@ -128,7 +128,13 @@ def test_a_dropped_order_goes_to_the_next_driver(client, user_factory, fake_redi
     сосед = _driver_online(client, user_factory, "СоседнийВодитель")
     _heartbeat(client, сосед)
 
-    _отменил_водитель(client, d, oid)
+    released = _отменил_водитель(client, d, oid)
+    assert released == {
+        "id": oid, "role": "driver", "status": "cancelled", "driver_released": True,
+        "from_text": "", "to_text": "",
+    }
+    assert client.post(f"/instant/orders/{oid}/cancel", headers=d["auth"]).status_code == 403
+    assert client.get(f"/instant/orders/{oid}", headers=d["auth"]).status_code == 403
 
     o = _db_order(oid)
     assert o.status != S.cancelled, "заказ похоронили — человек начинает всё заново"
@@ -136,6 +142,9 @@ def test_a_dropped_order_goes_to_the_next_driver(client, user_factory, fake_redi
     assert o.current_offer_driver_id == сосед["id"], "предложили не тому, кто рядом"
     assert o.driver_id is None, "бросивший всё ещё числится водителем заказа"
     assert o.reassigns == 1
+    assert client.post(f"/instant/orders/{oid}/accept", headers=сосед["auth"]).status_code == 200
+    assert client.get(f"/instant/orders/{oid}", headers=pax["auth"]).json()["status"] == "accepted"
+    assert client.post(f"/instant/orders/{oid}/decline", headers=d["auth"]).status_code == 403
 
 
 def test_with_nobody_left_the_order_waits_instead_of_dying(client, user_factory, fake_redis):
@@ -232,7 +241,9 @@ def test_a_passenger_already_in_the_car_is_not_re_searched(client, user_factory,
     for path in ("arrived", "onboard"):
         assert client.post(f"/instant/orders/{oid}/{path}", headers=d["auth"]).status_code == 200
 
-    _отменил_водитель(client, d, oid)
+    result = _отменил_водитель(client, d, oid)
+    assert result["role"] == "driver" and result["status"] == "cancelled"
+    assert result["cancel_by"] == "driver" and result["reassigns"] == 0
     o = _db_order(oid)
     assert o.status == S.cancelled, "заказ ушёл в поиск, хотя пассажир был в машине"
     assert o.reassigns == 0
@@ -249,6 +260,7 @@ def test_no_show_does_not_send_anyone_to_an_empty_porch(client, user_factory, fa
     r = client.post(f"/instant/orders/{oid}/cancel", headers=d["auth"],
                     json={"reason": isv.NO_SHOW_REASON})
     assert r.status_code == 200, r.text
+    assert r.json()["no_show"] and r.json()["role"] == "driver"
 
     o = _db_order(oid)
     assert o.status == S.cancelled and o.no_show is True
@@ -263,7 +275,8 @@ def test_an_order_does_not_bounce_forever(client, user_factory, fake_redis):
     d, pax, oid = _accepted(client, user_factory, "КругПервый", "КругПассажир")
     _shift(oid, reassigns=int(settings.taxi_reassign_limit))
 
-    _отменил_водитель(client, d, oid)
+    result = _отменил_водитель(client, d, oid)
+    assert result["cancel_by"] == "driver" and result["reassigns"] == int(settings.taxi_reassign_limit)
     o = _db_order(oid)
     assert o.status == S.cancelled, "заказ скачет по кругу сверх предела"
     assert o.reassigns == int(settings.taxi_reassign_limit)
