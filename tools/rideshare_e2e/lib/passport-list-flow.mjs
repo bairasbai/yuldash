@@ -59,7 +59,7 @@ export async function passportAfterPassengerList(sc, { pair, booking, readBookin
     await sc.step("the confirmed passport contains the unused code after cold start", async () => {
       if (android) await androidOffline(sc, async () => {
         await openAndroidPassport();
-        sc.check(!!(await A.scrollTo(booking.boarding_code).catch(() => null)), "the confirmed Android copy has the code");
+        sc.check(!!(await A.scrollTo(booking.boarding_code)), "the confirmed Android copy has the code");
       });
       else {
         await passengerContext.close();
@@ -116,8 +116,14 @@ export async function passportAfterPassengerList(sc, { pair, booking, readBookin
 
     await sc.step("cold restart keeps the consumed code inaccessible", async () => {
       if (android) await androidOffline(sc, async () => {
-        const action = await A.scrollTo(savedButton).catch(() => null);
-        sc.check(!action, "Android closes the former passport until permitted fields can be refreshed");
+        const boardedLabel = "В сохранённой копии: пассажир сел";
+        const retryLabel = "Проверить статус";
+        await A.scrollTo("Последняя сохранённая копия");
+        const text = await AF.screenTexts();
+        sc.check([route, boardedLabel, retryLabel].every(value => text.includes(value)),
+          "Android shows the offline summary for the same boarded trip");
+        sc.check(!text.includes(savedButton) && !text.includes(booking.boarding_code),
+          "Android closes the former passport until permitted fields can be refreshed");
       });
       else await pwaOffline(profile, booking.id, async page => {
         await page.getByText(route, { exact: true }).first().waitFor({ state: "visible" });

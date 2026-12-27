@@ -144,14 +144,17 @@ internal class ColdTripPassportCoordinator(
                 diskAccess.withLock {
                     if (!gates.current(ticket)) return@withLock
                     val store = repo(owner)
-                    if (store != null) store.observe(ticket, booking.id, boarding, booking.rideId, fromPassengerList = true)
-                    else if (!OfflineTripSnapshots.cacheEnabled(owner)) {
+                    val persisted = store?.observe(ticket, booking.id, boarding, booking.rideId, fromPassengerList = true)
+                    if (store == null && !OfflineTripSnapshots.cacheEnabled(owner)) {
                         gates.acceptListedBoarding(ticket, booking.id, booking.rideId, boarding, stored = null)
                     }
-                }
-                if (gates.listedBoardingCurrent(ticket, booking.id)) {
-                    changed()
-                    clearConsumedBoardingCode(owner, booking.id) { gates.listedBoardingCurrent(ticket, booking.id) }
+                    fun stillCurrent() = gates.listedBoardingCurrent(ticket, booking.id) ||
+                        (persisted == SnapshotPersistence.UNCHANGED && boarding.onboardAt != null &&
+                            gates.sameListedBoardingCurrent(ticket, booking.id, booking.rideId, boarding))
+                    if (stillCurrent()) {
+                        if (gates.listedBoardingCurrent(ticket, booking.id)) changed()
+                        scrubConsumedBoardingCode(owner, booking.id, ::stillCurrent)
+                    }
                 }
             }
         }
@@ -160,22 +163,25 @@ internal class ColdTripPassportCoordinator(
     suspend fun clearConsumedBoardingCode(
         owner: SnapshotOwner, bookingId: Int, stillCurrent: () -> Boolean,
     ): Unit = withContext(Dispatchers.IO + NonCancellable) {
-        if (!OfflineTripSnapshots.cacheEnabled(owner)) return@withContext
-        val context = app() ?: return@withContext
-        diskAccess.withLock<Unit> {
-            if (!stillCurrent()) return@withLock
-            val candidate = TripPassStore.readSecureCandidate(context, owner, bookingId) ?: return@withLock
-            if (candidate.pass.boardingCode.isEmpty()) return@withLock
-            val restore = OfflineTripSnapshots.gate.beginColdRestore(owner, bookingId)
-            val migrated = restore?.let { request ->
-                repo(owner)?.loadCold(owner, bookingId, candidate, request) {
-                    if (stillCurrent()) TripPassStore.scrubUsedBoardingCode(context, owner, it) else null
-                }
+        diskAccess.withLock { scrubConsumedBoardingCode(owner, bookingId, stillCurrent) }
+    }
+
+    private suspend fun scrubConsumedBoardingCode(
+        owner: SnapshotOwner, bookingId: Int, stillCurrent: () -> Boolean,
+    ) {
+        if (!OfflineTripSnapshots.cacheEnabled(owner) || !stillCurrent()) return
+        val context = app() ?: return
+        val candidate = TripPassStore.readSecureCandidate(context, owner, bookingId) ?: return
+        if (candidate.pass.boardingCode.isEmpty()) return
+        val restore = OfflineTripSnapshots.gate.beginColdRestore(owner, bookingId)
+        val migrated = restore?.let { request ->
+            repo(owner)?.loadCold(owner, bookingId, candidate, request) {
+                if (stillCurrent()) TripPassStore.scrubUsedBoardingCode(context, owner, it) else null
             }
-            if (migrated?.snapshot?.state?.status != "onboard" && stillCurrent()) {
-                // Without an onboard grant to rebind, a fresh details read is required for the cold copy.
-                TripPassStore.scrubUsedBoardingCode(context, owner, candidate)
-            }
+        }
+        if (migrated?.snapshot?.state?.status != "onboard" && stillCurrent()) {
+            // Without an onboard grant to rebind, a fresh details read is required for the cold copy.
+            TripPassStore.scrubUsedBoardingCode(context, owner, candidate)
         }
     }
 

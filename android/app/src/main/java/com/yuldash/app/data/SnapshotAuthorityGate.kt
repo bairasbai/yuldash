@@ -243,6 +243,17 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
             it.kind == SnapshotAuthorityKind.PASSENGER_LIST && it.ticket == ticket
         } == true
 
+    /** Called only with a matching durable boarding, which may precede this process. */
+    @Synchronized fun sameListedBoardingCurrent(
+        ticket: SnapshotTicket, bookingId: Int, rideId: Int, boarding: SnapshotState,
+    ): Boolean {
+        if (!current(ticket) || (ticket.owner to rideId) in closedRides) return false
+        val value = entries[Key(ticket.owner, bookingId)] ?: return true
+        if (value.closed || (value.rideId != null && value.rideId != rideId)) return false
+        val state = value.state ?: return true
+        return state.status == "onboard" && state.merge(boarding) == state
+    }
+
     /** A passive ROLE read can advance lastRead while the same private details await CODE. */
     @Synchronized fun acceptPassengerCode(
         proof: SnapshotNetworkProof, base: SnapshotAuthorityPermit, fingerprint: String,

@@ -288,6 +288,26 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         assertEquals(fresh.pass, OfflineTripSnapshots.loadColdPassport(owner(), 11)?.pass)
     }
 
+    @Test fun repeatedOnboardBookingListRetriesFailedSecureCleanupAfterReopen() = runBlocking {
+        val old = saveCold()
+        handler = { request ->
+            if (request.path == "/bookings/mine") onboardBookingList() else defaultResponse(request)
+        }
+        passSecure.failWriteOf = "pass_11"
+        try {
+            ApiClient.getMyBookingsDetailed().getOrThrow()
+            assertEquals(old, TripPassAuthorityFixture.durable(passSecure, 11))
+            assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        } finally {
+            passSecure.failWriteOf = null
+        }
+        reopenCold()
+        assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        ApiClient.getMyBookingsDetailed().getOrThrow()
+        assertEquals(old.copy(boardingCode = ""), TripPassAuthorityFixture.durable(passSecure, 11))
+        assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+    }
+
     @Test fun oldOnboardBookingListKeepsCorrectedPassportAfterReopen() = runBlocking {
         saveCold()
         tripStatus = "onboard"

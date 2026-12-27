@@ -251,6 +251,17 @@ internal data class SnapshotReadResult<T>(
     val result: Result<T>, val fallbackAllowed: Boolean, val ticket: SnapshotTicket?,
     val acceptedRole: AcceptedRoleRead? = null,
 )
+/** Disk methods report confirmed commits. A false result may have changed dirty memory. */
+internal interface SnapshotDisk {
+    val canReadPayload: Boolean get() = true
+    fun read(namespace: String): String?
+    fun write(namespace: String, value: String): Boolean
+    fun barrier(key: String): String?
+    fun setBarrier(key: String, value: String?): Boolean
+    fun retire(namespace: String): Boolean
+    fun purgeExcept(namespace: String?): Boolean = true
+}
+
 internal enum class SnapshotPersistence { COMMITTED, UNCHANGED, DURABLY_BLOCKED, NOT_DURABLE, STALE }
 
 internal fun snapshotState(role: String, status: String, phase: String?, undo: BoardingUndoTerms): SnapshotState =

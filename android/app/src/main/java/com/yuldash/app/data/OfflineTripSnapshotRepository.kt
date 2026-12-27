@@ -8,17 +8,6 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
-/** Disk methods report confirmed commits. A false result may have changed dirty memory. */
-internal interface SnapshotDisk {
-    val canReadPayload: Boolean get() = true
-    fun read(namespace: String): String?
-    fun write(namespace: String, value: String): Boolean
-    fun barrier(key: String): String?
-    fun setBarrier(key: String, value: String?): Boolean
-    fun retire(namespace: String): Boolean
-    fun purgeExcept(namespace: String?): Boolean = true
-}
-
 /** One serialized writer plus the SAME process gate used by navigation and the private passport.
  * A disk record is only a candidate. Ordinary load stays process-only; cold access additionally
  * requires the explicit grant, secure TripPass candidate and all durable barriers.
@@ -253,8 +242,15 @@ internal class OfflineTripSnapshotRepository(
             } else false
             if (fromPassengerList) {
                 if (unresolvedWrite) return@withLock SnapshotPersistence.DURABLY_BLOCKED
-                writePermit = authority.acceptListedBoarding(ticket, bookingId, requireNotNull(rideId), state, old?.state)
-                    ?: return@withLock SnapshotPersistence.STALE
+                val listedRide = requireNotNull(rideId)
+                writePermit = authority.acceptListedBoarding(ticket, bookingId, listedRide, state, old?.state)
+                if (writePermit == null) {
+                    // A matching durable boarding can retry the secure-code deletion without revoking a fresh grant.
+                    return@withLock if (old != null && old.rideId == listedRide && old.state.status == "onboard" &&
+                        sameSnapshotProjection(old.state, diskMerged) &&
+                        authority.sameListedBoardingCurrent(ticket, bookingId, listedRide, state))
+                        SnapshotPersistence.UNCHANGED else SnapshotPersistence.STALE
+                }
             }
             val accepted = writePermit ?: return@withLock SnapshotPersistence.STALE
             val authorizedState = accepted.state ?: return@withLock SnapshotPersistence.STALE
