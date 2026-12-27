@@ -12,6 +12,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -285,7 +286,12 @@ private fun rememberControlCallPresentation(
     return ControlCallPresentation(holdNoShow, content)
 }
 
-// The active trip owns the journal inspection even when its lazy item is off screen.
+internal class ActiveControlCallContent(
+    val item: @Composable () -> Unit,
+    val confirmation: (@Composable () -> Unit)? = null,
+)
+
+// The trip screen owns the inspection and the confirmation while the action scrolls with the list.
 @Composable
 internal fun rememberActiveControlCallContent(
     bookingId: Int?,
@@ -297,12 +303,12 @@ internal fun rememberActiveControlCallContent(
     liveAccess: Boolean,
     openedDialEpoch: MutableState<Int?>? = null,
     onNoShow: () -> Unit,
-): (@Composable () -> Unit)? {
+): ActiveControlCallContent? {
     val id = bookingId ?: return null
     if (bookingStatus == "onboard") {
-        return {
+        return ActiveControlCallContent(item = {
             OfflineControlCallRecovery(id, owner, isCurrent, onServerReached = {}, resumeContinuationOnly = true)
-        }
+        })
     }
     val initialCall = initial?.controlCall
     var terms by remember(id, owner, initialCall?.epoch, initialCall?.started, initialCall?.reviewPending,
@@ -315,24 +321,36 @@ internal fun rememberActiveControlCallContent(
         isCurrent, canDial = isCurrent, expectedOwner = owner, openedDialEpoch = openedDialEpoch,
         liveAccess = liveAccess,
     )
-    return {
-        presentation.content()
-        if (decisions != null && liveAccess && isCurrent() && currentTerms?.needsArriving == false &&
-            control?.started == true && !control.reviewPending && !presentation.holdNoShow) {
-            val open = rememberControlCallOpen(control.eligibleAtElapsedMs)
-            Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-                NoShowButton(
-                    bookingId = id,
-                    send = { decisions.noShow(id) },
-                    onSent = onNoShow,
-                    onBoarded = {},
-                    locked = blocked || !open,
-                    onRefused = { failure -> currentTerms.afterRefusal(failure.detailCode, failure.detail)?.let { terms = it } },
-                )
-                if (!open) NoShowWaitNote(currentTerms.noShowAt)
-            }
+    val open = if (control?.started == true) rememberControlCallOpen(control.eligibleAtElapsedMs) else false
+    val noShow = if (
+        decisions != null && liveAccess && isCurrent() && currentTerms?.needsArriving == false &&
+        control?.started == true && !control.reviewPending && !presentation.holdNoShow
+    ) {
+        val server = ApiClient.apiBase()
+        key(id, owner, server, control.epoch) {
+            rememberNoShowPresentation(
+                bookingId = id,
+                send = { decisions.noShow(id) },
+                onSent = onNoShow,
+                onBoarded = {},
+                locked = blocked || !open,
+                onRefused = { failure -> currentTerms.afterRefusal(failure.detailCode, failure.detail)?.let { terms = it } },
+                canSubmit = {
+                    isCurrent() && ApiClient.isCurrentSession(owner) && ApiClient.apiBase() == server && !decisions.blocked(id)
+                },
+            )
         }
-    }
+    } else null
+    return ActiveControlCallContent(
+        item = {
+            presentation.content()
+            if (noShow != null) Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+                noShow.button()
+                if (!open) NoShowWaitNote(currentTerms?.noShowAt)
+            }
+        },
+        confirmation = noShow?.confirmation,
+    )
 }
 
 /** A local, account-scoped attempt is required before this can render or ask the server. */

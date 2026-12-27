@@ -1921,6 +1921,7 @@ internal fun ActiveTripContent(
     val landmarkNeeded = bookingId != null && role in setOf("driver", "passenger") &&
         bookingStatus in CONTACT_STATUSES && isTripChatActive() && com.yuldash.app.data.TripLocationBus.landmarkNeededFor ==
         com.yuldash.app.data.TripLocationBus.Scope(bookingId, tripSession, role == "driver")
+    controlCallContent?.confirmation?.invoke()
     // Без навигации системное «Назад» из чата возвращает к поездке (с навигацией — общий goBack).
     BackHandler(enabled = showChat && onChatOpenChange == null) { localChat = false }
     AnimatedContent(targetState = showChat, transitionSpec = { tripChatTransition(opening = targetState) }, label = "trip-chat") { chatShown ->
@@ -2055,7 +2056,7 @@ internal fun ActiveTripContent(
                 TripBookingParticipants(authorityRevision.let { currentTripPrivateDetails(bookingId) }, role)
             }
             passengerScheduleItem(pickupDetails, tripSession, ::isTripDetailsCurrent) { voiceScope.launch { loadTripDetails() } }
-            controlCallContent?.let { content -> item(key = "trip-control-call") { content() } }
+            controlCallContent?.let { content -> item(key = "trip-control-call") { content.item() } }
             if (bookingId != null && role == "driver" && bookingStatus == "confirmed" && liveTripAccess && !driverPickupPaused && !offline) {
                 item(key = "child-restraint-refusal") {
                     ChildRestraintRefusal(bookingId, childRestraintRefusalAvailable, driverDecisions,

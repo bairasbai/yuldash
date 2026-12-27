@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasTestTag
@@ -38,6 +39,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     private data class RoleReply(
@@ -93,12 +95,20 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     @Test fun activeTripRestoresNoShowAfterLiveAccessAndReopening() {
         val liveAccess = mutableStateOf(false)
         val reopened = mutableStateOf(false)
+        val showItem = mutableStateOf(true)
+        val bookingId = mutableStateOf(47)
+        val sends = AtomicInteger()
+        val sentBooking = AtomicInteger()
         val generation = ApiClient.queueSessionGeneration()
         val waiting = parseNoShowTerms(accepted().put("no_show_wait_sec", 600))
         val eligible = parseNoShowTerms(accepted().put("no_show_wait_sec", 0))
         val decisions = DriverDecisionUi(
             blocked = { false }, confirm = {}, confirmAssisted = {}, confirmChildRestraint = { _, _ -> },
-            confirmBaggage = { _, _ -> }, decline = {}, noShow = { error("Unexpected no-show command") },
+            confirmBaggage = { _, _ -> }, decline = {}, noShow = {
+                sentBooking.set(it)
+                sends.incrementAndGet()
+                Result.failure(IllegalStateException("Synthetic no-show reply"))
+            },
             driverStatus = { _, _ -> error("Unexpected driver status command") }, hasPending = false, recovery = null,
         )
         compose.setContent {
@@ -106,12 +116,13 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
                 CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                     key(reopened.value) {
                         val content = rememberActiveControlCallContent(
-                            47, "confirmed", if (reopened.value) eligible else waiting, decisions,
+                            bookingId.value, "confirmed", if (reopened.value) eligible else waiting, decisions,
                             isCurrent = { liveAccess.value }, owner = generation, liveAccess = liveAccess.value,
                         ) { error("Unexpected applied no-show") }
+                        content?.confirmation?.invoke()
                         LazyColumn(Modifier.testTag("activeTripControlCallList")) {
                             items(12) { Text("Участок $it", Modifier.height(112.dp)) }
-                            item(key = "trip-control-call") { content?.invoke() }
+                            if (showItem.value) item(key = "trip-control-call") { content?.item?.invoke() }
                             item { Text("Поделиться поездкой с близким") }
                         }
                     }
@@ -132,8 +143,38 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
         compose.waitUntil(10_000) { noShow.isDisplayed() }
         noShow.assertIsEnabled()
 
+        val confirmation = compose.onNodeWithText("Точно не пришёл?")
+        noShow.performClick()
+        confirmation.assertIsDisplayed()
+        compose.runOnIdle { showItem.value = false }
+        confirmation.assertIsDisplayed()
+        assertEquals(0, sends.get())
+
         compose.runOnIdle { liveAccess.value = false }
+        confirmation.assertDoesNotExist()
         noShow.assertDoesNotExist()
+        compose.runOnIdle {
+            liveAccess.value = true
+            showItem.value = true
+        }
+        list.performScrollToIndex(12)
+        compose.waitUntil(10_000) { noShow.isDisplayed() }
+        confirmation.assertDoesNotExist()
+        assertEquals(0, sends.get())
+
+        noShow.performClick()
+        confirmation.assertIsDisplayed()
+        compose.runOnIdle { bookingId.value = 48 }
+        confirmation.assertDoesNotExist()
+        compose.waitUntil(10_000) { noShow.isDisplayed() }
+        assertEquals(0, sends.get())
+
+        noShow.performClick()
+        compose.onNodeWithText("Да, не пришёл").performClick()
+        compose.waitUntil(10_000) { sends.get() == 1 }
+        compose.waitForIdle()
+        assertEquals(1, sends.get())
+        assertEquals(48, sentBooking.get())
         assertEquals(0, requests.count { it == "POST /bookings/47/control-call" })
     }
 
@@ -254,7 +295,7 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
                             47, "onboard", null, null, { true }, ApiClient.queueSessionGeneration(), liveAccess = true,
                         ) { error("No-show must be disabled") }
                         LazyColumn {
-                            item(key = "trip-control-call") { content?.invoke() }
+                            item(key = "trip-control-call") { content?.item?.invoke() }
                         }
                         return@CompositionLocalProvider
                     }
