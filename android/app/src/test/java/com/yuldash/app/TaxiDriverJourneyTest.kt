@@ -7,8 +7,13 @@ import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -154,6 +159,32 @@ class TaxiDriverJourneyTest {
         compose.runOnIdle { assertEquals(71, openedOrder.value) }
         assertEquals(2, reads.count { it == "/instant/driver/assignment" })
         assertTrue(reads.contains("/instant/orders/71"))
+        assertEquals(listOf("accept"), writes.toList())
+    }
+
+    @Test fun lostAcceptReplyKeepsRetryAboveZoneSheet() {
+        loseAccept = true
+        assignmentCode = 503
+        mount(zoneSheetOpen = true)
+        val draft = "Баймак"
+        compose.onNode(hasSetTextAction()).performTextInput(draft)
+        val inDialog = hasAnyAncestor(isDialog())
+
+        waitForText("Принять")
+        compose.onNode(hasText("Принять") and inDialog).assertIsDisplayed().performClick()
+        waitForText("Повторить")
+        compose.onNode(hasText("Повторить") and inDialog).assertIsDisplayed().performClick()
+        waitForText("Повторить")
+        assertEquals(2, reads.count { it == "/instant/driver/assignment" })
+        compose.onNode(hasText("Назад") and inDialog).performClick()
+
+        waitForText("Открыть поездку")
+        compose.onNodeWithText(draft).assertExists()
+        assignmentCode = 200
+        compose.onNode(hasText("Открыть поездку") and inDialog).assertIsDisplayed().performClick()
+        waitForText("Я на месте")
+        compose.runOnIdle { assertEquals(71, openedOrder.value) }
+        assertEquals(3, reads.count { it == "/instant/driver/assignment" })
         assertEquals(listOf("accept"), writes.toList())
     }
 
@@ -482,7 +513,8 @@ class TaxiDriverJourneyTest {
         assertTrue(writes.isEmpty())
     }
 
-    private fun mount(language: AppLanguage = AppLanguage.Ru, fontScale: Float? = null) {
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun mount(language: AppLanguage = AppLanguage.Ru, fontScale: Float? = null, zoneSheetOpen: Boolean = false) {
         compose.setContent {
             val density = LocalDensity.current
             if (mounted.value) CompositionLocalProvider(
@@ -491,7 +523,12 @@ class TaxiDriverJourneyTest {
             ) {
                 val id = openedOrder.value
                 if (id == null) {
+                    if (zoneSheetOpen) AppModalBottomSheet(onDismissRequest = {}) {
+                        var city by remember { mutableStateOf("") }
+                        TextField(value = city, onValueChange = { city = it })
+                    }
                     InstantDriverOnlineController(online = online.value, mapContent = { Box(it) },
+                        zoneSheetOpen = zoneSheetOpen,
                         onOpenTrip = { openedOrder.value = it })
                 } else {
                     InstantDriverTripScreen(orderId = id, onBack = {},

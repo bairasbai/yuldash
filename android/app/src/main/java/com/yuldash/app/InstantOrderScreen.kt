@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -140,6 +141,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -5608,6 +5611,7 @@ internal fun InstantDriverOnlineController(
     zone: com.yuldash.app.data.InstantZoneDto? = null,
     onGoOffline: () -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
+    zoneSheetOpen: Boolean = false,
     onOpenTrip: (Int) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -5630,7 +5634,7 @@ internal fun InstantDriverOnlineController(
     var offerBlocked by remember(offerSession, online) { mutableStateOf<String?>(null) }
     // Заказ, от которого водитель ТОЛЬКО ЧТО отказался и по которому мы необязательным шагом
     // спрашиваем «почему». Отказ уже ушёл на сервер — тут остался один вопрос, не блокирующий.
-    var declineAskFor by remember { mutableStateOf<Int?>(null) }
+    var declineAskFor by remember(offerSession) { mutableStateOf<Int?>(null) }
     val offerEndedMsg = appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел")
     val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
 
@@ -5659,7 +5663,11 @@ internal fun InstantDriverOnlineController(
     // Со свёрнутым приложением офферы ловит фоновый сервис линии и показывает полноэкранное
     // уведомление: это водителю полезнее, чем обновлённый экран, которого он не видит.
     RepeatWhileVisible(online, offerSession, resumeId) {
-        if (!online || resumeId != null) { offer = null; return@RepeatWhileVisible }
+        if (!online || resumeId != null) {
+            offer = null
+            declineAskFor = null
+            return@RepeatWhileVisible
+        }
         while (isActive) {
             val previous = offer
             if (previous == null || previous.priceConsentWaiting) {
@@ -5676,10 +5684,11 @@ internal fun InstantDriverOnlineController(
                 val incoming = состояние?.offer
                 if (incoming != null && incoming.status == "offered") {
                     if (instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L) {
+                        declineAskFor = null
                         offer = incoming
                     } else {
                         // Битый или уже истёкший дедлайн не показываем и не даём принять.
-                        ApiClient.instantDecline(incoming.id)
+                        ApiClient.instantDecline(incoming.id, expectedGeneration = offerSession)
                     }
                 }
             }
@@ -5726,12 +5735,13 @@ internal fun InstantDriverOnlineController(
     InstantDeclineReasonPanel(
         // Новый оффер на экране → вопрос про прошлый молча уходит: время водителя дороже статистики.
         // Ушёл с линии — тем более: с выключенным тумблером отчитываться уже не перед кем.
-        orderId = declineAskFor.takeIf { current == null && online },
+        orderId = declineAskFor.takeIf { current == null && resumeId == null && online && !zoneSheetOpen },
         onPick = { id, code ->
+            if (id != declineAskFor || offer != null || !ApiClient.isCurrentSession(offerSession)) return@InstantDeclineReasonPanel
             declineAskFor = null
             // Причина досылается ВТОРЫМ запросом: сам отказ уже прошёл, заказ ушёл следующему.
             // Упало — молчим: это диагностика матчинга, водителю про неё знать незачем.
-            scope.launch { ApiClient.instantDecline(id, reason = code) }
+            scope.launch { ApiClient.instantDecline(id, reason = code, expectedGeneration = offerSession) }
         },
         onDismiss = { declineAskFor = null },
     )
@@ -5756,37 +5766,40 @@ internal fun InstantDriverOnlineController(
                 accepting = true
                 scope.launch { verifyAcceptance(); accepting = false }
             }
-            Surface(Modifier.fillMaxSize(), color = CanonBg) {
-                if (accepting) InstantCenterLoader(appText("Загружаем заказ…", "Заказды йөкләйбеҙ…"))
-                else if (checkFailed) InstantRetryCard(
-                    onRetry = ::retryRead,
-                    onBack = {
-                        if (!accepting && stillOffered()) {
-                            checkFailed = false
-                            resumeId = targetId
-                            offer = null
-                        }
-                    },
-                )
-                else Column(
-                    Modifier.fillMaxSize().padding(CanonSpace.md),
-                    verticalArrangement = Arrangement.spacedBy(CanonSpace.sm, Alignment.CenterVertically),
-                ) {
-                    AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = ::retryRead)
-                    AppButton(text = appText("Уйти с линии", "Линиянан сығыу"), onClick = onGoOffline,
-                        style = AppButtonStyle.Secondary)
+            InstantOfferLayer(zoneSheetOpen) {
+                Surface(Modifier.fillMaxSize(), color = CanonBg) {
+                    if (accepting) InstantCenterLoader(appText("Загружаем заказ…", "Заказды йөкләйбеҙ…"))
+                    else if (checkFailed) InstantRetryCard(
+                        onRetry = ::retryRead,
+                        onBack = {
+                            if (!accepting && stillOffered()) {
+                                checkFailed = false
+                                resumeId = targetId
+                                offer = null
+                            }
+                        },
+                    )
+                    else Column(
+                        Modifier.fillMaxSize().padding(CanonSpace.md),
+                        verticalArrangement = Arrangement.spacedBy(CanonSpace.sm, Alignment.CenterVertically),
+                    ) {
+                        AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = ::retryRead)
+                        AppButton(text = appText("Уйти с линии", "Линиянан сығыу"), onClick = onGoOffline,
+                            style = AppButtonStyle.Secondary)
+                    }
                 }
             }
             return
         }
         InstantOfferOverlay(
             order = current,
+            aboveSheet = zoneSheetOpen,
             accepting = accepting,
             mapContent = mapContent,
             onAccept = {
                 if (accepting || checkFailed || current.priceConsentWaiting || !stillOffered()) return@InstantOfferOverlay
                 if (instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L) {
-                    scope.launch { ApiClient.instantDecline(current.id) }
+                    scope.launch { ApiClient.instantDecline(current.id, expectedGeneration = offerSession) }
                     offer = null
                     return@InstantOfferOverlay
                 }
@@ -5833,7 +5846,7 @@ internal fun InstantDriverOnlineController(
             // Дедлайн оффера истёк — отказ без вопросов: водитель ничего не решал, спрашивать нечего.
             onDecline = {
                 if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
-                scope.launch { ApiClient.instantDecline(current.id) }
+                scope.launch { ApiClient.instantDecline(current.id, expectedGeneration = offerSession) }
                 offer = null
             },
             // Водитель сам нажал «Пропустить». Сначала ОТКАЗ — заказ мгновенно уходит следующему
@@ -5841,7 +5854,7 @@ internal fun InstantDriverOnlineController(
             onSkipTap = {
                 if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
                 val declinedId = current.id
-                scope.launch { ApiClient.instantDecline(declinedId) }
+                scope.launch { ApiClient.instantDecline(declinedId, expectedGeneration = offerSession) }
                 offer = null
                 declineAskFor = declinedId
             },
@@ -6414,6 +6427,7 @@ internal fun InstantOfferOverlay(
     onAccept: () -> Unit,
     onDecline: () -> Unit,
     onSkipTap: (() -> Unit)? = null,
+    aboveSheet: Boolean = false,
 ) {
     // Водитель за рулём смотрит на дорогу, а не в телефон: у оффера в приложении не было
     // ни звука, ни вибрации — заказ можно было просто не заметить (аудит P1-10).
@@ -6450,7 +6464,7 @@ internal fun InstantOfferOverlay(
         label = "offer-sheet-appear",
     )
 
-    Box(Modifier.fillMaxSize().background(CanonBg)) {
+    InstantOfferLayer(aboveSheet) {
         // Вариант A: маршрут — первый слой решения. Карта не интерактивна, чтобы случайный
         // свайп в последние секунды не отнял у водителя возможность принять заказ.
         if (mapContent != null) {
@@ -6577,6 +6591,27 @@ internal fun InstantOfferOverlay(
                 }
             }
         }
+    }
+}
+
+// Шторка зоны живёт в отдельном окне. Поднимаем только UI заказа, сохраняя черновик и таймер.
+@Composable
+private fun InstantOfferLayer(aboveSheet: Boolean, content: @Composable BoxScope.() -> Unit) {
+    val offer: @Composable () -> Unit = {
+        Box(Modifier.fillMaxSize().background(CanonBg), content = content)
+    }
+    if (aboveSheet) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) { AppStatusBarProtection(content = offer) }
+    } else {
+        offer()
     }
 }
 

@@ -1847,6 +1847,7 @@ internal fun DriverCabinetScreen(
         online = online && taxiAllowed,
         workday = workday,
         zone = zone,
+        zoneSheetOpen = showZoneSheet,
         onGoOffline = { goOffline() },
         onOpenTrip = onInstantTrip,
     )

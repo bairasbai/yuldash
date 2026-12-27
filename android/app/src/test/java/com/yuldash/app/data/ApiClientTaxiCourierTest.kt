@@ -1076,7 +1076,7 @@ class ApiClientTaxiCourierTest {
     @Test
     fun instantDecline_sendsReasonWhenGiven() = runBlocking {
         server.enqueue(json("""{"id":7,"status":"searching"}"""))
-        ApiClient.instantDecline(7, reason = "far").getOrThrow()
+        ApiClient.instantDecline(7, reason = "far", expectedGeneration = ApiClient.queueSessionGeneration()).getOrThrow()
         val req = server.takeRequest()
         assertEquals("/instant/orders/7/decline", req.path)
         assertTrue(req.body.readUtf8().contains("far"))
@@ -1084,9 +1084,20 @@ class ApiClientTaxiCourierTest {
 
     /** Пустая причина не должна попасть в тело: сервер понял бы её как категорию. */
     @Test
+    fun instantDecline_doesNotSendOldOfferOrReasonWithNewAccount() = runBlocking {
+        val previous = ApiClient.queueSessionGeneration()
+        ApiClient.saveToken("header.eyJzdWIiOiIyMiJ9.signature")
+        server.enqueue(json("""{"id":7,"status":"expired"}"""))
+
+        assertTrue(ApiClient.instantDecline(7, expectedGeneration = previous).isFailure)
+        assertTrue(ApiClient.instantDecline(7, reason = "far", expectedGeneration = previous).isFailure)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
     fun instantDecline_omitsEmptyReason() = runBlocking {
         server.enqueue(json("""{"id":8,"status":"searching"}"""))
-        ApiClient.instantDecline(8).getOrThrow()
+        ApiClient.instantDecline(8, expectedGeneration = ApiClient.queueSessionGeneration()).getOrThrow()
         assertTrue(!server.takeRequest().body.readUtf8().contains("reason"))
     }
 

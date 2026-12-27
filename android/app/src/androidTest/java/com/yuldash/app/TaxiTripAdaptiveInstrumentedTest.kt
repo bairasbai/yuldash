@@ -3,22 +3,33 @@ package com.yuldash.app
 import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
@@ -35,6 +46,34 @@ class TaxiTripAdaptiveInstrumentedTest {
     @Before
     fun skipOnNewApi() {
         assumeTrue("Инструментальные Compose-тесты карты — только API ≤ 36", Build.VERSION.SDK_INT <= 36)
+    }
+
+    @Test
+    fun expandedSheetWithTallRouteKeepsTheOrderButtonVisibleAndScrollableDetailsReachable() {
+        var ordered = false
+        composeRule.setContent {
+            Box(Modifier.fillMaxWidth().height(360.dp)) {
+                TaxiSheetScaffold(
+                    stop = TaxiSheetStop.Full,
+                    onStopChange = {},
+                    map = { Box(it) },
+                    header = { Spacer(Modifier.height(225.dp)) },
+                    body = { Spacer(Modifier.height(180.dp)) },
+                    extra = { Text("Время подачи") },
+                    footer = {
+                        Button(onClick = { ordered = true }, modifier = Modifier.height(54.dp)) {
+                            Text("Заказать на 17:30")
+                        }
+                    },
+                    underSystemBar = false,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Время подачи").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Заказать на 17:30").assertIsDisplayed().assertIsEnabled()
+            .assertHeightIsAtLeast(48.dp).performTouchInput { click() }
+        composeRule.runOnIdle { assertTrue(ordered) }
     }
 
     @Test
