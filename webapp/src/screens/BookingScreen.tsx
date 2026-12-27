@@ -202,12 +202,14 @@ export default function BookingScreen() {
         <div className="trip">
           <div className="trip__routecard">
             <p className="list-row__sub">{appText("Рейс водителя", "Йөрөтөүсенең сәфәре")}</p>
-            <div className="ride-card__route">
+            <div className="ride-card__route trip__driver-route">
               <span>{d.from_city}</span>
-              <span className="ride-card__arrow">
-                <IconArrow size={20} />
+              <span className="ride-card__destination">
+                <span className="ride-card__arrow">
+                  <IconArrow size={20} />
+                </span>
+                <span>{d.to_city}</span>
               </span>
-              <span>{d.to_city}</span>
             </div>
             {d.roadway_pin ? <RoadwayBookingSummary booking={d.roadway_pin} pausedPoints={d.paused_points} />
               : <BookingSegmentNote pickupStop={d.pickup_stop} dropoffStop={d.dropoff_stop} rideHasStops={d.ride_has_stops}

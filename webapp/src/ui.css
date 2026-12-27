@@ -2890,6 +2890,9 @@ button.list-row:active {
   background: var(--surface);
   animation: fadeUp var(--motion-normal) ease both;
 }
+.trip__driver-route {
+  flex-wrap: wrap;
+}
 .trip__meta {
   margin-top: 12px;
   display: flex;
