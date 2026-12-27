@@ -13,20 +13,25 @@
 """
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Queue
 from threading import Event
+from time import monotonic, sleep
+from uuid import uuid4
 
+import httpx
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app import cleanup, debt as debt_mod, ledger
+from app import cleanup, debt as debt_mod, instant_service as isv, ledger, promo_ride, services
 from app.config import settings
 from app.db import engine
 from app.models import (
     CommissionDebt, DebtStatus, InstantOrder, InstantOrderStatus as S,
-    LedgerEntry, LedgerKind, UserRole,
+    LedgerEntry, LedgerKind, PromoCode, PromoRedemption, UserRole,
 )
+from app.payments import YOOKASSA_API
 from app.timeutil import utcnow
 
 
@@ -66,6 +71,173 @@ def _make_debt(driver_id: int, amount=200_000, status=DebtStatus.unpaid, **kw):
         s.commit()
         s.refresh(d)
         return d.id
+
+
+@pytest.mark.parametrize(("initial_discount_kop", "final_discount_kop", "payable_kop", "shown_amount"), [
+    (12000, 7000, 38000, "380"),
+    (0, 0, 45000, "450"),
+    (5055, 5055, 39945, "399,45"),
+])
+def test_early_finish_publishes_one_fare_for_checkout_and_receipt(
+    client, user_factory, monkeypatch, initial_discount_kop, final_discount_kop, payable_kop, shown_amount,
+):
+    monkeypatch.setattr(settings, "promo_ride_max_price_share", 0.2)
+    monkeypatch.setattr(settings, "payments_provider", "yookassa")
+    monkeypatch.setattr(settings, "yookassa_shop_id", "fixture-shop")
+    monkeypatch.setattr(settings, "yookassa_secret_key", "fixture-not-a-credential")
+    monkeypatch.setattr(isv, "active_tariff", lambda *_: object())
+    monkeypatch.setattr(isv, "_tariff_price", lambda *_: 300)
+
+    driver = user_factory("EarlyFareDriver", role=UserRole.driver)
+    passenger = user_factory("EarlyFarePassenger")
+    order_id = _order(
+        passenger["id"], driver["id"], status=S.onboard, price=600,
+        onboard_at=utcnow() - timedelta(minutes=10), promo_discount_kop=initial_discount_kop,
+        pickup_fee_kop=10000, waiting_fee_kop=5000,
+    )
+    path = f"/instant/orders/{order_id}"
+    sent_amounts = []
+
+    def fake_bank(url, **kwargs):
+        assert url == YOOKASSA_API
+        sent_amounts.append(kwargs["json"]["amount"])
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "id": str(uuid4()), "status": "pending",
+            "confirmation": {"confirmation_url": "https://yookassa.ru/fixture/confirm"},
+        })
+
+    notifications = []
+
+    def capture_completion(_session, recipient, _kind, _title_ru, _title_ba, body_ru, body_ba, **details):
+        if recipient == passenger["id"] and details.get("ref_id") == order_id:
+            notifications.append((body_ru, body_ba))
+
+    monkeypatch.setattr(httpx, "post", fake_bank)
+    monkeypatch.setattr(services, "push_notification", capture_completion)
+    first_commit = Event()
+    allow_finish = Event()
+    original_finish = isv.finish_early
+
+    def wait_for_checkout(_session):
+        first_commit.set()
+        assert allow_finish.wait(timeout=15)
+
+    def capture_first_commit(session, order, reason):
+        event.listen(session, "after_commit", wait_for_checkout, once=True)
+        return original_finish(session, order, reason)
+
+    monkeypatch.setattr(isv, "finish_early", capture_first_commit)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        finish_request = executor.submit(
+            client.post, path + "/destination/decline", headers=driver["auth"],
+            json={"asked_at": "", "reason": "other"},
+        )
+        try:
+            assert first_commit.wait(timeout=8)
+            with Session(engine) as reader:
+                visible = reader.get(InstantOrder, order_id)
+                first_snapshot = (visible.status, visible.price_final, visible.promo_discount_kop)
+            payment = client.post(path + "/pay", headers=passenger["auth"], json={"method": "card"})
+            receipt = client.get(path + "/receipt", headers=passenger["auth"])
+        finally:
+            allow_finish.set()
+        finished = finish_request.result(timeout=8)
+
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["finished_early"]
+    assert payment.status_code == 200 and payment.json()["status"] == "pending", payment.text
+    assert receipt.status_code == 200, receipt.text
+    assert (sent_amounts, receipt.json()["amount_kop"], first_snapshot) == (
+        [{"value": f"{payable_kop // 100}.{payable_kop % 100:02d}", "currency": "RUB"}],
+        payable_kop,
+        (S.done, 450, final_discount_kop),
+    )
+    [(body_ru, body_ba)] = notifications
+    assert f"К оплате {shown_amount} ₽" in body_ru
+    assert f"Үтелгән юл өсөн {shown_amount} һум" in body_ba
+
+
+def test_pg_late_cancellation_keeps_early_finish_fare_and_discount(client, user_factory, monkeypatch):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL transaction locks")
+
+    monkeypatch.setattr(settings, "promo_ride_max_price_share", 0.2)
+    monkeypatch.setattr(isv, "active_tariff", lambda *_: object())
+    monkeypatch.setattr(isv, "_tariff_price", lambda *_: 450)
+    monkeypatch.setattr(debt_mod, "driver_fee_percent", lambda *_: 10)
+    monkeypatch.setattr(services, "push_notification", lambda *_args, **_kwargs: None)
+    driver = user_factory("FinishBeforeCancelDriver", role=UserRole.driver)
+    passenger = user_factory("FinishBeforeCancelPassenger")
+    order_id = _order(
+        passenger["id"], driver["id"], status=S.onboard, price=600,
+        onboard_at=utcnow() - timedelta(minutes=10), promo_discount_kop=12000,
+    )
+    with Session(engine) as session:
+        promo = PromoCode(code=f"FINISH_{uuid4().hex[:12]}", kind=promo_ride.KIND, perk_value=120)
+        session.add(promo)
+        session.flush()
+        session.add(PromoRedemption(
+            promo_id=promo.id, user_id=passenger["id"], discount_kop=12000,
+            used_order_id=order_id, used_at=utcnow(),
+        ))
+        session.commit()
+
+    before_commit = Event()
+    allow_commit = Event()
+    cancel_pid = Queue()
+    original_finish = isv.finish_early
+
+    def pause_before_commit(_session):
+        before_commit.set()
+        assert allow_commit.wait(timeout=20)
+
+    def capture_finish(session, order, reason):
+        event.listen(session, "before_commit", pause_before_commit, once=True)
+        return original_finish(session, order, reason)
+
+    def cancel():
+        with Session(engine) as session:
+            session.execute(text("SET lock_timeout = '12s'"))
+            cancel_pid.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            return isv.cancel_order(session, order_id, isv.Actor.passenger, passenger["id"]).status
+
+    monkeypatch.setattr(isv, "finish_early", capture_finish)
+    path = f"/instant/orders/{order_id}"
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        finishing = executor.submit(
+            client.post, path + "/destination/decline", headers=driver["auth"],
+            json={"asked_at": "", "reason": "other"},
+        )
+        try:
+            assert before_commit.wait(timeout=10)
+            cancelling = executor.submit(cancel)
+            pid = cancel_pid.get(timeout=5)
+            with Session(engine) as observer:
+                deadline = monotonic() + 6
+                while not observer.execute(
+                    text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"), {"pid": pid},
+                ).scalar_one():
+                    assert not cancelling.done() and monotonic() < deadline
+                    sleep(0.02)
+        finally:
+            allow_commit.set()
+        finished = finishing.result(timeout=12)
+        assert cancelling.result(timeout=12) == S.done
+
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["finished_early"]
+    with Session(engine) as session:
+        assert isv.cancel_order(session, order_id, isv.Actor.passenger, passenger["id"]).status == S.done
+        order = session.get(InstantOrder, order_id)
+        redemption = session.exec(select(PromoRedemption).where(PromoRedemption.user_id == passenger["id"])).one()
+        assert (order.status, order.price_final, order.promo_discount_kop) == (S.done, 450, 9000)
+        assert redemption.used_order_id == order_id
+
+    receipt = client.get(path + "/receipt", headers=passenger["auth"])
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()["amount_kop"] == 36000
+    assert _debt_row(order_id) is None
+    assert [row.amount_kop for row in _comp_rows(order_id)] == [4500]
 
 
 # ============ 1. Компенсацию промокода нельзя начислить дважды ============
