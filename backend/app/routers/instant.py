@@ -1029,11 +1029,9 @@ def arrived(order_id: int, body: ArrivedIn | None = None,
     if lat is None or lng is None:
         try:
             from .. import livepos
-            # Ключ ровно тот, что пишет WS-трек поездки (location.py, livepos_set("order", …)).
-            # Здесь читалось "instant" — ключи разные, позиция всегда None, проверка молча
-            # пропускалась ВСЕГДА. А тела запроса Android не шлёт, значит гео-проверки «Я на
-            # месте» в проде не существовало вовсе (аудит 2026-08-07).
-            pos = livepos.livepos_get("order", order_id)
+            # Общий кэш заказа может ещё содержать точку прежнего назначения.
+            position_kind = livepos.taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns)
+            pos = livepos.livepos_get(position_kind, order_id) if position_kind is not None else None
             if pos and pos.get("ts"):
                 age = (utcnow() - datetime.fromisoformat(pos["ts"])).total_seconds()
                 if 0 <= age <= _ARRIVED_POS_FRESH_SEC:
