@@ -213,8 +213,10 @@ export default function InstantOrderScreen() {
     }
   }, [order]);
 
-  // ---------------- boot: гео → доступность → восстановление активного ----------------
+  // Сначала восстанавливаем поездку. Подача и доступность нужны только для новой.
   const bootController = useRef<AbortController | null>(null);
+  const bootText = useRef(appText);
+  useLayoutEffect(() => { bootText.current = appText; }, [appText]);
   const boot = useCallback(() => {
     if (getSessionGeneration() !== ownerGeneration) return;
     bootController.current?.abort();
@@ -225,8 +227,13 @@ export default function InstantOrderScreen() {
     const bootRevision = loadTaxiRoute(ownerGeneration)?.revision ?? null;
     const proceed = (pt: GeoPoint | null) => {
       if (!current()) return;
-      if (pt && !manualPickup.current) {
-        const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
+      const saved = loadTaxiRoute(ownerGeneration);
+      setDraft(saved);
+      if (saved?.from) {
+        manualPickup.current = true;
+        setFrom(saved.from);
+      } else if (pt && !manualPickup.current) {
+        const origin = { lat: pt.lat, lng: pt.lng, text: bootText.current("Моё место", "Урыным") };
         setFrom(origin);
         // «Моё место» — это подпись для человека, а не адрес. Без обратного геокодера
         // ровно эта строка уходила в заказ, и водитель в списке видел безымянную точку;
@@ -239,30 +246,8 @@ export default function InstantOrderScreen() {
           })
           .catch(() => {});
       }
-      // Сначала — есть ли уже живой заказ (восстановление экрана).
-      taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
-        .then((list) => {
-          if (!current()) return;
-          const live = list.find(passengerOrderIsActive);
-          if (live) {
-            discardTaxiRoute(ownerGeneration, bootRevision);
-            setOrder(live);
-            setView("tracking");
-            return;
-          }
-          const saved = loadTaxiRoute(ownerGeneration);
-          setDraft(saved);
-          if (saved) {
-            if (saved.from) {
-              manualPickup.current = true;
-              setFrom(saved.from);
-            }
-            setTo(saved.to);
-          }
-          checkAvailability(saved?.from ?? pt);
-        })
-        // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
-        .catch(() => { if (current()) setView("error"); });
+      if (saved) setTo(saved.to);
+      checkAvailability(saved?.from ?? pt);
     };
     const checkAvailability = (pt: GeoPoint | null) => {
       taxiRequest(signal => fetchTaxiAvailability(pt?.lat, pt?.lng, signal), controller.signal)
@@ -285,30 +270,44 @@ export default function InstantOrderScreen() {
         });
     };
 
+    const showTrip = (trip: InstantOrder) => {
+      discardTaxiRoute(ownerGeneration, bootRevision);
+      setOrder(trip);
+      setView("tracking");
+    };
+    const readOrders = (locatePickup: boolean) => {
+      taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
+        .then(list => {
+          if (!current()) return;
+          const live = list.find(passengerOrderIsActive);
+          if (live) {
+            showTrip(live);
+          } else if (locatePickup && navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(
+              p => proceed({ lat: p.coords.latitude, lng: p.coords.longitude }),
+              () => proceed(null),
+              { timeout: 8000, maximumAge: 60000 },
+            );
+          } else {
+            proceed(null);
+          }
+        })
+        // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
+        .catch(() => { if (current()) setView("error"); });
+    };
     const pending = pendingTaxiAttempt();
     if (pending) {
       pending.then(restored => {
         if (!current()) return;
-        if (restored) {
-          discardTaxiRoute(ownerGeneration, bootRevision);
-          setOrder(restored);
-          setView("tracking");
-        } else proceed(null);
+        if (restored) showTrip(restored);
+        else readOrders(false);
       }).catch(() => {
         if (current()) setView("error");
       });
-      return;
-    }
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (p) => proceed({ lat: p.coords.latitude, lng: p.coords.longitude }),
-        () => proceed(null),
-        { timeout: 8000, maximumAge: 60000 }
-      );
     } else {
-      proceed(null);
+      readOrders(true);
     }
-  }, [appText, ownerGeneration]);
+  }, [ownerGeneration]);
 
   useEffect(() => {
     boot();
@@ -348,11 +347,13 @@ export default function InstantOrderScreen() {
   }, [pollingId, applyRefresh, ownerGeneration]);
 
   function backToCompose() {
+    if (getSessionGeneration() !== ownerGeneration) return;
     setDraft(null);
     setActiveTaxiOrder(null);
     setOrder(null);
     setTo(null);
-    setView("compose");
+    if (from) setView("compose");
+    else boot();
   }
 
   /**
