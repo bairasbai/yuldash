@@ -1,0 +1,89 @@
+{
+  "requirement": "V52-05",
+  "scope": "Неявка после контрольного звонка и срока ожидания на синтетических данных",
+  "source_sha": "a07fbe7f27f68cc85324014736826521fb177365",
+  "backend_tree": "fdfb9a3fb76ca2a3db89d21bfad296947ebbcd3d",
+  "android_tree": "3d3fc15ba12c548749ae4060cece09cce3972725",
+  "android_apk_sha256": "f8d0212ee0c9ab6dd0dd692a6295e603198befced2db5cd4d591a11f4b4ff470",
+  "android_test_apk_sha256": "13c7a3bfcf084707b17e4d36e03f16b552654bfc4a5836e3238cbe12eaa8081a",
+  "pwa_source_sha": "de03beeb31c71e7d11e633dd8aa624b022f7e22a",
+  "pwa_tree": "e793b9f2c04ce21a45c9b77d49d7c829210cba47",
+  "pwa_index_sha256": "eaa8aab4840d78950233fe601a2e1fae14fcd395e8331414d868c2d93654dae9",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "verdict": "Принят локальный функциональный срез v72 и v73",
+    "p0_p1_p2": 0
+  },
+  "native_tests": {
+    "suite": "ControlCallHttpDeviceTest",
+    "passed": 9,
+    "run": "v72"
+  },
+  "pairs": [
+    {
+      "run": "v72",
+      "phase": "before_write",
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 30,
+      "held_wire_event": 251,
+      "explicit_retry_wire_event": 304,
+      "retry_status": 200
+    },
+    {
+      "run": "v72",
+      "phase": "before_write",
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 32,
+      "held_wire_event": 716,
+      "explicit_retry_wire_event": 764,
+      "retry_status": 200
+    },
+    {
+      "run": "v73",
+      "phase": "after_write",
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 28,
+      "lost_reply_wire_event": 251,
+      "server_status": 200
+    },
+    {
+      "run": "v73",
+      "phase": "after_write",
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 30,
+      "lost_reply_wire_event": 720,
+      "server_status": 200
+    }
+  ],
+  "state": {
+    "android_new_process": true,
+    "pwa_new_context": true,
+    "original_booking": true,
+    "unchanged_segment_and_price": true,
+    "applied_command_receipts_per_booking": 1,
+    "freed_seats_per_booking": 1,
+    "payments": 0
+  },
+  "local_artifact_root": ".worktrees/.v5205qa-20261226",
+  "artifact_sha256": {
+    "mixed-v72.json": "364227cb93a38974be41ea2ce68e9ab55ad6918fb3b70b655fa5bea8b505eaa4",
+    "mixed-v73.json": "e3f8c89aa365691689522a76948848b7050e498e20398d48df12e89a7924098d",
+    "ui/wire-v72.jsonl": "0b828b791d26050b53dd33caa87edfbbe13e6a9c9071b3b85cb7dd625683253a",
+    "ui/wire-v73.jsonl": "804a216242f20cf1cc184ab5e51af13c60b6dc1303fc1aa35d0a2103479838a1",
+    "ui/stand-v72.db": "a8691086f66a47bc2c90fb097dee527983a56e4bbc0c3dfa9dcab7e55783a4c4",
+    "ui/stand-v73.db": "85bebaf0e8712deba214cecc706d86b7df5d890c16157f7621f2ba51da313b8e",
+    "android-build-offer-control-dialog.json": "2075dea1aab9ec29d208d627896a31cd95fd6a9ba06eb1b7871c03e7c7826ea3",
+    "pwa-build-offer.json": "a0a01650dd4e94862f16325bd70f707a775792dec44d78919db1db81a86917b2",
+    "android-ControlCallHttpDeviceTest-v72.log": "5a21d4aef845d0095374effde7f93ac1ea93399684b364e2b6509919d274b22c",
+    "stand-v72-preflight.json": "ea5d66b917b2afa933c0585d565380e2bc9e33c04888042c8da2035439c1ae5e",
+    "stand-v73-preflight.json": "6e30bd79115ff37bcd2d3f1f594b893c6f8e1262b10e2e9e558a7c9439fb4a30",
+    "runs/W1-E2E-03-A-v72-no-show-before-write/result.json": "4c1dc6e3352ffe47552d8ea10cc0196319ef28e559787d8a88ff721c5c59ffe4",
+    "runs/W1-E2E-03-B-v72-no-show-before-write/result.json": "6df6efc46fac97c586a677888008cb7ef5c68a92de696969f4c37af24f6c8038",
+    "runs/W1-E2E-03-A-v73-no-show-after-write/result.json": "912ef5c2508582eb202b92c73bfa066296ed026bba229521156bad604786b3ee",
+    "runs/W1-E2E-03-B-v73-no-show-after-write/result.json": "78ff6f3125f0fb1392db5f277865f5edfb4a553902f4fb491b0631fe32c7767d"
+  }
+}
