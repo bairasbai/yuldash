@@ -756,6 +756,8 @@ class FareConsentIn(BaseModel):
 @router.post("/instant/orders/{order_id}/price-consent")
 def approve_fare(order_id: int, body: FareConsentIn, user: User = Depends(current_user),
                  session: Session = Depends(get_session)):
+    # Активация после согласия может отменить предзаказ. Сначала берём блокировки скидки.
+    promo_ride.lock_for_order_change(session, user.id)
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
