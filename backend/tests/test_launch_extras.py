@@ -223,7 +223,7 @@ def _digest_counts(day) -> dict:
         "cancelled": r"отмен (\d+)",
         "users": r"новых пользователей (\d+)",
         "drivers": r"водителей на линии (\d+)",
-        "fee_rub": r"выручка-комиссия ~(\d+)",
+        "fee_rub": r"комиссия начислена / комиссия иҫәпләнде ~(\d+) ₽",
         "reports": r"жалоб новых (\d+)",
     }
     out = {}
@@ -286,6 +286,7 @@ def test_digest_counters(client, user_factory):
     after = _digest_counts(day)
 
     assert "📊 Юлдаш за 15.01.2026" in after["_text"]
+    assert "выручка-комиссия" not in after["_text"]
     assert after["rides"] - before["rides"] == 1
     assert after["bookings"] - before["bookings"] == 1
     assert after["orders"] - before["orders"] == 2

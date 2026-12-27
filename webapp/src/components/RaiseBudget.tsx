@@ -17,6 +17,7 @@ import { useState } from "react";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
 import { raiseCourierBudget } from "../api/courier";
+import { kopExactLabel, parseRublesToKop } from "../utils/format";
 import { IconWallet } from "./Icons";
 
 export default function RaiseBudget({
@@ -35,16 +36,23 @@ export default function RaiseBudget({
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
 
-  const currentRub = Math.round(currentKop / 100);
+  const currentAmount = kopExactLabel(currentKop);
 
   async function submit() {
     if (busy) return;
-    const rub = Math.round(Number(value.replace(",", ".")));
-    if (!Number.isFinite(rub) || rub <= currentRub) {
+    const amountKop = parseRublesToKop(value, Number.MAX_SAFE_INTEGER);
+    if (amountKop === null) {
+      setNote(appText(
+        "Введи сумму в рублях. После запятой можно указать до двух цифр.",
+        "Сумманы индер. Өтөрҙән һуң иң күбе ике һан булһын."
+      ));
+      return;
+    }
+    if (amountKop <= currentKop) {
       setNote(
         appText(
-          `Новая сумма должна быть больше ${currentRub} ₽`,
-          `Яңы сумма ${currentRub} һумдан ҙурыраҡ булырға тейеш`
+          `Новая сумма должна быть больше ${currentAmount}`,
+          `Яңы сумма ${currentAmount}-нән ҙурыраҡ булырға тейеш`
         )
       );
       return;
@@ -52,7 +60,7 @@ export default function RaiseBudget({
     setBusy(true);
     setNote("");
     try {
-      await raiseCourierBudget(parcelId, rub * 100);
+      await raiseCourierBudget(parcelId, amountKop);
       setOpen(false);
       setValue("");
       onDone();
@@ -82,18 +90,21 @@ export default function RaiseBudget({
       </div>
       <p className="act-card__text">
         {appText(
-          `Сейчас курьер может потратить до ${currentRub} ₽. Если в магазине дороже — назови новую сумму, и он сможет купить. Деньги вернёшь ему из рук в руки, как договаривались.`,
-          `Хәҙер курьер ${currentRub} һумға тиклем тота ала. Кибеттә ҡиммәтерәк булһа — яңы сумманы әйт, ул һатып ала алыр. Аҡсаны килешкәнсә ҡулдан-ҡулға ҡайтараһың.`
+          `Согласованная сумма — ${currentAmount}. Если в магазине дороже, укажи новую сумму. Деньги вернёшь ему из рук в руки, как договаривались.`,
+          `Килешелгән сумма — ${currentAmount}. Кибеттә ҡиммәтерәк булһа, яңы сумманы күрһәт. Аҡсаны килешкәнсә ҡулдан-ҡулға ҡайтараһың.`
         )}
       </p>
       <label className="field">
         <span className="field__label">{appText("Сколько теперь можно, ₽", "Хәҙер күпме мөмкин, һум")}</span>
         <input
           className="field__input"
-          inputMode="numeric"
+          inputMode="decimal"
           value={value}
-          onChange={(e) => setValue(e.target.value.replace(/[^\d]/g, "").slice(0, 7))}
-          placeholder={String(currentRub + 200)}
+          onChange={(event) => {
+            setValue(event.currentTarget.value);
+            setNote("");
+          }}
+          disabled={busy}
         />
       </label>
       <div className="act-card__actions">
