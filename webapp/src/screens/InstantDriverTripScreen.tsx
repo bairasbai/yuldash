@@ -594,10 +594,11 @@ export default function InstantDriverTripScreen() {
       if (cancelRequest.current || getSessionGeneration() !== generation) return;
       if (unverifiedCancel.current === orderId) return void cancelActive();
       const sequence = ++activeRead.current.issued;
+      const currentOrder = () => sequence > activeRead.current.applied &&
+        isCurrentDriverOrderPoll(activeIdRef.current, orderId);
       fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
-          if (!alive || getSessionGeneration() !== generation || sequence <= activeRead.current.applied ||
-              !isCurrentDriverOrderPoll(activeIdRef.current, orderId) ||
+          if (!alive || getSessionGeneration() !== generation || !currentOrder() ||
               driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
@@ -613,7 +614,13 @@ export default function InstantDriverTripScreen() {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
           }
         })
-        .catch(() => {});
+        .catch(error => {
+          // Первая сверка могла обогнать отмену. Потеря доступа сама по себе не снимает заказ.
+          if (!(error instanceof ApiError) || (error.status !== 403 && error.status !== 404) ||
+              !alive || !currentDriver() || !currentOrder()) return;
+          unverifiedCancel.current = orderId;
+          void cancelActive();
+        });
     }, OFFER_POLL_MS);
     return () => {
       alive = false;
@@ -925,7 +932,7 @@ export default function InstantDriverTripScreen() {
       if (state === "active" && assigned === id) {
         unverifiedCancel.current = null;
         setCurrentActive(fresh);
-        setTripNote(failure);
+        setTripNote(reason ? failure : "");
       } else setTripNote(uncertain);
     } catch {
       if (current()) setTripNote(uncertain);
@@ -1974,8 +1981,8 @@ function DriverTrip({
         <AlertDialog
           title={appText("Отменить поездку?", "Сәфәрҙе кире алаһыңмы?")}
           text={appText(
-            "Пассажир получит уведомление, заказ закроется. Это действие нельзя отменить. Один раз — ничего страшного, но если отменять принятые заказы часто, новые заказы какое-то время приходить не будут.",
-            "Пассажирға хәбәр бара, заказ ябыла. Был эште кире ҡайтарып булмай. Бер тапҡыр — бер ни ҙә булмай, әммә ҡабул ителгән заказдарҙы йыш кире алһаң, яңы заказдар бер аҙ ваҡыт килмәйәсәк."
+            "Заказ закроется у тебя. Пассажир увидит отмену или продолжение поиска. Если отменять принятые заказы часто, новые предложения могут на время приостановиться.",
+            "Заказ һиндә ябыла. Пассажир заказдың кире алыныуын йәки машина эҙләүҙең дауам итеүен күрер. Ҡабул ителгән заказҙарҙы йыш кире алһаң, яңы тәҡдимдәр бер аҙға килмәй торорға мөмкин."
           )}
           onClose={() => !busy && setConfirmCancel(false)}
           confirm={{

@@ -164,6 +164,103 @@ for(const next of [null,51,52]){
     assert.equal(h.stored,next===51?'51':null);
   });
 }
+for(const status of [403,404]){
+  await check('late driver release after a lost POST and an active first read: '+status,async h=>{
+    h.online=true;
+    navigator.geolocation=null;
+    h.offer=()=>({offer:null});
+    const trip=await enterDriver(h);
+    let posts=0,reads=0;
+    h.cancel=()=>{posts++;throw Error('lost');};
+    h.assignment=()=>++reads===1?51:null;
+    trip().onCancel();
+    await settle(h,Driver);
+    assert.equal(trip().order.id,51);
+    assert.equal(h.stored,'51');
+    assert.equal(reads,1);
+    h.detail=ApiError=>{throw new ApiError(status,'released');};
+    h.poll();
+    await settle(h,Driver);
+    assert.equal(trip(),undefined);
+    assert.ok(nodes(h.tree).some(n=>typeof n.props?.onGoOffline==='function'));
+    assert.equal(h.stored,null);
+    assert.deepEqual([posts,reads],[1,2]);
+  });
+}
+await check('driver poll: 503 or unconfirmed 403 keeps the trip, a new assignment restores its own details',async h=>{
+  const trip=await enterDriver(h);
+  let status=503,reads=0;
+  h.assignment=()=>{reads++;throw Error('offline');};
+  h.detail=(ApiError,id)=>{
+    if(id===52)return {...driverOrder,id};
+    throw new ApiError(status,'unavailable');
+  };
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(reads,0);
+  status=403;
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(reads,1);
+  assert.equal(trip().order.id,51);
+  assert.equal(h.stored,'51');
+  h.assignment=()=>52;
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(trip()?.order.id,52);
+});
+await check('403 and empty assignment still require details: retain on 503 and show a confirmed no-show',async h=>{
+  const trip=await enterDriver(h);
+  let reads=0;
+  h.assignment=()=>null;
+  h.detail=ApiError=>{
+    if(++reads===1)throw new ApiError(403,'unavailable');
+    if(reads===2)throw new ApiError(503,'offline');
+    return {...driverOrder,status:'cancelled',no_show:true};
+  };
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(reads,2);
+  assert.equal(trip().order.id,51);
+  assert.equal(h.stored,'51');
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(trip()?.order.no_show,true);
+  assert.equal(h.stored,null);
+});
+await check('stale 403 cannot invalidate a newer driver poll',async h=>{
+  const trip=await enterDriver(h);
+  const late=deferred();
+  let reads=0;
+  h.assignment=()=>{reads++;return null;};
+  h.detail=async ApiError=>{await late.promise;throw new ApiError(403,'old');};
+  h.poll();
+  h.detail=()=>({...driverOrder,passenger_name:'new'});
+  h.poll();
+  await settle(h,Driver);
+  late.resolve();
+  await settle(h,Driver);
+  assert.equal(reads,0);
+  assert.equal(trip().order.passenger_name,'new');
+  assert.equal(h.stored,'51');
+});
+for(const change of [{generation:'other'},{userId:8}]){
+  await check('late 403 assignment cannot release after '+JSON.stringify(change),async h=>{
+    const trip=await enterDriver(h);
+    const late=deferred();
+    let reads=0;
+    h.assignment=()=>{reads++;return late.promise;};
+    h.detail=ApiError=>{throw new ApiError(403,'released');};
+    h.poll();
+    await settle(h,Driver);
+    assert.equal(reads,1);
+    Object.assign(h,change);
+    late.resolve(null);
+    await settle(h,Driver);
+    assert.equal(trip().order.id,51);
+    assert.equal(h.stored,'51');
+  });
+}
 await check('lost cancellation and failed read resume through polling; 403 alone cannot release',async h=>{
   const trip=await enterDriver(h);
   let posts=0;
