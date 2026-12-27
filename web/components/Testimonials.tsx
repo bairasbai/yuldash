@@ -12,9 +12,9 @@ import { LIVE_TESTIMONIALS, TESTIMONIALS_API, type Testimonial } from "./config"
 type View = { quote: string; name: string; city?: string; stars?: number };
 
 function reviewStars(value: unknown): number | undefined {
-  if (typeof value !== "number" && typeof value !== "string") return undefined;
-  const stars = Number(value);
-  return Number.isInteger(stars) && stars >= 1 && stars <= 5 ? stars : undefined;
+  if (typeof value === "string" && /^[1-5]$/.test(value.trim())) return Number(value);
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 5) return value;
+  return undefined;
 }
 
 function fromConfig(list: Testimonial[], lang: "ru" | "ba"): View[] {
