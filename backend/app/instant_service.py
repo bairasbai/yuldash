@@ -20,6 +20,7 @@ from enum import Enum
 from typing import Callable, Optional
 
 from sqlalchemy import update
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from sqlalchemy import func
@@ -3316,6 +3317,24 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True,
 LIVE_ORDER_STATUSES = (S.created, S.searching, S.offered, S.accepted, S.arriving, S.onboard)
 
 
+def lock_search_passenger(session: Session, passenger_id: int) -> None:
+    # NO KEY UPDATE конфликтует с lock_passenger при создании заказа и с таким
+    # же поиском, но не с FK уведомления при accept, уже захватившем заказ.
+    session.exec(select(User.id).where(User.id == passenger_id).with_for_update(key_share=True)).one()
+
+
+def other_live_order(passenger_id, order_id, now: datetime):
+    """Условие SQL для одной строки и для отбора пачки до LIMIT.
+
+    Ожидание машины тоже занимает пассажира, даже между кругами поиска.
+    """
+    other = aliased(InstantOrder)
+    return select(other.id).where(
+        other.passenger_id == passenger_id, other.id != order_id,
+        other.status.in_(LIVE_ORDER_STATUSES) | ((other.status == S.expired) & (other.wait_until > now)),
+    ).exists()
+
+
 def scheduled_price_cap_rub(shown_rub: int) -> Optional[int]:
     """Потолок цены предзаказа: больше этого с человека не берём. None — обещание выключено.
 
@@ -3366,14 +3385,7 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
     #
     # Не отменяем — откладываем: заказ человек сделал сам, и он актуален. Освободится (доехал
     # или отменил) — активируется следующим проходом. Заказы уходят по одному, а не пачкой.
-    busy = session.exec(
-        select(InstantOrder).where(
-            InstantOrder.passenger_id == order.passenger_id,
-            InstantOrder.id != order.id,
-            InstantOrder.status.in_(LIVE_ORDER_STATUSES),
-        ).limit(1)
-    ).first()
-    if busy is not None:
+    if session.exec(select(other_live_order(order.passenger_id, order.id, utcnow()))).one():
         return order   # остаётся scheduled — ждёт своей очереди
     est = estimate(session, (order.from_lat, order.from_lng),
                    (order.to_lat, order.to_lng), order.category or "standard",
@@ -3485,8 +3497,15 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True, *
     раз предлагать заказ ЗА КРУГ». Он копился за всю жизнь заказа, и очередь «подожду машину»
     после 8 суммарных офферов замолкала навсегда — полоска «ищем машину» живая, а сервер уже
     никому не предлагает, даже если свободный водитель стоит в ста метрах."""
+    # Между отбором и стартом предзаказа уже были commit. Снова сериализуем
+    # переход с созданием обычного заказа и /wait, затем проверяем занятость в CAS.
+    resume = scheduled_only or waiting_cutoff is not None
+    if resume:
+        lock_search_passenger(session, order.passenger_id)
     now = utcnow()
     matching = update(InstantOrder).where(InstantOrder.id == order.id)
+    if resume:
+        matching = matching.where(~other_live_order(order.passenger_id, order.id, now))
     if waiting_cutoff is not None:
         # Срок ожидания могли снять после SELECT воркера при создании нового заказа.
         matching = matching.where(

@@ -756,6 +756,12 @@ class FareConsentIn(BaseModel):
 @router.post("/instant/orders/{order_id}/price-consent")
 def approve_fare(order_id: int, body: FareConsentIn, user: User = Depends(current_user),
                  session: Session = Depends(get_session)):
+    # Согласие на предзаказ может сразу начать поиск. Как и в /wait,
+    # сначала блокируем пассажира, затем заказ. Для подачи порядок не меняем.
+    if session.exec(select(InstantOrder.id).where(
+        InstantOrder.id == order_id, InstantOrder.passenger_id == user.id, InstantOrder.status == S.scheduled,
+    )).first() is not None:
+        isv.lock_search_passenger(session, user.id)
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
@@ -1138,6 +1144,7 @@ def wait_for_driver(order_id: int, user: User = Depends(current_user),
     не исключение, а норма: человек получал отказ за 2 секунды и уходил к конкуренту.
     Теперь пассажир ставит заказ в очередь, а фоновый воркер (app/taxi_worker.py) спокойно
     перезапускает поиск до order_wait_max_min минут и пушит, как только машина найдётся."""
+    isv.lock_search_passenger(session, user.id)
     order = _locked_order(session, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
@@ -1148,10 +1155,23 @@ def wait_for_driver(order_id: int, user: User = Depends(current_user),
                    "Машина табылғанға тиклем генә көтөп була")
     if order.fare_consent and json.loads(order.fare_consent).get("discount_released"):
         raise taxi_consent.changed()
+    now = utcnow()
+    # Старый /wait может опоздать даже к моменту, когда новый заказ уже
+    # остался без машины. Будущая запись в календаре не заменяет текущую.
+    newer = select(InstantOrder.id).where(
+        InstantOrder.passenger_id == user.id, InstantOrder.id > order.id,
+        InstantOrder.scheduled_at.is_(None),
+    )
+    if order.scheduled_at is not None and order.searching_at is not None:
+        # У активированного предзаказа ID старше поездок до начала его поиска.
+        newer = newer.where(InstantOrder.created_at >= order.searching_at)
+    if session.exec(select(newer.exists() | isv.other_live_order(user.id, order.id, now))).one():
+        raise herr(409, "У тебя уже есть другой заказ. Проверь поездку.",
+                   "Һинең башҡа заказың бар инде. Сәфәрҙе тикшер.")
     result = session.execute(update(InstantOrder).where(
         InstantOrder.id == order.id, InstantOrder.status == order.status,
         InstantOrder.fare_consent == order.fare_consent,
-    ).values(wait_until=utcnow() + timedelta(minutes=isv.settings.order_wait_max_min)))
+    ).values(wait_until=now + timedelta(minutes=isv.settings.order_wait_max_min)))
     if not result.rowcount:
         raise taxi_consent.changed()
     session.commit()
