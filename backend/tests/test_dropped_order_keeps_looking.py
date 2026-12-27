@@ -235,23 +235,26 @@ def test_wait_retry_cannot_reoffer_while_decline_advances(client, user_factory, 
         session.commit()
     monkeypatch.setattr(isv, "_tried_set", lambda *_: set())
     real_commit = Session.commit
-    between_attempts = []
+    worker_ran = False
+    retried_orders = []
 
     def commit_and_run_wait_retry(session):
+        nonlocal worker_ran
         real_commit(session)
-        if between_attempts:
+        if worker_ran:
             return
         with Session(engine) as worker:
             fresh = worker.get(InstantOrder, order_id)
             if fresh.status == S.searching:
-                between_attempts.append(True)
-                between_attempts.extend(retry_waiting_orders(worker))
+                worker_ran = True
+                retried_orders.extend(retry_waiting_orders(worker))
 
     monkeypatch.setattr(Session, "commit", commit_and_run_wait_retry)
     decline = client.post(f"/instant/orders/{order_id}/decline", headers=driver["auth"],
                           json={"offer_expires_at": payload["offer_expires_at"], "track_reason": True})
     assert decline.status_code == 200
-    assert between_attempts == [True]
+    assert worker_ran
+    assert order_id not in retried_orders
     assert decline.json()["driver_released"] is True
     order = _db_order(order_id)
     assert (order.status, order.current_offer_driver_id, order.wait_until) == (S.expired, None, wait_until)
