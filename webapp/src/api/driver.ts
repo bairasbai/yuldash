@@ -366,7 +366,7 @@ export interface DriverTaxiRide {
    */
   unpaid_confirmed?: boolean;
   payment_method: string;
-  fee_status: string; // unpaid | pending | paid | none
+  fee_status: string; // unpaid | pending | paid | void | none
 }
 
 /** GET /driver/taxi-rides — только СВОИ поездки (по токену). */
