@@ -316,6 +316,12 @@ export default function InstantDriverTripScreen() {
   const [demandError, setDemandError] = useState(false);
 
   const activeRead = useRef({ issued: 0, applied: 0 });
+  const cancelRequest = useRef<AbortController | null>(null);
+  const unverifiedCancel = useRef<number | null>(null);
+  useEffect(() => () => {
+    cancelRequest.current?.abort();
+    unverifiedCancel.current = null;
+  }, [active?.id]);
   const setCurrentActive = useCallback((order: InstantOrder | null, sequence?: number) => {
     // Подтверждение действия закрывает все чтения, начатые до него.
     activeRead.current.applied = sequence ?? activeRead.current.issued;
@@ -570,11 +576,12 @@ export default function InstantDriverTripScreen() {
 
   // ---------------- Поллинг активной поездки (статус пассажира: отмена и т.п.) ----------------
   useEffect(() => {
-    if (!active) return;
+    if (!active || !account || driverOrderState(active, active.id, account.userId) !== "active") return;
     let alive = true;
     const orderId = active.id;
     const iv = window.setInterval(() => {
-      if (!account || getSessionGeneration() !== generation) return;
+      if (cancelRequest.current || getSessionGeneration() !== generation) return;
+      if (unverifiedCancel.current === orderId) return void cancelActive();
       const sequence = ++activeRead.current.issued;
       fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
@@ -601,7 +608,7 @@ export default function InstantDriverTripScreen() {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active?.id, active?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function toggleOnline() {
     const isCurrent = () => getSessionGeneration() === generation;
@@ -799,7 +806,9 @@ export default function InstantDriverTripScreen() {
    * следующий круг поллинга подтянет её сам.
    */
   function refreshActive() {
-    if (!active || !account || !currentDriver() || activeIdRef.current !== active.id) return;
+    if (!active || !account || !currentDriver() || activeIdRef.current !== active.id ||
+        cancelRequest.current || unverifiedCancel.current === active.id ||
+        driverOrderState(active, active.id, account.userId) !== "active") return;
     const orderId = active.id;
     const sequence = ++activeRead.current.issued;
     fetchInstantOrder(orderId, undefined, generation)
@@ -812,6 +821,7 @@ export default function InstantDriverTripScreen() {
 
   async function advance(next: "arrived" | "onboard" | "done") {
     if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id) return;
+    if (unverifiedCancel.current === active.id) return void cancelActive();
     setTripBusy(true);
     try {
       const fn = next === "arrived" ? arrivedOrder : next === "onboard" ? onboardOrder : doneOrder;
@@ -838,33 +848,72 @@ export default function InstantDriverTripScreen() {
     }
   }
 
-  async function cancelActive(reason: "driver_cancel" | "no_show" = "driver_cancel") {
-    if (!active || tripBusy) return;
-    setTripNote("");
+  // Без причины — только сверка после потери ответа, в том числе из опроса.
+  async function cancelActive(reason?: "driver_cancel" | "no_show") {
+    if (!active || !account || !currentDriver() || activeIdRef.current !== active.id || cancelRequest.current ||
+        (reason && tripBusy) || driverOrderState(active, active.id, account.userId) !== "active") return;
+    const id = active.id;
+    if (!reason && unverifiedCancel.current !== id) return;
+    const controller = new AbortController();
+    cancelRequest.current = controller;
+    activeRead.current.applied = activeRead.current.issued;
+    const current = () => !controller.signal.aborted && currentDriver() && activeIdRef.current === id;
+    const close = (final: InstantOrder | null) => {
+      clearStoredDriverOrder(localStorage, ACTIVE_KEY, id);
+      unverifiedCancel.current = null;
+      setTripNote("");
+      setCurrentActive(final);
+    };
+    const uncertain = appText("Уточняем, отменилась ли поездка. Проверь связь.", "Сәфәрҙең кире алыныуын тикшерәбеҙ. Бәйләнеште тикшер.");
     setTripBusy(true);
     try {
-      const o = await cancelInstantOrder(active.id, reason);
-      track("instant_order_cancel");
-      clearStoredDriverOrder(localStorage, ACTIVE_KEY, active.id);
-      // Заказ закрыт (не вышел / пассажир уже в машине) — экран «Заказ отменён», как в приложении.
-      // До посадки сервер отдаёт заказ следующему водителю и возвращает его в поиске — нам он
-      // больше не принадлежит, возвращаемся на линию.
-      if (o.status === "cancelled") setCurrentActive(o);
-      else setCurrentActive(null);
-    } catch (e) {
-      // Обрыв связи: выходить НЕЛЬЗЯ. Раньше экран закрывался в любом случае —
-      // заказ оставался живым, а пассажир ждал машину, которая не приедет.
-      setTripNote(
-        e instanceof ApiError && e.status === 0
-          ? appText(
-              "Не получилось отменить — нет связи. Поездка ещё активна, попробуй ещё раз.",
-              "Кире алып булманы — бәйләнеш юҡ. Сәфәр әле әүҙем, тағы ҡабатла."
-            )
-          : e instanceof ApiError && e.message
-            ? e.message
-            : appText("Не получилось отменить. Проверь сеть и повтори.", "Кире алып булманы. Селтәрҙе тикшереп ҡабатла.")
-      );
+      let failure = appText("Не получилось отменить. Проверь сеть и повтори.", "Кире алып булманы. Селтәрҙе тикшереп ҡабатла.");
+      if (reason && unverifiedCancel.current !== id) {
+        unverifiedCancel.current = id;
+        const result = await assignmentRequest(s => cancelInstantOrder(id, reason, generation, s), controller.signal)
+          .catch(error => {
+            if (error instanceof ApiError && error.message) failure = error.message;
+            return null;
+          });
+        if (!current()) return;
+        if (result?.id === id && result.role === "driver" && result.status === "cancelled") {
+          if ("driver_released" in result) {
+            if (result.driver_released === true && result.from_text === "" && result.to_text === "") {
+              track("instant_order_cancel");
+              return close(null);
+            }
+          } else if (driverOrderState(result, id, account.userId) === "released") {
+            track("instant_order_cancel");
+            return close(result);
+          }
+        }
+      }
+      const assigned = await assignmentRequest(s => fetchTaxiDriverAssignment(s, generation), controller.signal);
+      if (!current()) return;
+      if (assigned !== null && assigned !== id) {
+        close(null);
+        setBootAttempt(value => value + 1);
+        return;
+      }
+      // Без нового назначения ещё возможен собственный итог неявки.
+      const released = Symbol("released");
+      const fresh = await assignmentRequest(s => fetchInstantOrder(id, s, generation), controller.signal).catch<typeof released>(error => {
+        if (assigned === null && error instanceof ApiError && (error.status === 403 || error.status === 404)) return released;
+        throw error;
+      });
+      if (!current()) return;
+      if (fresh === released) return close(null);
+      const state = driverOrderState(fresh, id, account.userId);
+      if (state === "released") return close(fresh.status === "expired" ? null : fresh);
+      if (state === "active" && assigned === id) {
+        unverifiedCancel.current = null;
+        setCurrentActive(fresh);
+        setTripNote(failure);
+      } else setTripNote(uncertain);
+    } catch {
+      if (current()) setTripNote(uncertain);
     } finally {
+      cancelRequest.current = null;
       setTripBusy(false);
     }
   }

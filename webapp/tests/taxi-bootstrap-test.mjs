@@ -35,11 +35,15 @@ mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked
   "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
 mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
 if(file==='InstantDriverTripScreen.tsx'){
-  mocks['../api/driver']='export const fetchDriverStatus=async()=>({online:false}),setDriverOnline=()=>null;';
-  const responses={fetchTaxiDriverAssignment:'51',fetchTaxiApplication:'null',fetchInstantOrder:'globalThis.__taxiBoot.order',
+  mocks['../api/driver']='export const fetchDriverStatus=async()=>({online:!!globalThis.__taxiBoot.online}),setDriverOnline=()=>null;';
+  mocks['../api/instant']+="\nimport {ApiError} from '../api/client';";
+  const responses={fetchTaxiDriverAssignment:'globalThis.__taxiBoot.assignment ? globalThis.__taxiBoot.assignment() : 51',fetchTaxiApplication:'null',
+    fetchInstantOrder:'globalThis.__taxiBoot.detail ? globalThis.__taxiBoot.detail(ApiError,...args) : globalThis.__taxiBoot.order',
+    cancelInstantOrder:'globalThis.__taxiBoot.cancel(...args)',
+    fetchDriverOffer:'globalThis.__taxiBoot.offer()',fetchDemand:'({zones:[]})',
     fetchPretrip:'null',fetchWorkday:'null',fetchWorkZone:'null'};
   for(const [name,value] of Object.entries(responses)){
-    mocks['../api/instant']=mocks['../api/instant'].replace(`export const ${name}=()=>null;`,`export const ${name}=async()=>${value};`);
+    mocks['../api/instant']=mocks['../api/instant'].replace(`export const ${name}=()=>null;`,`export const ${name}=async(...args)=>${value};`);
   }
 }else{
 mocks['../api/instant']+=`
@@ -99,6 +103,145 @@ for(const [role,status] of [['passenger','accepted'],['passenger','arriving'],['
     assert.deepEqual(h.nav,[]);
   });
 }
+const driverOrder={id:51,role:'driver',driver_id:7,status:'accepted',from_text:'A',to_text:'B'};
+const released={id:51,role:'driver',status:'cancelled',driver_released:true,from_text:'',to_text:''};
+async function enterDriver(h){
+  h.order=driverOrder;
+  h.stored='51';
+  const key='yuldash.taxi.activeOrder';
+  globalThis.localStorage={getItem:k=>k===key?h.stored:null,removeItem:k=>{if(k===key)h.stored=null;}};
+  window.setInterval=(fn,ms)=>{if(ms===3000)h.poll=fn;return 1;};
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  return ()=>screen(h,'DriverTrip')?.props;
+}
+await check('released driver returns to line without rendering the private trip',async h=>{
+  h.online=true;
+  navigator.geolocation=null;
+  let offers=0;
+  h.offer=()=>{offers++;return {offer:null};};
+  const trip=await enterDriver(h);
+  assert.equal(offers,0);
+  h.cancel=(...args)=>{h.sent=args;return released;};
+  trip().onCancel();
+  await settle(h,Driver);
+  assert.equal(trip(),undefined);
+  assert.ok(nodes(h.tree).some(n=>typeof n.props?.onGoOffline==='function'));
+  assert.equal(offers,1);
+  assert.equal(h.stored,null);
+  assert.deepEqual(h.sent.slice(0,3),[51,'driver_cancel','owner']);
+  assert.ok(h.sent[3] instanceof AbortSignal);
+});
+for(const next of [null,51,52]){
+  await check('lost driver cancellation verifies current assignment: '+next,async h=>{
+    const trip=await enterDriver(h);
+    let posts=0,reads=0;
+    h.cancel=()=>{posts++;throw Error('lost');};
+    h.assignment=()=>{reads++;return next;};
+    h.detail=(ApiError,id)=>{
+      if(next===null)throw new ApiError(403,'No longer assigned');
+      return {...driverOrder,id};
+    };
+    const cancel=trip().onCancel;
+    cancel();cancel();
+    await settle(h,Driver);
+    assert.equal(posts,1);
+    assert.ok(reads>=1);
+    assert.equal(trip()?.order.id,next??undefined);
+    assert.equal(h.stored,next===51?'51':null);
+  });
+}
+await check('lost cancellation and failed read resume through polling; 403 alone cannot release',async h=>{
+  const trip=await enterDriver(h);
+  let posts=0;
+  h.cancel=()=>{posts++;throw Error('lost');};
+  h.assignment=()=>{throw Error('offline');};
+  h.detail=ApiError=>{throw new ApiError(403,'Unavailable');};
+  trip().onCancel();
+  await settle(h,Driver);
+  assert.equal(trip().order.id,51);
+  h.assignment=()=>51;
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  assert.equal(trip().order.id,51);
+  h.assignment=()=>null;
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(trip(),undefined);
+  assert.equal(h.stored,null);
+  assert.equal(posts,1);
+});
+await check('retry after unknown no-show reads own final result without resubmission',async h=>{
+  const trip=await enterDriver(h);
+  let posts=0;
+  h.cancel=()=>{posts++;throw Error('lost');};
+  h.assignment=()=>{throw Error('offline');};
+  trip().onNoShow();
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  h.assignment=()=>null;
+  h.detail=()=>({...driverOrder,status:'cancelled',no_show:true});
+  trip().onNoShow();
+  await settle(h,Driver);
+  assert.equal(posts,1);
+  assert.equal(trip().order.no_show,true);
+  assert.equal(h.stored,null);
+});
+await check('wrong id, role or coordinates cannot release current driver',async h=>{
+  const trip=await enterDriver(h);
+  for(const wrong of [{...released,id:52},{...released,role:'passenger'},
+    {...driverOrder,status:'cancelled',from_lat:54,from_lng:null}]){
+    h.cancel=()=>wrong;
+    trip().onCancel();
+    await settle(h,Driver);
+    assert.equal(trip().order.status,'accepted');
+    assert.equal(h.stored,'51');
+  }
+});
+await check('null details after lost response are not proof of release',async h=>{
+  const trip=await enterDriver(h);
+  h.cancel=()=>{throw Error('lost');};
+  h.assignment=()=>null;
+  h.detail=()=>null;
+  trip().onCancel();
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  assert.equal(trip()?.order.id,51);
+});
+await check('late cancellation never clears a newer order in storage',async h=>{
+  const trip=await enterDriver(h);
+  const late=deferred();
+  h.cancel=()=>late.promise;
+  trip().onCancel();
+  h.stored='52';
+  late.resolve(released);
+  await settle(h,Driver);
+  assert.equal(h.stored,'52');
+});
+await check('stale GET cannot revive a trip after no-show',async h=>{
+  const trip=await enterDriver(h);
+  const late=deferred();
+  h.detail=()=>late.promise;
+  trip().onRefresh();
+  h.cancel=()=>({...driverOrder,status:'cancelled',no_show:true});
+  trip().onNoShow();
+  await settle(h,Driver);
+  late.resolve(driverOrder);
+  await settle(h,Driver);
+  assert.equal(trip()?.order.status,'cancelled');
+});
+await check('late cancellation after session change cannot clear storage or replace trip',async h=>{
+  const trip=await enterDriver(h);
+  const late=deferred();
+  h.cancel=()=>late.promise;
+  trip().onCancel();
+  h.generation='other';
+  late.resolve(released);
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  assert.equal(trip().order.status,'accepted');
+});
 await check('restoring the passenger trip after an account switch cannot bind it to the new session',async h=>{
   h.orders=async()=>[{id:51,status:'accepted',role:'passenger'}];
   await settle(h);

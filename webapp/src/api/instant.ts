@@ -430,8 +430,11 @@ export function cancelPassengerOrder(
 }
 
 /** POST /instant/orders/{id}/cancel — отмена водителем. */
-export function cancelInstantOrder(id: number, reason = ""): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`, { reason });
+type DriverCancellation = InstantOrder | {
+  id: number; role: "driver"; status: "cancelled"; driver_released: true; from_text: ""; to_text: "";
+};
+export function cancelInstantOrder(id: number, reason: "driver_cancel" | "no_show", generation: string, signal: AbortSignal) {
+  return apiPost<DriverCancellation>(`/instant/orders/${id}/cancel`, { reason }, { _generation: generation, signal, oneShot: true });
 }
 
 /** POST /instant/orders/{id}/rate — оценить вторую сторону завершённого заказа (1..5). */
