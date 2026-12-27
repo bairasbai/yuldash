@@ -20,6 +20,7 @@ data class BookingMineDto(
     val pickupStop: String? = null, val dropoffStop: String? = null, val rideHasStops: Boolean = false,
     val declined: Boolean = false,
     val cancelledInTransit: Boolean = false,   // отменили, когда пассажир был в машине (23.10.2026); старый сервер — false
+    val onboardAt: String? = null,
 )
 
 /** Приватные детали брони для вкладки «Детали поездки». */
@@ -120,6 +121,7 @@ internal fun parseBookingMineDto(o: JSONObject): BookingMineDto {
         pickupStop = if (o.isNull("pickup_stop")) null else o.optString("pickup_stop"), rideHasStops = o.optBoolean("ride_has_stops"),
         declined = o.optBoolean("declined"),
         cancelledInTransit = o.optBoolean("cancelled_in_transit", false),
+        onboardAt = o.optNullableString("onboard_at"),
     )
 }
 

@@ -1651,6 +1651,8 @@ object ApiClient {
                 .filter { it.id > 0 && (it.status == "cancelled" || it.status == "done") }
                 .map { it.id }.toSet()
             OfflineTripSnapshots.closeListedTerminalBookings(ticket, closed)
+            OfflineTripSnapshots.coldPassport.observePassengerBookings(ticket, bookings)
+            if (!isCurrentSession(generation)) return staleSession()
         }
     }
 

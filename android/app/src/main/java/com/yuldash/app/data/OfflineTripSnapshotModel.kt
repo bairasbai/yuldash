@@ -1,5 +1,7 @@
 package com.yuldash.app.data
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
@@ -189,6 +191,18 @@ internal data class OfflineTripSnapshot(
             (state.status == "onboard" && snapshotEpoch(state.maxOnboard) == null)) return null
         return minOf(payloadStamp?.remaining(now) ?: return null, stateStamp.remaining(now) ?: return null)
     }
+}
+
+/** Journal holds a candidate hash, never its personal projection. */
+internal fun offlineSnapshotProof(value: OfflineTripSnapshot): String {
+    fun clockArray(clock: SnapshotClock?) = clock?.let { JSONArray(listOf(it.boot, it.wall, it.before, it.after)) } ?: JSONObject.NULL
+    val route = value.route?.let { JSONArray(listOf(it.from, it.to, it.departAt, it.pickup, it.dropoff, it.hasStops)) } ?: JSONObject.NULL
+    val candidate = JSONArray(listOf(value.owner.namespace, value.bookingId, value.rideId, value.state.role,
+        value.state.status, value.state.phase, value.state.maxOnboard, value.state.corrected, route,
+        clockArray(value.payloadStamp), clockArray(value.stateStamp), value.ticketProcess, value.stateTicket, value.payloadTicket))
+    // Keep the existing proof for records whose state and route share the same process.
+    if (value.payloadProcess != value.ticketProcess) candidate.put(value.payloadProcess)
+    return "blocked:" + snapshotHash(candidate.toString())
 }
 
 /** Original GET provenance. A final fresh 200 and fallback eligibility are DIFFERENT facts. */

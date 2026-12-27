@@ -3,7 +3,7 @@ package com.yuldash.app.data
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 
-internal enum class SnapshotAuthorityKind { ROLE, DETAILS, HISTORY }
+internal enum class SnapshotAuthorityKind { ROLE, DETAILS, HISTORY, PASSENGER_LIST }
 internal class SnapshotReadTicket internal constructor(
     val ticket: SnapshotTicket, val bookingId: Int, val kind: SnapshotAuthorityKind, internal val epoch: Long,
 )
@@ -44,6 +44,7 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         var rideId: Int? = null, var route: SnapshotRoute? = null,
         var closed: Boolean = false, var lastRead: Long = 0, var detailsRead: Long = 0, var lastHistory: Long = 0,
         var lastSuccessfulCodeSequence: Long = 0,
+        var passengerEvidenceObservedAt: Long = 0,
         var cacheBlocked: Boolean = false, val expiredCandidates: MutableSet<String> = mutableSetOf(),
         var live: SnapshotAuthorityPermit? = null, var privateDetails: SnapshotAuthorityPermit? = null,
         var history: SnapshotAuthorityPermit? = null, var write: SnapshotAuthorityPermit? = null,
@@ -176,7 +177,7 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         contactUnlocked: Boolean = false, privateFingerprint: String? = null,
     ): SnapshotAuthorityPermit? {
         val (request, value) = validated(proof) ?: return null
-        if (request.kind == SnapshotAuthorityKind.HISTORY) return null
+        if (request.kind != SnapshotAuthorityKind.ROLE && request.kind != SnapshotAuthorityKind.DETAILS) return null
         if (route != null && (request.kind != SnapshotAuthorityKind.DETAILS || !route.valid || (rideId ?: 0) <= 0)) return null
         if (state.status in setOf("done", "cancelled")) { close(request.ticket, request.bookingId); return null }
         if (value.closed || (rideId != null && (rideId <= 0 || (proof.owner to rideId) in closedRides))) return null
@@ -190,6 +191,7 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         val permit = SnapshotAuthorityPermit(request.kind, proof.owner, request.bookingId, request.ticket, state, merged,
             privateFingerprint.takeIf { request.kind == SnapshotAuthorityKind.DETAILS && contactUnlocked },
             inputRide = rideId, inputRoute = route)
+        if (merged != value.state || request.kind == SnapshotAuthorityKind.DETAILS) value.passengerEvidenceObservedAt = sequence
         if (merged != value.state) value.privateDetails = null
         value.state = merged; value.rideId = rideId ?: value.rideId
         if (route != null) value.route = route
@@ -201,6 +203,45 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         }
         return permit
     }
+
+    /** The authenticated list is a withdrawal of pre-boarding access, never a live or private grant. */
+    @Synchronized fun acceptListedBoarding(
+        ticket: SnapshotTicket, bookingId: Int, rideId: Int, boarding: SnapshotState, stored: SnapshotEpochState?,
+    ): SnapshotAuthorityPermit? {
+        if (!current(ticket) || bookingId <= 0 || rideId <= 0 || boarding.role != "passenger" ||
+            boarding.status != "onboard" || (ticket.owner to rideId) in closedRides) return null
+        val value = entry(ticket.owner, bookingId)
+        if (value.closed || ticket.sequence <= value.lastRead || (value.rideId != null && value.rideId != rideId)) return null
+        val known = value.state ?: stored
+        val missingEpoch = boarding.onboardAt == null
+        val merged = if (missingEpoch) {
+            // A request that started earlier can publish evidence while this list is on the wire.
+            if (known?.role != "passenger" || known.status != "confirmed" || stored?.status == "onboard" ||
+                ticket.sequence <= value.passengerEvidenceObservedAt) return null
+            known
+        } else {
+            val liveState = known?.let { it.merge(boarding) ?: return null } ?: SnapshotEpochState.first(boarding) ?: return null
+            val diskState = stored?.let { it.merge(boarding) ?: return null }
+            if (known?.status == "onboard" && liveState == known && (diskState == null || diskState == stored)) return null
+            diskState?.copy(corrected = listOfNotNull(snapshotEpoch(diskState.corrected),
+                snapshotEpoch(liveState.corrected)).maxOrNull()?.toString()) ?: liveState
+        }
+        revokeColdEntry(value)
+        value.epoch++
+        value.lastRead = ticket.sequence
+        value.passengerEvidenceObservedAt = sequence
+        value.live = null
+        value.privateDetails = null
+        value.state = merged
+        value.rideId = rideId
+        return SnapshotAuthorityPermit(SnapshotAuthorityKind.PASSENGER_LIST, ticket.owner, bookingId, ticket,
+            boarding, merged, null, inputRide = rideId).also { value.write = it }
+    }
+
+    @Synchronized fun listedBoardingCurrent(ticket: SnapshotTicket, bookingId: Int): Boolean =
+        current(ticket) && entries[Key(ticket.owner, bookingId)]?.write?.let {
+            it.kind == SnapshotAuthorityKind.PASSENGER_LIST && it.ticket == ticket
+        } == true
 
     /** A passive ROLE read can advance lastRead while the same private details await CODE. */
     @Synchronized fun acceptPassengerCode(
@@ -224,6 +265,7 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         }
         value.detailsRead = order
         value.lastSuccessfulCodeSequence = order
+        value.passengerEvidenceObservedAt = sequence
         value.privateDetails = permit
         return permit
     }
@@ -268,6 +310,7 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         val warm = value.live != null
         // Invalidate older read tickets BEFORE any caller attempts a disk commit, even for an invalid ack.
         value.epoch++; value.privateDetails = null; value.live = null; value.write = null; revokeColdEntry(value)
+        value.passengerEvidenceObservedAt = sequence
         merged ?: return null
         value.state = merged
         val permit = SnapshotAuthorityPermit(SnapshotAuthorityKind.ROLE, request.ticket.owner, request.bookingId,

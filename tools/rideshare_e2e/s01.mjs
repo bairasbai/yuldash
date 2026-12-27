@@ -3,6 +3,7 @@
 // V52-01: A|B <tag> pilot pilot-route-order outbound|inbound, with RSACC_PILOT_ROUTE_ORDER=1 on the stand.
 // V52-02: same pilot stand with RIDESHARE_PUBLIC_PWA_ORIGIN set to the loopback PWA.
 // node s01.mjs A|B <tag> pilot public-guest-booking
+// node s01.mjs A|B <tag> pilot passport-list-boarding
 // node s01.mjs A|B [runTag] [pilot] [decision-*|request-trip|request-before-accept|request-after-accept|driver-before-write|driver-after-write|guest-revoke|guest-complete|privacy-account|privacy-window|privacy-meeting|client-layout|client-layout-request|client-layout-recovery-*|passport-confirmed|passport-onboard|passport-online-restart]
 import { Scenario, runScenario } from "./lib/scenario.mjs";
 import * as P from "./lib/pwa-flows.mjs";
@@ -23,6 +24,7 @@ import { openProfile } from "./lib/pwa.mjs";
 import { checkPilotCorridorStand, pilotCorridorRoute, verifyPilotAndroidApi, verifyPilotPublicationRefusals } from "./lib/pilot-corridor-flow.mjs";
 import { driverStageAfterInterruptedSend, driverStageAfterLostReply } from "./lib/driver-stage-loss.mjs";
 import { acceptTripRequest, verifyRequestTripCounts } from "./lib/request-trip-flow.mjs";
+import { passportAfterPassengerList } from "./lib/passport-list-flow.mjs";
 import { A, AF, ACC, q, q1, log, sleep, pwaClient, androidAs, userIdOf, lastRideOf, standHealthy, ufaClock, wireFrom, wireSince } from "./lib/stand.mjs";
 
 const pair = process.argv[2] || "A";
@@ -77,12 +79,14 @@ if ((viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || 
 const probe = viaRequest || decision || driverRecovery || privacyProbe || layoutProbe || detourConsent || pilotRouteOrder || publicGuestBooking ? undefined : mode;
 const passportStages = {
   "passport-confirmed": "confirmed", "passport-onboard": "onboard", "passport-online-restart": "online-restart",
+  "passport-list-boarding": "list-boarding",
 };
-if (probe && (pair !== "A" || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
-  throw new Error("The cold-passport probe requires pair A on the isolated pilot");
+const passportList = passportStages[probe] === "list-boarding";
+if (probe && ((!passportList && pair !== "A") || process.argv[4] !== "pilot" || !Object.hasOwn(passportStages, probe))) {
+  throw new Error("Select a supported cold-passport probe and pair on the isolated pilot");
 }
 const requirement = publicGuestBooking ? "V52-02" : pilotRouteOrder ? "V52-01" : detourConsent ? "V52-04" : layoutProbe ? "W1-E2E-06" : viaRequest ? "W1-E2E-02" : decision ? "W1-E2E-03" :
-  privacyProbe ? "W1-E2E-05" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
+  privacyProbe ? "W1-E2E-05" : passportList ? "V52-06" : probe || driverRecovery ? "W1-E2E-04" : "W1-E2E-01";
 const sc = new Scenario(`${requirement}-${pair}-${tag}`, { requirement, pair: pair === "A" ? "android-passenger+pwa-driver" : "android-driver+pwa-passenger", ...(corridorRoute && { direction: pilotDirection, route: corridorRoute }), ...((probe || driverRecovery || privacyProbe || layoutProbe || detourConsent || publicGuestBooking) && { probe: mode }), ...(acceptFault && { acceptFault }), ...(decision && { decision }), ...((layoutRecovery || publicationLayout) && { appearance: layoutProfile }), ...(detourLayout && { detourAppearances: detourProfiles }), ...(detourFallback && { detourFallback: true }), ...(fallbackProfiles && { fallbackAppearances: fallbackProfiles }) });
 const PRICE = (pair === "A" ? 510 : 520) + Number(process.env.PRICE_OFFSET || 0) + Number(pilotDirection === "inbound");
 const pilot = process.argv[4] === "pilot";
@@ -425,6 +429,14 @@ await runScenario(sc, async () => {
     if (!layoutRecovery) return;
   }
   if (passportStages[probe] === "confirmed") return verifyColdPassport(b, route);
+  if (passportList) {
+    return passportAfterPassengerList(sc, {
+      pair, booking: b, route, cardText: `${PRICE} ₽`, profile: passAcc.profile, passengerContext: pwa.ctx,
+      readBooking: () => booking(ride.id, pid),
+      markBoarded: () => pair === "A" ? P.driverBoard(page, { passenger: passAcc.firstName })
+        : AF.driverBoard({ passenger: passAcc.firstName }),
+    });
+  }
   if (tripLayout) await layoutPhase("confirmed", { bookingId: b.id });
   if (detourLayout) {
     await sc.step("detour controls in the selected language and theme", async () => {

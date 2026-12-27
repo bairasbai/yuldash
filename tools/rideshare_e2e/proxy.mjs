@@ -37,8 +37,10 @@ function cleanPath(url) {
   const safePath = path.replace(/^(\/(?:api\/v1\/)?t\/)[^/]+/, "$1***");
   return query ? safePath + "?" + query.split("&").map((entry) => entry.split("=")[0] + "=…").join("&") : safePath;
 }
-function takeFault(method, path) {
-  const i = faults.findIndex((f) => requestFaultModes.has(f.mode) && (!f.method || f.method === method) && new RegExp(f.path).test(path));
+function takeFault(method, path, client) {
+  const i = faults.findIndex((f) => requestFaultModes.has(f.mode) &&
+    (f.method === method || (method !== "WS" && !f.method)) &&
+    (!f.client || f.client === client) && new RegExp(f.path).test(path));
   if (i < 0) return null;
   const f = faults[i];
   if (f.mode === "before-forward" && f.untilClear === true) return f;
@@ -85,7 +87,7 @@ const server = http.createServer((req, res) => {
   const fam = family(req.headers["user-agent"]);
   if (down) { record({ method: req.method, path: cleanPath(path), client: fam, outcome: "refused_down" }); req.socket.destroy(); return; }
   const route = path.split("?")[0];
-  const fault = takeFault(req.method, route);
+  const fault = takeFault(req.method, route, fam);
   const proof = commandProof(req, route);
   const fallbackReceipt = fallbackReceiptProof(req.method, path);
   if (fault?.mode === "before-forward") {
@@ -130,6 +132,12 @@ server.on("connection", (s) => { if (down) { s.destroy(); return; } sockets.add(
 server.on("upgrade", (req, socket, head) => {
   const fam = family(req.headers["user-agent"]);
   if (down) { socket.destroy(); return; }
+  const fault = takeFault("WS", req.url.split("?")[0], fam);
+  if (fault?.mode === "before-forward") {
+    record({ method: "WS", path: cleanPath(req.url), client: fam, outcome: "held_before_forward", fault: fault.tag || null });
+    socket.destroy();
+    return;
+  }
   const upSock = net.connect(UP, "127.0.0.1", () => {
     let raw = `${req.method} ${req.url} HTTP/${req.httpVersion}\r\n`;
     for (let i = 0; i < req.rawHeaders.length; i += 2) raw += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
@@ -171,9 +179,9 @@ const control = http.createServer((req, res) => {
       }
       if (f.mode === "down") { down = true; for (const s of sockets) s.destroy(); sockets.clear(); }
       else if (f.mode === "up") down = false;
-      else if (f.mode === "clear") faults = [];
+      else if (f.mode === "clear") faults = f.tag ? faults.filter((fault) => fault.tag !== f.tag) : [];
       else {
-        if (!requestFaultModes.has(f.mode)) {
+        if (!requestFaultModes.has(f.mode) || (f.method === "WS" && f.mode !== "before-forward")) {
           res.writeHead(400).end();
           return;
         }
