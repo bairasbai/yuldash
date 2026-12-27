@@ -1397,12 +1397,14 @@ internal fun InstantOrderScreen(
         ApiClient.getInstantShares(id, expectedGeneration = generation)
     },
     shareOperations: InstantShareOperations = DefaultInstantShareOperations,
+    scheduledResultId: Int = 0,
 ) {
     val generation by ApiClient.sessionChanges.collectAsState()
     key(generation) {
         InstantOrderContent(
             generation, onBack, onLoginRequired, embedded, onTaxiOnboarding, onOpenScheduled,
             onSavedPlaces, payMethod, onOpenPayments, renderNativeMap, winterArmAfterMs, readShares, shareOperations,
+            scheduledResultId,
         )
     }
 }
@@ -1422,6 +1424,7 @@ private fun InstantOrderContent(
     winterArmAfterMs: Long,
     readShares: suspend (Int, Long) -> Result<List<com.yuldash.app.data.TripShareDto>>,
     shareOperations: InstantShareOperations,
+    scheduledResultId: Int,
 ) {
     val publisher = remember { Any() }
     DisposableEffect(generation, publisher) {
@@ -1431,8 +1434,8 @@ private fun InstantOrderContent(
     val scope = rememberCoroutineScope()
     val loggedIn = ApiClient.isCurrentSession(generation)
     var order by remember { mutableStateOf<InstantOrderDto?>(null) }
-    fun receive(delivery: TaxiOrderAttempt.Delivery?) {
-        if (delivery != null) ApiClient.taxiDraft(generation)?.discard()
+    fun receive(delivery: TaxiOrderAttempt.Delivery?, keepDraft: Boolean = false) {
+        if (delivery != null && !keepDraft) ApiClient.taxiDraft(generation)?.discard()
         order = delivery?.order
         if (delivery != null) scope.launch { delivery.acknowledge() }
     }
@@ -1547,7 +1550,7 @@ private fun InstantOrderContent(
     }
 
     // Восстановление активного заказа при входе на экран + проверка доступности такси в точке.
-    LaunchedEffect(generation, restoreTick) {
+    LaunchedEffect(generation, restoreTick, scheduledResultId) {
         if (!loggedIn || !TaxiNavigationState.isScreenOwner(generation, publisher)) { checking = false; return@LaunchedEffect }
         checking = true
         restoreError = false
@@ -1560,7 +1563,7 @@ private fun InstantOrderContent(
                 // Доступность: сеть упала → решает общий флаг (taxiOffByFlag); сервер всё равно гейтит.
                 val availabilityJob = async { ApiClient.getTaxiAvailability(lat, lng) }
                 // А вот список заказов важен: не загрузился — НЕ роняем в пикер молча, вдруг есть живой заказ.
-                val ordersJob = async { ApiClient.restoreTaxiOrder(generation) }
+                val ordersJob = async { restorePassengerTaxiOrder(generation, scheduledResultId) }
                 availabilityJob.await().onSuccess { fresh ->
                     ApiClient.runIfCurrentSession(generation) {
                         if (TaxiNavigationState.isScreenOwner(generation, publisher)) availability = fresh
@@ -1575,7 +1578,10 @@ private fun InstantOrderContent(
                     // Не уложились в бюджет — это тоже сбой связи, показываем ошибку с «Повторить».
                     restored == null -> restoreError = true
                     else -> restored
-                        .onSuccess { receive(it) }
+                        .onSuccess { delivery ->
+                            val keepDraft = delivery?.order?.let { it.id == scheduledResultId && it.isTerminal && !it.isWaitingQueue } == true
+                            receive(delivery, keepDraft)
+                        }
                         .onFailure { restoreError = true }
                 }
                 checking = false

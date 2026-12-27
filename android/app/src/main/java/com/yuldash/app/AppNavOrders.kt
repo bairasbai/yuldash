@@ -38,6 +38,7 @@ internal fun OrdersNav(
     isCurrentReceipt: (Int) -> Boolean = { true },
     /** «Найти попутку» с заглушки «Скоро в Юлдаше»: на главную, в режим попутки. */
     onFindRide: () -> Unit = onBack,
+    scheduledTaxiResultId: Int = 0,
 ) {
     when (screen) {
         Screen.InstantOrder -> InstantOrderScreen(
@@ -45,6 +46,7 @@ internal fun OrdersNav(
             onLoginRequired = { onOpen(Screen.Login) },
             onTaxiOnboarding = { onOpen(Screen.TaxiOnboarding) },
             onOpenScheduled = { onOpen(Screen.ScheduledOrders) },
+            scheduledResultId = scheduledTaxiResultId,
             renderNativeMap = LocalPoolingNativeMapEnabled.current,
         )
         Screen.InstantDriverTrip -> InstantDriverTripScreen(

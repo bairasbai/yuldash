@@ -1,0 +1,65 @@
+package com.yuldash.app
+
+import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.ScheduledOrdersDto
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+
+/** Время с сервера без смещения означает UTC. */
+internal fun scheduledOrderTime(iso: String?): Long? {
+    if (iso.isNullOrBlank()) return null
+    return try {
+        Instant.parse(iso).toEpochMilli()
+    } catch (_: Exception) {
+        try {
+            OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+        } catch (_: Exception) {
+            try {
+                LocalDateTime.parse(iso).toInstant(ZoneOffset.UTC).toEpochMilli()
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}
+
+/** Положительное время округляем вверх, 0 означает наступление срока. */
+internal fun scheduledMinutesUntil(iso: String?, nowMs: Long): Long? {
+    val remaining = (scheduledOrderTime(iso) ?: return null) - nowMs
+    return if (remaining <= 0L) 0L else (remaining - 1L) / 60_000L + 1L
+}
+
+internal fun shouldShowActivatedScheduled(
+    status: String, scheduledAt: String?, waitUntil: String?, nowMs: Long = System.currentTimeMillis(),
+): Boolean {
+    if (scheduledAt.isNullOrBlank() || status == "scheduled") return false
+    val terminal = status == "done" || status == "cancelled" || status == "expired"
+    val waitingQueue = status == "expired" && (scheduledOrderTime(waitUntil) ?: 0L) > nowMs
+    return !terminal || waitingQueue
+}
+
+internal fun shouldRefreshAfterActivationFailure(error: Throwable): Boolean =
+    error !is ApiException || error.status != 409 || error.detailCode != "scheduled_return_unavailable"
+
+internal fun mergeScheduledOrders(
+    loaded: ScheduledOrdersDto,
+    recent: List<InstantOrderDto>?,
+    previous: List<InstantOrderDto>,
+    shownPending: Set<Int> = emptySet(),
+): ScheduledOrdersDto {
+    val visible = loaded.activated.associateByTo(linkedMapOf()) { it.id }
+    val shown = previous.mapTo(mutableSetOf()) { it.id }
+    for (order in previous) {
+        if (recent == null || (order.isTerminal && !order.isWaitingQueue)) visible.putIfAbsent(order.id, order)
+    }
+    for (order in recent.orEmpty()) {
+        if (shouldShowActivatedScheduled(order.status, order.scheduledAt, order.waitUntil) ||
+            (order.isTerminal && (order.id in shown || order.id in visible || order.id in shownPending))
+        ) visible[order.id] = order
+    }
+    loaded.scheduled.forEach { visible.remove(it.id) }
+    return loaded.copy(activated = visible.values.toList())
+}

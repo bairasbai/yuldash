@@ -61,6 +61,18 @@ class TaxiScheduledCountdownTest {
     }
 
     @Test
+    fun visibleScheduleOutcomeSurvivesTheNextRefresh() {
+        val outcome = JSONObject("""{"id":29,"status":"expired","role":"passenger","scheduled_at":"2026-12-14T12:00:00Z"}""")
+            .toInstantOrderDto()
+        val received = ScheduledOrdersDto(emptyList(), listOf(outcome))
+        val empty = ScheduledOrdersDto(emptyList(), emptyList())
+
+        assertEquals(received, mergeScheduledOrders(received, emptyList(), emptyList()))
+        assertEquals(received, mergeScheduledOrders(empty, emptyList(), received.activated))
+        assertEquals(empty, mergeScheduledOrders(empty, emptyList(), emptyList()))
+    }
+
+    @Test
     fun unavailableReturnDoesNotImmediatelyRetrySearchViaList() {
         val code = "scheduled_return_unavailable"
         assertEquals(false, shouldRefreshAfterActivationFailure(ApiException(409, "", code)))

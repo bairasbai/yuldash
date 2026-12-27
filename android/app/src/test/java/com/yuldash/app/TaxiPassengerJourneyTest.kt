@@ -19,6 +19,8 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.TaxiRouteDraft
+import com.yuldash.app.data.TaxiStop
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
 import org.junit.*
@@ -51,6 +53,8 @@ class TaxiPassengerJourneyTest {
     @Volatile private var proposal = false
     private val consents = CopyOnWriteArrayList<String>()
     @Volatile private var nearbyPickupFixture = false
+    @Volatile private var selectedReservationFixture = false
+    @Volatile private var liveRideFixture = false
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -66,7 +70,9 @@ class TaxiPassengerJourneyTest {
                     val path = request.requestUrl!!.encodedPath
                     return when {
                         path == "/instant/availability" -> json("""{"enabled":true}""")
-                        path == "/instant/orders/mine" -> json("""{"items":[]}""")
+                        path == "/instant/orders/mine" -> if (liveRideFixture) {
+                            json("""{"items":[${otherActiveOrder()}]}""")
+                        } else json("""{"items":[]}""")
                         path == "/instant/scheduled" -> json("""{"scheduled":[${order()}],"activated":[]}""")
                         path == "/places/saved" -> json("""{"items":[{"id":10,"kind":"home","label":"Дом","address":"Уфа, Ленина 10","lat":54.751,"lng":56.001}]}""")
                         path == "/places/recent" -> json("""{"items":[]}""")
@@ -100,7 +106,12 @@ class TaxiPassengerJourneyTest {
                                 json(order())
                             } else json("{}", 503)
                         }
-                        path == "/instant/orders/71" -> { polls.add(status); json(order()) }
+                        path == "/instant/orders/71" -> {
+                            polls.add(status)
+                            json(if (selectedReservationFixture) JSONObject(order())
+                                .put("scheduled_at", "2026-12-14T12:00:00Z").toString() else order())
+                        }
+                        path == "/instant/orders/72" && liveRideFixture -> json(otherActiveOrder())
                         path == "/instant/orders/71/rate" -> { ratings.add(request.body.readUtf8()); json("{}") }
                         path == "/places/saved/10/used" || path == "/places/recent" -> json("{}")
                         else -> json("{}", 404)
@@ -422,6 +433,39 @@ class TaxiPassengerJourneyTest {
         assertTrue(creates.isEmpty())
     }
 
+    @Test fun opensSelectedReservationOutcomeOutsideMineWithoutDiscardingDraft() {
+        selectedReservationFixture = true
+        status = "expired"
+        val session = ApiClient.queueSessionGeneration()
+        val draft = TaxiRouteDraft(
+            pickup = TaxiStop(54.735, 55.958, "Черновик подачи"), destination = null, stops = emptyList(),
+            category = "standard", options = "", womenOnly = false, roundTrip = false, waitMinutes = 0, scheduled = null,
+        )
+        assertTrue(checkNotNull(ApiClient.taxiDraft(session)).save(draft))
+        mountSelectedReservation()
+        waitForText("Рядом пока никого")
+        assertEquals(listOf("expired"), polls.toList())
+        assertEquals(draft, ApiClient.taxiDraft(session)?.initial)
+        assertTrue(creates.isEmpty())
+    }
+
+    @Test fun activeRideHasPriorityOverSelectedReservationOutcome() {
+        selectedReservationFixture = true
+        liveRideFixture = true
+        mountSelectedReservation()
+        waitForText("Водитель едет к тебе")
+        assertTrue(polls.isEmpty())
+        assertTrue(creates.isEmpty())
+    }
+
+    private fun mountSelectedReservation() {
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                InstantOrderScreen(onBack = {}, onLoginRequired = {}, renderNativeMap = false, scheduledResultId = 71)
+            }
+        }
+    }
+
     private fun chooseAddress(language: AppLanguage = AppLanguage.Ru, lifecycle: LifecycleOwner? = null) {
         compose.setContent {
             if (mounted.value) CompositionLocalProvider(
@@ -472,6 +516,7 @@ class TaxiPassengerJourneyTest {
         }
         return """{${consent}"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА","can_rate":true}"""
     }
+    private fun otherActiveOrder() = JSONObject(order()).put("id", 72).put("status", "accepted").toString()
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json").setBody(body)
 }
