@@ -12,7 +12,7 @@
 //  каркас: шапка, лента с «к новым», состояния загрузки/пусто/ошибка, «соединение
 //  восстанавливается» и непрочитанные (utils/tripChat.js).
 // ================================================================
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type RefObject } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
@@ -256,6 +256,101 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   const [editId, setEditId] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
   const [busyId, setBusyId] = useState<number | null>(null);
+  const editPending = useRef(false);
+  const editDraft = useRef({ version: 0, text: "" });
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  const messageMenu = useRef<HTMLDivElement>(null);
+  const openAtLastAction = useRef(false);
+  const leavingMenuByTab = useRef(false);
+
+  const menuItems = useCallback(
+    () => Array.from(messageMenu.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? []),
+    [],
+  );
+  const focusMenuAction = useCallback((option?: HTMLButtonElement) => {
+    const menu = messageMenu.current;
+    if (!option || !menu) return;
+    option.focus({ preventScroll: true });
+    const actionBounds = option.getBoundingClientRect();
+    const menuBounds = menu.getBoundingClientRect();
+    if (actionBounds.bottom > menuBounds.bottom) {
+      menu.scrollTop += actionBounds.bottom - menuBounds.bottom;
+    } else if (actionBounds.top < menuBounds.top) {
+      menu.scrollTop -= menuBounds.top - actionBounds.top;
+    }
+  }, []);
+
+  const focusEdgeAction = useCallback((last: boolean) => {
+    const options = menuItems();
+    focusMenuAction(options[last ? options.length - 1 : 0]);
+  }, [focusMenuAction, menuItems]);
+
+  useLayoutEffect(() => {
+    if (menuId === null) return;
+    const menu = messageMenu.current;
+    const feed = feedRef.current;
+    const bubble = menu?.parentElement;
+    if (menu && feed && bubble) {
+      const feedBounds = feed.getBoundingClientRect();
+      const menuBounds = menu.getBoundingClientRect();
+      const roomAbove = bubble.getBoundingClientRect().top - feedBounds.top;
+      const roomBelow = feedBounds.bottom - menuBounds.top;
+      const placeAbove = roomAbove > roomBelow && menuBounds.height > roomBelow;
+      if (placeAbove) {
+        menu.style.top = "auto";
+        menu.style.bottom = "100%";
+      }
+      const room = placeAbove ? roomAbove : roomBelow;
+      if (room > 0 && room < menuBounds.height) {
+        menu.style.maxHeight = `${room}px`;
+        menu.style.overflowY = "auto";
+      }
+    }
+    focusEdgeAction(openAtLastAction.current);
+  }, [menuId, focusEdgeAction]);
+
+  useEffect(() => {
+    if (menuId === null) return;
+    function closeOnOutsidePress(event: PointerEvent) {
+      const target = event.target;
+      if (target instanceof Node && !menuTrigger.current?.contains(target) && !messageMenu.current?.contains(target)) {
+        setMenuId(current => current === menuId ? null : current);
+      }
+    }
+    document.addEventListener("pointerdown", closeOnOutsidePress);
+    return () => document.removeEventListener("pointerdown", closeOnOutsidePress);
+  }, [menuId]);
+
+  function openMessageMenu(messageId: number, last = false) {
+    openAtLastAction.current = last;
+    leavingMenuByTab.current = false;
+    if (menuId === messageId) focusEdgeAction(last);
+    else setMenuId(messageId);
+  }
+
+  function onMessageMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    leavingMenuByTab.current = event.key === "Tab";
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      menuTrigger.current?.focus({ preventScroll: true });
+      setMenuId(null);
+      return;
+    }
+    const options = menuItems();
+    if (!options.length) return;
+    const active = options.findIndex(option => option === event.target);
+    let next: number;
+    switch (event.key) {
+      case "ArrowDown": next = (active + 1) % options.length; break;
+      case "ArrowUp": next = active <= 0 ? options.length - 1 : active - 1; break;
+      case "Home": next = 0; break;
+      case "End": next = options.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    focusMenuAction(options[next]);
+  }
 
   /** Сколько сообщений ждёт сети (плашка «отправим, когда появится связь»). */
   const [queued, setQueued] = useState(() => outboxCount(bookingId, "message"));
@@ -774,14 +869,27 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
     }
   }
 
+  function changeEditText(value: string) {
+    editDraft.current.text = value;
+    setEditText(value);
+  }
+
+  function cancelEdit() {
+    editDraft.current.version++;
+    setEditId(null);
+  }
+
   /** Сохранить правку своего сообщения. Пустой текст = отмена, а не «стереть текст». */
   async function saveEdit(msgId: number) {
-    if (!history.alive || ownerSession !== getSessionGeneration()) return;
-    const t = editText.trim();
-    if (!t || busyId) {
-      setEditId(null);
+    if (!history.alive || ownerSession !== getSessionGeneration() || editId !== msgId ||
+        busyId !== null || editPending.current) return;
+    const t = editDraft.current.text.trim();
+    if (!t) {
+      cancelEdit();
       return;
     }
+    const version = editDraft.current.version;
+    editPending.current = true;
     setBusyId(msgId);
     setAttachNote("");
     history.version++;
@@ -789,15 +897,18 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
       const edited = await editMessage(bookingId, msgId, t);
       if (!history.alive || ownerSession !== getSessionGeneration()) return;
       replace(edited);
-      setEditId(null);
+      if (editDraft.current.version === version && editDraft.current.text.trim() === t) {
+        setEditId(current => current === msgId ? null : current);
+      }
     } catch {
-      if (!history.alive || ownerSession !== getSessionGeneration()) return;
+      if (!history.alive || ownerSession !== getSessionGeneration() || editDraft.current.version !== version) return;
       // Поле остаётся открытым. Ответ мог потеряться уже после сохранения —
       // результат неизвестен, текст можно явно отправить ещё раз.
       setAttachNote(
         appText("Не удалось подтвердить изменение. Проверь связь и повтори.", "Үҙгәртеүҙе раҫлап булманы. Бәйләнеште тикшереп ҡабатла.")
       );
     } finally {
+      editPending.current = false;
       if (history.alive && ownerSession === getSessionGeneration()) setBusyId(null);
     }
   }
@@ -948,17 +1059,21 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
                         <input
                           value={editText}
                           autoFocus
-                          onChange={(e) => setEditText(e.target.value)}
+                          onChange={(e) => changeEditText(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") void saveEdit(m.id);
-                            if (e.key === "Escape") setEditId(null);
+                            if (e.nativeEvent.isComposing) return;
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              if (!e.repeat) void saveEdit(m.id);
+                            }
+                            if (e.key === "Escape") cancelEdit();
                           }}
                           aria-label={appText("Поправить сообщение", "Хәбәрҙе төҙәтеү")}
                         />
-                        <button type="button" onClick={() => void saveEdit(m.id)} disabled={busyId === m.id}>
+                        <button type="button" onClick={() => void saveEdit(m.id)} disabled={busyId !== null}>
                           {appText("Сохранить", "Һаҡлау")}
                         </button>
-                        <button type="button" onClick={() => setEditId(null)}>
+                        <button type="button" onClick={cancelEdit}>
                           {appText("Отмена", "Баш тартыу")}
                         </button>
                       </div>
@@ -972,7 +1087,18 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
                           type="button"
                           className="bubble__more"
                           aria-label={appText("Действия с сообщением", "Хәбәр менән эштәр")}
-                          onClick={() => setMenuId(menuId === m.id ? null : m.id)}
+                          aria-haspopup="menu"
+                          aria-expanded={menuId === m.id}
+                          ref={menuId === m.id ? menuTrigger : undefined}
+                          onClick={() => {
+                            if (menuId === m.id) setMenuId(null);
+                            else openMessageMenu(m.id);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+                            e.preventDefault();
+                            openMessageMenu(m.id, e.key === "ArrowUp");
+                          }}
                         >
                           ⋯
                         </button>
@@ -980,13 +1106,28 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
                     )}
 
                     {menuId === m.id && (
-                      <div className="bubble__menu" role="menu">
+                      <div
+                        className="bubble__menu"
+                        role="menu"
+                        aria-label={appText("Действия с сообщением", "Хәбәр менән эштәр")}
+                        ref={messageMenu}
+                        onKeyDown={onMessageMenuKeyDown}
+                        onBlur={(e) => {
+                          const next = e.relatedTarget;
+                          const tabbing = leavingMenuByTab.current;
+                          leavingMenuByTab.current = false;
+                          if (e.currentTarget.contains(next) || (!tabbing && next === menuTrigger.current)) return;
+                          setMenuId(null);
+                        }}
+                      >
                         {canEdit && (
                           <button
                             type="button"
                             role="menuitem"
+                            tabIndex={-1}
                             onClick={() => {
-                              setEditText(m.text);
+                              editDraft.current.version++;
+                              changeEditText(m.text);
                               setEditId(m.id);
                               setMenuId(null);
                             }}
@@ -998,13 +1139,14 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
                           <button
                             type="button"
                             role="menuitem"
+                            tabIndex={-1}
                             className="bubble__menu-danger"
                             onClick={() => void removeMessage(m.id, "all")}
                           >
                             {appText("Удалить у всех", "Барыһынан юйырға")}
                           </button>
                         )}
-                        <button type="button" role="menuitem" onClick={() => void removeMessage(m.id, "me")}>
+                        <button type="button" role="menuitem" tabIndex={-1} onClick={() => void removeMessage(m.id, "me")}>
                           {appText("Скрыть у себя", "Үҙемдән йәшерергә")}
                         </button>
                       </div>
