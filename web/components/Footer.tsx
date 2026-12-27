@@ -4,9 +4,11 @@ import Image from "next/image";
 import { useLang } from "./lang";
 import { SOCIAL, LEGAL } from "./config";
 import { KuraiBloom } from "./Ornament";
+import { analyticsEnabled, openAnalyticsSettings, useAnalyticsChoice } from "./analytics";
 
 export function Footer() {
   const { tr } = useLang();
+  const analyticsChoice = useAnalyticsChoice();
   const year = new Date().getFullYear();
 
   return (
@@ -46,6 +48,17 @@ export function Footer() {
               <li><a href={LEGAL.privacy} className="transition-colors hover:text-white">{tr("foot_privacy")}</a></li>
               <li><a href={LEGAL.terms} className="transition-colors hover:text-white">{tr("foot_terms")}</a></li>
               <li><a href={LEGAL.deleteAccount} className="transition-colors hover:text-white">{tr("foot_delete")}</a></li>
+              {analyticsEnabled && analyticsChoice !== undefined && (
+                <li>
+                  <button
+                    type="button"
+                    className="min-h-12 transition-colors hover:text-white"
+                    onClick={(event) => openAnalyticsSettings(event.currentTarget)}
+                  >
+                    {tr("cookie_title")}
+                  </button>
+                </li>
+              )}
             </ul>
           </nav>
 

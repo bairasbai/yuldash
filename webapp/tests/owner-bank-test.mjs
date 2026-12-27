@@ -3,7 +3,7 @@ import { bundleComponent, button, checker, langMock, mount, ofType, text } from 
 
 const checks = checker();
 const amount = await bundleComponent("src/api/ownerBankTest.ts", {
-  exportName: "parseSettlementKop", mocks: { "/client": "export const apiCommand = () => {};" },
+  exportName: "parseSettlementKop", real: ["/utils/format"], mocks: { "/client": "export const apiCommand = () => {};" },
 });
 const exact = await bundleComponent("src/utils/format.ts", { exportName: "kopExactLabel" });
 const scope = "a".repeat(64);

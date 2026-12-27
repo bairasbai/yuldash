@@ -94,6 +94,36 @@ def test_fresh_parcel_is_not_touched(client, user_factory):
         assert s.get(ParcelDelivery, pid).status == "in_transit"
 
 
+def test_worker_rechecks_status_after_selecting_a_stale_parcel(client, user_factory, monkeypatch):
+    sender = user_factory("Synthetic Sender")
+    courier = user_factory("Synthetic Courier")
+    pid = _parcel(sender["id"], courier["id"], "in_transit", settings.parcel_stuck_hours + 4)
+    movement_time = tw._last_parcel_move_at
+    delivered = False
+
+    def delivery_after_scan(parcel):
+        nonlocal delivered
+        scanned_time = movement_time(parcel)
+        if parcel.id == pid and not delivered:
+            delivered = True
+            with Session(engine) as another:
+                current = another.get(ParcelDelivery, pid)
+                current.status = "delivered"
+                current.delivered_at = utcnow()
+                another.add(current)
+                another.commit()
+        return scanned_time
+
+    monkeypatch.setattr(tw, "_last_parcel_move_at", delivery_after_scan)
+    assert pid not in _run()
+    assert delivered
+    with Session(engine) as session:
+        current = session.get(ParcelDelivery, pid)
+        assert current.status == "delivered"
+        assert current.courier_id == courier["id"]
+        assert current.return_reason != "stuck_timeout"
+
+
 def test_returning_parcel_is_left_to_admin(client, user_factory):
     """Курьер везёт коробку ОБРАТНО — фон в это не лезет (иначе соврём обеим сторонам)."""
     sender = user_factory("ОтправительВозврат")
