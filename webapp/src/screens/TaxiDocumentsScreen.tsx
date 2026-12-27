@@ -8,10 +8,12 @@
 //  за законопослушность. Допуск возвращается сразу, как все сроки
 //  снова в будущем.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchTaxiApplication,
   type TaxiApplication,
@@ -23,6 +25,9 @@ import { TaxiPolicyPhoto, useTaxiDocumentsMutation } from "../components/TaxiPol
 import { IconCamera, IconCheck, IconChevron, IconClock, IconIdCard, IconInfo, IconShield, IconWarn, IconWheel } from "../components/Icons";
 
 type Status = "loading" | "error" | "none" | "ready";
+type Owner = NonNullable<ReturnType<typeof getAccountSession>>;
+type PhotoView = { status: "loading" | "retrying" | "unavailable" | "error" } |
+  { status: "ready"; value: CarPhotoState };
 type DocKey = "osago_until" | "permit_until" | "inspection_until" | "osgop_until";
 
 /** Сколько дней осталось до даты (отрицательное = просрочено). */
@@ -44,43 +49,111 @@ function dateLabel(iso: string | null): string {
 }
 
 export default function TaxiDocumentsScreen() {
+  const { status, user } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const owner = getAccountSession();
+  if (status !== "authed" || !owner || owner.userId !== user?.id || owner.generation !== generation) return null;
+  return <TaxiDocumentsForAccount key={owner.userId + ":" + generation} account={owner} />;
+}
+
+function TaxiDocumentsForAccount({ account }: { account: Owner }) {
   const { appText } = useLang();
   const navigate = useNavigate();
+  const [owner] = useState(() => account);
 
-  const [status, setStatus] = useState<Status>("loading");
+  const [appView, setAppView] = useState<{ status: Status }>(() => ({ status: "loading" }));
+  const appViewNow = useRef(appView);
+  const status = appView.status;
   const [app, setApp] = useState<TaxiApplication | null>(null);
-  // Фотоконтроль машины (580-ФЗ): свой флаг и свой срок, поэтому отдельный запрос.
-  // Ошибку его НЕ показываем — это дополнение к экрану, а не его суть.
-  const [carPhoto, setCarPhoto] = useState<CarPhotoState | null>(null);
+  const [photo, setPhoto] = useState<PhotoView>(() => ({ status: "loading" }));
+  const photoNow = useRef(photo);
+  const carPhoto = photo.status === "ready" ? photo.value : null;
+  const photoRetrying = photo.status === "retrying";
+  const photoLoading = appText("Проверяем статус фотоконтроля…", "Фотоконтроль хәлен тикшерәбеҙ…");
   const [editing, setEditing] = useState<DocKey | null>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [noteOk, setNoteOk] = useState(true);
   const [permitHelp, setPermitHelp] = useState(false);
+  const mounted = useRef(false);
+  const appRead = useRef<AbortController | null>(null);
+  const photoRead = useRef<AbortController | null>(null);
+  const current = useCallback(() => mounted.current && isAccountSession(owner), [owner]);
 
-  const load = useCallback((signal?: AbortSignal) => {
-    setStatus("loading");
-    fetchCarPhoto("taxi", signal)
-      .then((c) => setCarPhoto(c))
-      .catch(() => undefined);
-    fetchTaxiApplication(signal)
-      .then((a) => {
-        setApp(a);
-        setStatus("ready");
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        // 404 = заявку не подавал: это не ошибка, а честное состояние.
-        setStatus(e instanceof ApiError && e.status === 404 ? "none" : "error");
-      });
-  }, []);
+  const loadApplication = useCallback(async () => {
+    if (!current()) return;
+    appRead.current?.abort();
+    const request = new AbortController();
+    appRead.current = request;
+    const active = () => current() && appRead.current === request && !request.signal.aborted;
+    const publish = (status: Status) => {
+      const next = { status };
+      appViewNow.current = next;
+      setAppView(next);
+    };
+    publish("loading");
+    try {
+      const next = await fetchTaxiApplication(request.signal, owner.generation);
+      if (!active()) return;
+      setApp(next);
+      publish("ready");
+    } catch (failure) {
+      if (!active()) return;
+      publish(failure instanceof ApiError && failure.status === 404 ? "none" : "error");
+    } finally {
+      if (appRead.current === request) appRead.current = null;
+    }
+  }, [current, owner]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
-  }, [load]);
+  const loadPhoto = useCallback(async (retry = false) => {
+    if (!current()) return;
+    photoRead.current?.abort();
+    const request = new AbortController();
+    photoRead.current = request;
+    const active = () => current() && photoRead.current === request && !request.signal.aborted;
+    const publish = (next: PhotoView) => {
+      photoNow.current = next;
+      setPhoto(next);
+    };
+    publish({ status: retry ? "retrying" : "loading" });
+    try {
+      const value = await fetchCarPhoto("taxi", request.signal);
+      if (!active()) return;
+      if (!value || typeof value.enabled !== "boolean" || (value.enabled && typeof value.required !== "boolean")) {
+        throw new Error("Invalid car photo status");
+      }
+      publish(value.enabled ? { status: "ready", value } : { status: "unavailable" });
+    } catch (failure) {
+      if (!active()) return;
+      const unavailable = failure instanceof ApiError && (failure.status === 403 || failure.status === 404);
+      publish({ status: unavailable ? "unavailable" : "error" });
+    } finally {
+      if (photoRead.current === request) photoRead.current = null;
+    }
+  }, [current]);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    void loadApplication();
+    void loadPhoto();
+    return () => {
+      mounted.current = false;
+      appRead.current?.abort();
+      photoRead.current?.abort();
+    };
+  }, [loadApplication, loadPhoto]);
+
+  function retryApplication() {
+    if (!current() || appViewNow.current !== appView || status !== "error") return;
+    void loadApplication();
+    void loadPhoto();
+  }
+
+  function retryPhoto() {
+    if (!current() || photoNow.current !== photo || photo.status !== "error") return;
+    void loadPhoto(true);
+  }
 
   async function save(key: DocKey) {
     if (!draft || busy || !app) return;
@@ -178,7 +251,7 @@ export default function TaxiDocumentsScreen() {
       <SubHeader title={appText("Документы и сроки", "Документтар һәм ваҡыттар")} onBack={() => navigate(-1)} />
       <div className="cabinet">
         {status === "loading" && <LoadingList count={3} />}
-        {status === "error" && <ErrorState onRetry={() => load()} />}
+        {status === "error" && <ErrorState onRetry={retryApplication} />}
         {status === "none" && (
           <EmptyStateCard
             icon={<IconIdCard size={30} />}
@@ -260,8 +333,28 @@ export default function TaxiDocumentsScreen() {
                 </div>
               ))}
 
-            {/* Фотоконтроль машины (TaxiCarPhotoBlock): цвет по стадии, стрелка вправо. */}
-            {carPhoto?.enabled && (
+            {photo.status === "loading" && <p className="soft-note" role="status">{photoLoading}</p>}
+            {(photo.status === "error" || photoRetrying) && (
+              <div className="docs-photo act-card--warn">
+                {photoRetrying ? (
+                  <span key="pending" className="docs-photo__text" role="status">{photoLoading}</span>
+                ) : (
+                  <span key="error" className="docs-photo__text" role="alert">
+                    {appText("Не удалось загрузить статус фотоконтроля.", "Фотоконтроль хәлен йөкләп булманы.")}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn-soft"
+                  aria-label={appText("Повторить загрузку статуса фотоконтроля", "Ҡабатлау — фотоконтроль хәлен йөкләү")}
+                  aria-disabled={photoRetrying}
+                  onClick={retryPhoto}
+                >
+                  {appText("Повторить", "Ҡабатлау")}
+                </button>
+              </div>
+            )}
+            {carPhoto && (
               <button
                 type="button"
                 className={
@@ -272,7 +365,7 @@ export default function TaxiDocumentsScreen() {
                       ? "docs-photo--warn"
                       : "docs-photo--ok")
                 }
-                onClick={() => navigate("/car-photo")}
+                onClick={() => { if (current() && photoNow.current === photo) navigate("/car-photo"); }}
               >
                 <IconCamera size={20} />
                 <span className="docs-photo__text">

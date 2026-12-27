@@ -28,7 +28,8 @@ export const useEffect=(fn,deps)=>{const s=h(),i=s.cursor++,old=s.slots[i];if(!o
 export const useLayoutEffect=useEffect;
 export const useSyncExternalStore=(_subscribe,snapshot)=>snapshot();`;
 mocks["react/jsx-runtime"] = "export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;";
-mocks["../i18n/lang"] = "export const useLang=()=>({lang:globalThis.__benefits.lang,appText:(ru,ba)=>globalThis.__benefits.lang==='ba'?ba:ru});";
+mocks["../i18n/lang"] = "const appText=(ru,ba)=>globalThis.__benefits.lang==='ba'?ba:ru; export const useLang=()=>({lang:globalThis.__benefits.lang,appText});";
+mocks["../utils/sessionCredentials"] = "export const subscribeSessionChanges=()=>()=>{};";
 mocks["../auth/AuthProvider"] = "export const useAuth=()=>({isAuthed:!!globalThis.__benefits.token,status:globalThis.__benefits.status,user:{id:globalThis.__benefits.userId,city:'Уфа'}});";
 mocks["./auth/AuthProvider"] = mocks["../auth/AuthProvider"];
 mocks["react-router-dom"] = "export const useNavigate=()=>()=>{};";
@@ -41,6 +42,8 @@ const h=globalThis.__benefits;h.calls.push({name:'${name}',args});
 if('${name}'==='fetchMyCoupons')return h.pendingMine??Promise.resolve(h.mine);
 if('${name}'==='fetchPartnerMe')return h.pendingPartner??Promise.resolve({partner:h.partner});
 if('${name}'==='redeemCoupon')return h.pendingRedeem??Promise.resolve({coupon_title:'Старый купон',discount_text:'10%',customer_name:'Тестовый клиент'});
+if('${name}'==='fetchPartnerCoupons'&&h.readPartnerCoupons)return h.readPartnerCoupons(...args);
+if('${name}'==='setPartnerCouponStatus'&&h.changePartnerCoupon)return h.changePartnerCoupon(...args);
 if(h.allowNew&&'${name}'==='fetchCoupons')return Promise.resolve([h.coupon]);
 if(h.allowNew&&'${name}'==='activateCoupon')return Promise.resolve({code:'NEW123',coupon:h.coupon});
 throw new Error('Forbidden new business operation ${name}');};`).join("\n");
@@ -181,4 +184,109 @@ for (const started of [false, true]) {
   ownerCleanup.forEach((fn) => fn());
   total++;
 }
+
+const partnerCabinet = await compile(entries.PartnerCabinetScreen);
+const originalCoupon = { id: 17, title: "QA Чай", status: "active", review: "approved", discount_text: "10%" };
+const secondCoupon = { ...originalCoupon, id: 18, title: "QA Кофе", status: "paused" };
+const firstList = [originalCoupon, secondCoupon];
+const refreshedList = [{ ...originalCoupon, status: "paused" }, secondCoupon];
+const rows = h => nodes(h.tree).filter(node => typeof node.type === "function" && node.type.name === "PartnerCouponRow");
+const calls = (h, name) => h.calls.filter(call => call.name === name);
+async function openPartnerDashboard(lang, operations) {
+  const h = fresh(lang, {
+    partner: { id: 4, name: "QA Кафе", status: "active", category: "cafe" },
+    ...operations,
+  });
+  const renderCabinet = () => renderCoupons(partnerCabinet.default, {});
+  await settle(h, renderCabinet);
+  const dashboard = component(h, "PartnerDashboard");
+  assert.ok(dashboard);
+  retire(h);
+  h.slots = [];
+  h.dirty = true;
+  const render = () => dashboard.type(dashboard.props);
+  await settle(h, render);
+  assert.equal(rows(h).length, 2);
+  return { h, render };
+}
+
+let partnerFailures = 0;
+async function checkPartner(name, operation) {
+  try {
+    await operation();
+    total++;
+  } catch (error) {
+    partnerFailures++;
+    console.error(name + ": " + error.stack);
+  }
+}
+for (const lang of ["ru", "ba"]) {
+  await checkPartner(lang + " locks every row through server readback and ignores an old row action", async () => {
+    const readback = deferred();
+    let reads = 0;
+    const { h, render } = await openPartnerDashboard(lang, {
+      readPartnerCoupons: () => ++reads === 1 ? Promise.resolve(firstList) : readback.promise,
+      changePartnerCoupon: async () => refreshedList[0],
+    });
+    const oldAction = rows(h)[0].props.onToggleStatus;
+    oldAction("paused");
+    await settle(h, render);
+    assert.equal(reads, 2);
+    assert.ok(rows(h).every(row => row.props.busy), "Rows unlocked before readback completed");
+    rows(h)[1].props.onToggleStatus("active");
+    assert.equal(calls(h, "setPartnerCouponStatus").length, 1);
+    readback.resolve(refreshedList);
+    await settle(h, render);
+    assert.equal(rows(h)[0].props.c.status, "paused");
+    assert.ok(rows(h).every(row => !row.props.busy));
+    oldAction("paused");
+    assert.equal(calls(h, "setPartnerCouponStatus").length, 1);
+    retire(h);
+  });
+
+  await checkPartner(lang + " shows failed readback beside retained rows and retries only GET", async () => {
+    let reads = 0;
+    const { h, render } = await openPartnerDashboard(lang, {
+      readPartnerCoupons: async () => {
+        reads++;
+        if (reads === 1) return firstList;
+        if (reads === 2) throw new Error("Synthetic readback failure");
+        return refreshedList;
+      },
+      changePartnerCoupon: async () => refreshedList[0],
+    });
+    rows(h)[0].props.onToggleStatus("paused");
+    await settle(h, render);
+    const error = component(h, "ListedError");
+    assert.ok(error, "Refresh failure is hidden while coupons remain visible");
+    assert.equal(rows(h).length, 2);
+    assert.ok(rows(h).every(row => row.props.busy));
+    error.props.onRetry();
+    await settle(h, render);
+    assert.equal(reads, 3);
+    assert.equal(calls(h, "setPartnerCouponStatus").length, 1);
+    assert.equal(rows(h)[0].props.c.status, "paused");
+    assert.equal(component(h, "ListedError"), undefined);
+    retire(h);
+  });
+
+  await checkPartner(lang + " a completed old-session command cannot refresh the new session", async () => {
+    const write = deferred();
+    const { h, render } = await openPartnerDashboard(lang, {
+      readPartnerCoupons: async () => firstList,
+      changePartnerCoupon: () => write.promise,
+    });
+    const action = rows(h)[0].props.onToggleStatus;
+    action("paused");
+    h.generation = "B";
+    h.userId = 2;
+    write.resolve(refreshedList[0]);
+    await settle(h, render);
+    assert.equal(calls(h, "fetchPartnerCoupons").length, 1);
+    assert.equal(calls(h, "setPartnerCouponStatus").length, 1);
+    retire(h);
+  });
+}
+if (partnerFailures) process.exitCode = 1;
+
 console.log(`Existing benefit UI: ${total}/${total} passed`);

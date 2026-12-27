@@ -218,8 +218,8 @@ export function subscribePartner(plan: string): Promise<SubscribeResult> {
   return apiPost<SubscribeResult>("/partner/subscribe", { plan });
 }
 
-export function fetchPartnerCoupons(signal?: AbortSignal): Promise<PartnerCoupon[]> {
-  return apiGet<PartnerCoupon[]>("/partner/coupons", { signal });
+export function fetchPartnerCoupons(generation: string, signal: AbortSignal): Promise<PartnerCoupon[]> {
+  return apiGet<PartnerCoupon[]>("/partner/coupons", { signal, cache: "no-store", _generation: generation });
 }
 
 export function createPartnerCoupon(body: CouponIn): Promise<PartnerCoupon> {
@@ -235,9 +235,10 @@ export function updatePartnerCoupon(
 
 export function setPartnerCouponStatus(
   id: number,
-  status: string
+  status: string,
+  generation: string
 ): Promise<PartnerCoupon> {
-  return apiPost<PartnerCoupon>(`/partner/coupons/${id}/status`, { status });
+  return apiPost<PartnerCoupon>(`/partner/coupons/${id}/status`, { status }, { _generation: generation });
 }
 
 /** Бизнес гасит код клиента у себя. Ответ: имя держателя (без телефона/гео). */
