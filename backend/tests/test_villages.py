@@ -223,6 +223,29 @@ def test_cache_sees_new_settlements(iso_session):
     assert len(geo.search_settlements(iso_session, "Перв")) == 2
 
 
+def test_search_settlements_requires_the_explicit_district(iso_session):
+    iso_session.add_all([
+        Settlement(name_ru="Тестовка", region="РБ", kind="village",
+                   district="Первый р-н", lat=54.1, lng=56.1),
+        Settlement(name_ru="Тестовка", name_ba="Һынау", region="РБ", kind="village",
+                   district="Второй р-н", lat=54.2, lng=56.2),
+        Settlement(name_ru="Кусей", name_ba="Күсей (йылға)", region="РБ", kind="village",
+                   district="Третий р-н", lat=54.3, lng=56.3),
+    ])
+    iso_session.commit()
+
+    matches = geo.search_settlements(iso_session, "Тестовка (Второй р-н)", limit=1)
+    assert [(row.district, row.lat) for row in matches] == [("Второй р-н", 54.2)]
+    assert geo.search_settlements(iso_session, "Һынау (Второй р-н)") == matches
+    assert geo.search_settlements(iso_session, "Тестовка (Третий р-н)") == []
+    assert {row.district for row in geo.search_settlements(iso_session, "Тест")} == {
+        "Первый р-н", "Второй р-н",
+    }
+    literal = geo.search_settlements(iso_session, "Күсей (йылға)")
+    assert [(row.name_ba, row.lat) for row in literal] == [("Күсей (йылға)", 54.3)]
+    assert geo.search_settlements(iso_session, "Күсей (йылға) (Третий р-н)") == literal
+
+
 # ============================ district в payload/выдаче ============================
 def test_settlement_payload_includes_district(iso_session):
     iso_session.add(Settlement(name_ru="Асяново", region="РБ", kind="village",

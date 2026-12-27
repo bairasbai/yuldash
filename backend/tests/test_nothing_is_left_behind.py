@@ -22,9 +22,9 @@ from __future__ import annotations
 import pytest
 from sqlmodel import Session, select
 
+from app import storage
 from app.db import engine
 from app.models import ReferralBonus, Ride, User, UserRole
-from app.storage import get_storage
 from app.timeutil import utcnow
 
 from test_api import _ride
@@ -34,7 +34,7 @@ M4A = b"\x00\x00\x00\x20ftypM4A " + b"\x00" * 100
 
 
 def _файлы(uid: int) -> list[str]:
-    st = get_storage()
+    st = storage.get_storage()
     return [k for area in ("voice", "chat", "docs", "evidence") for k in st.iter_owned([area], uid)]
 
 
@@ -77,17 +77,28 @@ def test_удаление_аккаунта_забирает_эти_файлы(cl
     )
 
 
-def test_чужие_файлы_удаление_не_трогает(client, user_factory):
+def test_чужие_файлы_удаление_не_трогает(client, user_factory, tmp_path, monkeypatch):
     """Обратная сторона: уборка по префиксу не должна задеть соседа."""
+    monkeypatch.setattr(storage, "MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(storage, "PRIVATE_DIR", str(tmp_path / "private"))
+    monkeypatch.setattr(storage, "_storage", storage.LocalStorage())
     уходит = user_factory("СледУходит2")
     остаётся = user_factory("СледОстаётся")
-    client.post("/voice", headers=остаётся["auth"], files={"file": ("v.m4a", M4A, "audio/mp4")})
-    client.post("/voice", headers=уходит["auth"], files={"file": ("v.m4a", M4A, "audio/mp4")})
-    было_у_соседа = len(_файлы(остаётся["id"]))
 
-    client.post("/me/delete", headers=уходит["auth"], json={"confirm": "УДАЛИТЬ"})
+    for человек in (остаётся, уходит):
+        ответ = client.post("/voice", headers=человек["auth"], files={"file": ("v.m4a", M4A, "audio/mp4")})
+        assert ответ.status_code == 200, ответ.text
 
-    assert len(_файлы(остаётся["id"])) == было_у_соседа, "удаление задело файлы постороннего"
+    было_у_соседа = _файлы(остаётся["id"])
+    было_у_уходящего = _файлы(уходит["id"])
+    assert len(было_у_соседа) == 1
+    assert len(было_у_уходящего) == 1
+
+    удаление = client.post("/me/delete", headers=уходит["auth"], json={"confirm": "УДАЛИТЬ"})
+
+    assert удаление.status_code == 200, удаление.text
+    assert _файлы(уходит["id"]) == []
+    assert _файлы(остаётся["id"]) == было_у_соседа, "удаление задело файлы постороннего"
 
 
 @pytest.fixture

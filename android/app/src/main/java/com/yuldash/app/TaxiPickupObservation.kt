@@ -12,6 +12,17 @@ import kotlinx.coroutines.delay
 // UI age cap only: it says nothing about the lifetime of the fare or a driver's heartbeat.
 private const val PICKUP_HINT_MAX_AGE_MS = 30_000L
 
+internal fun taxiPriceLockRemainingMs(
+    startedAtMs: Long,
+    priceLockedSec: Int,
+    nowMs: Long = SystemClock.elapsedRealtime(),
+): Long {
+    if (priceLockedSec <= 0) return Long.MAX_VALUE
+    val age = nowMs - startedAtMs
+    if (age < 0L) return 0L
+    return (priceLockedSec * 1_000L - age).coerceAtLeast(0L)
+}
+
 @Composable
 internal fun pickupObservationIsRecent(startedAtMs: Long?, resumed: Boolean): Boolean {
     var expired by remember(startedAtMs) { mutableStateOf(false) }

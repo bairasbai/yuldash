@@ -605,6 +605,7 @@ def boost_create(body: BoostIn, user: User = Depends(current_user), session: Ses
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
     title, amount_kop, _hours = plan
     # Двойной тап / повтор после обрыва сети не должен плодить счета. Раньше каждый вызов
     # создавал НОВЫЙ платёж: человек видел три разных QR на одну поездку и мог заплатить
@@ -624,13 +625,13 @@ def boost_create(body: BoostIn, user: User = Depends(current_user), session: Ses
     reused = payment is not None
     if payment is None:
         payment = Payment(user_id=user.id, purpose="boost", ride_id=ride.id, tier=body.tier,
-                          amount_kop=amount_kop)
+                          amount_kop=amount_kop, method=method)
         session.add(payment)
         session.commit()
         session.refresh(payment)
 
     # СБП-перевод по номеру: платёж висит pending, активирует админ после получения денег.
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {
@@ -678,15 +679,16 @@ def donate_create(body: DonateIn, user: User = Depends(current_user), session: S
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
     payment = _reuse_fresh_pending(session, user.id, "donate", amount * 100)
     reused = payment is not None
     if payment is None:
-        payment = Payment(user_id=user.id, purpose="donate", amount_kop=amount * 100)
+        payment = Payment(user_id=user.id, purpose="donate", amount_kop=amount * 100, method=method)
         session.add(payment)
         session.commit()
         session.refresh(payment)
 
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {
@@ -731,16 +733,17 @@ def support_donate(body: SupportDonateIn, user: User = Depends(current_user), se
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
     payment = _reuse_fresh_pending(session, user.id, "support", amount_kop)
     reused = payment is not None
     if payment is None:
-        payment = Payment(user_id=user.id, purpose="support", amount_kop=amount_kop)
+        payment = Payment(user_id=user.id, purpose="support", amount_kop=amount_kop, method=method)
         session.add(payment)
         session.commit()
         session.refresh(payment)
 
     # СБП-перевод по номеру: платёж висит pending, подтверждает админ после получения денег.
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {

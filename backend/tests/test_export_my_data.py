@@ -28,14 +28,15 @@ def _ride(s, driver_id, frm="Баймаҡ", to="Сибай"):
 
 def test_export_is_readable_text_with_a_filename(client, user_factory):
     """Отдаём готовый текст и имя файла — приложению остаётся его сохранить."""
-    u = user_factory("ExportNewbie")
+    name = "ExportNewbie"
+    u = user_factory(name)
 
     r = client.get("/me/export", headers=u["auth"])
     assert r.status_code == 200, r.text
     d = r.json()
     assert d["filename"].endswith(".txt")
     assert "МОИ ДАННЫЕ В ЮЛДАШЕ" in d["text"]
-    assert u["name"] in d["text"] if u.get("name") else True
+    assert f"Имя: {name}" in d["text"].splitlines()
 
 
 def test_profile_and_rides_are_inside(client, user_factory):

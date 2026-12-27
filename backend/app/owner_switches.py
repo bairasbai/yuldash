@@ -92,6 +92,8 @@ def sms_notice_blockers() -> tuple[str, ...]:
 
 def switch_state(key: str, row: AppSetting | None, *, paid_enabled: bool,
                  card_test_configured: bool = False) -> SwitchState:
+    if key not in SWITCH_KEYS:
+        return SwitchState(None, False, ("switch_not_found",))
     if row is None:
         return SwitchState(None, False, ("switch_storage_unavailable",))
     if key == CARD_PAYMENTS_SWITCH:
