@@ -544,7 +544,11 @@ class ApiClientEndpointContractTest {
             strictEmptyReason = "квитанция без точной брони, поездки и роли не подтверждает собственную историю") {
             ApiClient.getTripReceipt(bookingId = 1) },
         Ep("instantRoadsideHelp", "POST", "/instant/orders/1/stuck") { ApiClient.instantRoadsideHelp(orderId = 1, lat = null, lng = null) },
-        Ep("waitForDriver", "POST", "/instant/orders/1/wait") { ApiClient.waitForDriver(orderId = 1) },
+        Ep(
+            "waitForDriver", "POST", "/instant/orders/1/wait",
+            okBody = """{"ok":true,"wait_until":"2099-01-01T12:00:00","wait_minutes":3,"order":{"id":1,"role":"passenger","status":"expired"}}""",
+            strictEmptyReason = "Без срока ожидания нельзя подтвердить постановку в очередь",
+        ) { ApiClient.waitForDriver(orderId = 1) },
         Ep("getInstantReceipt", "GET", "/instant/orders/1/receipt") { ApiClient.getInstantReceipt(orderId = 1) },
         Ep("instantCashReceived", "POST", "/instant/orders/1/cash-received") { ApiClient.instantCashReceived(orderId = 1) },
         Ep("instantLostItem", "POST", "/instant/orders/1/lost-item") { ApiClient.instantLostItem(orderId = 1) },
