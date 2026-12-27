@@ -72,12 +72,18 @@ internal fun JSONObject.allowsInstantReceiptRating(): Boolean =
     (opt("role") == "passenger" && !has("can_rate")) || allowsInstantRating()
 
 internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
+    val driverReleased = has("driver_released")
+    if (driverReleased) {
+        require(length() == 6 && opt("driver_released") == true && opt("role") == "driver" &&
+            opt("status") == "cancelled" && opt("from_text") == "" && opt("to_text") == "")
+    }
     val from = readRoutePoint("from_lat", "from_lng")
     val to = readRoutePoint("to_lat", "to_lng")
     return InstantOrderDto(
         id = (opt("id") as? Int)?.takeIf { it > 0 } ?: 0,
         status = optString("status"),
         role = optString("role"),
+        driverReleased = driverReleased,
         priceConsent = if (opt("role") == "passenger") optJSONObject("price_consent")?.toTaxiConsent() else null,
         priceConsentWaiting = opt("price_consent_waiting") == true,
         priceConsentApprovedKop = (opt("price_consent_approved_kop") as? Int)

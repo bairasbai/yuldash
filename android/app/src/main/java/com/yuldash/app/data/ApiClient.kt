@@ -3124,6 +3124,7 @@ object ApiClient {
         reason: String = "",
         expectedGeneration: Long? = null,
         maxCancelFeeKop: Int? = null, // Водитель отменяет без согласования цены пассажира.
+        singleAttempt: Boolean = false,
     ): Result<InstantOrderDto> {
         val body = JSONObject().put("reason", reason)
         if (maxCancelFeeKop != null) {
@@ -3131,8 +3132,8 @@ object ApiClient {
             body.put("max_cancel_fee_kop", maxCancelFeeKop)
         }
         return call("POST", "/instant/orders/$id/cancel", body, auth = true,
-            expectedGeneration = expectedGeneration, retryOnNetwork = maxCancelFeeKop == null,
-            singleAttemptMutation = maxCancelFeeKop != null)
+            expectedGeneration = expectedGeneration, retryOnNetwork = !singleAttempt && maxCancelFeeKop == null,
+            singleAttemptMutation = singleAttempt || maxCancelFeeKop != null, withoutAuthReplay = singleAttempt)
             .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_cancel") }
     }
@@ -5999,6 +6000,7 @@ data class InstantOrderDto(
     val priceConsentWaiting: Boolean = false,
     val priceConsentApprovedKop: Int? = null,
     val stopRevision: Int? = null,
+    val driverReleased: Boolean = false,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100

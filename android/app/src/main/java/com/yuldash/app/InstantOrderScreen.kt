@@ -6840,19 +6840,21 @@ internal fun InstantDriverTripScreen(
     var order by remember(orderId, initialOrder) { mutableStateOf(initialOrder) }
     val driverSession = remember(orderId) { ApiClient.queueSessionGeneration() }
     val activeGeneration by ApiClient.sessionChanges.collectAsState()
+    val currentOrderId by rememberUpdatedState(orderId)
+    var checkingCancel by remember(orderId) { mutableStateOf(false) }
     fun ownsTrip(snapshot: InstantOrderDto) = ApiClient.isCurrentSession(driverSession) &&
         snapshot.matchesDriverTrip(orderId, ApiClient.myUserId())
-    fun canAct(shown: InstantOrderDto) = shown.isActive && ownsTrip(shown) &&
+    fun canAct(shown: InstantOrderDto) = !checkingCancel && shown.isActive && ownsTrip(shown) &&
         order?.let { it.status == shown.status && ownsTrip(it) } == true
     val latestOrder by rememberUpdatedState(order)
     var decidingRoute by remember(orderId) { mutableStateOf(false) }
     var changingStop by remember(orderId) { mutableStateOf(false) }
     var orderReadRevision by remember(orderId) { mutableIntStateOf(0) }
     var loading by remember(orderId, initialOrder) { mutableStateOf(initialOrder == null) }
-    var busy by remember { mutableStateOf(false) }
-    var confirmNoShow by remember { mutableStateOf(false) }
-    var confirmCancel by remember { mutableStateOf(false) }
-    var actionError by remember { mutableStateOf<String?>(null) }
+    var busy by remember(orderId) { mutableStateOf(false) }
+    var confirmNoShow by remember(orderId) { mutableStateOf(false) }
+    var confirmCancel by remember(orderId) { mutableStateOf(false) }
+    var actionError by remember(orderId) { mutableStateOf<String?>(null) }
     val actionFailMsg = appText(
         "Не получилось обновить поездку. Проверь сеть и повтори.",
         "Сәфәрҙе яңыртып булманы. Селтәрҙе тикшереп ҡабатла.",
@@ -6861,8 +6863,14 @@ internal fun InstantDriverTripScreen(
     var loadError by remember { mutableStateOf(false) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
+    fun releaseDriver() {
+        ApiClient.forgetTaxiDriverOrder(driverSession, orderId)
+        order = null
+        onFinished()
+    }
+
     // Первый GET, ручной повтор и опрос идут последовательно. Возврат на экран читает сразу.
-    RepeatWhileVisible(orderId, reloadTick, observeRemote, initialOrder) {
+    RepeatWhileVisible(orderId, reloadTick, observeRemote, initialOrder, checkingCancel) {
         if (!observeRemote) {
             order = initialOrder
             loading = false
@@ -6872,16 +6880,36 @@ internal fun InstantDriverTripScreen(
         if (order == null) loading = true
         fun canRefresh() = !busy && !decidingRoute && !changingStop
         while (isActive && ApiClient.isCurrentSession(driverSession)) {
-            if (canRefresh()) {
+            if (order?.isTerminal == true) break
+            if (checkingCancel && canRefresh()) {
+                val outcome = checkDriverCancellation(orderId, driverSession)
+                if (!isActive || currentOrderId != orderId || !ApiClient.isCurrentSession(driverSession)) return@RepeatWhileVisible
+                when (outcome) {
+                    DriverCancelCheck.Unknown -> Unit
+                    DriverCancelCheck.Released -> {
+                        releaseDriver()
+                        return@RepeatWhileVisible
+                    }
+                    is DriverCancelCheck.Owned -> {
+                        order = outcome.order
+                        checkingCancel = false
+                        return@RepeatWhileVisible
+                    }
+                }
+            } else if (canRefresh()) {
                 val revision = orderReadRevision
-                val result = ApiClient.getInstantOrder(orderId, driverSession)
+                val result = ApiClient.getInstantOrder(orderId, driverSession, freshRead = true)
                 if (!isActive || !ApiClient.isCurrentSession(driverSession)) return@RepeatWhileVisible
                 if (revision == orderReadRevision && canRefresh()) {
                     result.onSuccess { detail ->
                         order = detail.takeIf(::ownsTrip)
                         loadError = order == null
                     }.onFailure { e ->
-                        if (e is ApiException && e.status in setOf(401, 403, 404)) order = null
+                        if (order?.isActive == true && e is ApiException && e.status in setOf(403, 404)) {
+                            confirmCancel = false
+                            confirmNoShow = false
+                            checkingCancel = true
+                        } else if (e is ApiException && e.status in setOf(401, 403, 404)) order = null
                         loadError = (e as? ApiException)?.status?.let { it >= 500 || it == 408 || it == 429 } ?: true
                     }
                     loading = false
@@ -7206,20 +7234,24 @@ internal fun InstantDriverTripScreen(
                             AnimatedVisibility(visible = noShowReady, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                                 OutlinedButton(
                                     onClick = { confirmNoShow = true },
+                                    enabled = !busy && !checkingCancel,
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                 ) {
                                     Text(appText("Пассажир не вышел", "Пассажир сыҡманы"), color = CanonRed, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            if (actionError != null) {
+                            if (checkingCancel) {
+                                Text(appText("Уточняем, отменилась ли поездка. Проверь связь.",
+                                    "Сәфәрҙең кире алыныуын тикшерәбеҙ. Бәйләнеште тикшер."), color = CanonMuted, style = CanonCaption)
+                            } else if (actionError != null) {
                                 Text(actionError!!, color = CanonRed, fontSize = 14.sp)
                             }
                             // SOS (B7b-2): безопасность водителя — тоже продукт (обе стороны заказа).
                             InstantSafetyRow(orderId = current.id)
                             TextButton(
-                                onClick = { if (!busy) confirmCancel = true },
-                                enabled = !busy,
+                                onClick = { if (!busy && !checkingCancel) confirmCancel = true },
+                                enabled = !busy && !checkingCancel,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) { Text(appText("Отменить заказ", "Заказды кире алыу"), color = CanonRed) }
                         }
@@ -7231,7 +7263,7 @@ internal fun InstantDriverTripScreen(
                         ) {
                             Button(
                                 onClick = { advanceTrip(current) },
-                                enabled = !busy && !decidingRoute && !changingStop && nextStatus.isNotBlank(),
+                                enabled = !busy && !checkingCancel && !decidingRoute && !changingStop && nextStatus.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                                 shape = InstantControlShape,
                                 colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
@@ -7251,95 +7283,41 @@ internal fun InstantDriverTripScreen(
         }
     }
     val activeOrder = order?.takeIf(::canAct)
-    if (confirmCancel && activeOrder != null) {
-        AlertDialog(
-            onDismissRequest = { if (!busy) confirmCancel = false },
-            containerColor = CanonSurface,
-            title = { Text(appText("Отменить поездку?", "Сәфәрҙе кире алаһыңмы?"), color = CanonText, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    if (activeOrder.status == "onboard") {
-                        appText(
-                            "Пассажир уже в машине. Отменяй только если продолжать небезопасно; после этого открой спор или поддержку.",
-                            "Пассажир машинала инде. Дауам итеү хәүефле булһа ғына кире ал; һуңынан бәхәс йәки ярҙам ас.",
+    if ((confirmCancel || confirmNoShow) && activeOrder != null) {
+        val noShow = confirmNoShow
+        TaxiDriverCancellationDialog(
+            noShow = noShow,
+            onboard = activeOrder.status == "onboard",
+            enabled = !busy && !decidingRoute && !changingStop,
+            onDismiss = { confirmCancel = false; confirmNoShow = false },
+            onConfirm = confirm@{
+                if (busy || decidingRoute || changingStop || !canAct(activeOrder)) return@confirm
+                confirmCancel = false
+                confirmNoShow = false
+                actionError = null
+                busy = true
+                val revision = ++orderReadRevision
+                scope.launch {
+                    try {
+                        if (currentOrderId != orderId || !canAct(activeOrder)) return@launch
+                        val result = ApiClient.instantCancel(
+                            orderId, if (noShow) "no_show" else "driver_cancel",
+                            expectedGeneration = driverSession, singleAttempt = true,
                         )
-                    } else {
-                        // Про паузу говорим ЗАРАНЕЕ (разбор №2): с этой версии несколько
-                        // отменённых принятых заказов подряд ставят офферы на паузу. Наказание,
-                        // о котором человек узнаёт постфактум, читается как поломка приложения —
-                        // а он всего лишь не знал правила. Один раз — ничего не будет, и это
-                        // тоже сказано прямо, чтобы честная отмена не выглядела угрозой.
-                        appText(
-                            "Пассажир получит уведомление, заказ закроется. Это действие нельзя отменить. " +
-                                "Один раз — ничего страшного, но если отменять принятые заказы часто, " +
-                                "новые заказы какое-то время приходить не будут.",
-                            "Пассажирға хәбәр бара, заказ ябыла. Был эште кире ҡайтарып булмай. " +
-                                "Бер тапҡыр — бер ни ҙә булмай, әммә ҡабул ителгән заказдарҙы йыш кире алһаң, " +
-                                "яңы заказдар бер аҙ ваҡыт килмәйәсәк.",
-                        )
-                    },
-                    color = CanonMuted,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        if (busy || decidingRoute || changingStop) return@TextButton
-                        orderReadRevision++
-                        busy = true
-                        actionError = null
-                        scope.launch {
-                            if (!canAct(activeOrder)) { busy = false; return@launch }
-                            ApiClient.instantCancel(orderId, reason = "driver_cancel")
-                                .onSuccess { order = it; confirmCancel = false }
-                                .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
-                            busy = false
+                        if (!isActive || currentOrderId != orderId || revision != orderReadRevision ||
+                            !ApiClient.isCurrentSession(driverSession)) return@launch
+                        val final = result.getOrNull()?.takeIf { it.id == orderId && it.status == "cancelled" && it.role == "driver" }
+                        when {
+                            final?.driverReleased == true -> releaseDriver()
+                            final != null && ownsTrip(final) -> order = final
+                            else -> {
+                                actionError = (result.exceptionOrNull() as? ApiException)?.message ?: actionFailMsg
+                                checkingCancel = true
+                            }
                         }
-                    },
-                ) { Text(appText("Отменить поездку", "Сәфәрҙе кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { confirmCancel = false }) {
-                    Text(appText("Продолжить поездку", "Сәфәрҙе дауам итеү"), color = CanonGreen2, fontWeight = FontWeight.Bold)
-                }
-            },
-        )
-    }
-    if (confirmNoShow && activeOrder != null) {
-        AlertDialog(
-            onDismissRequest = { confirmNoShow = false },
-            containerColor = CanonSurface,
-            title = { Text(appText("Пассажир не вышел?", "Пассажир сыҡманымы?"), color = CanonText, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    appText(
-                        "Заказ закроется, пассажиру зафиксируется плата за подачу. Позвони ему перед этим — вдруг уже бежит.",
-                        "Заказ ябыла, пассажирға килеү хаҡы яҙыла. Тәүҙә шылтыратып ҡара — бәлки, йүгереп килә лә.",
-                    ),
-                    color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (busy || decidingRoute || changingStop) return@TextButton
-                    busy = true
-                    orderReadRevision++
-                    confirmNoShow = false
-                    scope.launch {
-                        if (!canAct(activeOrder)) { busy = false; return@launch }
-                        ApiClient.instantCancel(orderId, reason = "no_show")
-                            .onSuccess { order = it; actionError = null }
-                            .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
+                    } finally {
                         busy = false
                     }
-                }) { Text(appText("Да, не вышел", "Эйе, сыҡманы"), color = CanonRed, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmNoShow = false }) {
-                    Text(appText("Ещё подожду", "Тағы көтәм"), color = CanonGreen2, fontWeight = FontWeight.Bold)
                 }
             },
         )
