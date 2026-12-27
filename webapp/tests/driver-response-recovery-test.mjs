@@ -18,7 +18,7 @@ for (const language of ["ru", "ba"]) {
   const lost = ru ? "Ответ потерян" : "Яуап юғалды";
   const open = ru ? "Открыть бронь" : "Бронде асыу";
   const accept = ru ? "Согласиться на 450 ₽" : "450 һ менән килешеү";
-  const Screen = await bundleComponent("src/screens/DriverResponsesScreen.tsx", { mocks: {
+  const Screen = await bundleComponent("src/screens/DriverResponsesScreen.tsx", { real: ["/utils/format"], mocks: {
     "/i18n/lang": langMock(language),
     "react-router-dom": "export const useNavigate=()=>path=>globalThis.__driverRecovery.routes.push(path);",
     "/api/client": `export class ApiError extends Error {} globalThis.__driverRecovery.ApiError=ApiError;
@@ -29,15 +29,41 @@ for (const language of ["ru", "ba"]) {
       export async function fetchMyResponses(signal) { h.reads.push(signal); return h.fetch(); }
       export const isResponseBookingId=h.isBookingId;
       export async function declineResponse(id) { h.declines.push(id); return h.decline(); }
-      export const parseBargainHistory=()=>[], counterOffer=()=>{},
+      export const parseBargainHistory=()=>[], counterOffer=(id, price)=>{ h.counters.push([id, price]); return Promise.resolve({ok:true}); },
         withdrawResponse=()=>{}, getRequestTravelerOffer=()=>{}, consentToRequestTraveler=()=>{};`,
   } });
   // Reuse the bundled ApiError so this follows the transport-error path and preserves its message.
   const reset = () => {
-    h.generation = "driver"; h.accepts = []; h.routes = []; h.reads = []; h.declines = [];
+    h.generation = "driver"; h.accepts = []; h.routes = []; h.reads = []; h.declines = []; h.counters = [];
     h.accept = async () => { throw new h.ApiError(lost); }; h.decline = async () => {};
     h.fetch = async () => [offer]; h.lost = lost;
   };
+  await t.test(language + ": встречное предложение хранит введённый текст и отправляет точную сумму", async () => {
+    reset();
+    const page = mount(Screen);
+    try {
+      await page.settle();
+      const propose = () => button(page.tree, ru ? "Предложить" : "Тәҡдим итеү");
+      const input = () => all(page.tree).find(node => node.type === "input");
+      button(page.tree, ru ? "Своя цена" : "Үҙ хаҡым").props.onClick();
+      await page.settle();
+      for (const value of ["120.5", "", "0", "120,5", "-120", "1e2", "100001"]) {
+        input().props.onChange({target: {value}});
+        await page.settle();
+        assert.equal(input().props.value, value);
+        assert.equal(propose().props.disabled, true, value);
+        await propose().props.onClick();
+      }
+      assert.deepEqual(h.counters, []);
+      input().props.onChange({target: {value: "100000"}});
+      await page.settle();
+      assert.equal(propose().props.disabled, false);
+      await propose().props.onClick();
+      await page.settle();
+      assert.deepEqual(h.counters, [[offer.id, 100000]]);
+    } finally { page.unmount(); }
+  });
+
   async function acceptOnce(page) {
     const action = all(page.tree).find(n => n.type === "button" && n.props?.className === "btn-primary");
     assert(action);
