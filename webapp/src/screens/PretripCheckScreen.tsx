@@ -18,14 +18,17 @@ import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconHeart, IconShield, IconWarn, IconWheel } from "../components/Icons";
 import { formatWhen } from "../utils/format";
+import { useVisibleInterval } from "../utils/useVisibleInterval";
 
 type Status = "loading" | "error" | "soon" | "ready";
 type PretripDraft = { health: boolean; car: boolean; sober: boolean; note: string };
+type PretripReadMode = "initial" | "verify" | "refresh";
+type PretripRead = { mode: PretripReadMode; controller: AbortController };
 type PretripView = {
   owner: NonNullable<ReturnType<typeof getAccountSession>>;
   lifetime: AbortController;
   status: Status;
-  reading: boolean;
+  reading: PretripRead | null;
   confirming: boolean;
   confirmed: boolean;
   uncertain: boolean;
@@ -75,42 +78,53 @@ export default function PretripCheckScreen() {
   const ownsScreen = useCallback((view: PretripView) =>
     screen.current === view && !view.lifetime.signal.aborted && isAccountSession(view.owner), []);
 
-  const load = useCallback(async (view: PretripView, verify = false) => {
+  const load = useCallback(async (view: PretripView, mode: PretripReadMode = "initial") => {
     if (!ownsScreen(view) || view.reading || view.confirming) return;
-    view.reading = true;
+    const read = { mode, controller: new AbortController() };
+    view.reading = read;
+    const ownsRead = () => ownsScreen(view) && view.reading === read;
     const updateStatus = (next: Status) => {
       view.status = next;
       setStatus(next);
     };
-    if (verify) {
+    if (mode === "verify") {
       setChecking(true);
       setCheckFailed(false);
-    } else updateStatus("loading");
+    } else if (mode === "initial") updateStatus("loading");
 
     try {
-      const result = await fetchPretrip(view.lifetime.signal, {
+      const result = await fetchPretrip(read.controller.signal, {
         owner: view.owner,
-        allowAttempt: async () => ownsScreen(view) && view.reading,
+        allowAttempt: async () => ownsRead(),
       });
-      if (!ownsScreen(view)) return;
+      if (!ownsRead()) return;
       if (!validPretrip(result)) throw new TypeError("Invalid pretrip state");
-      if (!verify || !result.confirmed) {
-        view.draft = verify ? { ...view.draft } : { ...emptyDraft, note: result.note };
+      if (mode === "initial") {
+        view.draft = { ...emptyDraft, note: result.note };
         setDraft(view.draft);
+      } else if (mode === "verify" && !result.confirmed) {
+        view.draft = { ...view.draft };
+        setDraft(view.draft);
+      } else if (mode === "refresh" && view.confirmed !== result.confirmed) {
+        view.draft = { ...emptyDraft };
+        setDraft(view.draft);
+        setErr("");
       }
       view.confirmed = result.confirmed;
       view.uncertain = false;
       setUnknown(false);
+      setCheckFailed(false);
       setState(result);
       updateStatus("ready");
     } catch (failure) {
-      if (!ownsScreen(view)) return;
-      if (verify) setCheckFailed(true);
-      else updateStatus(failure instanceof ApiError && [403, 404].includes(failure.status) ? "soon" : "error");
+      if (!ownsRead()) return;
+      if (mode === "initial") {
+        updateStatus(failure instanceof ApiError && [403, 404].includes(failure.status) ? "soon" : "error");
+      } else setCheckFailed(true);
     } finally {
-      if (ownsScreen(view)) {
-        view.reading = false;
-        if (verify) setChecking(false);
+      if (ownsRead()) {
+        view.reading = null;
+        if (mode === "verify") setChecking(false);
       }
     }
   }, [ownsScreen]);
@@ -128,16 +142,24 @@ export default function PretripCheckScreen() {
     if (!owner || owner.userId !== userId || owner.generation !== generation || !isAccountSession(owner)) return;
 
     const view: PretripView = {
-      owner, lifetime: new AbortController(), status: "loading", reading: false,
+      owner, lifetime: new AbortController(), status: "loading", reading: null,
       confirming: false, confirmed: false, uncertain: false, draft: emptyDraft,
     };
     screen.current = view;
     void load(view);
     return () => {
       screen.current = null;
+      view.reading?.controller.abort();
       view.lifetime.abort();
     };
   }, [userId, generation, load]);
+
+  function refreshStatus() {
+    const view = screen.current;
+    if (view?.status === "ready" && !view.uncertain) void load(view, "refresh");
+  }
+
+  useVisibleInterval(30_000, refreshStatus, status === "ready" && !unknown);
 
   const renderedView = screen.current;
   const visibleStatus = renderedView?.owner.userId === userId && renderedView?.owner.generation === generation
@@ -148,7 +170,7 @@ export default function PretripCheckScreen() {
 
   function editable(view: PretripView | null): view is PretripView {
     return view !== null && ownsScreen(view) && view.status === "ready" && view.draft === draft &&
-      !view.confirmed && !view.confirming && !view.uncertain && !view.reading;
+      !view.confirmed && !view.confirming && !view.uncertain && (!view.reading || view.reading.mode === "refresh");
   }
 
   function edit<K extends keyof PretripDraft>(field: K, value: PretripDraft[K]) {
@@ -161,13 +183,16 @@ export default function PretripCheckScreen() {
     const view = renderedView;
     if (!view || !ownsScreen(view) || view.draft !== draft ||
         !(verify ? view.uncertain : view.status === "error")) return;
-    void load(view, verify);
+    void load(view, verify ? "verify" : "initial");
   }
 
   async function confirm() {
     const view = renderedView;
     if (!allChecked || !editable(view)) return;
     view.confirming = true;
+    const read = view.reading;
+    view.reading = null;
+    read?.controller.abort();
     setBusy(true);
     setErr("");
     let attempted = false;
@@ -190,6 +215,7 @@ export default function PretripCheckScreen() {
       if (!ownsScreen(view)) return;
       if (!validPretrip(result) || !result.confirmed) throw new TypeError("Missing pretrip confirmation");
       view.confirmed = true;
+      setCheckFailed(false);
       setState(result);
     } catch (failure) {
       if (!ownsScreen(view)) return;
@@ -259,7 +285,9 @@ export default function PretripCheckScreen() {
 
         {visibleStatus === "ready" && state && (
           <>
-            {state.confirmed ? (
+            {state.confirmed && checkFailed ? (
+              <ErrorState onRetry={refreshStatus} />
+            ) : state.confirmed ? (
               /* PretripDoneCard: печать вырастает, заголовок 19 Bold, пожелание, время отметки. */
               <section className="pretrip-done">
                 <span className="pretrip-done__seal" aria-hidden><IconCheck size={32} /></span>
@@ -347,16 +375,16 @@ export default function PretripCheckScreen() {
                       <button type="button" className="btn-soft" onClick={() => retry(true)} disabled={checking}>
                         {checking ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Проверить статус", "Торошто тикшереү")}
                       </button>
-                      {checkFailed && (
-                        <p className="docs-notice is-error" role="status">
-                          {appText("Не получилось проверить статус.", "Торошто тикшереп булманы.")}
-                        </p>
-                      )}
                     </>
                   ) : (
                     <button type="button" className="btn-primary submit-btn" onClick={confirm} disabled={!allChecked || busy}>
                       {busy ? appText("Отмечаем…", "Билдәләйбеҙ…") : appText("Подтвердить готовность", "Әҙерлекте раҫлау")}
                     </button>
+                  )}
+                  {checkFailed && (
+                    <p className="docs-notice is-error" role="status">
+                      {appText("Не получилось проверить статус.", "Торошто тикшереп булманы.")}
+                    </p>
                   )}
                   {!allChecked && (
                     <p className="dl-blocked pretrip-confirm__hint">

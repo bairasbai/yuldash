@@ -26,7 +26,7 @@ const transport = "export const ApiError=globalThis.neon285Error;" +
   "export const getSessionGeneration=()=>getAccountSession().generation;" +
   "export const isAccountSession=o=>o.generation===getSessionGeneration()&&o.userId===getAccountSession().userId;" +
   "export const apiGet=(path)=>{test().wire.push({method:'GET',path});return test().read();};" +
-  "export async function apiCommand(path,owner,opts){if(!isAccountSession(owner)||opts.signal?.aborted||!await opts.allowAttempt())throw new ApiError(409);return apiGet(path);}" +
+  "export async function apiCommand(path,owner,opts){if(!isAccountSession(owner)||opts.signal?.aborted||!await opts.allowAttempt())throw new ApiError(409);test().readSignal=opts.signal;return apiGet(path);}" +
   "export async function apiPost(path,body,opts){await test().beforeWire();opts?.beforePost?.();" +
   "test().wire.push({method:'POST',path,body,oneShot:opts?.oneShot}); return test().post();}";
 const fields = tree => all(tree).filter(node => node.props?.role === "checkbox");
@@ -46,6 +46,7 @@ async function open(language, options = {}) {
       "/i18n/lang": langMock(language),
       "/auth/AuthProvider": "export const useAuth=()=>({status:'authed',user:{id:globalThis.neon285.authed.userId}});",
       "/utils/sessionCredentials": "export const subscribeSessionChanges=()=>()=>{};",
+      "/utils/useVisibleInterval": "export const useVisibleInterval=(_ms,run,enabled=true)=>{globalThis.neon285.refresh=enabled?run:null;};",
       "/api/client": transport, "./client": transport,
     },
   });
@@ -266,5 +267,81 @@ for (const stamp of ["2026-01-11T12:00:00.123456", "2026-01-11T12:00:00.123456+0
     f.view.unmount();
   });
 }
+
+for (const language of Object.keys(words)) {
+  await checks.test(language + " refreshes a visible confirmation and opens a reset form when the shift ends", async () => {
+    const f = await open(language);
+    const tick = () => {
+      assert.equal(typeof f.state.refresh, "function", "the open form must check the current shift");
+      f.state.refresh();
+    };
+    f.state.read = async () => confirmed;
+    tick();
+    await f.view.settle();
+    assert.ok(text(f.view.tree).includes(f.label.done));
+
+    f.state.read = async () => {
+      if (language === "ru") throw new FixtureError(503);
+      return { ...confirmed, day: "2026-02-31" };
+    };
+    tick();
+    await f.view.settle();
+    assert.ok(!text(f.view.tree).includes(f.label.done), "a failed read must retire the old confirmation");
+    const errorCard = all(f.view.tree).find(node => node.type === "ErrorState");
+    assert.ok(errorCard);
+
+    f.state.read = async () => ({ ...confirmed, confirmed: false });
+    if (language === "ru") errorCard.props.onRetry();
+    else tick();
+    await f.view.settle();
+    assert.ok(!text(f.view.tree).includes(f.label.done));
+    assert.equal(fields(f.view.tree).length, 3);
+    assert.ok(fields(f.view.tree).every(input => input.props["aria-checked"] === false));
+    assert.equal(noteField(f.view.tree).props.value, "");
+    assert.equal(f.requests("GET").length, 4);
+    assert.equal(f.requests("POST").length, 0);
+    f.view.unmount();
+  });
+}
+
+await checks.test("the driver's confirmation supersedes a slow background read", async () => {
+  const f = await open("ru");
+  await f.select();
+  const run = f.state.refresh;
+  assert.equal(typeof run, "function");
+  run();
+  await f.view.settle();
+  assert.ok(fields(f.view.tree).every(input => input.props["aria-checked"]));
+  assert.ok(noteField(f.view.tree).props.value.includes("Фиктивная заметка"));
+
+  const held = deferred();
+  f.state.read = () => held.promise;
+  run();
+  await f.view.settle();
+  const background = f.state.readSignal;
+  await button(f.view.tree, f.label.confirm).props.onClick();
+  await f.view.settle();
+  assert.equal(background.aborted, true);
+  assert.equal(f.requests("POST").length, 1);
+
+  held.resolve(initial);
+  await f.view.settle();
+  assert.ok(text(f.view.tree).includes(f.label.done));
+  f.view.unmount();
+});
+
+await checks.test("background refresh keeps a pending one-shot confirmation in manual verification", async () => {
+  const f = await open("ru", { post: async () => { throw new FixtureError(503); } });
+  await (await f.select())();
+  await f.view.settle();
+  assert.ok(button(f.view.tree, f.label.check));
+  const readBefore = f.requests("GET").length;
+  f.state.refresh?.();
+  await f.view.settle();
+  assert.equal(f.requests("GET").length, readBefore);
+  assert.equal(f.requests("POST").length, 1);
+  assert.ok(button(f.view.tree, f.label.check));
+  f.view.unmount();
+});
 
 checks.done();
