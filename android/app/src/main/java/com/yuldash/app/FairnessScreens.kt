@@ -36,7 +36,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Flag
@@ -137,7 +136,7 @@ internal val FairMetaLine = 17.sp
 internal val FairCardPad = 20.dp    // внутренний воздух крупной карточки
 internal val FairRowPad = 16.dp     // внутренний воздух строки списка / вложенной плашки
 internal val FairGap = 12.dp        // между смысловыми блоками
-private val FairGapTight = 8.dp    // между близкими элементами
+internal val FairGapTight = 8.dp    // между близкими элементами
 internal val FairGapHair = 4.dp     // пара «подпись + значение»
 private val FairBadge = 44.dp      // диаметр значка статуса (один на весь раздел)
 private val FairTouch = 48.dp      // минимальная тач-цель
@@ -1264,7 +1263,7 @@ private fun IncidentSideCard(title: String, text: String, photos: List<String>) 
 
 /** Миниатюра доказательства. Пока грузится или если не загрузилось — ровный фон, а не дыра. */
 @Composable
-private fun EvidenceThumb(url: String, index: Int, total: Int, onClick: () -> Unit) {
+internal fun EvidenceThumb(url: String, index: Int, total: Int, onClick: () -> Unit) {
     val ctx = LocalContext.current
     val token = remember { ApiClient.currentToken() ?: "" }
     coil.compose.AsyncImage(
@@ -1289,7 +1288,7 @@ internal fun AdminDisruptionEvidence(photos: List<String>) {
     if (opened) EvidenceViewer(photos, startAt = 0) { opened = false }
 }
 @Composable
-private fun EvidenceViewer(photos: List<String>, startAt: Int, onClose: () -> Unit) {
+internal fun EvidenceViewer(photos: List<String>, startAt: Int, onClose: () -> Unit) {
     // Фото из разбора — чужая беда: женщина прикладывает снимок своего лица и ссадины.
     // Обвинённый разворачивал его во весь экран, делал скриншот и уносил в сельский чат;
     // снимок ещё и всплывал в списке недавних приложений, когда он давал телефон жене
@@ -1358,58 +1357,6 @@ private fun ViewerArrow(icon: ImageVector, label: String, enabled: Boolean, onCl
                 .size(FairTouch)
                 .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
                 .padding(FairGapTight),
-        )
-    }
-}
-/** Прикрепление фото-доказательств: приватные, видят только стороны спора и разбирающий. */
-@Composable
-private fun EvidencePicker(photos: List<String>, uploading: Boolean, canPick: Boolean = true, onPick: () -> Unit) {
-    // Раньше вместо снимков стояли зелёные плашки «Фото 1», «Фото 2». Приложил не тот кадр —
-    // и понять это было нельзя до самой отправки. Теперь видно, что именно уходит.
-    var viewerAt by remember(photos) { mutableIntStateOf(-1) }
-    Column(verticalArrangement = Arrangement.spacedBy(FairGapTight)) {
-        if (photos.isNotEmpty()) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(FairGapTight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                photos.forEachIndexed { idx, url ->
-                    Box(Modifier.appearIn(idx.coerceAtMost(4))) {
-                        EvidenceThumb(
-                            url = url,
-                            index = idx,
-                            total = photos.size,
-                            onClick = { viewerAt = idx },
-                        )
-                    }
-                }
-            }
-        }
-        if (viewerAt >= 0) {
-            EvidenceViewer(photos = photos, startAt = viewerAt, onClose = { viewerAt = -1 })
-        }
-        // Кнопка на пределе в 10 фото раньше просто гасла молча — теперь честно объясняет, почему.
-        AppButton(
-            text = when {
-                uploading -> appText("Загружаем фото…", "Фото йөкләнә…")
-                photos.size >= 10 -> appText("Больше 10 фото не нужно", "10 фотонан артыҡ кәрәкмәй")
-                else -> appText("Приложить фото", "Фото тағыу")
-            },
-            onClick = onPick,
-            style = AppButtonStyle.Secondary,
-            icon = Icons.Default.PhotoCamera,
-            loading = uploading,
-            enabled = canPick && !uploading && photos.size < 10,
-        )
-        Text(
-            appText(
-                "Фото видят только вы двое и тот, кто разбирает спор. В общий доступ они не попадают.",
-                "Фотоны тик икегеҙ һәм бәхәсте ҡараусы күрә. Дөйөм ҡулланыуға улар эләкмәй.",
-            ),
-            color = CanonMuted,
-            fontSize = FairMeta,
-            lineHeight = FairMetaLine,
         )
     }
 }
