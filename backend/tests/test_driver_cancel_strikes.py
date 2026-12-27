@@ -201,14 +201,15 @@ def test_decline_without_reason_still_works(client, user_factory):
         assert s.exec(select(OfferDecline).where(OfferDecline.order_id == oid)).all() == []
 
 
-def test_legacy_late_reason_does_not_decline_a_replacement(client, user_factory):
+@pytest.mark.parametrize("reason", ["far", "", " ", None])
+def test_legacy_late_reason_does_not_decline_a_replacement(client, user_factory, reason):
     drv = user_factory(name="СтараяПричинаОтказа", role=UserRole.driver)
     oid = _offered_to(drv["id"])
     url = f"/instant/orders/{oid}/decline"
     assert client.post(url, headers=drv["auth"]).status_code == 200
     new_version = _offer_again(oid, drv["id"])
 
-    r = client.post(url, headers=drv["auth"], json={"reason": "far"})
+    r = client.post(url, headers=drv["auth"], json={"reason": reason})
     with Session(engine) as session:
         order = session.get(InstantOrder, oid)
         assert (order.status, order.current_offer_driver_id) == (S.offered, drv["id"])

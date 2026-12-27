@@ -1000,7 +1000,7 @@ def decline(order_id: int, body: DeclineIn | None = None,
     исправно возвращала витрину чужого заказа — с точкой подачи и телефоном водителя
     (аудит 2026-08-07). После отказа бывший кандидат получает только подтверждение.
     """
-    if body and body.reason and body.reason.strip():
+    if body and "reason" in body.model_fields_set:
         # Этот запрос старых клиентов не указывает, к какому из отказов относится причина.
         return {"id": order_id, "recorded": False}
     if body and body.track_reason and body.offer_expires_at is None:
