@@ -22,6 +22,10 @@ DETOUR_EMERGENCY_TEXT = {
 }
 
 
+CHILD_RESTRAINT_CANCEL_REASON = "child_restraint_missing"
+SAFETY_TEXT = ("Причина — безопасность.", "Сәбәбе — именлек.")
+
+
 REASON_TEXT = {
     **DETOUR_EMERGENCY_TEXT,
     "plans_changed": ("Планы изменились.", "Пландар үҙгәрҙе."),
@@ -33,7 +37,8 @@ REASON_TEXT = {
     "driver_late": ("Водитель опаздывал.", "Водитель һуңланы."),
     "passenger_late": ("Пассажир опаздывал.", "Юлаусы һуңланы."),
     "emergency": ("Срочные обстоятельства.", "Ашығыс хәлдәр."),
-    "safety": ("Причина — безопасность.", "Сәбәбе — именлек."),
+    "safety": SAFETY_TEXT,
+    CHILD_RESTRAINT_CANCEL_REASON: SAFETY_TEXT,
     "not_going": ("Поездка не состоится.", "Сәфәр булмай."),
     "no_show": ("Пассажир не вышел.", "Юлаусы сыҡманы."),
     "other": ("", ""),

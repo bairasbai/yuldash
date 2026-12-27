@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -289,99 +290,129 @@ internal fun NoShowButton(
     locked: Boolean = false,
     onRefused: (ApiException) -> Unit = {},
 ) {
+    val presentation = rememberNoShowPresentation(bookingId, send, onSent, onBoarded, modifier, locked, onRefused)
+    presentation.button()
+    presentation.confirmation()
+}
+
+internal class NoShowPresentation(
+    val button: @Composable () -> Unit,
+    val confirmation: @Composable () -> Unit,
+)
+
+@Composable
+internal fun rememberNoShowPresentation(
+    bookingId: Int,
+    send: suspend () -> Result<BookingDecisionOutcome>,
+    onSent: () -> Unit,
+    onBoarded: (undoSec: Int) -> Unit,
+    modifier: Modifier = Modifier,
+    locked: Boolean = false,
+    onRefused: (ApiException) -> Unit = {},
+    canSubmit: () -> Boolean = { true },
+): NoShowPresentation {
     val scope = rememberCoroutineScope()
     val gpsAction = rememberDriverGpsAction(bookingId)
     val ctx = LocalContext.current
     val owner = ApiClient.queueSessionGeneration()
+    val latestLock by rememberUpdatedState(locked)
+    val submitAllowed by rememberUpdatedState(canSubmit)
     var sending by remember(bookingId, owner) { mutableStateOf(false) }
     var asking by remember(bookingId, owner) { mutableStateOf(false) }
+    fun canProceed() = !latestLock && ApiClient.isCurrentSession(owner) && submitAllowed()
     val failMsg = appText("Не получилось отметить. Проверь сеть.", "Билдәләп булманы. Селтәрҙе тикшер.")
     val tint by animateColorAsState(if (locked) CanonMuted else CanonRed, tween(CanonMotion.NORMAL), label = "noShowTint")
     val edge by animateColorAsState(if (locked) CanonBorder else CanonRed, tween(CanonMotion.NORMAL), label = "noShowEdge")
-    OutlinedButton(
-        onClick = { asking = true },
-        enabled = !sending && !locked,
-        shape = CanonFieldShape,
-        border = BorderStroke(1.dp, edge),
-        modifier = modifier.heightIn(min = 48.dp),
-    ) {
-        Text(
-            appText("Не пришёл", "Килмәне"),
-            color = tint, style = CanonButton, textAlign = TextAlign.Center,
-        )
+    val button: @Composable () -> Unit = {
+        OutlinedButton(
+            onClick = { asking = true },
+            enabled = !sending && !locked,
+            shape = CanonFieldShape,
+            border = BorderStroke(1.dp, edge),
+            modifier = modifier.heightIn(min = 48.dp),
+        ) {
+            Text(
+                appText("Не пришёл", "Килмәне"),
+                color = tint, style = CanonButton, textAlign = TextAlign.Center,
+            )
+        }
     }
-    if (asking) {
-        AlertDialog(
-            onDismissRequest = { if (!sending) asking = false },
-            containerColor = CanonSurface,
-            shape = CanonCardShape,
-            title = {
-                Text(
-                    appText("Точно не пришёл?", "Ысынлап та килмәнеме?"),
-                    color = CanonText, fontWeight = FontWeight.Bold,
-                )
-            },
-            text = {
-                Text(
-                    appText(
-                        "Бронь снимется, место вернётся в продажу. Если пассажир уже идёт — лучше подожди.",
-                        "Бронь алына, урын кире һатыуға ҡайта. Пассажир килеп барһа — әҙ генә көт.",
-                    ),
-                    color = CanonMuted, style = CanonCaption,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !sending && !locked,
-                    onClick = {
-                        if (sending || locked || !ApiClient.isCurrentSession(owner)) return@TextButton
-                        sending = true
-                        val gpsTicket = gpsAction.begin(bookingId)
-                        scope.launch {
-                            var gpsFinished = false
-                            try {
-                                val result = send()
-                                if (!ApiClient.isCurrentSession(owner)) return@launch
-                                val outcome = result.getOrNull()
-                                if (outcome?.noShow == true) {
-                                    gpsAction.finish(gpsTicket, success = true)
-                                    gpsFinished = true
-                                    if (ApiClient.isCurrentSession(owner)) {
-                                        Analytics.log("booking_no_show")
-                                        onSent()
+    val confirmation: @Composable () -> Unit = {
+        if (asking) {
+            AlertDialog(
+                onDismissRequest = { if (!sending) asking = false },
+                containerColor = CanonSurface,
+                shape = CanonCardShape,
+                title = {
+                    Text(
+                        appText("Точно не пришёл?", "Ысынлап та килмәнеме?"),
+                        color = CanonText, fontWeight = FontWeight.Bold,
+                    )
+                },
+                text = {
+                    Text(
+                        appText(
+                            "Бронь снимется, место вернётся в продажу. Если пассажир уже идёт — лучше подожди.",
+                            "Бронь алына, урын кире һатыуға ҡайта. Пассажир килеп барһа — әҙ генә көт.",
+                        ),
+                        color = CanonMuted, style = CanonCaption,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !sending && !locked,
+                        onClick = {
+                            if (sending || !canProceed()) return@TextButton
+                            sending = true
+                            val gpsTicket = gpsAction.begin(bookingId)
+                            scope.launch {
+                                var gpsFinished = false
+                                try {
+                                    if (!canProceed()) return@launch
+                                    val result = send()
+                                    if (!ApiClient.isCurrentSession(owner)) return@launch
+                                    val outcome = result.getOrNull()
+                                    if (outcome?.noShow == true) {
+                                        gpsAction.finish(gpsTicket, success = true)
+                                        gpsFinished = true
+                                        if (ApiClient.isCurrentSession(owner)) {
+                                            Analytics.log("booking_no_show")
+                                            onSent()
+                                        }
                                     }
-                                }
-                                val refusal = outcome?.noShowRefusal
-                                if (refusal != null && ApiClient.isCurrentSession(owner)) {
-                                    if (refusal.detailCode == "passenger_onboard") {
-                                        onBoarded(refusal.detail?.optInt("boarding_undo_sec")?.coerceAtLeast(0) ?: 0)
+                                    val refusal = outcome?.noShowRefusal
+                                    if (refusal != null && ApiClient.isCurrentSession(owner)) {
+                                        if (refusal.detailCode == "passenger_onboard") {
+                                            onBoarded(refusal.detail?.optInt("boarding_undo_sec")?.coerceAtLeast(0) ?: 0)
+                                        }
+                                        onRefused(refusal)
+                                        Toast.makeText(ctx, serverSaid(refusal, failMsg), Toast.LENGTH_LONG).show()
                                     }
-                                    onRefused(refusal)
-                                    Toast.makeText(ctx, serverSaid(refusal, failMsg), Toast.LENGTH_LONG).show()
+                                } finally {
+                                    if (!gpsFinished) DriverGpsActions.fail(gpsTicket)
+                                    asking = false
+                                    sending = false
                                 }
-                            } finally {
-                                if (!gpsFinished) DriverGpsActions.fail(gpsTicket)
-                                asking = false
-                                sending = false
                             }
-                        }
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(appText("Да, не пришёл", "Эйе, килмәне"), color = CanonRed, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    enabled = !sending,
-                    onClick = { asking = false },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(appText("Подождать", "Көтөргә"), color = CanonGreen2, fontWeight = FontWeight.Bold)
-                }
-            },
-        )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(appText("Да, не пришёл", "Эйе, килмәне"), color = CanonRed, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        enabled = !sending,
+                        onClick = { asking = false },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(appText("Подождать", "Көтөргә"), color = CanonGreen2, fontWeight = FontWeight.Bold)
+                    }
+                },
+            )
+        }
     }
+    return NoShowPresentation(button, confirmation)
 }
 
 /** Неявка отмечена: спокойное подтверждение на месте кнопок. */

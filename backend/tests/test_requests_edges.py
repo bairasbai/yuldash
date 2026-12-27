@@ -19,7 +19,7 @@ def _create_request(client, passenger, **overrides):
         "max_price": 500,
         "comment": "Need a calm ride",
         "women_only": True,
-        "child_seat": True,
+        "child_seat": False,
         "pets": True,
         "wheelchair": True,
         "baggage": True,
@@ -70,12 +70,15 @@ def test_request_response_acceptance_flow(client, user_factory):
     driver = user_factory("RequestDriver", role=UserRole.driver, gender="female")
     outsider = user_factory("RequestOutsider")
     request = _create_request(client, passenger)
+    child_request = _create_request(client, passenger, child_seat=True)
 
     feed = client.get("/requests/feed", headers=driver["auth"])
     assert feed.status_code == 200
     row = next(item for item in feed.json() if item["id"] == request["id"])
     assert row["responded"] is False
-    assert set(row["prefs"]) == {"women", "child", "pets", "wheelchair", "baggage", "nosmoke", "ac"}
+    assert set(row["prefs"]) == {"women", "pets", "wheelchair", "baggage", "nosmoke", "ac"}
+    child_row = next(item for item in feed.json() if item["id"] == child_request["id"])
+    assert set(child_row["prefs"]) == set(row["prefs"]) | {"child"}
 
     assert client.post(f"/requests/{request['id']}/respond", headers=passenger["auth"], json={}).status_code == 400
     response = client.post(
@@ -292,7 +295,9 @@ def _add_device(user_id: int) -> None:
 
 
 def _respond(client, request_id, driver, price):
-    return client.post(f"/requests/{request_id}/respond", headers=driver["auth"], json={"price": price}).json()["id"]
+    response = client.post(f"/requests/{request_id}/respond", headers=driver["auth"], json={"price": price})
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
 
 
 def test_automatch_picks_best_response_for_no_app_passenger(client, user_factory, monkeypatch):

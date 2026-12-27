@@ -128,6 +128,7 @@ def test_second_run_changes_nothing():
     ("cancel", BookingStatus.confirmed, RideStatus.expired),
     ("confirm", BookingStatus.pending, RideStatus.done),
     ("reschedule", BookingStatus.confirmed, RideStatus.active),
+    ("review", BookingStatus.confirmed, RideStatus.done),
 ])
 def test_closeout_uses_fresh_ride_and_booking_after_lock_wait(monkeypatch, change, original, expected):
     from concurrent.futures import ThreadPoolExecutor
@@ -178,6 +179,9 @@ def test_closeout_uses_fresh_ride_and_booking_after_lock_wait(monkeypatch, chang
                 booking.status = BookingStatus.cancelled
                 booking.cancel_reason = "plans_changed"
                 booking.cancelled_at = now
+            elif change == "review":
+                booking.control_call_review_pending = True
+                booking.control_call_review_continued = True
             elif change == "confirm":
                 booking.status = BookingStatus.confirmed
                 booking.confirmed_at = now
@@ -197,8 +201,10 @@ def test_closeout_uses_fresh_ride_and_booking_after_lock_wait(monkeypatch, chang
             assert booking.cancelled_at == now
         if change == "confirm":
             assert booking.status == BookingStatus.done and booking.confirmed_at == now
-        if change == "reschedule":
+        if change in ("reschedule", "review"):
             assert booking.status == BookingStatus.confirmed
+        if change == "review":
+            assert booking.control_call_review_pending and booking.done_at is None
     assert [entry for entry in notices if entry[1] == bid and entry[0] == "booking_closed"] == []
     assert [entry[0] for entry in notices if entry == ("ride", rid)] == (["ride"] if change == "cancel" else [])
     assert cleanup.close_past_rides(now) == (0, 0)

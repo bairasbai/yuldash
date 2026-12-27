@@ -1,0 +1,67 @@
+{
+  "requirement": "V52-05",
+  "scope": "Поздняя отмена, обрыв поиска замены и потеря ответа при бронировании замены на синтетических данных",
+  "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+  "backend_tree": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+  "android_tree": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+  "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+  "pwa_tree": "7e66965aaeb942c6e1647a6b0c7c6856e8818265",
+  "pwa_dist_sha256": "57eb2b0ce474de40bfb2acd3b01ac5eeaf012ba99dac18311ae3ecf7e68e83cc",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "verdict": "Принят локальный функциональный срез v58"
+  },
+  "pairs": [
+    {
+      "run": "v58",
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 40,
+      "held_lookup_wire_events": [
+        293,
+        297
+      ],
+      "retried_lookup_wire_event": 299,
+      "booking_lost_reply_wire_event": 304,
+      "booking_server_status": 200,
+      "price_rub": 510
+    },
+    {
+      "run": "v58",
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 39,
+      "held_lookup_wire_events": [
+        630
+      ],
+      "retried_lookup_wire_event": 633,
+      "booking_lost_reply_wire_event": 641,
+      "booking_server_status": 200,
+      "price_rub": 520
+    }
+  ],
+  "state": {
+    "android_new_process": true,
+    "pwa_new_context": true,
+    "original_booking_status": "cancelled",
+    "original_disruption_incidents_per_pair": 1,
+    "replacement_bookings_per_pair": 1,
+    "replacement_status": "pending",
+    "replacement_seats_reserved_per_pair": 1,
+    "unchanged_segment_and_price": true,
+    "payments": 0,
+    "foreign_read_status": 404,
+    "anonymous_read_status": 401
+  },
+  "local_artifact_root": ".worktrees/.v5205qa-20261226",
+  "artifact_sha256": {
+    "mixed-v58.json": "77102d6e17a3547686d7ef7de8634af95595e9791fb7b4c73992908a40ceb14b",
+    "ui/wire-v58.jsonl": "a512c11787a88137bd9ade753acd8b25ae8a1eeebf96e1256774b197bfc4498d",
+    "ui/stand-v58.db": "3700424df5658f695c068208573d33ab845f234921a0e7cfc169cc8f1e8096ba",
+    "android-build-integrated.json": "64613d122e09851bffd0b2a116797f5dc405543308119e1b4acffbd0104a5280",
+    "pwa-build-integrated.json": "48240c0e44cb9cc9c81376ebb4c46a2e4a2153a30b3591a341b3d572e5f5c9ab",
+    "stand-v58-preflight.json": "57d481ca95802f8765f3a267823576b0f3eba567618f238a6aacade57c3a66a6",
+    "runs/W1-E2E-03-A-v58-late-replacement-lookup/result.json": "c426e5d105e930cdfa1e1ed41f6986329d59076e087f4a0b98ab92a8d0652ccf",
+    "runs/W1-E2E-03-B-v58-late-replacement-lookup/result.json": "f8be1bd51752b9b71134e334641e5ca6a7a032e2303f86a531df837d080f94fb"
+  }
+}

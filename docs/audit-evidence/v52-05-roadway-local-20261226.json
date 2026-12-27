@@ -1,0 +1,70 @@
+{
+  "requirement": "V52-05",
+  "scope": "Синтетическая безопасная точка с расчётом до брони, подтверждением водителя и восстановлением",
+  "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+  "android_tree": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+  "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+  "android_test_only_fixture_sha256": "bb8a092c926fec0f1484dd425ae33283f27150d4346f9cebf5f1a8f4c4d36fb0",
+  "android_test_only_apk_sha256": "454a42ead59123254cc344a316c68695fe2e373aac16965916d13b2b4b25c3fe",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "verdict": "Принят функциональный срез A v40, B v43",
+    "p0_p1_p2": 0
+  },
+  "pairs": [
+    {
+      "passenger": "Android",
+      "driver": "PWA",
+      "tag": "v40",
+      "checks_passed": 24,
+      "path": "runs/W1-E2E-03-A-v40-roadway-pin-android",
+      "price_rub": 364,
+      "extra_m": "1000",
+      "requesting_client": "android",
+      "wire_event": 148,
+      "status": 200,
+      "outcome": "response_dropped_after_server"
+    },
+    {
+      "passenger": "PWA",
+      "driver": "Android",
+      "tag": "v43",
+      "checks_passed": 22,
+      "path": "runs/W1-E2E-03-B-v43-roadway-pin-pwa",
+      "price_rub": 368,
+      "extra_m": "999.999",
+      "requesting_client": "browser",
+      "wire_event": 168,
+      "status": 200,
+      "outcome": "response_dropped_after_server"
+    }
+  ],
+  "database_checks": {
+    "booking_per_checked_ride": 1,
+    "status": "confirmed",
+    "surcharge_rub": 0,
+    "seats_left_per_ride": 2,
+    "payments": 0
+  },
+  "scope_of_data": "Синтетические безопасные точки, водитель в B подготовил рейс через PWA от того же аккаунта и подтвердил в Android. Пин Android подставлен тестовым диалогом. В обеих связках перезапущены Android и Chromium.",
+  "open": [
+    "полевой MapKit, проверка безопасности точек и согласование тарифа",
+    "визуальный комплект двух тем и языков",
+    "безопасная точка, отмена и поддержка на той же брони"
+  ],
+  "local_artifact_root": ".worktrees/.v5205qa-20261226",
+  "artifact_sha256": {
+    "mixed-v40.json": "801ce6403642f2d75f0ba08de0a15da6789a5b55d44a80853bee73c31bfb83bb",
+    "mixed-v43.json": "70b5e4d0574c9904948d93f4c5d55d71ae00882098f0f66ce75276070a7d511e",
+    "android-build-integrated.json": "64613d122e09851bffd0b2a116797f5dc405543308119e1b4acffbd0104a5280",
+    "pwa-build-integrated.json": "48240c0e44cb9cc9c81376ebb4c46a2e4a2153a30b3591a341b3d572e5f5c9ab",
+    "android-build-roadway-diagnostic.json": "41ac9f187b82caade721aab3238b4f0d808b3ea0c5910785ebf0f1c06b9d6dd6",
+    "RoadwayPinBookingInstrumentedTest.v40.kt": "bb8a092c926fec0f1484dd425ae33283f27150d4346f9cebf5f1a8f4c4d36fb0",
+    "ui/wire-v40.jsonl": "d0684d926eb52ae2266a650294435ca9f4157474e8278a1f2387504f3fda3a20",
+    "ui/wire-v43.jsonl": "340e5cb29f5bf0d98a570ea28f8082fd09df24b7a099f223ff2e0048f62c14b3",
+    "runs/W1-E2E-03-A-v40-roadway-pin-android/result.json": "98288b8945cee39dba3f058e6e613edcb251f60c2be377e554666301ebf2497e",
+    "runs/W1-E2E-03-A-v40-roadway-pin-android/steps.jsonl": "0ac6b74d1956c1c21cb3f10e468c5c62e33fcad8634ee900532515f6cbea59cd",
+    "runs/W1-E2E-03-B-v43-roadway-pin-pwa/result.json": "9193a5ddd8b99a2f50757f2bce208fb3318dc435437ad4f568f81822f682318a",
+    "runs/W1-E2E-03-B-v43-roadway-pin-pwa/steps.jsonl": "423e8dae74d8b14857d2234ccb9f100762ddbe58918161f61bfbfd2eb0ccad77"
+  }
+}

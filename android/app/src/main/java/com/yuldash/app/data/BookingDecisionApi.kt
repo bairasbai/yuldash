@@ -1,13 +1,13 @@
 package com.yuldash.app.data
 
 import android.content.SharedPreferences
-import java.util.UUID
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class BookingDecisionAction(val scope: String, val endpoint: String, val driverStatus: String? = null) {
     Confirm("booking.confirm", "confirm"), ConfirmAssisted("booking.confirm", "confirm-boarding-assistance"),
     ConfirmBaggage("booking.confirm", "confirm-baggage-surcharge"),
+    ConfirmChildRestraint("booking.confirm", "confirm-child-restraint"),
+    ChildRestraintRefusal("booking.cancel", "cancel"),
     Decline("booking.cancel", "cancel"),
     PassengerCancel("booking.cancel", "cancel"),
     PassengerCancelShortfall("booking.detour_shortfall_cancel", "cancel-detour-shortfall"),
@@ -33,6 +33,7 @@ internal data class PassengerCancellationTerms(
     val consequence: String,
     val termsKey: String,
     val action: BookingDecisionAction = BookingDecisionAction.PassengerCancel,
+    val promisedRestraintMeetingVersion: Int? = null,
 )
 
 internal data class ShortfallJunctionTerms(
@@ -45,12 +46,15 @@ internal data class ShortfallJunctionTerms(
     val requestedSide: String? = null,
 )
 
-private val passengerReasons = setOf("", "plans_changed", "found_other", "driver_no_response")
+internal const val PROMISED_RESTRAINT_REFUSAL_REASON = "child_restraint_missing"
+internal val passengerReasons = setOf("", "plans_changed", "found_other", "driver_no_response", PROMISED_RESTRAINT_REFUSAL_REASON)
 
 internal data class BookingDecision(
     val bookingId: Int, val action: BookingDecisionAction, val key: String, val hash: String,
     val createdAt: Long, val state: CommandIntent.State, val termsKey: String? = null, val reason: String? = null,
     val junctionSide: String? = null,
+    val restraintMeetingVersion: Int? = null,
+    val childRestraint: ChildRestraintConfirmation? = null,
 )
 
 internal data class BookingDecisionOutcome(
@@ -66,112 +70,13 @@ internal data class BookingDecisionOutcome(
     val boarding: BoardingResult? = null,
     val driverStatusRefusal: ApiException? = null,
     val meetingVersion: Int? = null,
+    val childRestraintRefusal: Boolean = false,
 )
 
 internal class BookingDecisionFailure(
     val problem: CommandIntent.Problem, val original: ApiException? = null, val rejectionCode: String? = null,
 ) :
     IllegalStateException(problem.name)
-
-internal class BookingDecisionStore(
-    private val read: (String) -> String?,
-    private val write: (String, String?) -> Boolean,
-    private val clock: () -> Long = System::currentTimeMillis,
-) {
-    companion object {
-        private const val MAX_SLOTS = 64
-        private const val RETRY_MS = 24 * 60 * 60 * 1000L
-        private val keyPattern = Regex("cmd1_[a-f0-9-]{36}")
-        val hashPattern = Regex("[a-f0-9]{64}")
-        fun prefKey(account: String) = "rideshare_driver_decisions:$account"
-    }
-
-    private val failed = mutableSetOf<String>()
-
-    fun list(account: String): List<BookingDecision> = storage {
-        check(account !in failed)
-        val array = read(account)?.let(::JSONArray) ?: return@storage emptyList()
-        require(array.length() <= MAX_SLOTS)
-        List(array.length()) { index ->
-            val row = array.getJSONObject(index)
-            BookingDecision(row.getInt("booking_id"), BookingDecisionAction.valueOf(row.getString("action")),
-                row.getString("key"), row.getString("hash"), row.getLong("created"),
-                CommandIntent.State.valueOf(row.getString("state")), row.opt("terms_key") as? String,
-                row.opt("reason") as? String, if (row.has("junction_side")) row.get("junction_side") as String else null).also {
-                require(it.bookingId > 0 && it.createdAt >= 0 && it.key.matches(keyPattern) && it.hash.matches(hashPattern))
-                require(if (it.action.needsTerms) it.termsKey?.matches(hashPattern) == true else it.termsKey == null)
-                require(if (it.action == BookingDecisionAction.PassengerCancel) it.reason in passengerReasons else it.reason == null)
-                require(it.junctionSide == null ||
-                    (it.action == BookingDecisionAction.PassengerShortfallJunction && it.junctionSide in detourKinds))
-            }
-        }.also { require(it.map(BookingDecision::bookingId).distinct().size == it.size) }
-    }
-
-    fun reserve(
-        account: String, bookingId: Int, action: BookingDecisionAction, hash: String,
-        previousKey: String?, termsKey: String?, reason: String? = null, junctionSide: String? = null,
-    ): BookingDecision {
-        val rows = list(account)
-        val prior = rows.find { it.bookingId == bookingId }
-        if (prior?.state == CommandIntent.State.Unknown || prior?.key != previousKey) {
-            throw BookingDecisionFailure(CommandIntent.Problem.Superseded)
-        }
-        val updated = rows.filter { it.bookingId != bookingId }.toMutableList()
-        if (updated.size >= MAX_SLOTS) {
-            val evict = updated.indexOfFirst { it.state != CommandIntent.State.Unknown }
-            if (evict < 0) throw BookingDecisionFailure(CommandIntent.Problem.Full)
-            updated.removeAt(evict)
-        }
-        val decision = BookingDecision(bookingId, action, CommandFingerprint.KEY_PREFIX + UUID.randomUUID(),
-            hash, clock(), CommandIntent.State.Unknown, termsKey, reason, junctionSide)
-        save(account, updated + decision)
-        return decision
-    }
-
-    fun repeat(account: String, decision: BookingDecision): BookingDecision {
-        val current = list(account).find { it.bookingId == decision.bookingId }
-        if (current?.key != decision.key || current.state != CommandIntent.State.Unknown) {
-            throw BookingDecisionFailure(CommandIntent.Problem.Superseded)
-        }
-        if (clock() - current.createdAt !in 0L until RETRY_MS) throw BookingDecisionFailure(CommandIntent.Problem.Expired)
-        return current
-    }
-
-    fun settle(account: String, decision: BookingDecision, state: CommandIntent.State): Boolean {
-        val rows = list(account)
-        val current = rows.find { it.bookingId == decision.bookingId }
-        if (current?.key != decision.key) return false
-        if (current.state != CommandIntent.State.Unknown || state == CommandIntent.State.Unknown) return current.state == state
-        save(account, rows.map { if (it == current) current.copy(state = state) else it })
-        return true
-    }
-
-    fun purge(account: String) {
-        persist(account, null)
-        failed.remove(account)
-    }
-
-    private fun save(account: String, rows: List<BookingDecision>) {
-        val array = JSONArray()
-        rows.forEach {
-            array.put(JSONObject().put("booking_id", it.bookingId).put("action", it.action.name)
-                .put("key", it.key).put("hash", it.hash).put("created", it.createdAt).put("state", it.state.name)
-                .put("terms_key", it.termsKey).put("reason", it.reason).put("junction_side", it.junctionSide))
-        }
-        persist(account, array.toString())
-    }
-
-    private fun persist(account: String, value: String?) = storage {
-        try { check(write(account, value)) } catch (error: Exception) {
-            failed.add(account)
-            throw error
-        }
-    }
-
-    private inline fun <T> storage(action: () -> T): T = try { action() } catch (_: Exception) {
-        throw BookingDecisionFailure(CommandIntent.Problem.Storage)
-    }
-}
 
 internal object BookingDecisionApi {
     private var prefs: SharedPreferences? = null
@@ -191,11 +96,14 @@ internal object BookingDecisionApi {
 
     suspend fun decide(
         generation: Long, id: Int, action: BookingDecisionAction, baggageVersion: String? = null,
+        childRestraint: ChildRestraintConfirmation? = null,
     ): Result<BookingDecisionOutcome> =
         authorized(generation) { owner ->
             require(id > 0 && !action.forPassenger)
             require(if (action == BookingDecisionAction.ConfirmBaggage)
                 baggageVersion?.matches(baggageFareVersion) == true else baggageVersion == null)
+            require((action == BookingDecisionAction.ConfirmChildRestraint) == (childRestraint != null))
+            require(childRestraint == null || childRestraint.version >= 0)
             val prior = use(owner) { store.list(owner.account).find { it.bookingId == id } }
                 .getOrElse { return@authorized Result.failure(it) }
             if (prior?.action?.forPassenger == true) {
@@ -221,8 +129,24 @@ internal object BookingDecisionApi {
                 }
                 preview.getString("terms_key")
             } else baggageVersion
-            val snapshot = CommandFingerprint.create(action.scope, id.toLong(), body(action, terms))
-            val decision = use(owner) { store.reserve(owner.account, id, action, snapshot.payloadHash, prior?.key, terms) }
+            val meetingVersion = if (action == BookingDecisionAction.ChildRestraintRefusal) {
+                val actor = request(owner, "GET", "/bookings/$id/role").getOrElse { return@authorized Result.failure(it) }
+                if (actor.optString("role") != "driver" || actor.optString("status") != "confirmed" ||
+                    actor.opt("child_restraint_refusal_available") != true) {
+                    return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
+                }
+                val preview = request(owner, "GET", "/bookings/$id/cancel-preview").getOrElse { return@authorized Result.failure(it) }
+                (preview.opt("meeting_version") as? Int)?.takeIf {
+                    it >= 0 && preview.optString("booking_status") == "confirmed" &&
+                        preview.opt("child_restraint_refusal_available") == true
+                } ?: return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
+            } else null
+            val payload = body(action, terms, restraintMeetingVersion = meetingVersion, childRestraint = childRestraint)
+            val snapshot = CommandFingerprint.create(action.scope, id.toLong(), payload)
+            val decision = use(owner) {
+                store.reserve(owner.account, id, action, snapshot.payloadHash, prior?.key, terms,
+                    restraintMeetingVersion = meetingVersion, childRestraint = childRestraint)
+            }
                 .getOrElse { return@authorized Result.failure(it) }
             send(owner, decision)
         }
@@ -232,11 +156,12 @@ internal object BookingDecisionApi {
         prior: BookingDecision,
         action: BookingDecisionAction,
     ): Boolean = when (prior.action) {
-        BookingDecisionAction.Confirm, BookingDecisionAction.ConfirmAssisted, BookingDecisionAction.ConfirmBaggage ->
-            action == BookingDecisionAction.NoShow || action.driverStatus != null
+        BookingDecisionAction.Confirm, BookingDecisionAction.ConfirmAssisted, BookingDecisionAction.ConfirmBaggage,
+        BookingDecisionAction.ConfirmChildRestraint -> action == BookingDecisionAction.NoShow ||
+            action == BookingDecisionAction.ChildRestraintRefusal || action.driverStatus != null
         BookingDecisionAction.Boarded -> when (action) {
             BookingDecisionAction.DriverDone -> true
-            BookingDecisionAction.Boarded, BookingDecisionAction.NoShow -> {
+            BookingDecisionAction.Boarded, BookingDecisionAction.NoShow, BookingDecisionAction.ChildRestraintRefusal -> {
                 val actor = request(owner, "GET", "/bookings/${prior.bookingId}/role").getOrThrow()
                 actor.optString("role") == "driver" && actor.optString("status") == "confirmed" && correctedBoarding(actor)
             }
@@ -284,7 +209,11 @@ internal object BookingDecisionApi {
                 }
                 val terms = preview.getString("terms_key")
                 require(terms.matches(BookingDecisionStore.hashPattern))
-                PassengerCancellationTerms(owner, id, status, consequence, terms, action)
+                val restraintMeetingVersion = (preview.opt("meeting_version") as? Int)?.takeIf {
+                    !shortfall && it >= 0 && status == "confirmed" && actor.optString("status") == status &&
+                        preview.opt("promised_child_restraint_refusal_available") == true
+                }
+                PassengerCancellationTerms(owner, id, status, consequence, terms, action, restraintMeetingVersion)
             }
         }
 
@@ -306,8 +235,16 @@ internal object BookingDecisionApi {
             if (prior?.state == CommandIntent.State.Unknown) {
                 return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
             }
-            val snapshot = CommandFingerprint.create(action.scope, id.toLong(), body(action, terms.termsKey, storedReason))
-            val decision = use(owner) { store.reserve(owner.account, id, action, snapshot.payloadHash, prior?.key, terms.termsKey, storedReason) }
+            val meetingVersion = if (reason == PROMISED_RESTRAINT_REFUSAL_REASON) {
+                terms.promisedRestraintMeetingVersion?.takeIf { it >= 0 && terms.status == "confirmed" && action == BookingDecisionAction.PassengerCancel }
+                    ?: return@authorized Result.failure(BookingDecisionFailure(CommandIntent.Problem.Changed))
+            } else null
+            val payload = body(action, terms.termsKey, storedReason, restraintMeetingVersion = meetingVersion)
+            val snapshot = CommandFingerprint.create(action.scope, id.toLong(), payload)
+            val decision = use(owner) {
+                store.reserve(owner.account, id, action, snapshot.payloadHash, prior?.key, terms.termsKey, storedReason,
+                    restraintMeetingVersion = meetingVersion)
+            }
                 .getOrElse { return@authorized Result.failure(it) }
             send(owner, decision, canSend)
         }
@@ -368,7 +305,8 @@ internal object BookingDecisionApi {
     ): Result<BookingDecisionOutcome> {
         val snap = CommandFingerprint.create(
             decision.action.scope, decision.bookingId.toLong(),
-            body(decision.action, decision.termsKey, decision.reason, decision.junctionSide),
+            body(decision.action, decision.termsKey, decision.reason, decision.junctionSide,
+                decision.restraintMeetingVersion, decision.childRestraint),
         )
         require(snap.payloadHash == decision.hash)
         if (decision.action.privateHold != null) {
@@ -420,7 +358,8 @@ internal object BookingDecisionApi {
     private suspend fun settle(owner: BookingCommandApi.CommandOwner, decision: BookingDecision, outcome: BookingDecisionOutcome): Result<BookingDecisionOutcome> {
         val closureRole = when (decision.action) {
             BookingDecisionAction.PassengerCancel, BookingDecisionAction.PassengerCancelShortfall -> "passenger"
-            BookingDecisionAction.NoShow, BookingDecisionAction.Boarded, BookingDecisionAction.DriverDone -> "driver"
+            BookingDecisionAction.NoShow, BookingDecisionAction.Boarded, BookingDecisionAction.DriverDone,
+            BookingDecisionAction.ChildRestraintRefusal -> "driver"
             else -> null
         }
         val verified = if (closureRole == "driver" && outcome.state == CommandIntent.State.Applied) {
@@ -487,7 +426,8 @@ internal object BookingDecisionApi {
         if (actor.optString("role") != "driver") return Result.failure(unknown)
         val status = actor.optString("status")
         return when (decision.action) {
-            BookingDecisionAction.NoShow -> if (status == "cancelled") Result.success(outcome) else Result.failure(unknown)
+            BookingDecisionAction.NoShow, BookingDecisionAction.ChildRestraintRefusal ->
+                if (status == "cancelled") Result.success(outcome) else Result.failure(unknown)
             BookingDecisionAction.DriverDone -> if (status == "done") Result.success(outcome.copy(appliedDriverStatus = "done"))
                 else Result.failure(unknown)
             BookingDecisionAction.Boarded -> {
@@ -509,7 +449,13 @@ internal object BookingDecisionApi {
 
     private fun body(
         action: BookingDecisionAction, terms: String?, reason: String? = null, junctionSide: String? = null,
+        restraintMeetingVersion: Int? = null, childRestraint: ChildRestraintConfirmation? = null,
     ): JSONObject? {
+        if (action == BookingDecisionAction.ConfirmChildRestraint) return requireNotNull(childRestraint).toJson()
+        if (action == BookingDecisionAction.ChildRestraintRefusal) {
+            require(restraintMeetingVersion != null && restraintMeetingVersion >= 0)
+            return JSONObject().put("reason", PROMISED_RESTRAINT_REFUSAL_REASON).put("expected_meet_version", restraintMeetingVersion)
+        }
         action.driverStatus?.let { return JSONObject().put("status", it) }
         if (action == BookingDecisionAction.ConfirmAssisted) return JSONObject().put("boarding_assistance_seen", true)
         if (!action.needsTerms) return null
@@ -524,7 +470,12 @@ internal object BookingDecisionApi {
         if (action.privateHold != null) return JSONObject().put("terms_key", terms)
         val reasonCode = if (action == BookingDecisionAction.PassengerCancel) reason else ""
         require(reasonCode in passengerReasons)
-        return JSONObject().put("reason", reasonCode).put("expected_terms_key", terms)
+        return JSONObject().put("reason", reasonCode).put("expected_terms_key", terms).apply {
+            if (reasonCode == PROMISED_RESTRAINT_REFUSAL_REASON) {
+                require(restraintMeetingVersion != null && restraintMeetingVersion >= 0)
+                put("expected_meet_version", restraintMeetingVersion)
+            }
+        }
     }
 
     private fun booking(row: JSONObject, decision: BookingDecision, userId: Int): BookingDecisionOutcome {
@@ -536,6 +487,10 @@ internal object BookingDecisionApi {
         if (decision.action == BookingDecisionAction.ConfirmBaggage) {
             require(status != "pending" && row.opt("baggage_surcharge_requested") == true)
         }
+        if (decision.action == BookingDecisionAction.ConfirmChildRestraint) {
+            require(status != "pending")
+            if (status in setOf("confirmed", "onboard")) require(readDriverChildRestraint(row, status, "driver")?.confirmed == true)
+        }
         val noShow = decision.action == BookingDecisionAction.NoShow
         if (noShow) require(status == "cancelled" && row.opt("no_show") == true)
         if (decision.action == BookingDecisionAction.DriverDone) require(status == "done")
@@ -543,8 +498,12 @@ internal object BookingDecisionApi {
         if (shortfall) require(status == "cancelled" && row.optString("cancel_reason") == "detour_shortfall")
         val junctionVersion = if (decision.action == BookingDecisionAction.PassengerShortfallJunction &&
             status in setOf("confirmed", "onboard")) row.getInt("meeting_version").also { require(it >= 1) } else null
+        val restraintRefusal = decision.action == BookingDecisionAction.ChildRestraintRefusal ||
+            decision.reason == PROMISED_RESTRAINT_REFUSAL_REASON
+        if (restraintRefusal) require(status == "cancelled" && row.optString("cancel_reason") == PROMISED_RESTRAINT_REFUSAL_REASON && row.opt("no_show") != true)
         return BookingDecisionOutcome(CommandIntent.State.Applied, status, row.optBoolean("declined"),
-            contactThenCancel = !shortfall && row.optBoolean("contact_then_cancel"), noShow = noShow, meetingVersion = junctionVersion)
+            contactThenCancel = !shortfall && !restraintRefusal && row.optBoolean("contact_then_cancel"), noShow = noShow,
+            meetingVersion = junctionVersion, childRestraintRefusal = restraintRefusal)
     }
 
     private fun receipt(view: JSONObject, decision: BookingDecision, userId: Int, closing: Boolean): BookingDecisionOutcome {

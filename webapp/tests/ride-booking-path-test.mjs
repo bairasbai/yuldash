@@ -250,6 +250,9 @@ console.log("PASS GUEST10 stale availability and owner boundary");
   chooseStops.props.onClick();
   assert.equal(h.calls.length, 0);
   tree = render(Sheet, props);
+  const cleanupRestraintCheck = runEffects();
+  await Promise.resolve();
+  tree = render(Sheet, props);
   assert.equal(nameInput(tree).props.value, "Тестовый пассажир");
   assert.equal(button(tree).props.disabled, false);
   await button(tree).props.onClick();
@@ -260,14 +263,20 @@ console.log("PASS GUEST10 stale availability and owner boundary");
   assert.equal(h.calls[0].route_detour, undefined);
   assert.equal(h.calls[0].meeting, undefined);
   assert.equal(h.calls[0].alighting, undefined);
+  cleanupRestraintCheck();
 
   h.reset(); h.authed = true;
-  tree = render(Sheet, { ...props, initialGuestOptions: { routeDetour: true } });
+  const ownProps = { ...props, initialGuestOptions: { routeDetour: true } };
+  render(Sheet, ownProps);
+  const cleanupOwnRestraintCheck = runEffects();
+  await Promise.resolve();
+  tree = render(Sheet, ownProps);
   assert.equal(button(tree).props.disabled, false);
   await button(tree).props.onClick();
   assert.equal(h.calls[0].route_detour, true);
   assert.equal(h.calls[0].traveler_name, undefined);
   assert.deepEqual(h.calls[0].meeting, guestSelection.meeting);
+  cleanupOwnRestraintCheck();
 
   for (const policyEnabled of [true, false]) {
     h.reset(); h.authed = false;

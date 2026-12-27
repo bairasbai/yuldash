@@ -18,6 +18,7 @@ from sqlmodel import Session, select, update
 
 from .. import idempotency, ride_booking_expiry, ride_booking_policy, ride_control_call, ride_departure, ride_reschedule, ride_seat_review, ride_series, ride_timetable
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
+from .. import rideshare_child_restraint_stock as restraint_stock
 from ..booking_payment import check_direct_payment_allowed, lock_booking_payment
 from ..cancel_reason_text import DETOUR_EMERGENCY_TEXT
 from ..config import settings
@@ -40,7 +41,7 @@ from ..rideshare_participation import require_available_for_another_ride, requir
 from ..rideshare_codriver_views import apply_crew_cards, market_crew_cards, private_crew_cards
 from ..route_watch_dispatch import GroupKey, enqueue_route_watch
 from ..safety_logic import account_paused, ensure_active, guard_women_only_publish, has_verified_female_driver_profile
-from ..schemas import (DriverRideOut, RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn,
+from ..schemas import (ChildRestraintCount, DriverRideOut, RideDepartureOut, RideIn, RideOut, RideSeatReviewOut, RideSeriesIn,
                        RideSeriesOut, RideTemplateOut)
 from .. import stop_search
 from ..security import current_user, current_user_optional
@@ -596,6 +597,32 @@ def _record_ride_pickup(session: Session, ride: Ride, point_id: int | None) -> N
     )
 
 
+class RideChildRestraintStockIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_terms_version: StrictInt = Field(ge=0)
+    stock: ChildRestraintCount
+
+
+class RideChildRestraintStockOut(BaseModel):
+    terms_version: int
+    stock: ChildRestraintCount
+
+
+@router.post("/rides/{ride_id}/child-restraint-stock", response_model=RideChildRestraintStockOut)
+def update_child_restraint_stock(ride_id: int, body: RideChildRestraintStockIn,
+                                 user: User = Depends(current_user), session: Session = Depends(get_session)):
+    profile = restraint_stock.lock_vehicle_profile(session, user.id)
+    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()
+                        .execution_options(populate_existing=True)).first()
+    if ride is None or ride.driver_id != user.id:
+        raise herr(404, "Поездка не найдена", "Сәфәр табылманы")
+    restraint_stock.set_stock(session, ride, profile, body.stock, body.expected_terms_version)
+    response = RideChildRestraintStockOut(terms_version=ride.terms_version, stock=body.stock)
+    session.commit()
+    return response
+
+
 class RideEditIn(BaseModel):
     """F3: правка своей поездки. Все поля опциональны — меняется только присланное."""
     price: Optional[int] = Field(None, ge=0, le=100_000)
@@ -706,6 +733,10 @@ def edit_ride(ride_id: int, body: RideEditIn, user: User = Depends(current_user)
                        "Актив брондар менән хаҡты кәметергә генә була — кемдеңдер хаҡы ҙураясаҡ",
                        code="price_up_with_bookings")
         for b in live:
+            if b.roadway_pin is not None:
+                if новая_полная != ride.price or новые_цены != ride_seats.parse_stop_prices(ride):
+                    ride_booking_policy.require_unchanged_roadway_pin(b)
+                continue
             старая = ride_seats.segment_price(ride, b.pickup_stop, b.dropoff_stop)
             новая = ride_seats._segment_price(parts, новая_полная, новые_цены, b.pickup_stop, b.dropoff_stop)
             if новая > старая and not price_for_new_bookings:
@@ -1889,6 +1920,8 @@ def _cancel_ride(ride_id: int, background: BackgroundTasks, user: User, session:
     # базе уже «в пути» — и пассажиру, близким и странице слежения ушли бы разные правды
     # (проверка безопасности 23.10.2026).
     affected = _live_bookings(session, ride_id)
+    for booking in affected:
+        ride_control_call.require_no_review(booking)
     protected = is_driver and any(rideshare_detour.protected_after_departure(booking, ride) for booking in affected)
     emergency_reason = rideshare_detour.cancellation_reason(protected, emergency)
     ride.status = RideStatus.cancelled
@@ -2016,7 +2049,11 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
         raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
                    "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                    code="trip_not_started" if keyed else None)
-    affected = _live_bookings(session, ride_id)
+    all_live = _live_bookings(session, ride_id)
+    # Продолжение подтверждено отдельно. Спор остаётся у поддержки, без завершения и уведомления о поездке.
+    affected = [b for b in all_live if not (
+        b.control_call_review_pending and (b.control_call_review_continued or b.status == BookingStatus.onboard)
+    )]
     if user.id == ride.driver_id:
         for booking in affected:
             if not rideshare_detour_cases.can_review_at_completion(booking, ride):
@@ -2059,10 +2096,10 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
         session.flush()
         return idempotency.Applied(
             ride.id, ride.created_at, idempotency.ride_command_dto(session, ride),
-            lambda: _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices, case_notices),
+            lambda: _notify_ride_completed(session, ride, all_live, completed, dropped, schedule_notices, case_notices),
         )
     session.commit()
-    _notify_ride_completed(session, ride, affected, completed, dropped, schedule_notices, case_notices)
+    _notify_ride_completed(session, ride, all_live, completed, dropped, schedule_notices, case_notices)
     return _ride_terminal_result(session, ride, keyed)
 
 

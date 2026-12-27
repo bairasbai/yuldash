@@ -7,7 +7,7 @@
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from .models import RideCategory, RideStatus
 
@@ -16,6 +16,13 @@ class StopPriceOut(BaseModel):
     """Цена до одной остановки (RS-02 Б), целые рубли (D7). Единственная форма выдачи."""
     stop: str
     price: int
+
+
+class ChildRestraintCount(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    seats: StrictInt = Field(ge=0, le=8)
+    boosters: StrictInt = Field(ge=0, le=8)
 
 
 class RideDepartureOut(BaseModel):
@@ -146,6 +153,7 @@ class RideOut(BaseModel):
     requires_manual_confirmation: Optional[bool] = None
     instant_booking_ends_at: Optional[datetime] = None
     booking_server_at: Optional[datetime] = None
+    child_restraint_stock: ChildRestraintCount | None = None
     boarding_assistance_available: bool = False
     traveler_count_available: bool = False
     seats_total: int

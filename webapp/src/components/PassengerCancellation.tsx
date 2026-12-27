@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, getSessionGeneration } from "../api/client";
-import { CANCEL_REASONS, type CancelReason } from "../api/bookings";
+import { CANCEL_REASONS } from "../api/bookings";
 import type { DetourKind } from "../api/bookingDetour";
 import {
   BookingDecisionProblem, cancelPassengerBooking, checkDriverDecision, chooseShortfallJunction, preparePassengerCancellation, previewShortfallJunction,
   repeatDriverDecision, type BookingDecisionOutcome, type PassengerCancellationStatus, type PassengerCancellationTerms, type ShortfallJunctionTerms,
+  type PassengerCancellationReason,
 } from "../api/bookingDecisions";
 import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
 import { track } from "../analytics";
 import { shortfallJunctionLabel } from "../utils/bookingCommandLabels";
+import { PROMISED_CHILD_RESTRAINT_MISSING } from "../utils/childRestraint";
 import {
   bookingCommandOwner, isCurrentBookingOwner, isPassengerBookingDecision, readDriverDecisions, type BookingCommandOwner, type BookingDecision,
 } from "../utils/bookingCommandStore";
@@ -44,7 +46,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
   const [junctionIssue, setJunctionIssue] = useState(false);
   const [readScope, setReadScope] = useState<{ owner: BookingCommandOwner; bookingId?: number }>();
   const [terms, setTerms] = useState<PassengerCancellationTerms | null>(null);
-  const [reason, setReason] = useState<CancelReason>("");
+  const [reason, setReason] = useState<PassengerCancellationReason>("");
   const [issue, setIssue] = useState<{ error: unknown } | { result: BookingDecisionOutcome } | null>(null);
   const operation = useRef<AbortController | null>(null);
   const screen = useRef<{ owner: BookingCommandOwner | null; bookingId?: number; lifetime: AbortController } | null>(null);
@@ -206,12 +208,16 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     const result = issue.result;
     if (result.state === "unseen") return appText("Сервер ещё не видит запрос. Его можно повторить или закрыть.", "Сервер һорауҙы әлегә күрмәй. Уны ҡабатларға йәки ябырға мөмкин.");
     if (result.state === "closed_no_effect") return appText("Запрос закрыт. Можно начать отмену заново.", "Һорау ябылды. Кире алыуҙы яңынан башларға мөмкин.");
-    if (result.state === "rejected") return ["cancel_terms_changed", "detour_shortfall_cancel_changed"].includes(result.rejectionCode ?? "")
+    if (result.state === "rejected") return ["cancel_terms_changed", "detour_shortfall_cancel_changed", "child_restraint_meeting_changed",
+      "child_restraint_refusal_unavailable", "child_restraint_arrival_required"].includes(result.rejectionCode ?? "")
       ? appText("Условия отмены изменились. Открой отмену заново.", "Кире алыу шарттары үҙгәрҙе. Кире алыуҙы яңынан ас.")
       : appText("Отмена отклонена. Проверь текущий статус брони.", "Кире алыу кире ҡағылды. Бронь торошон тикшер.");
     if (result.state !== "applied") return "";
     if (result.booking?.status === "done") return appText("Поездка уже завершена.", "Сәфәр инде тамамланған.");
     if (result.booking?.status !== "cancelled") return appText("Обнови поездки, чтобы увидеть текущий статус.", "Ағымдағы торошто күрер өсөн сәфәрҙәрҙе яңырт.");
+    if (result.promisedChildRestraintRefusal) {
+      return appText("Бронь отменена. Открыт разбор, водитель сможет ответить.", "Бронь кире алынды. Тикшереү башланды, йөрөтөүсе яуап бирә аласаҡ.");
+    }
     return result.booking.contact_then_cancel
       ? appText("Поездка отменена. Если договорились ехать, заверши поездку в приложении, чтобы работали защита и SOS.", "Сәфәр кире алынды. Барырға һөйләшкән булһаң, яҡлау һәм SOS эшләһен өсөн сәфәрҙе ҡушымтала тамамла.")
       : appText("Бронь отменена.", "Бронь кире алынды.");
@@ -222,7 +228,13 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
   const readingCommands = !!owner && (readScope?.owner !== owner || readScope?.bookingId !== bookingId);
   const junctionProtected = !!owner && (junctionSending || pending.some(row => row.action === "passenger_shortfall_junction"));
   const notice = message();
-  const previewText = terms?.consequence === "no_penalty"
+  const reasons: ReadonlyArray<{ code: PassengerCancellationReason; ru: string; ba: string }> = terms?.promisedChildRestraintMeetingVersion === undefined ? CANCEL_REASONS : [
+    ...CANCEL_REASONS,
+    { code: PROMISED_CHILD_RESTRAINT_MISSING, ru: "Нет обещанного кресла или бустера", ba: "Вәғәҙә ителгән ултырғыс йәки бустер юҡ" },
+  ];
+  const previewText = reason === PROMISED_CHILD_RESTRAINT_MISSING
+    ? appText("Место освободится без штрафа. Водитель сможет ответить в разборе.", "Урын штрафһыҙ бушаясаҡ. Йөрөтөүсе тикшереүҙә яуап бирә аласаҡ.")
+    : terms?.consequence === "no_penalty"
     ? appText("Места освободятся. Штрафа не будет.", "Урындар бушаясаҡ. Штраф булмаясаҡ.")
     : terms?.consequence === "driver_departed"
     ? appText("Водитель уже в пути. При отмене он получит уведомление, а место освободится.", "Йөрөтөүсе инде юлда. Кире алһаң, уға хәбәр барасаҡ һәм урын бушаясаҡ.")
@@ -245,7 +257,9 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     </div>}
     {current && pending.map(row => <div className="act-card" key={row.key} data-shortfall-junction-request-side={row.side}>
       <p>{row.action === "passenger_shortfall_junction" ? shortfallJunctionLabel(appText, row.side)
-        : appText("Запрос отмены брони", "Бронды кире алыу һорауы")} №{row.bookingId}</p>
+        : row.reason === PROMISED_CHILD_RESTRAINT_MISSING
+          ? appText("Отказ из-за обещанного кресла", "Вәғәҙә ителгән ултырғыс арҡаһында баш тартыу")
+          : appText("Запрос отмены брони", "Бронды кире алыу һорауы")} №{row.bookingId}</p>
       <div className="act-card__actions">
         <button type="button" className="btn-ghost" disabled={busy} onClick={() => runPending(row, "check")}>
           {appText("Проверить запрос", "Һорауҙы тикшереү")}
@@ -281,7 +295,7 @@ export function usePassengerCancellation({ bookingId, status, onChanged, onSendi
     >
       {terms?.status === "confirmed" && terms.consequence !== "no_penalty" && <div className="adlg__reasons" role="group" aria-label={appText("Причина (по желанию)", "Сәбәбе (теләгәнсә)")}>
         <p className="adlg__reasons-label">{appText("Причина (по желанию)", "Сәбәбе (теләгәнсә)")}</p>
-        {CANCEL_REASONS.map(option => <button key={option.code} type="button"
+        {reasons.map(option => <button key={option.code} type="button"
           className={"adlg__reason" + (reason === option.code ? " is-on" : "")}
           aria-pressed={reason === option.code} disabled={busy}
           onClick={() => setReason(reason === option.code ? "" : option.code)}>

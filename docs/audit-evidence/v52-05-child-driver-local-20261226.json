@@ -1,0 +1,69 @@
+{
+  "requirement": "V52-05",
+  "scope": "Синтетический отказ водителя при отсутствии подходящего детского кресла",
+  "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+  "android_tree": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+  "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+  "pwa_tree": "7e66965aaeb942c6e1647a6b0c7c6856e8818265",
+  "pwa_check_source_sha": "8c7c81b9b07c4cb373d0eadc8c0eab4b1ee2d1a1",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "verdict": "Принят функциональный срез v24 на указанном коммите",
+    "p0_p1_p2": 0,
+    "open": [
+      "ответ участника, решение, апелляция и пересмотр в интерфейсах",
+      "обе темы и оба языка на Android",
+      "полевые проверки"
+    ]
+  },
+  "scope_of_data": "Синтетические роли, прибытие подготовлено через время тестового рейса и WebSocket с серверной проверкой. В B публикация подготовлена в PWA от имени водителя, сам отказ отправил Android. Оба процесса Android и контекста Chromium запущены заново.",
+  "checks": {
+    "android_targeted": 461,
+    "postgresql_targeted": 576,
+    "pwa": "check кода того же дерева и build на текущем SHA завершились с кодом 0"
+  },
+  "pairs": [
+    {
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 21,
+      "result": "runs/W1-E2E-03-A-v24-child-driver-refusal/result.json",
+      "wire_event": 232,
+      "http_status": 200,
+      "outcome": "response_dropped_after_server",
+      "price_rub": 510
+    },
+    {
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 19,
+      "result": "runs/W1-E2E-03-B-v24-child-driver-refusal/result.json",
+      "wire_event": 528,
+      "http_status": 200,
+      "outcome": "response_dropped_after_server",
+      "price_rub": 520
+    }
+  ],
+  "database_checks": {
+    "status": "cancelled",
+    "reason": "child_restraint_missing",
+    "seats_left_per_ride": 3,
+    "incidents_per_booking": 1,
+    "incident_status": "awaiting_response",
+    "no_shows": 0,
+    "payments": 0
+  },
+  "local_artifact_root": ".worktrees/.v5205qa-20261226",
+  "artifact_sha256": {
+    "mixed-v24.json": "a7a12eaf57863bf67fe4832fc3e189259ad69729080aded7657cf1ee3ff196bb",
+    "stand-v24-preflight.json": "c241776f2bb85b5de1ddede1bff64f11d851271fc4fe0e59221669eb48c1e370",
+    "android-build-integrated.json": "64613d122e09851bffd0b2a116797f5dc405543308119e1b4acffbd0104a5280",
+    "pwa-build-integrated.json": "48240c0e44cb9cc9c81376ebb4c46a2e4a2153a30b3591a341b3d572e5f5c9ab",
+    "pg-integrated-tests.log": "503d5e0a33129c3d5a4e722c9a44dd63e049dfb12a0776aeea619b6b773dbdcb",
+    "ui/wire-v24.jsonl": "fc27255665bd5a1bf0bacc1169ba39f45988ccb8dfd09ecab7ef2f43596243d7",
+    "runs/W1-E2E-03-A-v24-child-driver-refusal/result.json": "8a684428168ba488f393fa2da8f43ae764b6136385c76a4969921da5056e36ee",
+    "runs/W1-E2E-03-A-v24-child-driver-refusal/steps.jsonl": "0065c955a3619c1a44741f6a83c1d297bb50b368a3dd37cc63bc5a43fa6dd37f",
+    "runs/W1-E2E-03-B-v24-child-driver-refusal/result.json": "9e53df485c154afd9ad0907c93d242916dd7b6e4132b1a485c453c84b22dc71a",
+    "runs/W1-E2E-03-B-v24-child-driver-refusal/steps.jsonl": "b60cc482b2b4321c629ce9a74cfedf948c07064cd752f183914505f673d3260b"
+  }
+}

@@ -26,4 +26,5 @@ data class TripStateDto(
     val boardingUndo: BoardingUndoTerms = BoardingUndoTerms(),
     val controlNoShowTerms: NoShowTerms? = null,
     val detourReportOptions: List<DetourReportReference> = emptyList(),
+    val childRestraintRefusalAvailable: Boolean = false,
 )

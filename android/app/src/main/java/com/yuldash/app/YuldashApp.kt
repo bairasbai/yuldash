@@ -73,34 +73,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.filled.Pets
-import androidx.compose.material.icons.filled.ChildCare
-import androidx.compose.material.icons.filled.Woman
-import androidx.compose.material.icons.filled.SmokingRooms
-import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material.icons.filled.AddBox
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Lightbulb
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.AddRoad
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.QuestionAnswer
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.ArrowBackIosNew
-import androidx.compose.material.icons.filled.Badge
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EventSeat
 import androidx.compose.material.icons.filled.Flag
@@ -1138,6 +1118,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             price = r.maxPrice,
                             trustedContact = r.comment.ifBlank { null },
                             serverId = r.id,
+                            seats = r.seats,
+                            canRequestChildRestraint = r.canRequestChildRestraint,
+                            childSeat = r.childSeat,
+                            childRestraintRequest = r.childRestraintRequest,
                         )
                     }
                 )
@@ -1422,6 +1406,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 var largeBaggage by rememberSaveable { mutableStateOf(guestChoices?.largeBaggage == true) }
                 var selectedBaggageSeats by rememberSaveable { mutableIntStateOf(guestChoices?.baggageSeats ?: 0) }
                 var boardingAssistance by rememberSaveable { mutableStateOf(guestChoices?.boardingAssistance == true) }
+                val childRestraint = rememberChildRestraintSelection(displayedRide, displayedBookingId == null,
+                    displayedRevision, displayedSession, guestChoices, ::isDisplayedBookingUnchanged)
                 var routeDetour by rememberSaveable { mutableStateOf(guestChoices?.routeDetour == true) }
                 val seatSelection = vm.groupSeatSelection(displayedSession)
                 var selectedSeats by rememberBookingSeats(seatSelection?.revision ?: 0,
@@ -1466,13 +1452,14 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     }
                 }
                 val bookingFormKey = if (displayedBookingId == null) displayedRide?.id else displayedRide
-                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?) -> Unit =
-                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge ->
-                        val pickupStop = meetingDraft.pickup
-                        val dropoffStop = meetingDraft.dropoff
+                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?, RoadwayBookingConsent?) -> Unit =
+                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge, roadwayPin ->
+                        val (pickupStop, dropoffStop) = meetingDraft.pickup to meetingDraft.dropoff
                         val (meetPickup, meetDropoff) = meetingDraft.meeting to meetingDraft.alighting
                         fun canSubmitShownTerms() = isDisplayedBookingCurrent() && baggageSurcharge?.matches(displayedRide,
-                            selectedSeats, meetingDraft, largeBaggage, routeDetour, boardingAssistance, selectedBaggageSeats) != false
+                            selectedSeats, meetingDraft, largeBaggage, routeDetour, boardingAssistance, selectedBaggageSeats) != false &&
+                            (roadwayPin == null || roadwayPin.seats == selectedSeats && roadwayPin.frontSeat == frontSeat &&
+                                childRestraint.canBookWithoutRestraint)
                         if (needsGuestReview || !canSubmitShownTerms()) return@submitBooking
                         if (displayedBookingId != null) {
                             ApiClient.runIfCurrentSession(displayedSession) {
@@ -1486,11 +1473,12 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             val original = recovery.preparedRetry?.takeIf { it.rideId == rid }
                             if (rid != null && !bookingInFlight && recovery.canSubmit && displayedRide != null &&
                                 (original != null || (!rideCategoryClosed(displayedRide.category) &&
+                                    (recovery.retry || childRestraint.ready(restraintTravelerLimit(displayedRide, selectedSeats, baggageSeats, travelerName != null), baggageSurcharge != null)) &&
                                     (!routeDetour || travelerName == null) &&
                                     (!boardingAssistanceForBooking || displayedRide.boardingAssistanceAvailable || recovery.retry) &&
                                     (travelerName != null || baggageSeats == 0 || displayedRide.travelerCountAvailable) &&
-                                    selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) &&
-                                        segmentReady(displayedRide, pickupStop, dropoffStop)))) {
+                                    (roadwayPin?.let { selectedSeats in 1..roadwaySeatLimit(displayedRide, it.quote) } ?:
+                                        (selectedSeats in 1..bookableSeats(displayedRide, pickupStop, dropoffStop) && segmentReady(displayedRide, pickupStop, dropoffStop)))))) {
                                 bookingInFlight = true
                                 appScope.launch {
                                     try {
@@ -1499,7 +1487,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                                         val result = submitDisplayedBooking(displayedRide, rid, displayedSession, recovery, original,
                                             selectedSeats, payMethod, payAmount, minor, guardianName, guardianPhone, frontSeat,
                                             pickupStop, dropoffStop, meetPickup, meetDropoff, travelerName, largeBaggage,
-                                            routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode, baggageSurcharge, ::canSubmitShownTerms,
+                                            routeDetour, boardingAssistanceForBooking, baggageSeats, expectedMode, baggageSurcharge,
+                                            roadwayPin, ::canSubmitShownTerms,
+                                            childRestraintMode = childRestraint.mode.takeUnless { recovery.retry },
+                                            childRestraintRequest = childRestraint.request.takeUnless { recovery.retry },
                                         ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
                                         if (!isDisplayedBookingCurrent()) return@launch
                                         ApiClient.runIfCurrentSession(displayedSession) {
@@ -1551,6 +1542,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     baggageSeats = baggageSeats, onBaggageSeatsChange = { selectedBaggageSeats = it },
                     routeDetour = routeDetour, onRouteDetourChange = { routeDetour = it },
                     boardingAssistance = boardingAssistanceForBooking, onBoardingAssistanceChange = { boardingAssistance = it },
+                    childRestraint = childRestraint,
                     selectedSeats = selectedSeats, onSeatsChange = { if (!bookingInFlight) {
                         selectedBaggageSeats = boundedBaggageSeats(it, baggageSeats)
                         selectedSeats = it
@@ -1566,20 +1558,23 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     trustedContacts = trustedContacts,
                     onTrustedContacts = { openTrustedContacts(returnScreen = Screen.Booking) },
                     onGuestBooking = if (guestForm) { minor, forAnother, payMethod ->
+                        if (!childRestraint.ready(restraintTravelerLimit(displayedRide, selectedSeats, baggageSeats, forAnother))) return@BookingScreen
                         withGuestBookingRide(displayedRide, displayedSession, ::isDisplayedBookingUnchanged) { ride, rideId ->
                             val draft = GuestBookingDraft(
                                 rideId, ride.termsVersion, routePlaces(ride), meetingDraft.pickup, meetingDraft.dropoff,
                                 selectedSeats, frontSeat, minor, forAnother, payMethod, largeBaggage, routeDetour, boardingAssistance,
                                 baggageSeats = if (forAnother) 0 else baggageSeats,
+                                childRestraintMode = childRestraint.mode, childRestraintRequest = childRestraint.request,
                             )
                             vm.openGuestBookingLogin(draft, displayedSession) { destinationAfterLogin = null }
                         }
                     } else null,
                     onConfirmBaggageRide = { consent, minor, guardianName, guardianPhone ->
-                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent)
+                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent, null)
                     },
+                    onConfirmRoadwayRide = { consent -> submitBooking(consent.payMethod, null, false, "", "", null, consent.mode, null, consent) },
                     onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode ->
-                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null)
+                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null, null)
                     },
                 )
                 }
@@ -2565,7 +2560,8 @@ internal fun HomeScreen(
     onOpenChat: (Int, String, String) -> Unit,
     onOpenResponses: (Int) -> Unit = {},
     onCancelRequest: (Int) -> Unit = {},
-    onEditRequest: (Int, String, String, Int, String) -> Unit = { _, _, _, _, _ -> },   // F3: правка заявки
+    onEditRequest: suspend (Int, String, String, Int, String, com.yuldash.app.data.RequestChildRestraintEdit?) -> Result<Unit> =
+        { _, _, _, _, _, _ -> Result.success(Unit) },
     onSafety: () -> Unit,
     onSettings: () -> Unit,
     onPrivacy: () -> Unit,

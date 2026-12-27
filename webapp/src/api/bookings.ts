@@ -25,11 +25,18 @@ import type { DriverPayMethod } from "./driverPaySettings";
 
 export type PayMethod = "cash" | "sbp" | "negotiate";
 export type BookingMode = "instant" | "manual";
+export type ChildRestraintMode = "not_needed" | "own" | "driver";
+export interface ChildRestraintCount {
+  seats: number;
+  boosters: number;
+}
 /** Фаза водителя внутри активной поездки. */
 export type DriverPhase = "" | "departed" | "arriving";
 
 export interface CreateBookingInput {
   ride_id: number;
+  child_restraint_mode?: ChildRestraintMode;
+  child_restraint_request?: ChildRestraintCount;
   traveler_count?: number;
   baggage_seats?: number;
   boarding_assistance?: true;
@@ -81,6 +88,10 @@ export interface MeetingPointInput {
 
 /** Полная строка брони (ответ POST /bookings). */
 interface ManualBookingFields {
+  child_restraint_mode?: ChildRestraintMode | null;
+  child_restraint_request?: ChildRestraintCount | null;
+  child_restraint_confirmed?: boolean | null;
+  child_restraint_terms_version?: number | null;
   traveler_count?: number | null;
   baggage_seats?: number | null;
   manual_request_expires_at?: string | null;
@@ -91,6 +102,7 @@ interface ManualBookingFields {
 }
 
 export interface BookingRow extends ManualBookingFields {
+  roadway_pin?: import("./roadwayPin").RoadwayBooking | null;
   id: number;
   ride_id: number;
   pickup_stop?: string | null;
@@ -125,6 +137,7 @@ export function answerBookingSchedule(id: number, version: number, accept: boole
 }
 
 export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
+  roadway_pin?: import("./roadwayPin").RoadwayBooking | null;
   codriver?: CodriverSummary | null;
   codriver_crew_version?: number | null;
   overbooking_report_driver_id?: number | null;
@@ -235,6 +248,8 @@ export interface BoardingUndoTerms {
 }
 
 export interface TripState extends BoardingUndoTerms, ControlCallTerms {
+  child_restraint_refusal_available?: boolean;
+  meeting_version?: number;
   detour_report_options?: DetourReference[];
   role: "driver" | "passenger";
   status: BookingStatus;
@@ -519,6 +534,8 @@ export async function fetchReceipt(id: number, signal?: AbortSignal): Promise<Tr
  * молчал бы при живых бронях.
  */
 export interface DriverBookingRow extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields, ControlCallTerms {
+  child_restraint_refusal_available?: boolean;
+  roadway_pin?: import("./roadwayPin").RoadwayBooking | null;
   from_city?: string;
   to_city?: string;
   pickup_stop?: string | null;
@@ -649,6 +666,8 @@ export function withdrawMeetingPoint(
 export interface ControlCallTerms {
   control_call_required?: boolean;
   control_call_started?: boolean;
+  control_call_review_pending?: boolean;
+  control_call_review_continued?: boolean;
   control_call_epoch?: number | null;
   control_call_opens_at?: string | null;
   control_call_wait_sec?: number | null;
@@ -657,10 +676,6 @@ export interface ControlCallTerms {
   no_show_needs_arriving?: boolean;
   arriving_opens_at?: string | null;
   arriving_wait_sec?: number;
-}
-
-export function confirmControlCall(id: number, epoch: number, generation: string): Promise<ControlCallTerms> {
-  return apiPost(`/bookings/${id}/control-call`, { epoch }, { _generation: generation });
 }
 
 export interface ArrivingResult {

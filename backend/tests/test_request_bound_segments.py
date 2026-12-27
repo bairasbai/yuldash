@@ -668,14 +668,21 @@ def test_null_ride_id_keeps_the_existing_request_to_new_ride_flow(client, deal):
         assert session.get(Ride, rid).seats_left == 3
 
 
-@pytest.mark.parametrize("closed", ["cancelled", "old_done", "recent_done"])
+@pytest.mark.parametrize("closed", ["cancelled", "old_done", "recent_done", "review_continued", "review_done"])
 def test_accepted_response_respects_booking_privacy_window(client, deal, closed):
     driver, passenger, rid, reqid = deal
     respid = offer(client, driver, reqid, rid)
     bid = accept(client, passenger, respid).json()["booking_id"]
     with Session(engine) as session:
         booking, ride = session.get(Booking, bid), session.get(Ride, rid)
-        booking.status = BookingStatus.cancelled if closed == "cancelled" else BookingStatus.done
+        if closed.startswith("review_"):
+            booking.control_call_review_pending = True
+            booking.control_call_review_continued = True
+            if closed == "review_done":
+                booking.status = BookingStatus.onboard
+                ride.status = RideStatus.done
+        else:
+            booking.status = BookingStatus.cancelled if closed == "cancelled" else BookingStatus.done
         ride.depart_at = utcnow() - timedelta(days=30) if closed == "old_done" else utcnow()
         session.add(booking)
         session.add(ride)

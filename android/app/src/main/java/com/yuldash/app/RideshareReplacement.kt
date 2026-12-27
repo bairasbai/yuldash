@@ -24,9 +24,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.ReplacementRideCandidate
 import com.yuldash.app.data.ReplacementRideState
 import com.yuldash.app.data.ReplacementRides
+import com.yuldash.app.data.createReplacementSupport
 import com.yuldash.app.data.getReplacementRides
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
@@ -36,11 +38,12 @@ import kotlinx.coroutines.launch
 internal data class ReplacementRideActions(
     val openBooking: (Ride, RestoredGuestBooking, Long) -> Unit,
     val manualSearch: () -> Unit,
-    val support: () -> Unit,
+    val support: (Int?) -> Unit,
 )
 
 internal val LocalReplacementRideActions = compositionLocalOf<ReplacementRideActions?> { null }
 private val replacementPickupZone = ZoneId.of("Asia/Yekaterinburg")
+internal enum class ReplacementSupportRequest { Idle, Sending, Failed }
 
 @Composable
 internal fun rememberReplacementRideSearch(
@@ -75,19 +78,28 @@ internal class ReplacementRideSearch(
         private set
     var openFailed by mutableStateOf(false)
         private set
-    val keepCancelledScreen get() = result?.getOrNull()?.state != ReplacementRideState.Unavailable
+    var supportRequest by mutableStateOf(ReplacementSupportRequest.Idle)
+        private set
+    val keepCancelledScreen: Boolean
+        get() {
+            val replacement = result?.getOrNull() ?: return true
+            return replacement.state != ReplacementRideState.Unavailable || replacement.supportTicketId != null
+        }
 
     private fun isCurrent() = ApiClient.isCurrentSession(generation) && parentCurrent()
 
     suspend fun load() {
         if (!isCurrent()) return
         val response = getReplacementRides(bookingId, generation)
-        if (isCurrent()) result = response
+        ApiClient.runIfCurrentSession(generation) {
+            if (parentCurrent()) result = response
+        }
     }
 
     fun retry() {
-        if (!isCurrent() || opening != null) return
+        if (!isCurrent() || opening != null || supportRequest == ReplacementSupportRequest.Sending) return
         openFailed = false
+        supportRequest = ReplacementSupportRequest.Idle
         result = null
         request++
     }
@@ -120,7 +132,31 @@ internal class ReplacementRideSearch(
     }
 
     fun manualSearch() { if (isCurrent()) actions().manualSearch() }
-    fun support() { if (isCurrent()) actions().support() }
+
+    fun support() {
+        ApiClient.runIfCurrentSession(generation) {
+            if (parentCurrent()) actions().support(result?.getOrNull()?.supportTicketId)
+        }
+    }
+
+    fun createSupport() {
+        if (!isCurrent() || supportRequest == ReplacementSupportRequest.Sending) return
+        val replacement = result?.getOrNull()?.takeIf { it.canCreateSupportTicket } ?: return
+        supportRequest = ReplacementSupportRequest.Sending
+        scope.launch {
+            val response = createReplacementSupport(bookingId, generation)
+            ApiClient.runIfCurrentSession(generation) {
+                if (!parentCurrent()) return@runIfCurrentSession
+                supportRequest = ReplacementSupportRequest.Idle
+                response.onSuccess { ticketId ->
+                    result = Result.success(replacement.copy(supportTicketId = ticketId, canCreateSupportTicket = false))
+                }.onFailure { error ->
+                    if (error is ApiException && error.status == 409 && error.detailCode == "replacement_support_unavailable") retry()
+                    else supportRequest = ReplacementSupportRequest.Failed
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -154,11 +190,32 @@ internal fun ReplacementRidePanel(search: ReplacementRideSearch?) {
                 }
                 if (result != null && search.keepCancelledScreen) {
                     AppButton(appText("Искать вручную", "Үҙең эҙләү"), search::manualSearch, style = AppButtonStyle.Secondary)
-                    AppButton(appText("Поддержка", "Ярҙам"), search::support, style = AppButtonStyle.Secondary)
+                    ReplacementSupportAction(search, replacement)
                 }
             }
         }
     }
+}
+
+@Composable
+private fun ReplacementSupportAction(search: ReplacementRideSearch, replacement: ReplacementRides?) {
+    val ticketId = replacement?.supportTicketId
+    val sending = search.supportRequest == ReplacementSupportRequest.Sending
+    if (sending) {
+        Text(appText("Создаём обращение…", "Мөрәжәғәт булдырабыҙ…"), style = CanonBody, color = CanonMuted)
+    }
+    val text = when {
+        ticketId != null -> appText("Открыть обращение №$ticketId", "№$ticketId мөрәжәғәтте асыу")
+        replacement?.canCreateSupportTicket != true -> appText("Поддержка", "Ярҙам")
+        search.supportRequest == ReplacementSupportRequest.Failed -> {
+            Text(appText("Не удалось создать обращение. Попробуй ещё раз.",
+                "Мөрәжәғәт булдырып булманы. Тағы бер тапҡыр ҡара."), style = CanonBody, color = CanonText)
+            appText("Повторить отправку", "Ебәреүҙе ҡабатларға")
+        }
+        else -> appText("Создать обращение", "Мөрәжәғәт булдырыу")
+    }
+    val action = if (replacement?.canCreateSupportTicket == true) search::createSupport else search::support
+    AppButton(text, action, style = AppButtonStyle.Secondary, loading = sending)
 }
 
 @Composable
@@ -200,7 +257,14 @@ internal fun replacementRideActions(
 ) = LocalReplacementRideActions provides ReplacementRideActions(
     openBooking = { ride, choices, generation -> vm.openReplacementBooking(ride, choices, generation, resetBookingStatus) },
     manualSearch = { vm.navigateLocally(search) },
-    support = { vm.navigateLocally { navigate(Screen.SupportTickets) } },
+    support = { ticketId ->
+        vm.navigateLocally {
+            if (ticketId == null) navigate(Screen.SupportTickets) else {
+                vm.supportTicketId.value = ticketId
+                navigate(Screen.SupportTicket)
+            }
+        }
+    },
 )
 
 internal fun YuldashViewModel.openReplacementBooking(

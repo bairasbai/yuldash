@@ -82,12 +82,15 @@ data class BookingDetailsDto(
     val scheduleOffer: BookingScheduleOfferDto? = null,
     val boardingAssistance: Boolean = false,
     val baggageSurchargeRequested: Boolean = false,
+    val childRestraintMode: BookingChildRestraintMode? = null,
+    val driverChildRestraint: DriverChildRestraint? = null,
     val routeDetour: Boolean = false,
     val travelerCount: Int? = null,
     val baggageSeats: Int? = null,
     val codriver: RideshareCodriverDto? = null,
     val codriverCrewVersion: Long? = null,
     val pausedMeetingPoints: Set<String> = emptySet(),
+    val roadwayPin: RoadwayBookingReceipt? = null,
 )
 
 /** RS-03 Б: активное предложение смены места (публичные поля — без автора). */
@@ -121,6 +124,20 @@ internal fun parseBookingMineDto(o: JSONObject): BookingMineDto {
 }
 
 
+enum class BookingChildRestraintMode(val wire: String) {
+    NotNeeded("not_needed"),
+    Own("own"),
+    Driver("driver");
+
+    companion object {
+        internal fun fromWire(value: Any?): BookingChildRestraintMode? = entries.firstOrNull { it.wire == value }
+    }
+}
+
+internal fun readBookingChildRestraint(body: JSONObject, status: String): BookingChildRestraintMode? =
+    BookingChildRestraintMode.fromWire(body.opt("child_restraint_mode"))
+        .takeIf { status in setOf("pending", "confirmed", "onboard") }
+
 /** Полная карточка брони. */
 internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = null): BookingDetailsDto {
     val seats = o.optInt("seats", 1)
@@ -133,6 +150,9 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         manualRequestExpiresAt = o.optNullableString("manual_request_expires_at"),
         boardingAssistance = o.optBoolean("boarding_assistance"),
         baggageSurchargeRequested = o.opt("baggage_surcharge_requested") == true,
+        childRestraintMode = readBookingChildRestraint(o, o.optString("status"))
+            .takeIf { o.optString("role") in setOf("passenger", "driver") },
+        driverChildRestraint = readDriverChildRestraint(o, o.optString("status"), o.optString("role")),
         routeDetour = o.optBoolean("route_detour"),
         overbookingReportDriverId = o.optInt("overbooking_report_driver_id"),
         detourReportAvailable = o.opt("detour_report_available") == true,
@@ -187,6 +207,7 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         meetingVersion = o.optInt("meeting_version", 0),
         meetingProposal = parseMeetingProposal(o.optJSONObject("meeting_proposal")),
         pausedMeetingPoints = o.readDetourSides("paused_points"),
+        roadwayPin = o.optJSONObject("roadway_pin")?.let { runCatching { parseRoadwayReceipt(it) }.getOrNull() },
         boardingUndo = parseBoardingUndo(o),
         canRate = o.optBoolean("can_rate", false),
         myStars = o.optInt("my_stars", 0),

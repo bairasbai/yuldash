@@ -29,6 +29,7 @@ from ..rideshare_bank_booking import BankCheckoutUnavailable, BankRuntime, bank_
 from ..rideshare_bank_models import RideshareBankRecipient
 from ..rideshare_bank_recipient import recipient_matches_scope
 from ..rideshare_bank_runtime import configure_rideshare_test_checkout
+from ..rideshare_child_restraint_stock import lock_vehicle_profile, require_vehicle_change_allowed, vehicle_identity
 from ..security import bearer, current_user, lock_authenticated_user, require_telegram_admin
 from ..services import (
     DOC_DIR, clear_driver_docs, enforce_upload_quota, notify_admin_telegram, push_notification, read_upload,
@@ -348,8 +349,7 @@ def _get_or_create_profile(session: Session, user_id: int) -> DriverProfile:
     # Те же порядок и блокировка пользователя, что при принятии заказа.
     session.exec(select(User).where(User.id == user_id).with_for_update(key_share=True)
                  .execution_options(populate_existing=True)).first()
-    dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)
-                      .with_for_update().execution_options(populate_existing=True)).first()
+    dp = lock_vehicle_profile(session, user_id)
     if not dp:
         dp = DriverProfile(user_id=user_id)
         session.add(dp)
@@ -360,7 +360,6 @@ def _get_or_create_profile(session: Session, user_id: int) -> DriverProfile:
 @router.post("/driver/profile", response_model=DriverProfile)
 def set_driver_profile(body: DriverProfileIn, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Водитель заполняет реальные данные авто (вместо захардкоженных)."""
-    dp = _get_or_create_profile(session, user.id)
     # Марку, модель, цвет и номер видит КАЖДЫЙ пассажир в карточке поездки — это такое же
     # открытое поле, как комментарий, и телефон в нём работал бы как объявление «звони мимо
     # приложения». Проверка стояла на комментариях и описаниях, а сюда её не донесли (волна 40).
@@ -379,6 +378,10 @@ def set_driver_profile(body: DriverProfileIn, user: User = Depends(current_user)
     # Тот же приём уже применён рядом к подтверждению пола: прислал другие права —
     # подтверждение гасим, модератор сверит заново. Здесь ровно та же логика, только про
     # автомобиль. Работать водителю это не мешает: бейдж — про доверие, а не про допуск.
+    dp = _get_or_create_profile(session, user.id)
+    new_vehicle = (body.car_make.strip(), body.car_model.strip(), body.car_plate.strip())
+    if new_vehicle != vehicle_identity(dp):
+        require_vehicle_change_allowed(session, user.id)
     было = (dp.car_make or "", dp.car_model or "", dp.car_color or "", dp.car_plate or "")
     old_seats = dp.seats
     dp.car_make = body.car_make.strip()

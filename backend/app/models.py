@@ -1,8 +1,9 @@
 from datetime import date as date_type, datetime
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, Text, UniqueConstraint, false, text
+from pydantic import computed_field
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, Column, ForeignKey, Integer, Index, JSON, String, Text, UniqueConstraint, false, text
 from sqlmodel import SQLModel, Field
 
 from . import chat_receipt_models  # noqa: F401 — registers per-message chat receipts
@@ -504,6 +505,9 @@ class Ride(SQLModel, table=True):
     # Премиум-предпочтения поездки (двусторонний фильтр водитель↔пассажир)
     pets_allowed: bool = False        # можно с животными
     child_seat: bool = False          # есть детское кресло/бустер
+    child_restraint_stock_seats: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_stock_boosters: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_vehicle_signature: Optional[str] = Field(default=None, exclude=True, sa_column=Column(String(64)))
     women_only: bool = False          # только женщины
     smoking: bool = False             # курение разрешено
     baggage: bool = False             # есть место под багаж
@@ -550,6 +554,8 @@ class RideRequest(SQLModel, table=True):
     # Предпочтения/условия пассажира (что нужно/с чем едет) — водитель видит и подбирает поездку.
     women_only: bool = False        # только женщины-водители/салон
     child_seat: bool = False        # нужно детское кресло
+    child_restraint_request_seats: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_request_boosters: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
     pets: bool = False              # еду с животным
     wheelchair: bool = False        # нужна доступность для инвалидной коляски
     non_smoking: bool = False       # некурящий салон
@@ -563,6 +569,19 @@ class RideRequest(SQLModel, table=True):
     transcript: Optional[str] = None        # расшифровка голосовой заявки
     status: str = Field(default="active", index=True)   # горячий фильтр: /requests, авто-подбор (WHERE status='active') каждую минуту
     created_at: datetime = Field(default_factory=utcnow)
+
+    @computed_field
+    @property
+    def child_restraint_request(self) -> dict[str, int] | None:
+        seats = self.child_restraint_request_seats
+        boosters = self.child_restraint_request_boosters
+        return {"seats": seats, "boosters": boosters} if seats or boosters else None
+
+    @computed_field
+    @property
+    def can_request_child_restraint(self) -> bool:
+        return (self.traveler_origin in (None, "self") and self.category == RideCategory.regular
+                and not (self.for_relative_name or "").strip())
 
 
 class PickupPoint(SQLModel, table=True):
@@ -629,6 +648,9 @@ class RecentPlace(SQLModel, table=True):
 FRONT_SEAT_LIVE_WHERE = "front_seat AND (status IN ('confirmed', 'onboard') OR (status = 'pending' AND manual_request_expires_at IS NULL))"
 
 
+BookingChildRestraintMode = Literal["not_needed", "own", "driver"]
+
+
 class Booking(SQLModel, table=True):
     # Композитный индекс под скан rate-reminder'а (status=done AND rate_reminded=false);
     # на проде добавляется миграцией m_audit_hardening, здесь — паритет для свежих БД (create_all).
@@ -659,6 +681,9 @@ class Booking(SQLModel, table=True):
     schedule_offer_pickup_at: Optional[datetime] = None
     schedule_offer_state: Optional[str] = None
     control_call_at: Optional[datetime] = None
+    control_call_boarding_final: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    control_call_review_pending: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    control_call_review_continued: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     control_call_epoch: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     replacement_snapshot_json: Optional[str] = Field(default=None, exclude=True)
     seats: int = 1
@@ -666,6 +691,9 @@ class Booking(SQLModel, table=True):
     baggage_surcharge_rubles: int | None = Field(default=None, exclude=True)
     baggage_detour_returned: bool = Field(default=False, exclude=True, sa_column=Column(Boolean, nullable=False, server_default="0"))
     detour_fare_revision: int = Field(default=0, exclude=True, sa_column=Column(BigInteger, nullable=False, server_default="0"))
+    child_restraint_mode: Optional[str] = Field(default=None, sa_column=Column(String(10), nullable=True), exclude=True)
+    child_restraint_request_seats: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_request_boosters: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
     price: int = 0
     status: BookingStatus = BookingStatus.pending
     manual_request_expires_at: Optional[datetime] = None
@@ -742,6 +770,8 @@ class Booking(SQLModel, table=True):
     meet_landmark_id: Optional[int] = None    # ориентир из PickupPoint (только is_seed), без FK
     alight_landmark_id: Optional[int] = None
     meet_version: int = 0              # версия точек/предложения; каждая запись — CAS по ней
+    # Accepted catalog terms. Coordinates stay in meet/alight and follow their retention rules.
+    roadway_pin: Optional[dict] = Field(default=None, exclude=True, sa_column=Column(JSON(none_as_null=True)))
     # Активное предложение смены места (RS-03 Б): канонический JSON
     # {proposal_id UUID, kind, point={lat,lng,note,landmark_id,clear}, created_at, author_id}.
     # Пусто — предложения нет. Публично — только безопасные поля (без author_id).
@@ -947,6 +977,7 @@ class Incident(SQLModel, table=True):
     решает соразмерно по лестнице и объясняет обеим. Дополняет Report, не заменяет. См. docs/trust-safety.md."""
     __table_args__ = (
         Index("uq_incident_disruption_ride", "disruption_ride_id", unique=True),
+        Index("uq_incident_call_key", "control_call_key", unique=True),
         Index("uq_incident_detour_key", "detour_key", unique=True),
     )
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -992,9 +1023,12 @@ class Incident(SQLModel, table=True):
     disruption_pickup_at: Optional[datetime] = None
     disruption_route: Optional[str] = None
     disruption_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    child_restraint_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     disruption_confirmed_at: Optional[datetime] = None
     disruption_restriction_at: Optional[datetime] = None
     disruption_partner_id: Optional[int] = None
+    control_call_key: Optional[str] = None
+    control_call_review_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
     detour_key: Optional[str] = None
     detour_context_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     detour_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
@@ -1085,6 +1119,8 @@ class RequestResponse(SQLModel, table=True):
     traveler_owner_waiting: Optional[str] = Field(default=None, max_length=64, exclude=True)
     traveler_accept_key: Optional[str] = Field(default=None, max_length=128, exclude=True)
     traveler_accept_hash: Optional[str] = Field(default=None, max_length=64, exclude=True)
+    child_restraint_offer_version: Optional[str] = Field(default=None, max_length=64, exclude=True)
+    child_restraint_accepted_version: Optional[str] = Field(default=None, max_length=32, exclude=True)
 
 
 # ---- Фаза 2: «Быстрый заказ» (такси-режим) — presence/тариф/заказ/matcher ----
@@ -1436,8 +1472,11 @@ class SupportTicket(SQLModel, table=True):
     """Обращение в поддержку внутри приложения (замена ссылки в Telegram).
     Тред = SupportTicket + его SupportMessage. Приватность: тикет видит ТОЛЬКО автор
     (по user_id) и админ. Персональные данные (весь тред) стираются при удалении аккаунта."""
+    __table_args__ = (Index("uq_supportticket_replacement_booking_id", "replacement_booking_id", unique=True),)
+
     id: Optional[int] = Field(default=None, primary_key=True)
     user_id: int = Field(index=True, foreign_key="user.id")
+    replacement_booking_id: int | None = Field(default=None, foreign_key="booking.id", ondelete="SET NULL")
     subject: str = Field(default="", max_length=200)
     status: SupportTicketStatus = Field(default=SupportTicketStatus.open, index=True)
     created_at: datetime = Field(default_factory=utcnow, index=True)

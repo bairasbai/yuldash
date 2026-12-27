@@ -195,18 +195,19 @@ for (const [body, expectedPath] of [
 
 
 {
-  const form = globalThis.__bookingPartyForm = { sent: [], deny: true };
+  const form = globalThis.__bookingPartyForm = { sent: [], deny: true, restraint: false };
   const Sheet = await bundleComponent("src/components/RideSheet.tsx", {
-    real: ["/utils/pickupStops", "/featureRules", "/utils/bookingComposition", "/utils/bookingCommandLabels", "/useRideBookingMode"],
+    real: ["/utils/pickupStops", "/featureRules", "/utils/bookingComposition", "/utils/bookingCommandLabels", "/utils/childRestraint", "/useRideBookingMode"],
     mocks: {
       "/i18n/lang": langMock("ru"),
       "/api/client": 'export class ApiError extends Error {}; export const getSessionGeneration = () => "booking-party";',
+      "/api/rides": 'export const fetchRide = async () => globalThis.__bookingPartyForm.freshRide;',
       "/useSheetExit": "export const useSheetExit = () => ({ leaving: false, portal: node => node, close() {} });",
       "react-router-dom": "export const useNavigate = () => () => {};",
       "/features": "export const useFeatures = () => ({ rides: true, ready: true }); export const getFeatures = useFeatures;",
       "/AuthProvider": "export const useAuth = () => ({ isAuthed: true });",
       "/OwnBookingsProvider": "export const useOwnBooking = () => null; export const useRefreshOwnBookings = () => () => {};",
-      "/utils/format": "export const formatWhen = () => ''; export const priceLabel = String; export const payMethodLabel = String; export const pluralRu = (_n,_a,b) => b;",
+      "/utils/format": "export const formatWhen = () => ''; export const priceLabel = String; export const rideshareFareLabel = String; export const payMethodLabel = String; export const pluralRu = (_n,_a,b) => b;",
       "/api/bookingCommands": bookingCommandStub(`export const createBooking = async input => {
         const form = globalThis.__bookingPartyForm;
         form.sent.push(input);
@@ -216,7 +217,7 @@ for (const [body, expectedPath] of [
           throw failure;
         }
         return { id: 77, status: "pending" };
-      };`),
+      };`, `async () => ({ enabled: globalThis.__bookingPartyForm.restraint, driver: globalThis.__bookingPartyForm.restraint })`),
     },
   });
   const ride = {
@@ -229,6 +230,8 @@ for (const [body, expectedPath] of [
   const choice = () => all(view.tree).find(node => node.type === "BookingCompositionChoice");
   const submit = () => all(view.tree).find(node => node.type === "button" && node.props.className?.includes("sheet__cta"));
   view.render();
+  assert.equal(submit().props.disabled, true);
+  await view.settle();
   assert.equal(choice().props.baggageSeats, 1);
   assert.ok(text(view.tree).includes("Итого: 1000"));
   assert.equal(submit().props.disabled, false);
@@ -250,6 +253,38 @@ for (const [body, expectedPath] of [
   assert.equal(Object.hasOwn(form.sent[1], "traveler_count"), false);
   assert.equal(Object.hasOwn(form.sent[1], "baggage_seats"), false);
   view.unmount();
+  form.restraint = true;
+  const priorDocument = globalThis.document;
+  globalThis.document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
+  form.freshRide = { ...ride, terms_version: 4, requires_manual_confirmation: false,
+    booking_server_at: "2026-12-26T10:00:00Z", child_restraint_stock: { seats: 1, boosters: 1 } };
+  const withRestraint = mount(Sheet, {
+    ride: form.freshRide,
+    onClose() {}, initialSeats: 2,
+  });
+  const restraintChoice = () => all(withRestraint.tree).find(node => node.type === "BookingChildRestraintChoice");
+  const restraintSubmit = () => all(withRestraint.tree).find(node => node.type === "button" &&
+    node.props.className?.includes("sheet__cta"));
+  await withRestraint.settle();
+  assert.ok(restraintChoice());
+  restraintChoice().props.onChange("mixed");
+  await withRestraint.settle();
+  assert.equal(restraintChoice().props.mode, "mixed");
+  assert.equal(restraintSubmit().props.disabled, true);
+  const previousRequestCount = form.sent.length;
+  await restraintSubmit().props.onClick();
+  assert.equal(form.sent.length, previousRequestCount);
+  restraintChoice().props.onChange("driver");
+  restraintChoice().props.onRequestChange({ seats: 1, boosters: 1 });
+  await withRestraint.settle();
+  assert.equal(restraintSubmit().props.disabled, false, text(withRestraint.tree));
+  await restraintSubmit().props.onClick();
+  assert.equal(form.sent.at(-1).expected_booking_mode, "manual");
+  assert.deepEqual(form.sent.at(-1).child_restraint_request, { seats: 1, boosters: 1 });
+  assert.equal(form.sent.at(-1).expected_price, 500);
+  withRestraint.unmount();
+  globalThis.document = priorDocument;
+  console.log("PASS mixed equipment blocks booking until the group chooses one provider, driver stock requires manual consent");
   delete globalThis.__bookingPartyForm;
   console.log("PASS real booking sheet preserves price, blocks stale capability and resumes only after an explicit change");
 }

@@ -91,6 +91,58 @@ class DriverBookingDecisionApiTest {
         assertTrue(pending().isEmpty())
     }
 
+    @Test fun driverEquipmentConfirmationKeepsVersionAndExplicitHelpOnExactReplay() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        val acknowledgement = ChildRestraintConfirmation(47, assisted = true)
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.ConfirmChildRestraint, childRestraint = acknowledgement).isFailure)
+        assertEquals("/me", request().path)
+        val first = request()
+        val wire = first.body.readUtf8()
+        val body = JSONObject(wire)
+        assertEquals("/bookings/21/commands/v1/confirm-child-restraint", first.path)
+        assertEquals(47L, body.getLong("expected_terms_version"))
+        assertTrue(body.getBoolean("child_restraint_confirmed"))
+        assertTrue(body.getBoolean("boarding_assistance_seen"))
+        val saved = pending().single()
+        assertEquals(acknowledgement, saved.childRestraint)
+        assertFalse(ChildRestraintConfirmation(47, assisted = false).toJson().has("boarding_assistance_seen"))
+
+        ApiClient.saveToken("test.eyJzdWIiOiI4In0.signature")
+        server.enqueue(json("""{"id":8,"created_at":"2026-01-01T00:00:00Z"}"""))
+        assertTrue(BookingDecisionApi.repeat(generation(), saved).isFailure)
+        assertEquals("/me", request().path)
+        assertEquals(3, server.requestCount)
+
+        startBookingCommandSession(server)
+        assertEquals(saved, pending().single())
+        assertEquals("/me", request().path)
+        server.enqueue(json("""{"id":21,"ride_id":4,"passenger_id":8,"status":"confirmed","child_restraint_confirmed":true,
+            "child_restraint_mode":"driver","child_restraint_request":{"seats":1,"boosters":0}}"""))
+        assertEquals("confirmed", BookingDecisionApi.repeat(generation(), saved).getOrThrow().bookingStatus)
+        val repeated = request()
+        assertEquals(first.path, repeated.path)
+        assertEquals(first.getHeader("Idempotency-Key"), repeated.getHeader("Idempotency-Key"))
+        assertEquals(wire, repeated.body.readUtf8())
+        assertTrue(pending().isEmpty())
+    }
+
+    @Test fun updatesStockUsingTheVisibleVersionAndChecksTheReturnedStock() = runBlocking {
+        val stock = ChildRestraintCount(2, 1)
+        server.enqueue(json("""{"terms_version":48,"stock":{"seats":2,"boosters":1}}"""))
+        assertTrue(updateRideChildRestraintStock(generation(), 4, 47, stock).isSuccess)
+        assertEquals("/me", request().path)
+        val sent = request()
+        assertEquals("POST", sent.method)
+        assertEquals("/rides/4/child-restraint-stock", sent.path)
+        val body = JSONObject(sent.body.readUtf8())
+        assertEquals(47L, body.getLong("expected_terms_version"))
+        assertEquals(stock, readChildRestraintCount(body.getJSONObject("stock")))
+
+        server.enqueue(json("""{"terms_version":49,"stock":{"seats":1,"boosters":1}}"""))
+        assertTrue(updateRideChildRestraintStock(generation(), 4, 48, stock).isFailure)
+        assertEquals("/rides/4/child-restraint-stock", request().path)
+    }
+
     private fun noShowBooking() = """{"id":21,"ride_id":4,"passenger_id":8,"status":"cancelled","no_show":true}"""
 
     @Test fun appliedConfirmationAllowsBodylessNoShowAndTheSameKeySurvivesTwoLostReplies() = runBlocking {
@@ -595,4 +647,105 @@ class DriverBookingDecisionApiTest {
         assertTrue(requireNotNull(OfflineTripSnapshots.gate.beginRead(21, SnapshotAuthorityKind.DETAILS)).epoch > initialEpoch)
         assertTrue(BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().isEmpty())
     }
+
+    @Test fun promisedRestraintRefusalReplaysOriginalMeetingAndTermsAfterRestart() = runBlocking {
+        server.enqueue(json("""{"role":"passenger","status":"confirmed"}"""))
+        server.enqueue(json("""{"booking_status":"confirmed","consequence":"driver_departed","terms_key":"$terms",
+            "promised_child_restraint_refusal_available":true,"meeting_version":7}"""))
+        val shown = BookingDecisionApi.preparePassengerCancellation(generation(), 21, "confirmed").getOrThrow()
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/21/role", request().path)
+        assertEquals("/bookings/21/cancel-preview", request().path)
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.cancelPassenger(generation(), shown, PROMISED_RESTRAINT_REFUSAL_REASON).isFailure)
+        val first = request()
+        assertEquals("/bookings/21/commands/v1/cancel", first.path)
+        val firstWire = first.body.readUtf8()
+        val body = JSONObject(firstWire)
+        assertEquals("child_restraint_missing", body.getString("reason"))
+        assertEquals(terms, body.getString("expected_terms_key"))
+        assertEquals(7, body.getInt("expected_meet_version"))
+        val saved = BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single()
+        assertTrue(pending().isEmpty())
+
+        startBookingCommandSession(server)
+        OfflineTripSnapshots.activate(7, null, generation())
+        assertEquals(saved, BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().single())
+        assertEquals("/me", request().path)
+        server.enqueue(json("""{"id":21,"ride_id":4,"passenger_id":7,"status":"cancelled","cancel_reason":"child_restraint_missing",
+            "no_show":false,"contact_then_cancel":true}"""))
+        val result = BookingDecisionApi.repeat(generation(), saved).getOrThrow()
+        val repeat = request()
+        assertEquals("/bookings/21/commands/v1/cancel", repeat.path)
+        assertEquals(first.getHeader("Idempotency-Key"), repeat.getHeader("Idempotency-Key"))
+        assertEquals(firstWire, repeat.body.readUtf8())
+        assertEquals("cancelled", result.bookingStatus)
+        assertTrue(result.childRestraintRefusal)
+        assertEquals("passenger", OfflineTripSnapshots.terminal(21)?.role)
+        assertTrue(BookingDecisionApi.pending(generation(), passenger = true).getOrThrow().isEmpty())
+    }
+
+    @Test fun childRefusalReplaysOriginalMeetingVersionAfterRestartAndClosesOfflinePass() = runBlocking {
+        server.enqueue(json("""{"role":"driver","status":"confirmed","child_restraint_refusal_available":true}"""))
+        server.enqueue(json("""{"booking_status":"confirmed","meeting_version":7,"child_restraint_refusal_available":true}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.ChildRestraintRefusal).isFailure)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/21/role", request().path)
+        assertEquals("/bookings/21/cancel-preview", request().path)
+        val first = request()
+        val wire = first.body.readUtf8()
+        assertEquals("/bookings/21/commands/v1/cancel", first.path)
+        assertEquals("child_restraint_missing", JSONObject(wire).getString("reason"))
+        assertEquals(7, JSONObject(wire).getInt("expected_meet_version"))
+        val saved = pending().single()
+        assertEquals(7, saved.restraintMeetingVersion)
+
+        startBookingCommandSession(server)
+        OfflineTripSnapshots.activate(7, null, generation())
+        assertEquals(saved, pending().single())
+        assertEquals("/me", request().path)
+        server.enqueue(json("""{"state":"unseen","scope":null,"ref_id":null,"current":null}"""))
+        assertEquals(CommandIntent.State.Unknown,
+            BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.Boarded).getOrThrow().state)
+        assertEquals("/command-intents/${saved.key}", request().path)
+        server.enqueue(json("""{"id":21,"ride_id":4,"passenger_id":8,"status":"cancelled","cancel_reason":"child_restraint_missing","no_show":false}"""))
+        server.enqueue(json("""{"role":"driver","status":"cancelled"}"""))
+        val applied = BookingDecisionApi.repeat(generation(), saved).getOrThrow()
+        val repeated = request()
+        assertEquals(wire, repeated.body.readUtf8())
+        assertEquals(first.getHeader("Idempotency-Key"), repeated.getHeader("Idempotency-Key"))
+        assertEquals("/bookings/21/role", request().path)
+        assertTrue(applied.childRestraintRefusal)
+        assertFalse(applied.noShow)
+        assertEquals("driver", OfflineTripSnapshots.terminal(21)?.role)
+        assertTrue(pending().isEmpty())
+    }
+
+    @Test fun childRefusalCannotUseAnOldOrClosedServerCapability() = runBlocking {
+        for (capability in listOf<Any?>(null, false, "true")) {
+            val actor = JSONObject().put("role", "driver").put("status", "confirmed")
+            if (capability != null) actor.put("child_restraint_refusal_available", capability)
+            server.enqueue(json(actor.toString()))
+            val failure = BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.ChildRestraintRefusal).exceptionOrNull()
+            assertEquals(CommandIntent.Problem.Changed, (failure as BookingDecisionFailure).problem)
+        }
+        assertEquals("/me", request().path)
+        repeat(3) { assertEquals("/bookings/21/role", request().path) }
+        assertTrue(pending().isEmpty())
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun childRefusalRequiresAnExactVersionFromFreshPreview() = runBlocking {
+        server.enqueue(json("""{"role":"driver","status":"confirmed","child_restraint_refusal_available":true}"""))
+        server.enqueue(json("""{"booking_status":"confirmed","meeting_version":"7","child_restraint_refusal_available":true}"""))
+        val result = BookingDecisionApi.decide(generation(), 21, BookingDecisionAction.ChildRestraintRefusal)
+        assertEquals(CommandIntent.Problem.Changed, (result.exceptionOrNull() as BookingDecisionFailure).problem)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/21/role", request().path)
+        assertEquals("/bookings/21/cancel-preview", request().path)
+        assertTrue(pending().isEmpty())
+        assertEquals(3, server.requestCount)
+    }
+
 }

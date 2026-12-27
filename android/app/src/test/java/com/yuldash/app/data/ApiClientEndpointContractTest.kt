@@ -147,6 +147,32 @@ class ApiClientEndpointContractTest {
         assertEquals("PUT", requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).method)
     }
 
+    @Test
+    fun controlCallReviewSendsTheRevisionSeenInTheAdminQueue() = runBlocking {
+        server.enqueue(MockResponse().setBody("""[{"id":47,"type":"control_call_review","control_call_review_revision":3}]"""))
+        val review = ApiClient.adminIncidents("under_review").getOrThrow().single()
+        assertEquals(3, review.controlCallReviewRevision)
+        val queue = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("/admin/incidents?status=under_review", queue.path)
+
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"detail":{"code":"control_call_review_revision_changed"}}"""))
+        val result = ApiClient.adminResolveIncident(
+            review.id, "boarded", "none", "Проверили обстоятельства.",
+            expectedControlCallReviewRevision = review.controlCallReviewRevision,
+        )
+        assertEquals(409, (result.exceptionOrNull() as ApiException).status)
+        val decision = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("POST", decision.method)
+        assertEquals("/admin/incidents/47/resolve", decision.path)
+        val body = JSONObject(decision.body.readUtf8())
+        assertEquals(3, body.getInt("expected_control_call_review_revision"))
+        assertEquals("none", body.getString("fault"))
+        assertEquals("boarded", body.getString("resolution"))
+        assertEquals(false, body.getBoolean("strike"))
+        assertEquals(0, body.getInt("compensation_kop"))
+        assertEquals(2, server.requestCount)
+    }
+
     /**
      * Строка таблицы: как зовут ручку, куда она должна пойти и как её вызвать.
      *

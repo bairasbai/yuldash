@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from .. import geo, meeting_points, ride_reschedule, rideshare_detour, rideshare_detour_fallback
+from .. import geo, meeting_points, ride_booking_policy, ride_reschedule, rideshare_detour, rideshare_detour_fallback
 from .. import idempotency, rideshare_detour_cases, rideshare_detour_owner_response, rideshare_detour_seasonal as seasonal
 from ..config import settings
 from ..db import get_session
@@ -304,6 +304,7 @@ def propose(body: ProposeIn, booking_id: int,
     if status in (BookingStatus.done, BookingStatus.cancelled):
         raise herr(409, "Поездка закрыта — место уже не меняется",
                    "Сәфәр ябыҡ — урын инде үҙгәртелмәй", code="meeting_point_closed")
+    ride_booking_policy.require_unchanged_roadway_pin(booking)
     if body.kind not in ("pickup", "dropoff"):
         raise herr(400, "Место бывает «посадка» или «высадка»", "Урын «ултырыу» йәки «төшөү» була")
     if status == BookingStatus.onboard and body.kind == "pickup":

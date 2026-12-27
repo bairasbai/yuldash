@@ -31,10 +31,9 @@ class SafetyEverywhereGuardTest {
         "CourierScreen.kt" to "доставка курьером",
     )
 
-    /** Что обязано быть в каждом. Ключ — как искать в коде, значение — как объяснить. */
-    private val mustHave = mapOf(
-        "RoadsideHelpAction" to "кнопка «Застрял на трассе» (мягкий сигнал близким и админу)",
-        "WeatherWarningCard" to "предупреждение о гололёде и метели на маршруте",
+    // В Попутке диалог и состояние принадлежат экрану, а строка помощи — списку.
+    private val rideshareHelp = listOf(
+        "rememberRoadsideHelpState(", "RoadsideHelpControl(", "RoadsideHelpDialog(",
     )
 
     private fun sourcesDir(): File? {
@@ -64,8 +63,12 @@ class SafetyEverywhereGuardTest {
         val missing = mutableListOf<String>()
         for ((file, human) in roadScreens) {
             val text = File(dir, file).readText()
-            for ((marker, what) in mustHave) {
-                if (!text.contains(marker)) missing += "«$human»: нет — $what"
+            val help = if (file == "BookingActiveTripScreen.kt") rideshareHelp else listOf("RoadsideHelpAction(")
+            if (!help.all { text.contains(it) }) {
+                missing += "«$human»: нет — кнопка «Застрял на трассе» (мягкий сигнал близким и админу)"
+            }
+            if (!text.contains("WeatherWarningCard")) {
+                missing += "«$human»: нет — предупреждение о гололёде и метели на маршруте"
             }
         }
         assertTrue(

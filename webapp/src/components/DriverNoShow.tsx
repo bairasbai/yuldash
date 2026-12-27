@@ -23,7 +23,11 @@
 //  (`*_wait_sec`) — часы устройства врут на минуты, поэтому ждём до позднего из двух.
 //  Нет `no_show_at` (старый сервер) — кнопка есть, а последнее слово за сервером (409).
 // ================================================================
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
+import { controlCallScope } from "../api/controlCall";
+import { readCallAttempt } from "../utils/controlCallStore";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { useLang } from "../i18n/lang";
 import AlertDialog from "./AlertDialog";
 import { IconCar, IconClock } from "./Icons";
@@ -73,11 +77,20 @@ export default function DriverNoShow({
   onRefresh?: () => void;
 }) {
   const { appText } = useLang();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
   const [now, setNow] = useState(() => Date.now());
   const [elapsed, setElapsed] = useState(() => performance.now());
   const [asking, setAsking] = useState(false);
-  const [started, setStarted] = useState<ControlCallTerms | null>(null);
-  const terms = control?.control_call_required && started?.control_call_epoch === control.control_call_epoch ? started : control;
+  const [started, setStarted] = useState<{ generation: string; bookingId: number; terms: ControlCallTerms } | null>(null);
+  const verified = started !== null && started.generation === generation && started.bookingId === bookingId &&
+    started.terms.control_call_epoch === control?.control_call_epoch;
+  const terms = verified && control?.control_call_required && !control.control_call_review_pending ? started.terms : control;
+  const noShowScope = useMemo(() => ({}), [bookingId, generation, terms?.control_call_epoch, terms?.control_call_review_pending]);
+  const currentNoShow = useRef<typeof noShowScope | null>(null);
+  useEffect(() => {
+    currentNoShow.current = noShowScope;
+    return () => { currentNoShow.current = null; };
+  }, [noShowScope]);
   const waitSeconds = terms?.no_show_wait_sec ?? noShowWaitSec;
   const waitAt = terms?.no_show_at ?? noShowAt;
 
@@ -109,7 +122,7 @@ export default function DriverNoShow({
     return () => clearInterval(t);
   }, [slot]);
 
-  if (slot === "arriving" || slot === "arriving-wait") {
+  if (!terms?.control_call_review_pending && (slot === "arriving" || slot === "arriving-wait")) {
     const locked = slot === "arriving-wait";
     const from = dayMonthClock(arrivingOpensAt);
     return (
@@ -137,14 +150,35 @@ export default function DriverNoShow({
     );
   }
 
-  if (terms?.control_call_required && bookingId != null) return (
+  if ((terms?.control_call_required || terms?.control_call_review_pending ||
+      (terms?.control_call_started && terms.control_call_epoch != null && !verified)) && bookingId != null) return (
     <ControlCallAction key={`${bookingId}:${terms.control_call_epoch}`} bookingId={bookingId} terms={terms} busy={busy}
       onStarted={result => {
-        setStarted({ ...result, control_call_epoch: terms.control_call_epoch });
+        setStarted({ generation, bookingId, terms: { ...result, control_call_epoch: terms.control_call_epoch } });
         onRefresh?.();
       }}
       onRefresh={() => { setStarted(null); onRefresh?.(); }} />
   );
+
+  async function confirmNoShow() {
+    const epoch = terms?.control_call_epoch;
+    if (terms?.control_call_started && epoch != null && bookingId != null) {
+      const owner = getAccountSession();
+      if (!owner || owner.generation !== generation) return;
+      try {
+        const saved = await readCallAttempt(controlCallScope(bookingId, epoch, owner));
+        if (currentNoShow.current !== noShowScope || !isAccountSession(owner)) return;
+        if (saved === "continued") {
+          setStarted(null);
+          return;
+        }
+      } catch {
+        if (currentNoShow.current === noShowScope && isAccountSession(owner)) setStarted(null);
+        return;
+      }
+    }
+    onConfirm();
+  }
 
   const from = dayMonthClock(waitAt);
   return (
@@ -176,7 +210,7 @@ export default function DriverNoShow({
             tone: "danger",
             onClick: () => {
               setAsking(false);
-              onConfirm();
+              void confirmNoShow();
             },
           }}
           dismiss={{ label: appText("Подождать", "Көтөргә"), onClick: () => setAsking(false) }}

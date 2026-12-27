@@ -35,7 +35,8 @@ const mocks = {
     export const getToken=()=>globalThis.__ownBookingsHarness.auth.user ? "fixture" : null;
     export const getAccountSession=()=>null, apiCommand=async()=>{throw new Error("unexpected detour request")};
     export const isAccountSession=owner=>owner.generation===getSessionGeneration() && owner.userId===globalThis.__ownBookingsHarness.auth.user?.id;`,
-  replacement: `export const fetchReplacementRides=async()=>({state:"unavailable",seats:0,items:[]});`,
+  replacement: `export const fetchReplacementRides=async()=>({state:"unavailable",seats:0,items:[]});
+    export const createReplacementSupport=async()=>{throw new Error("unexpected replacement support request")};`,
   commands: bookingCommandStub(`export const createBooking=body=>{const h=globalThis.__ownBookingsHarness;h.posts.push(body);return h.book(body);};`),
   stageHook: `export const useDriverStages=()=>({ready:true,busy:false,pending:[]});`,
   stageRecovery: `export const DriverStageRecovery=()=>null;`,

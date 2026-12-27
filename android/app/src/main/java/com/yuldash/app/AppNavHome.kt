@@ -246,21 +246,21 @@ internal fun HomeRoute(
                         }
                 }
             },
-            onEditRequest = { id, from, to, price, comment ->
-                // F3: правка заявки. Успех — оптимистично обновляем карточку; сбой — серверная причина.
-                appScope.launch {
-                    ApiClient.editRequest(id, fromCity = from, toCity = to, maxPrice = price, comment = comment)
-                        .onSuccess {
-                            val idx = localRequests.indexOfFirst { it.serverId == id }
-                            if (idx >= 0) {
-                                val r = localRequests[idx]
-                                localRequests[idx] = r.copy(route = "$from → $to", price = price, trustedContact = comment.ifBlank { null })
-                            }
-                            Toast.makeText(context, if (language == AppLanguage.Ba) "Заявка үҙгәртелде" else "Заявка обновлена", Toast.LENGTH_SHORT).show()
-                        }
-                        .onFailure { e ->
-                            Toast.makeText(context, (e as? com.yuldash.app.data.ApiException)?.message ?: if (language == AppLanguage.Ba) "Булманы. Ҡабатла" else "Не получилось. Повтори", Toast.LENGTH_LONG).show()
-                        }
+            onEditRequest = { id, from, to, price, comment, restraint ->
+                val owner = ApiClient.queueSessionGeneration()
+                ApiClient.editRequest(id, fromCity = from, toCity = to, maxPrice = price, comment = comment,
+                    childRestraintEdit = restraint, owner = owner).onSuccess {
+                    if (!ApiClient.isCurrentSession(owner)) return@onSuccess
+                    val idx = localRequests.indexOfFirst { it.serverId == id }
+                    if (idx >= 0) {
+                        val request = localRequests[idx]
+                        localRequests[idx] = request.copy(
+                            route = "$from → $to", price = price, trustedContact = comment.ifBlank { null },
+                            childSeat = if (restraint != null) restraint.count != null else request.childSeat,
+                            childRestraintRequest = if (restraint != null) restraint.count else request.childRestraintRequest,
+                        )
+                    }
+                    Toast.makeText(context, if (language == AppLanguage.Ba) "Заявка үҙгәртелде" else "Заявка обновлена", Toast.LENGTH_SHORT).show()
                 }
             },
             onSafety = { openHomeScreen { screen = Screen.Safety } },

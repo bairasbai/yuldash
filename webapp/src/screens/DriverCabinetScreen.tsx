@@ -1,3 +1,5 @@
+import { fetchChildRestraintCapability } from "../api/bookingCommands";
+import { CHILD_RESTRAINT_TITLE, validChildRestraintCount } from "../utils/childRestraint";
 // ================================================================
 //  Кабинет водителя. RequireAuth.
 //  • Тумблер «Я на линии» (POST /driver/online)
@@ -53,6 +55,8 @@ import DeclineBookingButton from "../components/DeclineBookingButton";
 import { SeasonalDetourNotice } from "../components/SeasonalDetourNotice";
 import { BookingCompositionSummary } from "../components/BookingComposition";
 import { BaggageFareAgreement } from "../components/BaggageFareAgreement";
+import { DriverChildRestraintStock } from "../components/DriverChildRestraintStock";
+import { BookingChildRestraintSummary } from "../components/BookingChildRestraint";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { SubHeader } from "./ConsentsScreen";
 import { useAuth } from "../auth/AuthProvider";
@@ -418,6 +422,22 @@ export default function DriverCabinetScreen() {
   );
   useVisibleInterval(10000, loadPending, activeRides.length > 0 || pending.length > 0 || onboard.length > 0);
 
+  const stockRidesAvailable = !!decisionOwner && activeRides.some(ride =>
+    ride.driver_id === decisionOwner.userId && ride.direct_booking_policy_v52 === true && !ride.has_departed && !ride.boarding_closed);
+  const [stockCapabilityAttempt, setStockCapabilityAttempt] = useState(0);
+  const [stockCapability, setStockCapability] = useState<{ generation: string; state: "enabled" | "disabled" | "error" }>();
+  useEffect(() => {
+    if (!stockRidesAvailable) return;
+    const controller = new AbortController();
+    const update = (state: NonNullable<typeof stockCapability>["state"]) => {
+      if (!controller.signal.aborted && generation === getSessionGeneration()) setStockCapability({ generation, state });
+    };
+    void fetchChildRestraintCapability(controller.signal).then(capability =>
+      update(capability.driver ? "enabled" : "disabled"), () => update("error"));
+    return () => controller.abort();
+  }, [generation, stockCapabilityAttempt, stockRidesAvailable]);
+  const stockStatus = stockCapability?.generation === generation ? stockCapability.state : undefined;
+
   const doneRides = useMemo(() => rides.filter((r) => r.status === "done"), [rides]);
   const archive = useMemo(
     () => rides.filter((r) => r.status === "done" || r.status === "cancelled" || r.status === "expired"),
@@ -443,7 +463,9 @@ export default function DriverCabinetScreen() {
       {decisions.pending.map(decision => (
         <div className="act-card" key={decision.key}>
           <p>
-            {decision.action === "confirm_baggage_surcharge" ? appText("Подтверждение багажа и заявки", "Йөктө һәм заявканы раҫлау")
+            {decision.action === "child_restraint_refusal" ? appText(...CHILD_RESTRAINT_TITLE)
+              : decision.action === "confirm_child_restraint" ? appText("Подтверждение кресла", "Ултырғысты раҫлау")
+              : decision.action === "confirm_baggage_surcharge" ? appText("Подтверждение багажа и заявки", "Йөктө һәм заявканы раҫлау")
               : decision.action === "confirm" || decision.action === "confirm_assisted"
               ? appText("Подтверждение брони", "Бронды раҫлау")
               : appText("Отклонение брони", "Бронды кире ҡағыу")} №{decision.bookingId}
@@ -544,6 +566,13 @@ export default function DriverCabinetScreen() {
             <CabinetMetric label={appText("Рейтинг", "Рейтинг")} value={ratingText} />
           </div>
 
+          {stockRidesAvailable && stockStatus === "error" && <div className="act-card">
+            <p role="status">{appText("Не удалось проверить доступность настройки кресел.", "Ултырғыстарҙы көйләү мөмкинлеген тикшереп булманы.")}</p>
+            <button type="button" className="btn-ghost" onClick={() => {
+              setStockCapability(undefined);
+              setStockCapabilityAttempt(attempt => attempt + 1);
+            }}>{appText("Повторить проверку", "Ҡабат тикшерергә")}</button>
+          </div>}
           {activeRides.length === 0 ? (
             <EmptyStateCard
               icon={<IconCar size={30} />}
@@ -614,6 +643,17 @@ export default function DriverCabinetScreen() {
                   <RideCloseDetourRequestsAction ride={r} />
                   {user && <RideCodriverAction ride={r} owner={{ userId: user.id, generation }} open={codriverOn} onRoster={updateCodriver} />}
                   <RideSeatReviewAction ride={r} />
+                  {stockStatus === "enabled" && decisionOwner && r.direct_booking_policy_v52 === true && (
+                    <DriverChildRestraintStock key={`${generation}:${r.id}`} ride={r} owner={decisionOwner}
+                      onChanged={(stock, termsVersion) => {
+                        ++ridesRequest.current;
+                        setRides(prev => prev.map(item => item.id === r.id && (item.terms_version ?? 0) <= termsVersion ? {
+                          ...item, child_restraint_stock: stock, terms_version: termsVersion,
+                          ...(stock !== null && { child_seat: stock.seats + stock.boosters > 0 }),
+                        } : item));
+                        setPassengersReload(value => value + 1);
+                      }} />
+                  )}
                   {!r.series_managed && rescheduleAction(r)}
                   {user && <RideDepartureAction key={JSON.stringify([generation, user.id, r.id])} ride={r} owner={{ userId: user.id, generation }} onRecorded={() => {
                     setRides(prev => prev.map(item => item.id === r.id ? { ...item, has_departed: true } : item));
@@ -667,6 +707,8 @@ export default function DriverCabinetScreen() {
                    <BookingSegmentNote pickupStop={b.pickup_stop} dropoffStop={b.dropoff_stop} rideHasStops={b.ride_has_stops}
                      from={b.from_city} to={b.to_city} pausedMeetingPoints={b.paused_points} />
                   <BookingCompositionSummary seats={b.seats ?? 0} travelerCount={b.traveler_count} baggageSeats={b.baggage_seats} />
+                  <BookingChildRestraintSummary mode={b.child_restraint_mode} status={b.status}
+                    request={b.child_restraint_request} confirmed={b.child_restraint_confirmed} />
                   {b.manual_request_expires_at && (
                     <p className="act-card__text">
                       {appText("Подтверди до", "Раҫлау ваҡыты")} {formatWhen(b.manual_request_expires_at, ru)}
@@ -700,16 +742,31 @@ export default function DriverCabinetScreen() {
                     </p>
                   )}
                   <div className="act-card__actions">
-                    {b.baggage_surcharge_requested !== true && !b.paused_points?.length && <button
-                      type="button"
-                      className="btn-primary"
+                    {b.baggage_surcharge_requested !== true && !b.paused_points?.length && (
+                      b.child_restraint_mode === "driver" ? (
+                      <button type="button" className="btn-primary"
+                        disabled={decisions.busy || decisions.pending.some(decision => decision.bookingId === b.booking_id) ||
+                          !validChildRestraintCount(b.child_restraint_request) ||
+                          b.child_restraint_request.seats + b.child_restraint_request.boosters <= 0 ||
+                          b.child_restraint_terms_version == null || !Number.isSafeInteger(b.child_restraint_terms_version) ||
+                          b.child_restraint_terms_version < 0}
+                        onClick={() => {
+                          if (b.child_restraint_terms_version == null) return;
+                          void decisions.answer(b.booking_id, "confirm_child_restraint", {
+                            termsVersion: b.child_restraint_terms_version, boardingAssistance: b.boarding_assistance === true,
+                          });
+                        }}>
+                        {b.boarding_assistance
+                          ? appText("Кресло/бустер есть, помогу при посадке", "Ултырғыс йәки бустер бар, ултырырға ярҙам итермен")
+                          : appText("Кресло/бустер есть, подтверждаю", "Ултырғыс йәки бустер бар, раҫлайым")}
+                      </button>
+                    ) : <button type="button" className="btn-primary"
                       disabled={decisions.busy || decisions.pending.some(decision => decision.bookingId === b.booking_id)}
-                      onClick={() => void decisions.answer(b.booking_id, b.boarding_assistance ? "confirm_assisted" : "confirm")}
-                    >
+                      onClick={() => void decisions.answer(b.booking_id, b.boarding_assistance ? "confirm_assisted" : "confirm")}>
                       {b.boarding_assistance
                         ? appText("Подтвердить и помочь", "Раҫлау һәм ярҙам итеү")
                         : appText("Подтвердить", "Раҫлау")}
-                    </button>}
+                    </button>)}
                     {/* Сперва «Отклонить бронь?» — одним касанием отказ больше не уходит (приёмка 18.10, п.6). */}
                     <DeclineBookingButton
                       passengerName={b.passenger_name}

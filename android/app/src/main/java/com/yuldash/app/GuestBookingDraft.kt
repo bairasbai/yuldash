@@ -1,6 +1,8 @@
 package com.yuldash.app
 
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BookingChildRestraintMode
+import com.yuldash.app.data.ChildRestraintCount
 
 /** Only public choices travel through sign-in. Contacts and exact points belong to the signed-in form. */
 internal data class GuestBookingDraft(
@@ -18,6 +20,8 @@ internal data class GuestBookingDraft(
     val routeDetour: Boolean = false,
     val boardingAssistance: Boolean = false,
     val baggageSeats: Int = 0,
+    val childRestraintMode: BookingChildRestraintMode? = null,
+    val childRestraintRequest: ChildRestraintCount? = null,
 ) {
     fun restore(ride: Ride): RestoredGuestBooking {
         val validSegment = segmentReady(ride, pickup, dropoff)
@@ -35,6 +39,8 @@ internal data class GuestBookingDraft(
             largeBaggage = largeBaggage,
             routeDetour = routeDetour,
             boardingAssistance = boardingAssistance,
+            childRestraintMode = childRestraintMode,
+            childRestraintRequest = childRestraintRequest,
             baggageSeats = if (largeBaggage && !forAnother) boundedBaggageSeats(seats, baggageSeats) else 0,
             review = GuestBookingReview(
                 routeChanged = !validSegment || route != routePlaces(ride),
@@ -60,6 +66,8 @@ internal data class RestoredGuestBooking(
     val routeDetour: Boolean = false,
     val boardingAssistance: Boolean = false,
     val baggageSeats: Int = 0,
+    val childRestraintMode: BookingChildRestraintMode? = null,
+    val childRestraintRequest: ChildRestraintCount? = null,
 )
 
 internal data class GuestBookingReview(

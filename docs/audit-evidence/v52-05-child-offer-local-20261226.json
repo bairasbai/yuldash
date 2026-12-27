@@ -1,0 +1,87 @@
+{
+  "requirement": "V52-05",
+  "scope": "Синтетическое принятие отклика с обещанным водительским креслом",
+  "source_sha": "9f693c76e8f2f223f8b43793c6d2ce5fc63c1e9c",
+  "android_tree": "c2823561bafb8d00593dffef51c387576080063f",
+  "android_apk_sha256": "53bc3521095607a8276c9de5be64091f34a428997054e4fd2f4c583c02743357",
+  "pwa_tree": "e793b9f2c04ce21a45c9b77d49d7c829210cba47",
+  "pwa_check_source_sha": "de03beeb31c71e7d11e633dd8aa624b022f7e22a",
+  "backend_tree": "fdfb9a3fb76ca2a3db89d21bfad296947ebbcd3d",
+  "postgresql_check_source_sha": "eff6fe6167586613f1a5df80103dcb82bef8132e",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "verdict": "Принят узкий локальный функциональный срез v49 и v50",
+    "blockers": 0,
+    "open": [
+      "визуальная матрица языков и тем",
+      "полевые проверки",
+      "остальные сценарии V52-05"
+    ]
+  },
+  "checks": {
+    "android_targeted": 458,
+    "android_category_guard": 7,
+    "pwa": 3980,
+    "postgresql": 98,
+    "android_builds": [
+      "debug",
+      "debugAndroidTest",
+      "unsignedRelease с R8",
+      "pinned debug"
+    ],
+    "migration": "Обновление, откат на пустом PostgreSQL и повторное обновление"
+  },
+  "pairs": [
+    {
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks_passed": 38,
+      "result": "runs/W1-E2E-02-A-v49-child-offer/result.json",
+      "wire_event": 184,
+      "http_status": 200,
+      "outcome": "response_dropped_after_server",
+      "price_rub": 510
+    },
+    {
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks_passed": 41,
+      "result": "runs/W1-E2E-02-B-v50-child-offer/result.json",
+      "wire_event": 240,
+      "http_status": 200,
+      "outcome": "response_dropped_after_server",
+      "price_rub": 520
+    }
+  ],
+  "checks_per_pair": {
+    "explicit_driver_consent": true,
+    "bookings": 1,
+    "passenger_seats_reserved": 1,
+    "seats_left": 2,
+    "child_seats": 1,
+    "boosters": 0,
+    "original_booking_and_section": true,
+    "payments": 0,
+    "ledger_entries": 0,
+    "acceptance_posts": 1,
+    "repeat_acceptance_posts_after_cold_start": 0,
+    "cold_android_process": true,
+    "new_browser_context": true
+  },
+  "local_artifact_root": ".worktrees/.v5205qa-20261226",
+  "artifact_sha256": {
+    "android-build-offer.json": "5d2ecba1df140111d5f90afd748a086438acee92250beb0f5f2a471f850f8e74",
+    "android-build-offer.log": "13a59a73c720c13cf7b7a1b8adffc7df0aed69c0b5d21779564b3689103a0b3a",
+    "android-offer-request-category-guard.log": "50a640979bbe4875182353a92004820e0f512050d266b3a974677e02fda98774",
+    "pwa-build-offer.json": "a0a01650dd4e94862f16325bd70f707a775792dec44d78919db1db81a86917b2",
+    "pwa-check-offer.log": "0719a85772ac41a014a4b13afb90e2510cfb67ad9baae177b6cec79e8fb1f79d",
+    "pg-offer-tests.log": "6d1673df6c486093fba7440d3e1ca253fec1d34a3acbf65fb9ebf924db5c5507",
+    "pg-offer-migrations.log": "7900bb1eeb80535535db107de58d943a823a1b5c352f273abf3b1d59db6b3d12",
+    "mixed-v49.json": "b1cfe13ac1e060640f657eb785d23d69ce5f5e7263b8cce5d8ff89b69d6ef33b",
+    "mixed-v50.json": "af9e2ff8aab3b3b6242857ceae70b5f40d0b1255190d9c5b81e29e06a86b9595",
+    "ui/wire-v49.jsonl": "3211376361bf8260bc22d2c2cb97414c10a245ed91872d59000cab1a83f415af",
+    "ui/wire-v50.jsonl": "229cccf7d30a69650b5149b794a6a6aa9c1ffe8d3c5401079b987561c785bafb",
+    "runs/W1-E2E-02-A-v49-child-offer/result.json": "19864fbea6784aa49a2ee7f4ed8487b1072a015c1ab94dbcfd3167f63a7e6561",
+    "runs/W1-E2E-02-B-v50-child-offer/result.json": "71712b56662cc281c56a413528e12ffd37cf43b95d52a81924777d955040ff3b"
+  }
+}

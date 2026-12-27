@@ -119,7 +119,8 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
                 if (r.status == "accepted") {
                     r.acceptedBookingId?.let { onAccepted(it); return@ResponsesContent }
                     if (!r.canConfirmTraveler) return@ResponsesContent
-                } else if (r.status != "offered" || (!r.canAccept && !r.canConfirmTraveler)) return@ResponsesContent
+                } else if (r.status != "offered" || !r.canAcceptChildRestraint ||
+                    (!r.canAccept && !r.canConfirmTraveler)) return@ResponsesContent
                 if (r.canConfirmTraveler) { travelerFor = r.id; return@ResponsesContent }
                 val id = r.id
                 accepting = true

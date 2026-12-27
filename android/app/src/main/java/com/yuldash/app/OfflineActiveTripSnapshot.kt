@@ -51,7 +51,7 @@ internal suspend fun readBookingNavigation(bookingId: Int, navigation: TripNavig
     return BookingNavigationRead(read.result, saved ?: cold?.snapshot, read.fallbackAllowed)
 }
 
-/** Read-only offline fallback: never mounts ActiveTripScreen or its chat/action/location effects. */
+/** Offline fallback without the live trip, chat or location effects. */
 @Composable internal fun OfflineActiveTripSnapshot(
     mode: OfflineTripSnapshotMode, isCurrent: () -> Boolean, onRetry: () -> Unit, onBack: () -> Unit,
     navigation: TripNavigationReadGate,
@@ -146,6 +146,11 @@ internal suspend fun readBookingNavigation(bookingId: Int, navigation: TripNavig
             }
             Text(appText("Показываем последнее сохранённое состояние. Оно могло измениться.",
                 "Һуңғы һаҡланған хәлде күрһәтәбеҙ. Ул үҙгәргән булыуы мөмкин."), style = CanonBody, color = CanonMutedStrong)
+            val savedStatus = mode.snapshot.state.status
+            if (resumed && mode.snapshot.state.role == "driver" && savedStatus in setOf("confirmed", "onboard")) {
+                OfflineControlCallRecovery(bookingId, owner.generation, ::mayRestore, onRetry,
+                    resumeContinuationOnly = savedStatus == "onboard")
+            }
             if (visible()) TripAuthorityContent(::visible) {
                 val value = requireNotNull(displayed)
                 val route = requireNotNull(value.route)
