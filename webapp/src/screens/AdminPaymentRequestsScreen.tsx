@@ -22,17 +22,21 @@ import {
   rejectDebt,
   forgiveDebt,
   type AdminDebt,
+  type AdminQueueWriteOptions,
+  type DebtActionResult,
 } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
 import { AdminIntro, ListedEmpty, ListedError, ListedLoading } from "../components/adminUi";
 import { kopExactLabel } from "../utils/format";
-import { DEBT_ALREADY, isDebtAlreadySettled, type DebtAction } from "../utils/debtAlready";
+import { DEBT_ALREADY, isDebtAlreadySettled, isExpectedDebtResult, type DebtAction } from "../utils/debtAlready";
 
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   isAdminDebtList,
   isPaymentsSummary,
   isPendingPaymentList,
+  sendAdminQueueAction,
+  shouldRecheckAdminAction,
   useAdminDebtActions,
   useAdminQueueLifetime,
   useAdminQueueRead,
@@ -55,37 +59,42 @@ export function DebtCard({
   debt,
   busy,
   actions,
+  isCurrent,
   onDone,
 }: {
   debt: AdminDebt;
   busy: boolean;
   actions: AdminDebtActions;
-  onDone: (msg: string) => void;
+  isCurrent: () => boolean;
+  onDone: (msg: string, needsReview?: boolean) => Promise<void>;
 }) {
   const { appText } = useLang();
   const [forgiving, setForgiving] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const { lifetime } = actions;
 
-  async function run(fn: () => Promise<unknown>, ok: string, action: DebtAction) {
-    if (busy || !actions.begin(debt.driver_id)) return;
+  async function run(fn: (options: AdminQueueWriteOptions) => Promise<DebtActionResult>, ok: string, action: DebtAction) {
+    if (busy || !isCurrent() || !actions.begin(debt.driver_id)) return;
     setError(null);
     try {
-      const res = await fn();
-      if (!actions.isLive()) return;
+      const res = await sendAdminQueueAction(lifetime, isCurrent, fn);
+      if (!lifetime.isLive()) return;
+      if (!isExpectedDebtResult(res, action, debt.amount_kop)) throw new Error("Debt receipt does not confirm the action");
       setForgiving(false);
       setReason("");
-      // «Уже оплачено» — не «подтверждено»: долг закрыли другим путём, пока админ смотрел
-      // на строку, и ничего не изменилось (лист 1.2c, ответ `already: true`).
       const already = DEBT_ALREADY[action];
-      onDone(isDebtAlreadySettled(res) ? appText(already.ru, already.ba) : ok);
+      void onDone(isDebtAlreadySettled(res) ? appText(already.ru, already.ba) : ok);
     } catch (e) {
-      if (!actions.isLive()) return;
-      setError(
-        e instanceof ApiError && e.message
+      if (!lifetime.isLive() || lifetime.denyIfForbidden(e)) return;
+      if (shouldRecheckAdminAction(e)) {
+        await onDone(e instanceof ApiError && e.status === 409 && e.message
           ? e.message
-          : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Сетте тикшереп ҡабатла.")
-      );
+          : appText("Результат не подтверждён. Сверь свежий список долгов.",
+            "Һөҙөмтә раҫланманы. Бурыстарҙың яңы исемлеген тикшер."), true);
+      } else {
+        setError(e instanceof ApiError && e.message ? e.message : null);
+      }
     } finally {
       actions.finish(debt.driver_id);
     }
@@ -137,7 +146,7 @@ export function DebtCard({
               className="btn-ghost settings-confirm__danger"
               disabled={!reason.trim() || disabled}
               onClick={() =>
-                run(() => forgiveDebt(debt.debt_id, reason.trim()), appText("Долг списан", "Бурыс һүндерелде"), "forgive")
+                run(options => forgiveDebt(debt.debt_id, reason.trim(), options), appText("Долг списан", "Бурыс һүндерелде"), "forgive")
               }
             >
               {appText("Списать", "Һүндереү")}
@@ -151,7 +160,7 @@ export function DebtCard({
               type="button"
               className="abtn"
               disabled={disabled}
-              onClick={() => run(() => confirmDebt(debt.debt_id), appText("Оплата подтверждена", "Түләү раҫланды"), "confirm")}
+              onClick={() => run(options => confirmDebt(debt.debt_id, debt.amount_kop, options), appText("Оплата подтверждена", "Түләү раҫланды"), "confirm")}
             >
               {appText("Подтвердить", "Раҫлау")}
             </button>
@@ -159,7 +168,7 @@ export function DebtCard({
               type="button"
               className="abtn abtn--outline abtn--red"
               disabled={disabled}
-              onClick={() => run(() => rejectDebt(debt.debt_id), appText("Отклонено", "Кире ҡағылды"), "reject")}
+              onClick={() => run(options => rejectDebt(debt.debt_id, debt.amount_kop, options), appText("Отклонено", "Кире ҡағылды"), "reject")}
             >
               {appText("Отклонить", "Кире ҡағыу")}
             </button>
@@ -183,11 +192,12 @@ export default function AdminPaymentRequestsScreen() {
 function AdminPaymentRequestsSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
-  const isLive = useAdminQueueLifetime(generation);
-  const paymentsRead = useAdminQueueRead(isLive, fetchPendingPayments, isPendingPaymentList);
-  const debtsRead = useAdminQueueRead(isLive, fetchAdminDebts, isAdminDebtList);
-  const summaryRead = useAdminQueueRead(isLive, fetchPaymentsSummary, isPaymentsSummary);
-  const debtActions = useAdminDebtActions(isLive);
+  const lifetime = useAdminQueueLifetime(generation);
+  const { isLive } = lifetime;
+  const paymentsRead = useAdminQueueRead(lifetime, fetchPendingPayments, isPendingPaymentList);
+  const debtsRead = useAdminQueueRead(lifetime, fetchAdminDebts, isAdminDebtList);
+  const summaryRead = useAdminQueueRead(lifetime, fetchPaymentsSummary, isPaymentsSummary);
+  const debtActions = useAdminDebtActions(lifetime);
   const items = paymentsRead.state.phase === "ready" ? paymentsRead.state.data : [];
   const debts = debtsRead.state.phase === "ready" ? debtsRead.state.data : [];
   const summary = summaryRead.state.phase === "ready" ? summaryRead.state.data : null;
@@ -195,27 +205,36 @@ function AdminPaymentRequestsSession({ generation }: { generation: string }) {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [rowError, setRowError] = useState<{ id: number; msg: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [debtReviewNote, setDebtReviewNote] = useState<string | null>(null);
+  const [paymentNotice, setPaymentNotice] = useState<string | null>(null);
 
   async function decide(paymentId: number, confirm: boolean) {
-    if (!isLive() || lockedPayment.current !== null || !items.some(row => row.payment_id === paymentId)) return;
+    if (!paymentsRead.isCurrent() || lockedPayment.current !== null || !items.some(row => row.payment_id === paymentId)) return;
     lockedPayment.current = paymentId;
     setBusyId(paymentId);
     setRowError(null);
+    setPaymentNotice(null);
     try {
-      if (confirm) await confirmPayment(paymentId);
-      else await rejectPayment(paymentId);
+      const result = await sendAdminQueueAction(lifetime, paymentsRead.isCurrent, options =>
+        confirm ? confirmPayment(paymentId, options) : rejectPayment(paymentId, options));
       if (!isLive()) return;
-      paymentsRead.reload();
-      if (confirm) summaryRead.reload();
+      if (result?.payment_id !== paymentId || result.status !== (confirm ? "succeeded" : "canceled")) {
+        throw new Error("Payment receipt does not confirm the action");
+      }
+      void paymentsRead.reload();
+      if (confirm) void summaryRead.reload();
     } catch (e) {
-      if (!isLive()) return;
-      setRowError({
-        id: paymentId,
-        msg:
-          e instanceof ApiError && e.message
-            ? e.message
-            : appText("Не получилось. Попробуй ещё раз.", "Булманы. Ҡабат ҡара."), // DRAFT
-      });
+      if (!isLive() || lifetime.denyIfForbidden(e)) return;
+      if (shouldRecheckAdminAction(e)) {
+        setPaymentNotice(e instanceof ApiError && e.status === 409 && e.message
+          ? e.message
+          : appText("Результат не подтверждён. Сверь свежий список заявок.",
+            "Һөҙөмтә раҫланманы. Заявкаларҙың яңы исемлеген тикшер."));
+        if (confirm) void summaryRead.reload();
+        await paymentsRead.reload();
+      } else if (e instanceof ApiError) {
+        setRowError({ id: paymentId, msg: e.message });
+      }
     } finally {
       lockedPayment.current = null;
       if (isLive()) setBusyId(null);
@@ -223,10 +242,22 @@ function AdminPaymentRequestsSession({ generation }: { generation: string }) {
   }
 
   const noName = appText("Без имени", "Исемһеҙ");
+  const header = <SubHeader title={appText("Заявки на оплату", "Түләү заявкалары")} onBack={() => navigate(-1)} />;
+
+  if (lifetime.denied) {
+    return (
+      <>
+        {header}
+        <div className="alist">
+          <p className="dl-hint" role="status">{appText("Доступ к заявкам на оплату закрыт.", "Түләү заявкаларына инеү ябылған.")}</p>
+        </div>
+      </>
+    );
+  }
 
   return (
     <>
-      <SubHeader title={appText("Заявки на оплату", "Түләү заявкалары")} onBack={() => navigate(-1)} />
+      {header}
       <div className="alist">
         <AdminIntro>
           {appText(
@@ -257,7 +288,9 @@ function AdminPaymentRequestsSession({ generation }: { generation: string }) {
           </div>
         )}
 
-        {toast && <p className="dl-hint">{toast}</p>}
+        {toast && <p className="dl-hint" role="status">{toast}</p>}
+        {debtReviewNote && <p className="dl-hint" role="status">{debtReviewNote}</p>}
+        {paymentNotice && <p className="dl-hint" role="status">{paymentNotice}</p>}
 
         {/* Долги водителей по комиссии за такси (Модель А «на доверии») — на подтверждение. */}
         {debtsRead.state.phase === "error" && (
@@ -281,9 +314,11 @@ function AdminPaymentRequestsSession({ generation }: { generation: string }) {
                 debt={g}
                 busy={busyId !== null}
                 actions={debtActions}
-                onDone={(msg) => {
-                  setToast(msg);
-                  debtsRead.reload();
+                isCurrent={debtsRead.isCurrent}
+                onDone={(msg, needsReview) => {
+                  if (needsReview) setDebtReviewNote(msg);
+                  else setToast(msg);
+                  return debtsRead.reload();
                 }}
               />
             ))}

@@ -15,7 +15,8 @@ try {
   }
   console.log("OK");
 } catch (e) {
-  console.log("ERROR", e.message.split("\n").slice(0, 3).join(" | "));
+  process.exitCode = 1;
+  console.log("ERROR", String(e?.message ?? e).split("\n").slice(0, 3).join(" | "));
 } finally {
   const d = await dump(page).catch(() => null);
   if (d) { console.log("URL", d.url); console.log(d.text.slice(0, 1800)); console.log(d.controls.slice(0, 60).join("\n")); }
