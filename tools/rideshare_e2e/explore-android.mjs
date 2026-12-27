@@ -30,7 +30,8 @@ try {
   }
   await sleep(600);
 } catch (e) {
-  console.log("ERROR", e.message.split("\n")[0]);
+  process.exitCode = 1;
+  console.log("ERROR", String(e?.message ?? e).split("\n")[0]);
 }
 const nodes = A.dump();
 console.log(A.texts(nodes).join("\n"));

@@ -1,5 +1,7 @@
 """BE32: dry-run фонового робота не расходует и не возвращает промоскидку."""
+from collections import Counter
 from datetime import timedelta
+from unittest.mock import Mock
 
 import pytest
 from sqlmodel import Session
@@ -96,11 +98,19 @@ def test_dry_run_keeps_every_order_and_promo_field(
     )
     before = {"stuck": _snapshot(*stuck), "waited": _snapshot(*waited)}
 
-    # Если dry-run ошибочно полезет в отправки, тест всё равно не выйдет наружу.
-    monkeypatch.setattr(taxi_worker, "push_notification", lambda *_a, **_k: None)
+    push = Mock()
+    share = Mock()
+    release = Mock(return_value=0)
+    monkeypatch.setattr(taxi_worker, "push_notification", push)
+    monkeypatch.setattr(taxi_worker.isv, "_notify_order_shares", share)
+    monkeypatch.setattr(promo_ride, "release_ids", release)
     with Session(engine) as session:
-        assert stuck[0] in taxi_worker.close_stuck_orders(session, dry_run=True)
-        assert waited[0] in taxi_worker.finish_expired_waits(session, dry_run=True)
+        assert taxi_worker.close_stuck_orders(session, dry_run=True).count(stuck[0]) == 1
+        assert taxi_worker.finish_expired_waits(session, dry_run=True).count(waited[0]) == 1
+
+    push.assert_not_called()
+    share.assert_not_called()
+    release.assert_not_called()
 
     after = {"stuck": _snapshot(*stuck), "waited": _snapshot(*waited)}
     assert after == before
@@ -144,11 +154,35 @@ def test_real_worker_releases_only_orders_it_really_closed_and_is_idempotent(
     )
     fresh_before = _snapshot(*fresh)
 
-    monkeypatch.setattr(taxi_worker, "push_notification", lambda *_a, **_k: None)
-    monkeypatch.setattr(taxi_worker.isv, "_notify_order_shares", lambda *_a, **_k: None)
+    watched_order_ids = {stuck[0], waited[0], fresh[0]}
+    pushes = Counter()
+    shared = Counter()
+
+    def record_push(_session, recipient_id, *_args, ref_id, **_kwargs):
+        if ref_id in watched_order_ids:
+            pushes[ref_id, recipient_id] += 1
+
+    def record_share(_session, order, stage):
+        if order.id in watched_order_ids:
+            shared[order.id, stage] += 1
+
+    monkeypatch.setattr(taxi_worker, "push_notification", record_push)
+    monkeypatch.setattr(taxi_worker.isv, "_notify_order_shares", record_share)
     with Session(engine) as session:
         closed = taxi_worker.close_stuck_orders(session)
         finished = taxi_worker.finish_expired_waits(session)
+        assert not watched_order_ids.intersection(taxi_worker.close_stuck_orders(session))
+        assert not watched_order_ids.intersection(taxi_worker.finish_expired_waits(session))
+
+    with Session(engine) as session:
+        stuck_passenger = session.get(InstantOrder, stuck[0]).passenger_id
+        waited_passenger = session.get(InstantOrder, waited[0]).passenger_id
+    assert pushes == Counter({
+        (stuck[0], stuck_passenger): 1,
+        (stuck[0], driver["id"]): 1,
+        (waited[0], waited_passenger): 1,
+    })
+    assert shared == Counter({(stuck[0], "cancelled"): 1})
 
     assert stuck[0] in closed
     assert waited[0] in finished
