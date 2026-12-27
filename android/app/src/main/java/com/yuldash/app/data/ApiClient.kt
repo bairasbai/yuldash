@@ -3080,16 +3080,6 @@ object ApiClient {
             .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
 
-    /** Водитель пропускает оффер → matcher предлагает следующему. */
-    /** Водитель не берёт заказ. `reason` (far|cheap|direction|busy|break|other) — не наказание,
-     *  а диагностика: без причины видно только «не берут», и матчинг продолжает слать те же
-     *  заказы тем же людям. Пусто = старое поведение, отказ проходит в любом случае. */
-    suspend fun instantDecline(id: Int, reason: String = "", expectedGeneration: Long): Result<InstantOrderDto> {
-        val body = JSONObject()
-        if (reason.isNotBlank()) body.put("reason", reason)
-        return call("POST", "/instant/orders/$id/decline", body, auth = true, expectedGeneration = expectedGeneration).map { it.toInstantOrderDto() }
-    }
-
     /** Водитель поехал к пассажиру: accepted → arriving. */
     suspend fun instantArrived(id: Int): Result<InstantOrderDto> =
         call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true)

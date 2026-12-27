@@ -21,6 +21,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import okhttp3.mockwebserver.*
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -45,6 +46,8 @@ class TaxiDriverJourneyTest {
     private val openedOrder = mutableStateOf<Int?>(null)
     private val online = mutableStateOf(true)
     @Volatile private var offerReply: (() -> MockResponse)? = null
+    @Volatile private var declineReply: (() -> MockResponse)? = null
+    private val declines = CopyOnWriteArrayList<JSONObject>()
     @Volatile private var presenceReply: (() -> MockResponse)? = null
     @Volatile private var presenceCode = 200
     private val writes = CopyOnWriteArrayList<String>()
@@ -84,6 +87,12 @@ class TaxiDriverJourneyTest {
                         path == "/instant/presence" -> presenceReply?.invoke() ?: json("""{"ok":true}""", presenceCode)
                         path == "/instant/demand" -> json("""{"zones":[]}""")
                         path == "/instant/orders/71" -> detailReply?.invoke() ?: json(order())
+                        request.method == "POST" && path in listOf("/instant/orders/71/decline", "/instant/orders/71/decline-reason") -> {
+                            declines.add(JSONObject(request.body.readUtf8()))
+                            writes.add(path.substringAfterLast('/'))
+                            if (path.endsWith("/decline")) declineReply?.invoke() ?: json(released)
+                            else json("""{"recorded":true}""")
+                        }
                         request.method == "POST" && path == "/instant/orders/71/cancel" -> {
                             assertEquals("Bearer $driverToken", request.getHeader("Authorization"))
                             writes.add(org.json.JSONObject(request.body.readUtf8()).getString("reason"))
@@ -484,6 +493,101 @@ class TaxiDriverJourneyTest {
     @Config(qualifiers = "w320dp-h568dp")
     @Test fun bashkirOfferExplainsPendingPickupBeforeAccept() {
         checkPendingOffer(AppLanguage.Ba, "Ҡабул итеү", "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.")
+    }
+
+    private fun skipOffer() {
+        waitForText("Пропустить")
+        compose.onNodeWithText("Пропустить").performClick()
+    }
+
+    private fun declined(event: Int) = json(JSONObject(released).put("decline_event_id", event).toString())
+
+    @Test fun declineLegacyResponseDoesNotAskOrRetry() {
+        declineReply = { status = "searching"; json(released) }
+        mount()
+        skipOffer()
+        advanceUntil { reads.count { it == "/instant/driver/offer" } >= 2 }
+        compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+        assertEquals(listOf("decline"), writes.toList())
+        assertEquals(expiry, declines.single().getString("offer_expires_at"))
+        assertTrue(declines.single().getBoolean("track_reason"))
+    }
+
+    @Test fun declineAutoSkipsExpiredVersionOnlyOnceAndIgnoresMissingDeadline() {
+        val old = "2020-05-06T10:11:12.123456"
+        val polls = AtomicInteger()
+        offerReply = {
+            val incoming = JSONObject(order())
+            if (polls.incrementAndGet() == 1) incoming.remove("offer_expires_at")
+            else incoming.put("offer_expires_at", old)
+            json("""{"offer":$incoming}""")
+        }
+        mount()
+        advanceUntil { polls.get() >= 4 }
+        compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+        assertEquals(listOf("decline"), writes.toList())
+        assertEquals(old, declines.single().getString("offer_expires_at"))
+        assertFalse(declines.single().getBoolean("track_reason"))
+    }
+
+    @Test fun declineLateResponseCannotReplaceReofferedOrderOrItsReason() {
+        val next = Instant.now().plusSeconds(900).toString()
+        val release = CountDownLatch(1)
+        val replied = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        declineReply = {
+            offerReply = { json("""{"offer":${order().replace(expiry, next)}}""") }
+            release.await(15, TimeUnit.SECONDS)
+            replied.countDown()
+            declined(81)
+        }
+        try {
+            mount()
+            skipOffer()
+            advanceUntil { writes.isNotEmpty() }
+            compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+            advanceUntil { compose.onAllNodesWithText("Принять").fetchSemanticsNodes().isNotEmpty() }
+            declineReply = { offerReply = { json("""{"offer":null}""") }; declined(82) }
+            skipOffer()
+            waitForText("Почему не взял?")
+        } finally {
+            release.countDown()
+        }
+        advanceUntil { replied.count == 0L }
+        val polls = reads.size
+        advanceUntil { reads.size > polls }
+        compose.onNodeWithText("Далеко подавать").performClick()
+        advanceUntil { writes.size >= 3 }
+        assertEquals(listOf("decline", "decline", "decline-reason"), writes.toList())
+        assertEquals(expiry, declines[0].getString("offer_expires_at"))
+        assertEquals(next, declines[1].getString("offer_expires_at"))
+        assertEquals(82, declines.last().getInt("decline_id"))
+        assertEquals("far", declines.last().getString("reason"))
+    }
+
+    @Test fun declineLateConfirmationDoesNotFollowNewSession() {
+        val release = CountDownLatch(1)
+        val replied = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        declineReply = {
+            status = "searching"
+            release.await(15, TimeUnit.SECONDS)
+            replied.countDown()
+            declined(81)
+        }
+        try {
+            mount()
+            skipOffer()
+            advanceUntil { status == "searching" }
+            compose.runOnIdle { ApiClient.saveToken(driverToken) }
+        } finally {
+            release.countDown()
+        }
+        advanceUntil { replied.count == 0L }
+        val polls = reads.size
+        advanceUntil { reads.size > polls }
+        compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+        assertEquals(listOf("decline"), writes.toList())
     }
 
     @Test fun settledOfferDoesNotWarnAboutUnknownPickup() {

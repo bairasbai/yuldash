@@ -168,6 +168,9 @@ import com.yuldash.app.data.InstantAlternativeDto
 import com.yuldash.app.data.InstantEstimateDto
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.TaxiOrderAttempt
+import com.yuldash.app.data.TaxiDeclineEvent
+import com.yuldash.app.data.instantDecline
+import com.yuldash.app.data.instantDeclineReason
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -5650,9 +5653,17 @@ internal fun InstantDriverOnlineController(
     var demandError by remember { mutableStateOf(false) }
     // Причину меняет только подтверждённый ответ текущей смены, не сбой опроса.
     var offerBlocked by remember(offerSession, online) { mutableStateOf<String?>(null) }
-    // Заказ, от которого водитель ТОЛЬКО ЧТО отказался и по которому мы необязательным шагом
-    // спрашиваем «почему». Отказ уже ушёл на сервер — тут остался один вопрос, не блокирующий.
-    var declineAskFor by remember(offerSession) { mutableStateOf<Int?>(null) }
+    var declined by remember(offerSession, online, resumeId) { mutableStateOf<Pair<Int, String?>?>(null) }
+    var question by remember(offerSession, online, resumeId) { mutableStateOf<TaxiDeclineEvent?>(null) }
+    fun skip(order: InstantOrderDto, manual: Boolean = false) {
+        val version = order.id to order.offerExpiresAt
+        declined = version
+        offer = null
+        scope.launch {
+            val event = ApiClient.instantDecline(order.id, order.offerExpiresAt, manual, offerSession).getOrNull()
+            if (isActive && stillOnline && declined === version && ApiClient.isCurrentSession(offerSession)) question = event
+        }
+    }
     val offerEndedMsg = appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел")
     val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
 
@@ -5683,7 +5694,6 @@ internal fun InstantDriverOnlineController(
     RepeatWhileVisible(online, offerSession, resumeId) {
         if (!online || resumeId != null) {
             offer = null
-            declineAskFor = null
             return@RepeatWhileVisible
         }
         while (isActive) {
@@ -5700,13 +5710,13 @@ internal fun InstantDriverOnlineController(
                     offerBlocked = состояние.blocked
                 }
                 val incoming = состояние?.offer
-                if (incoming != null && incoming.status == "offered") {
-                    if (instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L) {
-                        declineAskFor = null
-                        offer = incoming
-                    } else {
-                        // Битый или уже истёкший дедлайн не показываем и не даём принять.
-                        ApiClient.instantDecline(incoming.id, expectedGeneration = offerSession)
+                // Опрос может обогнать отказ. Та же версия уже закрыта, новая гасит старый вопрос.
+                if (incoming != null && declined != (incoming.id to incoming.offerExpiresAt)) {
+                    declined = null
+                    question = null
+                    val deadline = incoming.offerExpiresAt?.let(::isoUtcToEpochMs)
+                    if (incoming.status == "offered" && deadline != null) {
+                        if (deadline > System.currentTimeMillis()) offer = incoming else skip(incoming)
                     }
                 }
             }
@@ -5751,17 +5761,13 @@ internal fun InstantDriverOnlineController(
     // пришедший следом новый оффер обязан перекрыть панель целиком, а не наоборот — иначе она
     // на доли секунды висит над кнопкой «Взять заказ».
     InstantDeclineReasonPanel(
-        // Новый оффер на экране → вопрос про прошлый молча уходит: время водителя дороже статистики.
-        // Ушёл с линии — тем более: с выключенным тумблером отчитываться уже не перед кем.
-        orderId = declineAskFor.takeIf { current == null && resumeId == null && online && !zoneSheetOpen },
-        onPick = { id, code ->
-            if (id != declineAskFor || offer != null || !ApiClient.isCurrentSession(offerSession)) return@InstantDeclineReasonPanel
-            declineAskFor = null
-            // Причина досылается ВТОРЫМ запросом: сам отказ уже прошёл, заказ ушёл следующему.
-            // Упало — молчим: это диагностика матчинга, водителю про неё знать незачем.
-            scope.launch { ApiClient.instantDecline(id, reason = code, expectedGeneration = offerSession) }
+        event = question.takeIf { current == null && resumeId == null && online && !zoneSheetOpen },
+        onPick = { event, code ->
+            if (event !== question || offer != null || !stillOnline || !ApiClient.isCurrentSession(event.generation)) return@InstantDeclineReasonPanel
+            question = null
+            scope.launch { ApiClient.instantDeclineReason(event, code) }
         },
-        onDismiss = { declineAskFor = null },
+        onDismiss = { if (question === it) question = null },
     )
     val targetId = resumeId ?: current?.id
     if (online && targetId != null) {
@@ -5817,8 +5823,7 @@ internal fun InstantDriverOnlineController(
             onAccept = {
                 if (accepting || checkFailed || current.priceConsentWaiting || !stillOffered()) return@InstantOfferOverlay
                 if (instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L) {
-                    scope.launch { ApiClient.instantDecline(current.id, expectedGeneration = offerSession) }
-                    offer = null
+                    skip(current)
                     return@InstantOfferOverlay
                 }
                 accepting = true
@@ -5864,17 +5869,13 @@ internal fun InstantDriverOnlineController(
             // Дедлайн оффера истёк — отказ без вопросов: водитель ничего не решал, спрашивать нечего.
             onDecline = {
                 if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
-                scope.launch { ApiClient.instantDecline(current.id, expectedGeneration = offerSession) }
-                offer = null
+                skip(current)
             },
             // Водитель сам нажал «Пропустить». Сначала ОТКАЗ — заказ мгновенно уходит следующему
             // и не ждёт, пока водитель за рулём выберет причину. Вопрос — уже вдогонку.
             onSkipTap = {
                 if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
-                val declinedId = current.id
-                scope.launch { ApiClient.instantDecline(declinedId, expectedGeneration = offerSession) }
-                offer = null
-                declineAskFor = declinedId
+                skip(current, manual = true)
             },
         )
     }
@@ -6339,24 +6340,19 @@ private fun instantDeclineReasons(): List<Pair<String, String>> = listOf(
  * матчинга. Без причин видно только «не берут», и сервер продолжает слать те же заказы тем же
  * людям: «далеко подавать» и «мало денег» лечатся совершенно по-разному.
  *
- * @param orderId заказ, по которому спрашиваем; null — панели нет (и она плавно уходит).
+ * @param event подтверждённый отказ, по которому спрашиваем.
  */
 @Composable
 private fun InstantDeclineReasonPanel(
-    orderId: Int?,
-    onPick: (Int, String) -> Unit,
-    onDismiss: () -> Unit,
+    event: TaxiDeclineEvent?,
+    onPick: (TaxiDeclineEvent, String) -> Unit,
+    onDismiss: (TaxiDeclineEvent) -> Unit,
 ) {
-    // Последний заданный вопрос: во время анимации ухода orderId уже null, а чипы под пальцем
-    // ещё живут — им нужен тот же заказ, а не ноль.
-    var askId by remember { mutableIntStateOf(0) }
-    var picked by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(orderId) {
-        if (orderId == null) return@LaunchedEffect
-        askId = orderId
-        picked = null
+    var picked by remember(event) { mutableStateOf<String?>(null) }
+    LaunchedEffect(event) {
+        if (event == null) return@LaunchedEffect
         delay(10_000)
-        onDismiss()   // вопрос без ответа не висит над кабинетом: водитель работает, а не отчитывается
+        onDismiss(event)
     }
     val reasons = instantDeclineReasons()
     Box(
@@ -6364,7 +6360,7 @@ private fun InstantDeclineReasonPanel(
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
-            visible = orderId != null,
+            visible = event != null,
             // Панель выезжает снизу и так же спокойно уходит — как системные подсказки iOS.
             enter = fadeIn(tween(CanonMotion.NORMAL)) + slideInVertically(tween(CanonMotion.SLOW)) { it / 2 },
             exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(tween(CanonMotion.QUICK)),
@@ -6394,7 +6390,7 @@ private fun InstantDeclineReasonPanel(
                         }
                         Spacer(Modifier.width(8.dp))
                         Surface(
-                            onClick = onDismiss,
+                            onClick = { event?.let(onDismiss) },
                             shape = CircleShape,
                             color = CanonBg,
                             modifier = Modifier.size(48.dp),
@@ -6416,9 +6412,9 @@ private fun InstantDeclineReasonPanel(
                                 InstantReasonChip(
                                     label = label,
                                     picked = picked == code,
-                                    enabled = picked == null,
+                                    enabled = event != null && picked == null,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { picked = code; onPick(askId, code) },
+                                    onClick = { event?.let { picked = code; onPick(it, code) } },
                                 )
                             }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
