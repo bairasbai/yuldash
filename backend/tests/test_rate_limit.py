@@ -167,3 +167,197 @@ def test_works_without_redis(client, rl_settings):
 
     r = client.get("/rides", headers=ip)
     assert r.status_code != 500               # не падает, отвечает нормально
+
+
+@pytest.fixture
+def local_ip_policy(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    from app import middleware
+
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(middleware, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(middleware, "_LOCAL_IP_KEYS_PER_BUCKET", 2)
+    monkeypatch.setattr(middleware.settings, "rate_limit_enabled", True)
+    monkeypatch.setattr(middleware.settings, "redis_url", "")
+    monkeypatch.setattr(middleware.settings, "rate_limit_per_min", 2)
+    monkeypatch.setattr(middleware.settings, "rate_limit_sos_per_min", 1)
+
+    async def reply(_request):
+        return Response(status_code=200)
+
+    policy = middleware.RateLimitMiddleware(reply)
+
+    def send(ip, path="/rides"):
+        request = Request({"type": "http", "path": path, "headers": [], "client": (ip, 1)})
+        return asyncio.run(policy.dispatch(request, reply))
+
+    return policy, clock, send
+
+
+def test_local_ip_capacity_preserves_active_windows(local_ip_policy):
+    policy, clock, send = local_ip_policy
+    first, second, new = "192.0.2.1", "192.0.2.2", "192.0.2.3"
+    assert send(first).status_code == 200
+    clock.now = 101
+    assert send(second).status_code == 200
+    clock.now = 102
+    assert send(first).status_code == 200
+    clock.now = 130
+    blocked = send(new)
+    assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == "31"  # Последняя отметка второго IP + 60 - 130.
+    assert list(policy._hits) == [second, first]
+    assert send(first).status_code == 429
+
+    clock.now = 161.5
+    assert send(new).status_code == 200
+    assert list(policy._hits) == [first, new]
+    assert send(first).status_code == 200
+    assert list(policy._hits[first]) == [102, 161.5]
+
+
+def test_sos_local_overflow_is_independent_and_keeps_active_budget(local_ip_policy):
+    policy, clock, send = local_ip_policy
+    first, second, new = "192.0.2.1", "192.0.2.2", "192.0.2.3"
+    assert send(first).status_code == send(second).status_code == 200
+    assert send(first, "/sos").status_code == send(second, "/sos").status_code == 200
+
+    clock.now = 101
+    assert send(new).status_code == 429
+    assert send(new, "/api/v1/sos").status_code == 200
+    assert send(first, "/sos").status_code == 429
+    assert list(policy._hits_sos) == [first, second]
+
+    clock.now = 160.5
+    blocked = send(new, "/sos")
+    assert blocked.status_code == 429
+    assert blocked.headers["Retry-After"] == "1"
+    assert not policy._hits_sos  # Именованные окна прошли, резерв ещё активен.
+
+    clock.now = 161.5
+    assert send(new, "/sos").status_code == 200
+    assert list(policy._hits_sos) == [new]
+    assert not policy._sos_overflow
+
+
+@pytest.fixture
+def local_user_policy(monkeypatch):
+    from types import SimpleNamespace
+
+    from app import middleware
+
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(middleware, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(middleware, "_LOCAL_USER_KEYS_PER_BUCKET", 2)
+    monkeypatch.setattr(middleware, "_user_hits", {})
+    monkeypatch.setattr(middleware.settings, "rate_limit_enabled", True)
+    return middleware, clock
+
+
+def test_user_capacity_expires_only_whole_windows_per_bucket(local_user_policy):
+    middleware, clock = local_user_policy
+    over = middleware.user_over_limit
+
+    assert not over("geocode", 1, 2)
+    assert not over("ad_event", 1, 2, window_sec=3600)
+    assert not over("ad_event", 2, 2, window_sec=3600)
+    clock.now = 101
+    assert not over("geocode", 2, 2)
+    clock.now = 102
+    assert not over("geocode", 1, 2)  # Уже допущенный пользователь продолжает работу.
+    assert over("geocode", 3, 2)
+    assert over("geocode", 1, 2)
+    assert not over("chat_media_upload", 3, 2)
+
+    clock.now = 161
+    assert over("geocode", 3, 2)  # У второго пользователя ещё действует отметка на границе.
+    clock.now = 161.5
+    assert not over("geocode", 3, 2)
+    assert not over("geocode", 1, 2)  # Первая отметка истекла, вторая ещё действует.
+    assert over("geocode", 1, 2)
+    assert over("ad_event", 3, 2, window_sec=3600)
+
+    clock.now = 3700.5
+    assert not over("ad_event", 3, 2, window_sec=3600)
+
+
+def test_user_disabled_and_mismatched_window_preserve_budget(local_user_policy):
+    middleware, clock = local_user_policy
+    over = middleware.user_over_limit
+
+    middleware.settings.rate_limit_enabled = False
+    assert not over("ad_event", 1, 1)
+    middleware.settings.rate_limit_enabled = True
+    assert not over("ad_event", 1, 0)
+    assert not over("ad_event", 1, 1, window_sec=3600)
+
+    clock.now = 161
+    assert over("ad_event", 1, 1)
+    assert over("ad_event", 1, 1, window_sec=3600)
+    assert not over("ad_event", 2, 1, window_sec=3600)
+
+    clock.now = 3761
+    assert over("ad_event", 1, 1)  # Последняя часовая отметка ещё действует.
+    clock.now = 3761.5
+    assert not over("ad_event", 1, 1)
+    assert over("ad_event", 1, 1, window_sec=3600)
+
+
+@pytest.mark.parametrize("redis_fails", [False, True])
+def test_sos_handler_runs_once_on_application_error(monkeypatch, rl_settings, redis_fails):
+    import asyncio
+
+    from starlette.requests import Request
+
+    from app.middleware import RateLimitMiddleware
+
+    class RedisStub:
+        def __init__(self):
+            self.closed = False
+            self.keys = []
+
+        async def eval(self, _script, _key_count, key, *_args):
+            self.keys.append(key)
+            if redis_fails:
+                raise ConnectionError("test Redis outage")
+            return 1, 60
+
+        async def aclose(self):
+            self.closed = True
+
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        raise RuntimeError("test handler error")
+
+    redis = RedisStub()
+    middleware = RateLimitMiddleware(handler)
+    middleware._redis = redis
+    monkeypatch.setattr(rl_settings, "redis_url", "")
+    monkeypatch.setattr(rl_settings, "rate_limit_sos_per_min", 1)
+    rl_settings.rate_limit_enabled = True
+    request = Request({"type": "http", "path": "/sos", "headers": [], "client": ("127.0.0.1", 9000)})
+
+    with pytest.raises(RuntimeError, match="test handler error"):
+        asyncio.run(middleware.dispatch(request, handler))
+    assert redis.keys == ["rl:sos:127.0.0.1"]
+    assert seen == [request]
+    assert redis.closed is redis_fails
+
+    if redis_fails:
+        assert middleware._redis is None
+        assert len(middleware._hits_sos["127.0.0.1"]) == 1
+        blocked = asyncio.run(middleware.dispatch(request, handler))
+        assert blocked.status_code == 429
+        assert int(blocked.headers["Retry-After"]) >= 1
+        assert seen == [request]
+        assert redis.keys == ["rl:sos:127.0.0.1"]
+    else:
+        assert middleware._redis is redis
+        assert not middleware._hits_sos

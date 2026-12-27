@@ -38,12 +38,13 @@ def _mk_order(driver_id: int, pax_id: int, *, created_at, done_at, price: int) -
         return o.id
 
 
-def test_cashless_fee_matches_debt_fee_when_order_crosses_tier_boundary(client, user_factory):
+def test_cashless_fee_matches_debt_fee_when_order_crosses_tier_boundary(user_factory, monkeypatch):
     """Заказ взят на последней поездке 1-й ступени, а пока он ехал — ступень поднялась.
 
-    Обе денежные ветки обязаны взять ставку на момент СОЗДАНИЯ (3%), а не завершения (8%):
-    именно её водитель видел в оффере.
+    Обе ветки должны применить ставку, показанную при создании поездки.
     """
+    monkeypatch.setattr(settings, "fee_tier1_percent", 2.5)
+    monkeypatch.setattr(settings, "fee_tier2_percent", 8.0)
     drv = user_factory(name="ГраницаВодитель", role=UserRole.driver)["id"]
     pax = user_factory(name="ГраницаПассажир")["id"]
     now = utcnow()
@@ -57,39 +58,35 @@ def test_cashless_fee_matches_debt_fee_when_order_crosses_tier_boundary(client, 
     # 30-я закрылась, пока наш заказ был в пути → на момент done ступень уже вторая.
     _mk_order(drv, pax, created_at=created_at, done_at=created_at + timedelta(minutes=1), price=100)
 
-    order_id = _mk_order(drv, pax, created_at=created_at, done_at=done_at, price=1000)
+    price_rub = 1001
+    paid_kop = 100_100
+    expected_fee_kop = 2503  # 1001 ₽ × 2,5% = 2502,5 копейки, округление вверх.
+    order_id = _mk_order(drv, pax, created_at=created_at, done_at=done_at, price=price_rub)
 
     with Session(engine) as s:
         pct_created = debt_mod.driver_fee_percent(s, drv, created_at)
         pct_done = debt_mod.driver_fee_percent(s, drv, done_at)
-    assert pct_created != pct_done, "тест бессмысленен, если граница ступени не пересечена"
-    assert pct_created == settings.fee_tier1_percent
+    assert (pct_created, pct_done) == (2.5, 8.0)
 
     with Session(engine) as s:
         debt = debt_mod.accrue_for_order(s, s.get(InstantOrder, order_id))
-        s.commit()
-        debt_amount = debt.amount_kop
-    assert debt_amount == debt_mod.order_commission_kop(
-        _snapshot(order_id), settings.fee_tier1_percent)
+        assert debt is not None
+        assert debt.amount_kop == expected_fee_kop
 
     with Session(engine) as s:
-        assert ledger_mod.settle_instant_order(s, order_id, "card", 100_000) == "settled"
+        assert ledger_mod.settle_instant_order(s, order_id, "card", paid_kop) == "settled"
+        assert ledger_mod.settle_instant_order(s, order_id, "card", paid_kop) == "already"
 
     with Session(engine) as s:
-        fee = s.exec(
-            select(LedgerEntry).where(LedgerEntry.order_id == order_id,
-                                      LedgerEntry.kind == LedgerKind.fee)
-        ).first()
-    assert fee is not None, "безналичная оплата обязана удержать комиссию"
-    # Комиссия в ledger считается от суммы платежа, долг — от цены заказа; сравниваем СТАВКУ,
-    # а не рубли: важно, что обе ветки взяли один процент.
-    assert f"{settings.fee_tier1_percent:g}%" in fee.note
-    assert fee.amount_kop == -ledger_mod.fee_kop_for(100_000, settings.fee_tier1_percent)
-
-
-def _snapshot(order_id: int) -> InstantOrder:
-    with Session(engine) as s:
-        return s.get(InstantOrder, order_id)
+        entries = s.exec(select(LedgerEntry).where(LedgerEntry.order_id == order_id)).all()
+    assert len(entries) == 2
+    assert {entry.driver_id for entry in entries} == {drv}
+    assert {entry.kind: entry.amount_kop for entry in entries} == {
+        LedgerKind.earn: paid_kop,
+        LedgerKind.fee: -expected_fee_kop,
+    }
+    fee = next(entry for entry in entries if entry.kind == LedgerKind.fee)
+    assert fee.note == "Комиссия сервиса 2.5%"
 
 
 # --------------------------------------------------------------------------------------

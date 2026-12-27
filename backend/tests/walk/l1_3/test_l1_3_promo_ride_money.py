@@ -26,11 +26,13 @@ R8 — это НАЙДЕННАЯ ошибка этого листа: `promo_ride
 """
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Queue
 
 import fakeredis
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlmodel import Session, select
 
 from app import instant_service as isv
@@ -258,6 +260,190 @@ def test_release_returns_discount_on_cancel(user_factory):
         red = s.exec(select(PromoRedemption).where(PromoRedemption.user_id == pax["id"])).first()
         assert red.used_order_id is None
         assert red.discount_kop == 5000, "скидка вернулась человеку, а не сгорела"
+
+
+@pytest.mark.parametrize("initial_status", [S.created, S.scheduled])
+def test_cancel_and_discount_return_roll_back_together(user_factory, monkeypatch, initial_status):
+    pax = user_factory("АтомарнаяОтмена")
+    pax_id = pax["id"]
+    with Session(engine) as session:
+        _give_discount(session, pax_id, f"ATOMICVOID{initial_status.value.upper()}", 50)
+        order = _order(passenger_id=pax_id, status=initial_status, price_estimate=500)
+        session.add(order)
+        session.commit()
+        order_id = order.id
+        assert promo_ride.consume(session, pax_id, order) == 5000
+
+    notifications = []
+    monkeypatch.setattr(isv, "_cleanup_tried", lambda order_id: None)
+    monkeypatch.setattr(isv, "_notify_cancel", lambda session, order, actor: notifications.append(order.id))
+
+    def fail_redemption_update(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().lower().startswith("update promoredemption"):
+            raise RuntimeError("discount return failed")
+
+    reason = "scheduled_cancel" if initial_status == S.scheduled else ""
+    options = {"reason": reason, "scheduled_only": initial_status == S.scheduled}
+    event.listen(engine, "before_cursor_execute", fail_redemption_update)
+    try:
+        with Session(engine) as session, pytest.raises(RuntimeError, match="discount return failed"):
+            isv.cancel_order(session, order_id, isv.Actor.passenger, pax_id, **options)
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_redemption_update)
+
+    with Session(engine) as session:
+        saved = session.get(InstantOrder, order_id)
+        redemption = session.exec(select(PromoRedemption).where(PromoRedemption.user_id == pax_id)).one()
+        assert (saved.status, saved.promo_discount_kop, redemption.used_order_id) == (
+            initial_status, 5000, order_id,
+        )
+    assert notifications == []
+
+    with Session(engine) as session:
+        saved = isv.cancel_order(session, order_id, isv.Actor.passenger, pax_id, **options)
+        assert (saved.status, saved.promo_discount_kop) == (S.cancelled, 0)
+    with Session(engine) as session:
+        redemption = session.exec(select(PromoRedemption).where(PromoRedemption.user_id == pax_id)).one()
+        assert (redemption.used_order_id, redemption.used_at) == (None, None)
+    assert notifications == [order_id]
+
+
+def test_retry_cancel_repairs_redemption_with_zero_discount(user_factory, monkeypatch):
+    pax_id = user_factory("ОтменаСНулевойСуммой")["id"]
+    when = isv.utcnow()
+    with Session(engine) as session:
+        _give_discount(session, pax_id, "ZERODISCOUNT", 50)
+        order = _order(passenger_id=pax_id, status=S.cancelled, cancelled_at=when, price_estimate=500)
+        session.add(order)
+        session.commit()
+        order_id = order.id
+        redemption = session.exec(select(PromoRedemption).where(PromoRedemption.user_id == pax_id)).one()
+        redemption.used_order_id = order_id
+        redemption.used_at = when
+        session.add(redemption)
+        session.commit()
+
+    def unexpected_notification(*args):
+        pytest.fail("repeat cancellation sent a notification")
+
+    monkeypatch.setattr(isv, "_notify_cancel", unexpected_notification)
+    with Session(engine) as session:
+        original_time = session.get(InstantOrder, order_id).cancelled_at
+        for _ in range(2):
+            order = isv.cancel_order(session, order_id, isv.Actor.passenger, pax_id)
+            assert (order.status, order.cancelled_at, order.promo_discount_kop) == (
+                S.cancelled, original_time, 0,
+            )
+    with Session(engine) as session:
+        redemption = session.exec(select(PromoRedemption).where(PromoRedemption.user_id == pax_id)).one()
+        assert (redemption.used_order_id, redemption.used_at) == (None, None)
+
+
+@pytest.mark.parametrize(("current_status", "is_waiting", "allowed"), [
+    (S.searching, False, True),
+    (S.expired, True, True),
+    (S.cancelled, False, False),
+    (S.expired, False, False),
+    (S.done, False, False),
+])
+def test_late_promo_application_respects_current_order_status(user_factory, current_status, is_waiting, allowed):
+    pax_id = user_factory("ПоздняяСкидка")["id"]
+    with Session(engine) as session:
+        _give_discount(session, pax_id, f"LATEPROMO{current_status.value.upper()}{int(is_waiting)}", 50)
+        order = _order(passenger_id=pax_id, status=S.scheduled, price_estimate=500)
+        session.add(order)
+        session.commit()
+        session.refresh(order)
+        session.expunge(order)
+
+    with Session(engine) as session:
+        current = session.get(InstantOrder, order.id)
+        current.status = current_status
+        current.wait_until = isv.utcnow() + timedelta(minutes=5) if is_waiting else None
+        session.add(current)
+        session.commit()
+
+    try:
+        with Session(engine) as session:
+            assert promo_ride.consume(session, pax_id, order) == (5000 if allowed else 0)
+        with Session(engine) as session:
+            assert session.get(InstantOrder, order.id).promo_discount_kop == (5000 if allowed else 0)
+            redemption = session.exec(select(PromoRedemption).where(PromoRedemption.user_id == pax_id)).one()
+            assert redemption.used_order_id == (order.id if allowed else None)
+    finally:
+        if allowed:
+            # Воркер соседних тестов не должен брать этот заказ из общей очереди.
+            with Session(engine) as session:
+                current = session.get(InstantOrder, order.id)
+                current.status = S.cancelled
+                current.wait_until = None
+                session.add(current)
+                session.commit()
+
+
+def test_pg_cancel_serializes_promo_granted_during_cancellation(user_factory, monkeypatch):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL transaction locks")
+
+    pax_id = user_factory("СкидкаВоВремяОтмены")["id"]
+    with Session(engine) as session:
+        order = _order(passenger_id=pax_id, status=S.created, price_estimate=500)
+        session.add(order)
+        session.commit()
+        order_id = order.id
+
+    grant_checked = threading.Event()
+    continue_cancel = threading.Event()
+    applying_pid = Queue()
+    original_lock = promo_ride.lock_for_order_change
+
+    def pause_cancellation_after_missing_grant(session, passenger_id):
+        redemption = original_lock(session, passenger_id)
+        if redemption is None:
+            grant_checked.set()
+            assert continue_cancel.wait(timeout=15)
+        return redemption
+
+    def cancel():
+        with Session(engine) as session:
+            return isv.cancel_order(session, order_id, isv.Actor.passenger, pax_id).status
+
+    def apply_discount():
+        with Session(engine) as session:
+            session.execute(text("SET lock_timeout = '10s'"))
+            order = session.get(InstantOrder, order_id)
+            assert order.status == S.created
+            applying_pid.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            return promo_ride.consume(session, pax_id, order)
+
+    monkeypatch.setattr(promo_ride, "lock_for_order_change", pause_cancellation_after_missing_grant)
+    monkeypatch.setattr(isv, "_cleanup_tried", lambda order_id: None)
+    monkeypatch.setattr(isv, "_notify_cancel", lambda session, order, actor: None)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        cancellation = executor.submit(cancel)
+        try:
+            assert grant_checked.wait(timeout=5)
+            with Session(engine) as session:
+                _give_discount(session, pax_id, "DURINGCANCEL", 50)
+            application = executor.submit(apply_discount)
+            pid = applying_pid.get(timeout=5)
+            with Session(engine) as observer:
+                deadline = time.monotonic() + 5
+                while not observer.execute(
+                    text("SELECT cardinality(pg_blocking_pids(:pid)) > 0"), {"pid": pid}
+                ).scalar_one():
+                    assert not application.done() and time.monotonic() < deadline
+                    time.sleep(0.02)
+        finally:
+            continue_cancel.set()
+        assert cancellation.result(timeout=8) == S.cancelled
+        assert application.result(timeout=8) == 0
+
+    with Session(engine) as session:
+        order = session.get(InstantOrder, order_id)
+        redemption = session.exec(select(PromoRedemption).where(PromoRedemption.user_id == pax_id)).one()
+        assert (order.status, order.promo_discount_kop, redemption.used_order_id) == (S.cancelled, 0, None)
 
 
 # ============================ R13: комиссия водителя не уходит в минус ============================
