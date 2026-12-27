@@ -181,6 +181,29 @@ def my_routes(user: User = Depends(current_user), session: Session = Depends(get
 # Реклама (/ads, /ads/event, /ads/stats) вынесена в routers/ads.py — теперь из БД с админ-управлением.
 
 
+def _geocode_hit(member: object) -> dict[str, str | float] | None:
+    if not isinstance(member, dict):
+        return None
+    geo = member.get("GeoObject")
+    if not isinstance(geo, dict):
+        return None
+    name, point = geo.get("name"), geo.get("Point")
+    if not isinstance(name, str) or not name.strip() or not isinstance(point, dict):
+        return None
+    pos = point.get("pos")
+    if not isinstance(pos, str):
+        return None
+    try:
+        lon, lat = map(float, pos.split())
+    except ValueError:
+        return None
+    if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+        return None
+    description = geo.get("description")
+    title = f"{name}, {description}" if isinstance(description, str) and description else name
+    return {"title": title, "lat": lat, "lon": lon}
+
+
 @router.get("/geocode")
 def geocode(q: str = "", user: User = Depends(current_user)):
     """Прокси Яндекс.Геокодера: ключ живёт на сервере, не в APK (раньше клиент слал ключ в URL).
@@ -208,28 +231,27 @@ def geocode(q: str = "", user: User = Depends(current_user)):
     if user_over_limit("geocode", user.id, settings.rate_limit_geocode_per_min):
         raise herr(429, "Слишком много запросов адресов. Подожди минуту.",
                    "Адрес һорауҙары артыҡ күп. Бер минут көт.")
+    import httpx
+
     try:
-        import httpx
         r = httpx.get("https://geocode-maps.yandex.ru/1.x/", params={
             "apikey": key, "geocode": query, "format": "json", "results": 5, "lang": "ru_RU",
         }, timeout=8)
+        r.raise_for_status()
         members = r.json()["response"]["GeoObjectCollection"]["featureMember"]
-    except Exception:  # noqa: BLE001
-        return {"items": []}     # ошибку НЕ кешируем — попробуем снова в следующий раз
-    items: list = []
-    for m in members:
-        go = m.get("GeoObject", {})
-        pos = (go.get("Point", {}).get("pos", "") or "").split(" ")  # "lon lat"
-        if len(pos) < 2:
-            continue
-        try:
-            lon, lat = float(pos[0]), float(pos[1])
-        except ValueError:
-            continue
-        name, desc = go.get("name", ""), go.get("description", "")
-        title = f"{name}, {desc}" if desc else name
-        if title:
-            items.append({"title": title, "lat": lat, "lon": lon})
+        if not isinstance(members, list):
+            raise ValueError("Unexpected geocoding response")
+        items = []
+        for member in members:
+            item = _geocode_hit(member)
+            if item is not None:
+                items.append(item)
+        if members and not items:
+            raise ValueError("No usable geocoding results")
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        raise herr(502, "Поиск адресов временно недоступен. Попробуй ещё раз.",
+                   "Адрес эҙләү ваҡытлыса эшләмәй. Ҡабатлап ҡара.",
+                   code="geocode_unavailable") from None
     result = {"items": items}
     cache_set_json(ckey, result, 86400)   # сутки
     return result

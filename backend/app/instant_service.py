@@ -2181,23 +2181,25 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
     order.distance_km = round(driven_km, 2)
     order.early_finish_reason = reason
     _clear_pending_destination(order)
+    # Оплата доступна сразу после завершения. Сохраняем цену и скидку вместе.
+    if (order.promo_discount_kop or 0) > 0:
+        order.promo_discount_kop = promo_ride.cap_for_price(
+            order.promo_discount_kop, promo_ride.discountable_rub(order),
+        )
     session.add(order)
     session.commit()
-    session.refresh(order)
-    # Цена по факту может оказаться ниже обещанной — потолок скидки по промокоду чиним ТОЛЬКО
-    # вниз ДО расчёта долга по комиссии (аудит leaf-1.3, B-2): вызывающий эндпоинт зовёт
-    # `debt.accrue_for_order` сразу следующей строкой, и там считает именно это поле.
-    promo_ride.reclamp(session, order)
     session.refresh(order)
 
     ru, ba = EARLY_FINISH_TEXT[reason]
     if order.passenger_id:
+        rubles, kopecks = divmod(promo_ride.payable_kop(order), 100)
+        amount = f"{rubles},{kopecks:02d}" if kopecks else str(rubles)
         push_notification(
             session, order.passenger_id, "ride",
             "Поездка завершена раньше", "Сәфәр иртәрәк тамамланды",
-            f"Дальше не поехали: {ru}. К оплате {order.price_final} ₽ за проеденное — "
+            f"Дальше не поехали: {ru}. К оплате {amount} ₽ за проеденное — "
             "вызови новую машину, адрес уже подставлен.",
-            f"Артабан барманыҡ: {ba}. Үтелгән юл өсөн {order.price_final} һум — "
+            f"Артабан барманыҡ: {ba}. Үтелгән юл өсөн {amount} һум — "
             "яңы машина саҡыр, адрес ҡуйылған.",
             ref_kind="instant", ref_id=order.id,
         )
@@ -2813,6 +2815,12 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     — водитель отменяет с reason="no_show" (пассажир не вышел, тайминг честно выдержан)
       → no_show=true + cancel_fee_kop = подача; это страйк пассажира;
     — обычная отмена водителем штрафа пассажиру НЕ даёт."""
+    candidate = session.get(InstantOrder, order_id, populate_existing=True)
+    if candidate is None:
+        raise herr(404, "Заказ не найден", "Заказ табылманы")
+    _guard_owns(candidate, actor, user_id)
+    # Тот же порядок, что при списании скидки: пассажир, право на скидку, заказ.
+    promo_ride.lock_for_order_change(session, candidate.passenger_id)
     order = session.exec(
         select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
         .execution_options(populate_existing=True)
@@ -2835,7 +2843,9 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     in_wait_queue = (actor == Actor.passenger and order.status == S.expired
                      and order.wait_until is not None)
     if order.status in TERMINAL and not in_wait_queue:
-        return order   # уже терминальный — idempotent
+        if promo_ride.release_locked(session, order):
+            session.commit()
+        return order
     allowed = PASSENGER_CANCELLABLE if actor == Actor.passenger else DRIVER_CANCELLABLE
     if order.status not in allowed and not in_wait_queue:
         raise herr(409, "Сейчас отменить нельзя", "Хәҙер кире алып булмай")
@@ -2885,12 +2895,9 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
                      no_show=bool(values.get("no_show"))):
         # Никто не должен увидеть промежуточную отмену и считать заказ закрытым.
         return _reassign_after_driver_cancel(session, order_id, бросивший)
+    promo_ride.release_locked(session, order)
     session.commit()
     _cleanup_tried(order_id)
-    fresh = session.get(InstantOrder, order_id)
-    # Поездки не было → скидка по промокоду возвращается пассажиру. Один код даётся на всю жизнь
-    # аккаунта, и сжечь его из-за того, что водитель не приехал, было бы нечестно.
-    promo_ride.release(session, fresh)
     fresh = session.get(InstantOrder, order_id)
     _notify_cancel(session, fresh, actor)
     return fresh
@@ -3974,22 +3981,24 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
     и телефон водителя. Вход был через идемпотентный `/decline`, который чужому ничего не
     меняет, но исправно возвращает заказ (аудит 2026-08-07).
 
-    `actor_authorized=True` — для случая, когда ручка проверила права ДО перехода, а переход
-    снял с человека участие. Единственный такой случай — отказ от оффера: после него заказ
-    уходит следующему кандидату, и отказавшийся перестаёт быть участником, но ответ на свой
-    же запрос получить обязан.
+    `actor_authorized=True` разрешает вернуть результат своего отказа или отмены после
+    смены участника. Доступ к деталям определяется по назначению в текущем заказе.
     """
     if not (actor_authorized or is_order_participant(order, viewer.id)):
         raise herr(403, "Нет доступа к заказу", "Заказға рөхсәт юҡ")
-    role = "driver" if (order.driver_id == viewer.id
-                        or order.current_offer_driver_id == viewer.id) else "passenger"
-    unlocked = order.status in UNLOCKED
-    # Телефоны живут по своему, более короткому правилу — см. phones_open: имя, машина и
-    # госномер остаются в истории поездки (по ним разбирают спор), а номер телефона — нет.
-    phones = phones_open(order)
+    is_passenger = viewer.id == order.passenger_id
+    role = "passenger" if is_passenger else "driver"
+    is_trip_party = is_passenger or viewer.id == order.driver_id
+    may_view_pickup_details = is_trip_party or (
+        order.status == S.offered and viewer.id == order.current_offer_driver_id
+    )
+    unlocked = is_trip_party and order.status in UNLOCKED
+    # Телефоны остаются доступны участникам только в отдельное окно (см. phones_open).
+    phones = is_trip_party and phones_open(order)
     # Рейтинг/опыт пассажира (B7a-4) — только витрине ВОДИТЕЛЯ (оффер и активный заказ):
     # анонимный агрегат, чтобы решать по данным. Пассажиру про себя не считаем (лишние запросы).
-    p_rating, p_trips = _traveller_stats(session, order) if role == "driver" else (None, 0)
+    p_rating, p_trips = (_traveller_stats(session, order)
+                         if role == "driver" and may_view_pickup_details else (None, 0))
     driver = session.get(User, order.driver_id) if order.driver_id else None
     prof = (session.exec(select(DriverProfile).where(DriverProfile.user_id == order.driver_id)).first()
             if order.driver_id else None)
@@ -4017,13 +4026,14 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         return round(v, 2) if (blur and v is not None) else v
     from_lat, from_lng = _blur(order.from_lat), _blur(order.from_lng)
     to_lat, to_lng = _blur(order.to_lat), _blur(order.to_lng)
+    to_text = street_only(order.to_text) if blur else order.to_text
 
     # Водителю — серверный upfront net, тем же Decimal-расчётом, что фактический долг.
     # Пассажиру комиссию водителя не раскрываем: его источник правды — итоговая цена поездки.
     driver_gross_kop = driver_fee_kop = driver_net_kop = 0
     driver_fee_percent = 0.0
     offer_pickup_km = offer_pickup_eta_min = None
-    if role == "driver":
+    if role == "driver" and may_view_pickup_details:
         from . import debt as debt_mod
         price_rub = int(order.price_final if order.price_final is not None else order.price_estimate)
         driver_gross_kop = max(price_rub, 0) * 100
@@ -4068,11 +4078,11 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "reassigns": int(getattr(order, "reassigns", 0) or 0),
         "from_lat": from_lat, "from_lng": from_lng,
         "to_lat": to_lat, "to_lng": to_lng,
-        "from_text": order.from_text,
+        "from_text": order.from_text if may_view_pickup_details else "",
         # Номер дома назначения — вместе с координатами: округлить точку и тут же написать
         # «Пушкина, 12» значит не спрятать ничего. Точку ПОДАЧИ намеренно не трогаем: там
         # адрес, подъезд и комментарий отдаются заранее, чтобы водитель нашёл человека.
-        "to_text": street_only(order.to_text) if blur else order.to_text,
+        "to_text": to_text if may_view_pickup_details else "",
         "category": order.category,
         # Чем рассчитываются. Видно ОБЕИМ сторонам: спор «я думал, ты переводом» случается
         # ровно потому, что до высадки об этом никто не говорил.
@@ -4116,11 +4126,11 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
             # десять минут читается как зависшее приложение (аудит сценариев 30.08).
             "asked_at": (order.pending_asked_at.isoformat()
                          if order.pending_asked_at else None),
-        } if order.pending_to_lat is not None else None),
+        } if order.pending_to_lat is not None and not blur else None),
         # Поездку завершил водитель досрочно и почему — пассажир должен видеть причину словами.
         "early_finish_reason": order.early_finish_reason or "",
-        # Остановки: пассажир видит свой маршрут, водитель — куда заезжать.
-        "stops": parse_waypoints(order.waypoints_json),
+        # Точные остановки открываются водителю вместе с точками маршрута после accept.
+        "stops": [] if blur else parse_waypoints(order.waypoints_json),
         "standing": order.stop_started_at is not None,
         "stop_revision": order.stop_revision,
         # Промокод: скидку оплачивает платформа, но ЗНАТЬ о ней должны обе стороны — иначе
@@ -4149,7 +4159,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         # текущий круг подбора (у предзаказа «на время» это активация, а не бронирование).
         "created_at": order.created_at.isoformat() if order.created_at else None,
         "searching_at": order.searching_at.isoformat() if order.searching_at else None,
-        "driver_id": order.driver_id,
+        "driver_id": order.driver_id if may_view_pickup_details else None,
         "offer_expires_at": order.offer_expires_at.isoformat() if order.offer_expires_at else None,
         "cancel_by": order.cancel_by,
         "cancel_reason": order.cancel_reason,
@@ -4181,8 +4191,8 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "wait_until": (order.wait_until.isoformat() if order.wait_until else None),
         # Как найти пассажира — водителю ВМЕСТЕ с оффером: чат до accept недоступен, а
         # «Ленина 12» в селе это пять домов без табличек (аудит 2026-07-26).
-        "comment": (order.comment if role == "driver" else order.comment),
-        "entrance": (order.entrance if role == "driver" else order.entrance),
+        "comment": order.comment if may_view_pickup_details else "",
+        "entrance": order.entrance if may_view_pickup_details else "",
         # Раскрывается ТОЛЬКО после accept:
         "driver_name": (driver.name if (unlocked and driver) else ""),
         "driver_car": (car if unlocked else ""),

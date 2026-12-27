@@ -26,7 +26,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Optional
 
-from sqlalchemy import case, or_, update
+from sqlalchemy import case, or_, text, update
 from sqlmodel import Session, select
 
 from . import compensation as comp_mod
@@ -149,7 +149,7 @@ def split_commission(commission_kop: int, discount_kop: int) -> tuple[int, int]:
 def _redemption(session: Session, user_id: int, lock: bool = False) -> Optional[PromoRedemption]:
     q = select(PromoRedemption).where(PromoRedemption.user_id == user_id)
     if lock:
-        q = q.with_for_update()
+        q = q.with_for_update().execution_options(populate_existing=True)
     return session.exec(q).first()
 
 
@@ -213,6 +213,17 @@ def preview(session: Session, user_id: int, price_rub: int, discountable_rub: Op
 
 # ---------- списание / возврат скидки ----------
 
+def lock_for_order_change(session: Session, passenger_id: int) -> Optional[PromoRedemption]:
+    # PROM — отдельное пространство PostgreSQL для изменений скидки такси.
+    # Блокировка пассажира нужна даже до появления строки PromoRedemption.
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(
+            text("SELECT pg_advisory_xact_lock(1347571533, :passenger_id)"),
+            {"passenger_id": passenger_id},
+        )
+    return _redemption(session, passenger_id, lock=True)
+
+
 def _can_release():
     # expired с очередью ещё может вернуться в поиск с прежней ценой.
     return or_(InstantOrder.status == InstantOrderStatus.cancelled,
@@ -243,7 +254,7 @@ def consume(session: Session, user_id: int, order: InstantOrder, *, commit: bool
     непосредственно перед вызовом — но сама функция этого не требовала (аудит leaf-1.3)."""
     if order is None or order.id is None or order.passenger_id != user_id:
         return 0
-    held = _redemption(session, user_id, lock=True)
+    held = lock_for_order_change(session, user_id)
     if held is not None and held.used_order_id == order.id:
         return max(int(order.promo_discount_kop or 0), 0)      # уже списана на ЭТОТ заказ
     red, _promo = available(session, user_id, lock=True)
@@ -279,9 +290,19 @@ def consume(session: Session, user_id: int, order: InstantOrder, *, commit: bool
             raise PromoConflict()
         session.rollback()
         return 0
-    session.execute(
-        update(InstantOrder).where(InstantOrder.id == order.id).values(promo_discount_kop=disc)
+    applied = session.execute(
+        update(InstantOrder).where(
+            InstantOrder.id == order.id,
+            InstantOrder.passenger_id == user_id,
+            InstantOrder.status != InstantOrderStatus.done,
+            ~_can_release(),
+        ).values(promo_discount_kop=disc)
     )
+    if applied.rowcount == 0:
+        if not commit:
+            raise PromoConflict()
+        session.rollback()
+        return 0
     if commit:
         session.commit()
     return disc
@@ -295,27 +316,33 @@ def release(session: Session, order: InstantOrder) -> bool:
     скидку с живой поездки."""
     if order is None or order.id is None:
         return False
-    # Порядок блокировок совпадает с consume: сначала право на скидку, затем строка заказа.
-    # Иначе параллельные consume/release могли бы ждать друг друга в обратном порядке.
-    red = session.exec(
-        select(PromoRedemption).where(PromoRedemption.used_order_id == order.id).with_for_update()
-    ).first()
+    lock_for_order_change(session, order.passenger_id)
+    released = release_locked(session, order)
+    if released:
+        session.commit()
+    else:
+        session.rollback()
+    return released
+
+
+def release_locked(session: Session, order: InstantOrder) -> bool:
+    """Снять скидку в транзакции вызова после lock_for_order_change."""
+    linked = (
+        (PromoRedemption.user_id == order.passenger_id)
+        & (PromoRedemption.used_order_id == order.id)
+    )
     cleared = session.execute(
         update(InstantOrder).where(
             InstantOrder.id == order.id,
             _can_release(),
-            InstantOrder.promo_discount_kop > 0,
+            or_(InstantOrder.promo_discount_kop > 0, select(PromoRedemption.id).where(linked).exists()),
         ).values(**_without_discount())
     )
     if cleared.rowcount == 0:
-        session.rollback()
         return False
-    if red is not None:
-        session.execute(
-            update(PromoRedemption).where(PromoRedemption.id == red.id)
-            .values(used_order_id=None, used_at=None)
-        )
-    session.commit()
+    session.execute(
+        update(PromoRedemption).where(linked).values(used_order_id=None, used_at=None)
+    )
     return True
 
 
@@ -357,8 +384,15 @@ def reclamp(session: Session, order: InstantOrder) -> int:
     capped = cap_for_price(disc, discountable_rub(order))
     if capped == disc:
         return disc
-    session.execute(
-        update(InstantOrder).where(InstantOrder.id == order.id).values(promo_discount_kop=capped)
+    changed = session.execute(
+        update(InstantOrder).where(
+            InstantOrder.id == order.id,
+            InstantOrder.promo_discount_kop == disc,
+            ~_can_release(),
+        ).values(promo_discount_kop=capped)
     )
     session.commit()
-    return capped
+    if changed.rowcount:
+        return capped
+    current = session.exec(select(InstantOrder.promo_discount_kop).where(InstantOrder.id == order.id)).first()
+    return int(current or 0)

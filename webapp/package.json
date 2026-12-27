@@ -8,7 +8,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "check": "node tests/run.mjs"
+    "check": "node tests/run.mjs && node tests/admin-payment-queue-read-test.mjs && node tests/ads-payment-help-test.mjs && node tests/scheduled-orders-read-status-test.mjs && node tests/taxi-documents-photo-test.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",
