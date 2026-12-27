@@ -85,7 +85,7 @@ class TaxiDriverTerminalTrackingTest {
         server.start()
         ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
         ApiClient.init(app)
-        ApiClient.saveToken("local-taxi-driver-terminal")
+        ApiClient.saveToken("header.eyJzdWIiOiIyIn0.signature")
     }
 
     @After fun cleanup() {

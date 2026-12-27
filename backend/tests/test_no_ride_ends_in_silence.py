@@ -15,12 +15,15 @@
 """
 from datetime import timedelta
 
+import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 
+from app import debt
 from app import instant_service as isv
 from app.config import settings
 from app.db import engine
-from app.models import InstantOrder, InstantOrderStatus as S, Rating, User
+from app.models import CommissionDebt, DebtStatus, InstantOrder, InstantOrderStatus as S, LedgerEntry, Rating, User
 from app.timeutil import utcnow
 
 
@@ -99,6 +102,104 @@ def test_a_stranger_cannot_close_someone_elses_ride(client, user_factory):
         o = _поездка(s, п["id"], в["id"], минут_назад=порог + 30, eta=5.0)
     r = client.post(f"/instant/orders/{o.id}/passenger-done", headers=чужой["auth"])
     assert r.status_code == 403, r.text
+
+
+@pytest.mark.parametrize("promo_discount_kop", [0, 2500])
+def test_passenger_can_retry_after_commission_write_fails(client, user_factory, monkeypatch, promo_discount_kop):
+    passenger = user_factory("RetryFinishPassenger")
+    driver = user_factory("RetryFinishDriver")
+    with _сессия() as session:
+        order = _поездка(session, passenger["id"], driver["id"], минут_назад=120)
+        order.promo_discount_kop = promo_discount_kop
+        session.commit()
+    path = f"/instant/orders/{order.id}"
+    failure = "synthetic commission write failure"
+
+    def fail_debt_flush(session, flush_context, instances):
+        if any(isinstance(row, CommissionDebt) and row.order_id == order.id for row in session.new):
+            raise RuntimeError(failure)
+
+    def fail_after_promo(*args, **kwargs):
+        raise RuntimeError(failure)
+
+    with monkeypatch.context() as patch:
+        if promo_discount_kop:
+            patch.setattr(debt, "settle_debt_from_wallet", fail_after_promo)
+        else:
+            event.listen(Session, "before_flush", fail_debt_flush)
+        try:
+            with pytest.raises(RuntimeError, match=failure):
+                client.post(path + "/passenger-done", headers=passenger["auth"])
+        finally:
+            if not promo_discount_kop:
+                event.remove(Session, "before_flush", fail_debt_flush)
+
+    with _сессия() as session:
+        unchanged = session.get(InstantOrder, order.id)
+        assert unchanged.status == S.onboard
+        assert unchanged.done_at is None
+        assert unchanged.price_final is None
+        assert not session.exec(select(CommissionDebt).where(CommissionDebt.order_id == order.id)).first()
+        assert not session.exec(select(LedgerEntry).where(LedgerEntry.order_id == order.id)).first()
+
+    for _ in range(2):
+        reply = client.post(path + "/passenger-done", headers=passenger["auth"])
+        assert reply.status_code == 200, reply.text
+        assert reply.json()["status"] == "done"
+    with _сессия() as session:
+        row = session.get(InstantOrder, order.id)
+        full = debt.order_commission_kop(row, debt.driver_fee_percent(session, row.driver_id, row.created_at))
+        charges = session.exec(select(CommissionDebt).where(CommissionDebt.order_id == order.id)).all()
+        credits = session.exec(select(LedgerEntry).where(LedgerEntry.order_id == order.id)).all()
+        if promo_discount_kop:
+            assert charges == []
+            assert [entry.amount_kop for entry in credits] == [promo_discount_kop - full]
+        else:
+            assert [charge.amount_kop for charge in charges] == [full]
+            assert charges[0].note.startswith("Поездку закрыл пассажир")
+            assert credits == []
+
+
+def test_passenger_finish_rolls_back_wallet_settlement(client, user_factory, monkeypatch):
+    passenger = user_factory("RetryWalletPassenger")
+    driver = user_factory("RetryWalletDriver")
+    with _сессия() as session:
+        old = _поездка(session, passenger["id"], driver["id"], минут_назад=240)
+        old.status = S.done
+        old.price_final = 300
+        old.done_at = utcnow() - timedelta(hours=3)
+        old.paid = True
+        session.commit()
+        old_debt = debt.accrue_for_order(session, old)
+        assert old_debt.amount_kop == 900
+        old_debt_id = old_debt.id
+        order = _поездка(session, passenger["id"], driver["id"], минут_назад=120)
+        order.promo_discount_kop = 2500
+        session.commit()
+    settle = debt.settle_debt_from_wallet
+
+    def fail_after_wallet(*args, **kwargs):
+        assert settle(*args, **kwargs) == 900
+        raise RuntimeError("synthetic failure after wallet writes")
+
+    path = f"/instant/orders/{order.id}/passenger-done"
+    with monkeypatch.context() as patch:
+        patch.setattr(debt, "settle_debt_from_wallet", fail_after_wallet)
+        with pytest.raises(RuntimeError, match="synthetic failure after wallet writes"):
+            client.post(path, headers=passenger["auth"])
+    with _сессия() as session:
+        assert session.get(InstantOrder, order.id).status == S.onboard
+        assert session.get(CommissionDebt, old_debt_id).status == DebtStatus.unpaid
+        assert not session.exec(select(LedgerEntry).where(LedgerEntry.driver_id == driver["id"])).all()
+
+    for _ in range(2):
+        reply = client.post(path, headers=passenger["auth"])
+        assert reply.status_code == 200, reply.text
+    with _сессия() as session:
+        assert session.get(CommissionDebt, old_debt_id).status == DebtStatus.paid
+        assert not session.exec(select(CommissionDebt).where(CommissionDebt.order_id == order.id)).first()
+        entries = session.exec(select(LedgerEntry).where(LedgerEntry.driver_id == driver["id"])).all()
+        assert sorted(entry.amount_kop for entry in entries) == [-900, 1600]
 
 
 def test_a_long_ride_is_not_cut_short_by_a_flat_timer(client, user_factory):

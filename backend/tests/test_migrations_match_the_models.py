@@ -31,7 +31,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import inspect, text
-from sqlmodel import SQLModel, create_engine
+from sqlmodel import SQLModel, Session, create_engine
 
 import app.models  # noqa: F401 — импорт регистрирует все таблицы в metadata
 
@@ -72,6 +72,35 @@ def test_миграции_накатываются_на_чистую_базу(fr
     with create_engine(fresh_db_url).connect() as conn:
         tables = inspect(conn).get_table_names()
     assert len(tables) > 40, f"после миграций в базе всего {len(tables)} таблиц — что-то не накатилось"
+
+
+def test_stop_revision_migration_preserves_an_existing_order(fresh_db_url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", fresh_db_url)
+    config = _config(fresh_db_url)
+    command.upgrade(config, "ep_booking_baggage_fare")
+    engine = create_engine(fresh_db_url)
+    try:
+        with Session(engine) as session:
+            passenger = app.models.User(phone="+70000000042", name="Synthetic migration passenger")
+            session.add(passenger)
+            session.flush()
+            order = app.models.InstantOrder(
+                passenger_id=passenger.id, from_lat=54.7, from_lng=55.9,
+                to_lat=54.8, to_lng=56.0, price_estimate=300, waiting_fee_kop=2100,
+            )
+            session.add(order)
+            session.flush()
+            order_id = order.id
+            session.commit()
+        with engine.begin() as conn:
+            # Baseline migration reads today's models. Reproduce a table from before the new column.
+            conn.execute(text("ALTER TABLE instantorder DROP COLUMN stop_revision"))
+        command.upgrade(config, "head")
+        with Session(engine) as session:
+            updated = session.get(app.models.InstantOrder, order_id)
+            assert (updated.stop_revision, updated.price_estimate, updated.waiting_fee_kop) == (0, 300, 2100)
+    finally:
+        engine.dispose()
 
 
 def test_голова_миграций_одна(fresh_db_url):

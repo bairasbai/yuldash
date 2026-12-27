@@ -16,6 +16,7 @@ import pytest
 from sqlmodel import Session
 
 from app import instant_service as isv
+from app.config import settings
 from app.db import engine
 from app.models import InstantOrder, InstantOrderStatus as S, UserRole
 from app.timeutil import utcnow
@@ -208,10 +209,56 @@ def test_passenger_cannot_start_the_waiting_meter(client, user_factory):
     """Счётчик ожидания запускает тот, кто реально стоит и ждёт."""
     pax = user_factory("StopPax2")
     drv = user_factory("StopDrv2", role=UserRole.driver)
+    stranger = user_factory("StopStranger", role=UserRole.driver)
     oid = _make_order(pax["id"], drv["id"])
 
-    r = client.post(f"/instant/orders/{oid}/stop", headers=pax["auth"])
+    path = f"/instant/orders/{oid}/stop"
+    r = client.post(path, headers=pax["auth"])
     assert r.status_code == 404
+    for other in (pax, stranger):
+        response = client.put(path, headers=other["auth"], json={"standing": True, "expected_stop_revision": 0})
+        assert response.status_code == 404, response.text
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.stop_started_at is None
+        assert order.stop_revision == 0
+
+
+@pytest.mark.parametrize("paid_stop", [False, True])
+def test_stop_replays_cannot_reverse_or_restart_waiting(client, user_factory, monkeypatch, paid_stop):
+    pax = user_factory("VersionedStopPax")
+    drv = user_factory("VersionedStopDrv", role=UserRole.driver)
+    oid = _make_order(pax["id"], drv["id"])
+    path = f"/instant/orders/{oid}/stop"
+    start = {"standing": True, "expected_stop_revision": 0}
+    resume = {"standing": False, "expected_stop_revision": 1}
+    now = utcnow()
+    monkeypatch.setattr(isv, "utcnow", lambda: now)
+
+    response = client.put(path, headers=drv["auth"], json=start)
+    assert response.status_code == 200, response.text
+    assert response.json()["order"]["stop_revision"] == 1
+    assert response.json()["standing"] is True
+    now += timedelta(minutes=settings.wait_free_minutes + 2 if paid_stop else 0)
+    retry = client.put(path, headers=drv["auth"], json=start)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["order"]["stop_revision"] == 1
+    assert retry.json()["standing"] is True
+    with Session(engine) as s:
+        assert s.get(InstantOrder, oid).waiting_fee_kop == 0
+
+    for _ in range(2):
+        response = client.put(path, headers=drv["auth"], json=resume)
+        assert response.status_code == 200, response.text
+        assert response.json()["order"]["stop_revision"] == 2
+        assert response.json()["standing"] is False
+    stale = client.put(path, headers=drv["auth"], json=start)
+    assert stale.status_code == 409, stale.text
+    with Session(engine) as s:
+        order = s.get(InstantOrder, oid)
+        assert order.stop_started_at is None
+        assert order.waiting_fee_kop == (settings.wait_fee_rub_per_min * 200 if paid_stop else 0)
+        assert order.stop_revision == 2
 
 
 def test_long_stop_adds_to_the_waiting_fee(client, user_factory):

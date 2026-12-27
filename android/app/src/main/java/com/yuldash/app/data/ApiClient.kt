@@ -2876,9 +2876,10 @@ object ApiClient {
         return TaxiOrderAttempt.send(appCtx, expectedGeneration ?: queueSessionGeneration(), body)
     }
 
-    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long) =
+    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long, timeoutMs: Long = 0) =
         call("POST", path, body, auth = true, expectedGeneration = generation, retryOnNetwork = false,
-            singleAttemptMutation = true, withoutAuthReplay = path != "/instant/orders/close-attempt/v1")
+            singleAttemptMutation = true, mutationTimeoutMs = timeoutMs,
+            withoutAuthReplay = path != "/instant/orders/close-attempt/v1")
     internal suspend fun restoreTaxiOrder(generation: Long) =
         TaxiOrderAttempt.restore(appCtx, generation)
 
@@ -2951,9 +2952,19 @@ object ApiClient {
      *
      *  Кнопкой, а не автоматом по координатам: машина, застрявшая в пробке у светофора рядом
      *  с остановкой, начала бы «зарабатывать» сама. */
-    suspend fun toggleStop(orderId: Int): Result<Boolean> =
-        call("POST", "/instant/orders/$orderId/stop", null, auth = true)
-            .map { it.optBoolean("standing", false) }
+    suspend fun setInstantStop(
+        orderId: Int, standing: Boolean, expectedStopRevision: Int?, expectedGeneration: Long,
+    ): Result<InstantOrderDto> {
+        if (expectedStopRevision == null || expectedStopRevision !in 0 until Int.MAX_VALUE) {
+            return Result.failure(IllegalArgumentException("Missing or invalid stop revision"))
+        }
+        val driverId = synchronized(sessionLock) {
+            if (isCurrentSession(expectedGeneration)) myUserId() else null
+        } ?: return staleSession()
+        val body = JSONObject().put("standing", standing).put("expected_stop_revision", expectedStopRevision)
+        return call("PUT", "/instant/orders/$orderId/stop", body, auth = true, expectedGeneration = expectedGeneration)
+            .mapCatching { it.toUpdatedInstantStop(orderId, driverId, standing, expectedStopRevision) }
+    }
 
     /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
     suspend fun ackDestination(orderId: Int): Result<InstantOrderDto> =
@@ -2987,17 +2998,7 @@ object ApiClient {
      *  Клиент дёргает через `alternativesAfterSec` секунд поиска. Пустой список — предлагать
      *  нечего, честно ждём дальше. Молчаливой подмены класса нет: решает пассажир. */
     suspend fun getInstantAlternatives(orderId: Int): Result<Pair<Int, List<InstantAlternativeDto>>> =
-        call("GET", "/instant/orders/$orderId/alternatives", null, auth = true).map { o ->
-            val arr = o.optJSONArray("options") ?: JSONArray()
-            o.optInt("after_sec", 20) to (0 until arr.length()).map { i ->
-                val c = arr.getJSONObject(i)
-                InstantAlternativeDto(
-                    category = c.optString("category"),
-                    price = c.optInt("price"),
-                    priceDiff = c.optInt("price_diff"),
-                )
-            }
-        }
+        call("GET", "/instant/orders/$orderId/alternatives", null, auth = true).map { it.toInstantAlternatives() }
 
     /** Пассажир согласился искать и в соседнем классе. Возвращает новую (уже зафиксированную)
      *  цену: он видел её на экране до нажатия и заплатит ровно её. */
@@ -3023,43 +3024,12 @@ object ApiClient {
         return call("POST", "/taxi/classes", body, auth = true).map { it.toDriverClassesDto() }
     }
 
-    private fun JSONObject.toDriverClassesDto(): DriverClassesDto {
-        val arr = optJSONArray("classes") ?: JSONArray()
-        val opts = optJSONArray("options") ?: JSONArray()
-        val all = optJSONArray("all_options") ?: JSONArray()
-        val car = optJSONObject("car")
-        return DriverClassesDto(
-            place = optString("place"),
-            classes = (0 until arr.length()).map { i ->
-                val c = arr.getJSONObject(i)
-                val miss = c.optJSONArray("missing") ?: JSONArray()
-                DriverClassDto(
-                    carClass = c.optString("car_class"),
-                    category = c.optString("category"),
-                    available = c.optBoolean("available"),
-                    enabled = c.optBoolean("enabled"),
-                    missing = (0 until miss.length()).map { m -> miss.optString(m) },
-                    driversHave = c.optInt("drivers_have"),
-                    driversNeed = c.optInt("drivers_need"),
-                    open = c.optBoolean("open", true),
-                    first = c.optBoolean("first"),
-                )
-            },
-            options = (0 until opts.length()).map { opts.optString(it) },
-            allOptions = (0 until all.length()).map { all.optString(it) },
-            colorOk = car?.let { if (it.isNull("color_ok")) null else it.optBoolean("color_ok") },
-            carYear = car?.let { if (it.isNull("year")) null else it.optInt("year") },
-            seats = car?.let { if (it.isNull("seats")) null else it.optInt("seats") },
-        )
-    }
-
     /** Мои быстрые заказы (свежие сверху) — восстановить активный заказ при возврате на экран. */
     suspend fun getMyInstantOrders(limit: Int = 5, expectedGeneration: Long? = null, activeFirst: Boolean = false): Result<List<InstantOrderDto>> {
         val path = "/instant/orders/mine?limit=$limit" + if (activeFirst) "&active_first=true" else ""
-        return call("GET", path, null, auth = true, expectedGeneration = expectedGeneration).mapCatching { obj ->
-            val arr = if (activeFirst) obj.getJSONArray("items") else obj.optJSONArray("items") ?: JSONArray()
-            (0 until arr.length()).map { arr.getJSONObject(it).toInstantOrderDto() }
-        }
+        val ownerId = if (activeFirst) myUserId() else null
+        return call("GET", path, null, auth = true, expectedGeneration = expectedGeneration, freshRead = activeFirst)
+            .mapCatching { it.toMyInstantOrders(activeFirst, ownerId) }
     }
 
     internal fun recoverableTaxiDriverOrder(generation: Long): Int? = synchronized(sessionLock) {
@@ -3081,8 +3051,11 @@ object ApiClient {
     }
 
     /** Детали заказа: пассажир поллит статус (searching→offered→accepted→arriving→onboard→done). */
-    suspend fun getInstantOrder(id: Int, expectedGeneration: Long? = null): Result<InstantOrderDto> =
-        call("GET", "/instant/orders/$id", null, auth = true, expectedGeneration = expectedGeneration).map { it.toInstantOrderDto() }
+    suspend fun getInstantOrder(
+        id: Int, expectedGeneration: Long? = null, freshRead: Boolean = false,
+    ): Result<InstantOrderDto> =
+        call("GET", "/instant/orders/$id", null, auth = true, expectedGeneration = expectedGeneration, freshRead = freshRead)
+            .mapCatching { it.toInstantOrderSnapshot() }
 
     /** Активный оффер для водителя (поллинг-фолбэк к пушу). null = нет входящего заказа. */
     suspend fun getDriverOffer(): Result<InstantOrderDto?> =
@@ -3110,31 +3083,34 @@ object ApiClient {
 
     /** Водитель принимает оффер. Гонка/протух → 409 (ApiException) — экран покажет «оффер ушёл». */
     suspend fun instantAccept(id: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantOrderDto> =
-        taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration)
-            .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
+        taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration, timeoutMs = readMs.toLong())
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
 
     /** Водитель пропускает оффер → matcher предлагает следующему. */
     /** Водитель не берёт заказ. `reason` (far|cheap|direction|busy|break|other) — не наказание,
      *  а диагностика: без причины видно только «не берут», и матчинг продолжает слать те же
      *  заказы тем же людям. Пусто = старое поведение, отказ проходит в любом случае. */
-    suspend fun instantDecline(id: Int, reason: String = ""): Result<InstantOrderDto> {
+    suspend fun instantDecline(id: Int, reason: String = "", expectedGeneration: Long): Result<InstantOrderDto> {
         val body = JSONObject()
         if (reason.isNotBlank()) body.put("reason", reason)
-        return call("POST", "/instant/orders/$id/decline", body, auth = true).map { it.toInstantOrderDto() }
+        return call("POST", "/instant/orders/$id/decline", body, auth = true, expectedGeneration = expectedGeneration).map { it.toInstantOrderDto() }
     }
 
     /** Водитель поехал к пассажиру: accepted → arriving. */
     suspend fun instantArrived(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Пассажир сел: arriving → onboard. */
     suspend fun instantOnboard(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/onboard", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/onboard", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Поездка завершена: onboard → done. */
     suspend fun instantDone(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/done", JSONObject(), auth = true).map { it.toInstantOrderDto() }
+        call("POST", "/instant/orders/$id/done", JSONObject(), auth = true)
+            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Пассажир отзывает свой вопрос про новый адрес: едем по старому. */
     suspend fun withdrawDestination(id: Int, expectedGeneration: Long? = null): Result<Unit> =
@@ -4967,9 +4943,21 @@ object ApiClient {
             .map { it.toPayTripResult() }
 
     /** Оплатить ЗАВЕРШЁННЫЙ быстрый заказ (такси). methodKey: cash | card | sbp. */
-    suspend fun payInstantOrder(orderId: Int, methodKey: String, expectedGeneration: Long? = null): Result<PayTripResultDto> =
-        call("POST", "/instant/orders/$orderId/pay", JSONObject().put("method", methodKey), auth = true, expectedGeneration = expectedGeneration)
-            .map { it.toPayTripResult() }
+    suspend fun payInstantOrder(
+        orderId: Int,
+        methodKey: String,
+        expectedGeneration: Long? = null,
+        singleAttempt: Boolean = false,
+    ): Result<PayTripResultDto> =
+        call(
+            "POST", "/instant/orders/$orderId/pay",
+            JSONObject().put("method", methodKey),
+            auth = true, expectedGeneration = expectedGeneration, retryOnNetwork = !singleAttempt,
+            singleAttemptMutation = singleAttempt, withoutAuthReplay = singleAttempt,
+        ).map { it.toPayTripResult() }
+
+    internal suspend fun markInstantCashFromReceipt(orderId: Int, generation: Long): Result<PayTripResultDto> =
+        payInstantOrder(orderId, "cash_if_clear", expectedGeneration = generation, singleAttempt = true)
 
     private fun JSONObject.toPayTripResult() = PayTripResultDto(
         status = optString("status"),
@@ -5129,7 +5117,8 @@ object ApiClient {
 
     /** Квитанция за такси-поездку (обе стороны, только после done). Телефонов в чеке нет. */
     suspend fun getInstantReceipt(orderId: Int, expectedGeneration: Long? = null): Result<InstantReceiptDto> =
-        call("GET", "/instant/orders/$orderId/receipt", null, auth = true, expectedGeneration = expectedGeneration).map { o ->
+        call("GET", "/instant/orders/$orderId/receipt", null, auth = true,
+            expectedGeneration = expectedGeneration, freshRead = true).map { o ->
             InstantReceiptDto(
                 orderId = o.optInt("order_id"),
                 role = o.optString("role"),
@@ -5146,6 +5135,7 @@ object ApiClient {
                 waitingFeeKop = o.optInt("waiting_fee_kop"),
                 paymentMethod = o.optString("payment_method"),
                 paid = o.optBoolean("paid"),
+                cashMarkAvailable = o.opt("cash_mark_available") as? Boolean,
                 driverName = o.optString("driver_name"),
                 driverVerified = o.optBoolean("driver_verified"),
                 counterpartyId = o.optInt("counterparty_id"),
@@ -5306,6 +5296,8 @@ object ApiClient {
                         priceRub = r.optInt("price"),
                         feeKop = r.optInt("fee_kop"),
                         netKop = r.optInt("net_kop"),
+                        promoDiscountKop = (r.opt("promo_discount_kop") as? Int) ?: 0,
+                        promoCompKop = (r.opt("promo_comp_kop") as? Int) ?: 0,
                         paid = r.optBoolean("paid"),
                         unpaidConfirmed = r.optBoolean("unpaid_confirmed"),
                         paymentMethod = r.optString("payment_method"),
@@ -6025,6 +6017,7 @@ data class InstantOrderDto(
     val priceConsent: TaxiPriceConsent? = null,
     val priceConsentWaiting: Boolean = false,
     val priceConsentApprovedKop: Int? = null,
+    val stopRevision: Int? = null,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100
@@ -7095,6 +7088,7 @@ data class InstantReceiptDto(
     val driverNetKop: Int = 0,
     val commissionFreeKop: Int = 0,
     val ratingAllowed: Boolean = role == "passenger",
+    val cashMarkAvailable: Boolean? = null,
 )
 
 /** Квитанция за доставку (GET /parcels/{id}/receipt). Телефонов и адресов в чеке нет.
@@ -7126,6 +7120,8 @@ data class DriverTaxiRideDto(
     // Разбор подтвердил: по этой поездке пассажир не заплатил (волна 190). Старый сервер
     // поля не присылает → false, и строка выглядит как прежде.
     val unpaidConfirmed: Boolean = false,
+    val promoDiscountKop: Int = 0,
+    val promoCompKop: Int = 0,
 )
 
 /** Список поездок водителя + итоги (GET /driver/taxi-rides). */

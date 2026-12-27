@@ -163,7 +163,7 @@ private fun TaxiReceiptContent(
     val shareTitle = appText("Юлдаш · Чек за поездку", "Юлдаш · Сәфәр чегы")
     val shareAmount = appText("Сумма", "Сумма")
     val shareDriver = appText("Водитель", "Йөрөтөүсе")
-    val sharePayment = receipt?.let { payMethodLabel(it.paymentMethod) }.orEmpty()
+    val sharePayment = receipt?.let { taxiPayMethodLabel(it.paymentMethod) }.orEmpty()
     val shareOrder = receipt?.let { appText("Заказ № ${it.orderId}", "Заказ № ${it.orderId}") }.orEmpty()
     val shareText = receipt?.let { r ->
         remember(r, shareTitle, shareAmount, shareDriver, shareOrder, sharePayment) {
@@ -203,6 +203,14 @@ private fun TaxiReceiptContent(
                 r == null || errorStatus != null -> AppErrorState(onRetry = { retry() })
                 else -> {
                     TaxiReceiptCard(r, generation) { isCurrentReceipt(r) }
+                    if (r.role == "passenger" && !r.paid && r.amountKop > 0) {
+                        TaxiPassengerReceiptPayment(
+                            receipt = r,
+                            generation = generation,
+                            isCurrentReceipt = { isCurrentReceipt(r) },
+                            onPaymentReceipt = { updated -> commit { if (isCurrentReceipt(r)) receipt = updated } },
+                        )
+                    }
                     TaxiAfterRideActions(
                         r,
                         paymentOwner = generation,
@@ -257,7 +265,7 @@ private fun TaxiReceiptCard(r: InstantReceiptDto, generation: Long, isCurrentPar
 @Composable
 private fun TaxiReceiptDocument(r: InstantReceiptDto, modifier: Modifier = Modifier) {
     val paidSuffix = if (r.paid) appText(" · Оплачено", " · Түләнгән") else ""
-    val payment = payMethodLabel(r.paymentMethod) + paidSuffix
+    val payment = taxiPayMethodLabel(r.paymentMethod) + paidSuffix
     val distanceText = if (r.distanceKm > 0) {
         String.format(java.util.Locale.US, "%.1f", r.distanceKm).replace('.', ',') +
             " " + appText("км", "км")
@@ -825,17 +833,6 @@ private fun TaxiAfterRideActions(
             else appText("Сообщить или открыть разбор", "Хәбәр итеү йәки ҡарау асыу"),
             onClick = { commit { if (!showProblemChoice && !showReport && !showDispute) { problemOpening++; showProblemChoice = true } } },
         )
-
-        // Пассажир может завершить оплату прямо из чека, если закрыл финальный экран.
-        if (!isDriver && !r.paid) {
-            PayOnlineCard(
-                amountKop = r.amountKop,
-                pay = { method, owner -> ApiClient.payInstantOrder(r.orderId, method, expectedGeneration = owner) },
-                targetKey = "taxi:${r.orderId}",
-                ownerGeneration = paymentOwner,
-                isCurrentParent = { isCurrent() },
-            )
-        }
 
         AnimatedVisibility(
             visible = successText != null,

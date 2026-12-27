@@ -573,7 +573,7 @@ def is_pay_now(d: CommissionDebt) -> bool:
 
 
 def accrue_for_order(session: Session, order: InstantOrder,
-                     pay_now_allowed: bool = True) -> Optional[CommissionDebt]:
+                     pay_now_allowed: bool = True, *, commit: bool = True) -> Optional[CommissionDebt]:
     """Начислить долг по комиссии за завершённый такси-заказ. Идемпотентно.
 
     `pay_now_allowed=False` зовёт ночная чистка за водителя, который не нажал «Завершил»:
@@ -599,11 +599,11 @@ def accrue_for_order(session: Session, order: InstantOrder,
     # получает столько же, как без промокода (см. app/promo_ride.py).
     amount, comp = promo_ride.split_commission(full, order.promo_discount_kop)
     if comp > 0:
-        post_promo_compensation(session, order.driver_id, order.id, comp)   # идемпотентно по ext_id
+        post_promo_compensation(session, order.driver_id, order.id, comp, commit=commit)
     if amount <= 0:
         # Долга по этому заказу нет, но компенсация могла пополнить кошелёк — и ею закрывается
         # долг за прошлые поездки (волна 154).
-        settle_debt_from_wallet(session, order.driver_id, now)
+        settle_debt_from_wallet(session, order.driver_id, now, commit=commit)
         return None                           # нулевая комиссия (промо 0% / грошовый заказ) — долг не заводим
     debt = CommissionDebt(
         driver_id=order.driver_id,
@@ -615,6 +615,10 @@ def accrue_for_order(session: Session, order: InstantOrder,
         due_at=_due_at(now, amount, pay_now_allowed),
     )
     session.add(debt)
+    if not commit:
+        session.flush()
+        settle_debt_from_wallet(session, order.driver_id, now, commit=False)
+        return debt
     try:
         session.commit()
     except IntegrityError:
@@ -847,16 +851,22 @@ _TAXI_SNAPSHOT_MAX_IDS = 10_000
 _TAXI_SNAPSHOT_MAX_CHARS = 220_000
 
 
-def taxi_debt_snapshot(session: Session, driver_id: int) -> tuple[int, tuple[int, ...]]:
-    """Сумма и точный состав НЕ оплаченного долга (unpaid+pending) одним запросом — старшинство
-    по `created_at`. Единая формула для суммы счёта ЮKassa и для его состава: разными запросами
-    они могли бы разъехаться на миллисекунду (новый долг начислился между ними)."""
-    rows = session.exec(
+def taxi_debt_snapshot(session: Session, driver_id: int, *, include_pending: bool = False) -> tuple[int, tuple[int, ...]]:
+    """Сумма и ID начислений одним запросом.
+
+    При создании счёта берём и блокируем только `unpaid`. `include_pending` нужен
+    для прежней проверки наличия долга при повторном чтении уже выставленного счёта.
+    """
+    query = (
         select(CommissionDebt.id, CommissionDebt.amount_kop).where(
             CommissionDebt.driver_id == driver_id,
-            CommissionDebt.status != DebtStatus.paid,
         ).order_by(CommissionDebt.created_at, CommissionDebt.id)
-    ).all()
+    )
+    if include_pending:
+        query = query.where(CommissionDebt.status != DebtStatus.paid)
+    else:
+        query = query.where(CommissionDebt.status == DebtStatus.unpaid).with_for_update()
+    rows = session.exec(query).all()
     return sum(int(r[1] or 0) for r in rows), tuple(int(r[0]) for r in rows)
 
 
@@ -903,7 +913,7 @@ def taxi_debt_snapshot_ids(payment) -> Optional[tuple[int, ...]]:
 
 
 def settle_debt_from_wallet(session: Session, driver_id: Optional[int],
-                            now: Optional[datetime] = None) -> int:
+                            now: Optional[datetime] = None, *, commit: bool = True) -> int:
     """Погасить долг по комиссии тем, что уже лежит у водителя в кошельке. Возврат — копейки.
 
     Зачем (решение Александра, аудит 2026-08-08, волна 154). Компенсацию промо-скидки платформа
@@ -1022,7 +1032,10 @@ def settle_debt_from_wallet(session: Session, driver_id: Optional[int],
         driver_id=driver_id, kind=LedgerKind.fee, amount_kop=-total,
         note="Комиссия за такси удержана из кошелька",
     ))
-    session.commit()
+    if commit:
+        session.commit()
+    else:
+        session.flush()
     return total
 
 

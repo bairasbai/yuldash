@@ -80,6 +80,9 @@ import DebtCard from "../components/DebtCard";
 import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
 import { serverMs } from "../utils/serverTime";
+import { taxiRequest as assignmentRequest } from "../utils/taxiRequest";
+import { taxiMapPoint } from "../utils/taxiPoints";
+import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
 import { track } from "../analytics";
 import {
   canRestoreDriverOrder,
@@ -100,8 +103,25 @@ const OFFER_POLL_MS = 3000;
 const DEMAND_MS = 60000; // карта спроса — авто-обновление раз в минуту на линии
 const ACTIVE_KEY = "yuldash.taxi.activeOrder";
 
+function pendingAssignment(key: string): number | null {
+  const value = localStorage.getItem(key);
+  if (value === null) return null;
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error("Invalid pending assignment");
+  return id;
+}
+
+function clearAssignment(key: string | null, id: number | null) {
+  if (!key || id == null) return;
+  try { clearStoredDriverOrder(localStorage, key, id); } catch { /* Повторная сверка безопасна. */ }
+}
+
 /** DriverBlockedStrip: коды приходят с сервера, подписи живут здесь — язык переключается кнопкой. */
 const BLOCKED_COPY: Record<string, { title: [string, string]; detail: [string, string] }> = {
+  presence_denied: {
+    title: ["Новые заказы недоступны", "Яңы заказдар алып булмай"],
+    detail: ["Проверим ещё раз автоматически", "Үҙебеҙ ҡабатлап тикшерербеҙ"],
+  },
   pretrip: {
     title: ["Подтверди готовность к смене", "Сменаға әҙерлегеңде раҫла"],
     detail: ["Открой предрейсовую проверку", "Рейс алдынан тикшереүҙе ас"],
@@ -111,8 +131,8 @@ const BLOCKED_COPY: Record<string, { title: [string, string]; detail: [string, s
     detail: ["Проверь заявку и документы", "Ғаризаны һәм документтарҙы тикшер"],
   },
   debt: {
-    title: ["Линия закрыта из-за долга по комиссии", "Комиссия бурысы арҡаһында линия ябыҡ"],
-    detail: ["Оплати в кабинете — вернёшься сразу", "Кабинетта түлә — шунда уҡ ҡайтаһың"],
+    title: ["Линия на паузе из-за комиссии", "Комиссия арҡаһында линия паузала"],
+    detail: ["Проверь статус комиссии в кабинете", "Кабинетта комиссияның торошон тикшер"],
   },
   rest: {
     title: ["Сейчас время отдыха", "Хәҙер ял ваҡыты"],
@@ -217,6 +237,8 @@ export default function InstantDriverTripScreen() {
   const [boot, setBoot] = useState<Boot>("loading");
   const account = useRef(getAccountSession()).current;
   const generation = useRef(getSessionGeneration()).current;
+  // Приватный префикс очищается при выходе. Другой вход не наследует незавершённую команду.
+  const assignmentKey = account ? `${TAXI_ATTEMPT_PREFIX}driver.${account.userId}.${generation}` : null;
   const [application, setApplication] = useState<TaxiApplication | null>(null);
   const [lineError, setLineError] = useState("");
   const lineChanging = useRef(false);
@@ -237,6 +259,12 @@ export default function InstantDriverTripScreen() {
   /** Заказ берётся прямо сейчас — второй тап не должен слать второй запрос. */
   const [accepting, setAccepting] = useState(false);
   const pendingAccept = useRef(false);
+  const uncertainOffer = useRef<number | null>(null);
+  const [needsCheck, setNeedsCheck] = useState(false);
+  const checkHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (needsCheck) checkHeading.current?.focus();
+  }, [needsCheck]);
   /** Почему не взяли: «уже взял другой» либо «проверь связь». Молчать тут нельзя. */
   const [acceptNote, setAcceptNote] = useState("");
   // Ответы старого опроса и действий не должны возвращать закрытую карточку.
@@ -268,7 +296,7 @@ export default function InstantDriverTripScreen() {
     return () => { sosTrip.current = null; };
   }, [active, account]);
   /** Почему прежний заказ исчез: сообщение остаётся на экране ожидания следующего. */
-  const [endedNote, setEndedNote] = useState("");
+  const [ended, setEnded] = useState<"cancelled" | "inactive" | null>(null);
   /** Действие по активной поездке не прошло — сказать словами, а не ждать поллинга. */
   const [tripNote, setTripNote] = useState("");
   /** Кнопка фазы уже отправлена — вторая отправка не нужна. */
@@ -279,6 +307,7 @@ export default function InstantDriverTripScreen() {
   const [geoNote, setGeoNote] = useState(false);
   /** Два подряд недошедших heartbeat: сервер уже может не видеть водителя. */
   const [presenceFails, setPresenceFails] = useState(0);
+  const [presenceDenied, setPresenceDenied] = useState(false);
   /** Серверная причина, по которой офферов не будет, хотя тумблер включён. */
   const [offerBlocked, setOfferBlocked] = useState<string | null>(null);
   // Спрос рядом: агрегированные круги районов, без адресов и людей. Старые данные при сбое не стираем.
@@ -286,7 +315,10 @@ export default function InstantDriverTripScreen() {
   const [demandLoading, setDemandLoading] = useState(false);
   const [demandError, setDemandError] = useState(false);
 
-  const setCurrentActive = useCallback((order: InstantOrder | null) => {
+  const activeRead = useRef({ issued: 0, applied: 0 });
+  const setCurrentActive = useCallback((order: InstantOrder | null, sequence?: number) => {
+    // Подтверждение действия закрывает все чтения, начатые до него.
+    activeRead.current.applied = sequence ?? activeRead.current.issued;
     activeIdRef.current = order?.id ?? null;
     setActive(order);
   }, []);
@@ -300,16 +332,23 @@ export default function InstantDriverTripScreen() {
 
     async function load() {
       try {
-        const assigned = await fetchTaxiDriverAssignment(signal, generation).catch(error => {
+        const assigned = await assignmentRequest(s => fetchTaxiDriverAssignment(s, generation), signal).catch(error => {
           if (error instanceof ApiError && error.status === 404) return undefined;
           throw error;
         });
         if (!current()) return;
-        const saved = assigned === undefined ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : assigned;
+        let pending: number | null = null;
+        try {
+          if (assignmentKey) pending = pendingAssignment(assignmentKey);
+        } catch (error) {
+          // Сбой хранилища не должен скрывать поездку, которую уже нашёл сервер.
+          if (!assigned) throw error;
+        }
+        const saved = assigned === undefined && !pending ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : assigned;
         if (saved) {
           if (!account) throw new Error("Missing driver session");
           const unavailable = Symbol("unavailable");
-          const order = await fetchInstantOrder(saved, signal, generation).catch<typeof unavailable>(error => {
+          const order = await assignmentRequest(s => fetchInstantOrder(saved, s, generation), signal).catch<typeof unavailable>(error => {
             if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return unavailable;
             throw error;
           });
@@ -320,10 +359,19 @@ export default function InstantDriverTripScreen() {
             } else {
               const state = driverOrderState(order, saved, account.userId);
               if (state === "unknown") throw new Error("Invalid driver assignment");
-              if (state === "active") setCurrentActive(order);
-              else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+              if (state === "active") {
+                setCurrentActive(order);
+                clearAssignment(assignmentKey, pending);
+                pending = null;
+              } else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
             }
           }
+        }
+
+        // Несовпадение назначения и деталей тоже требует повторной сверки.
+        if (pending) {
+          uncertainOffer.current = pending;
+          setNeedsCheck(true);
         }
 
         const [app, status] = await Promise.all([
@@ -343,7 +391,7 @@ export default function InstantDriverTripScreen() {
     }
     void load();
     return () => controller.abort();
-  }, [account, bootAttempt, generation, setCurrentActive]);
+  }, [account, assignmentKey, bootAttempt, generation, setCurrentActive]);
 
   // Готовность на сегодня, смена и зона — отдельными запросами: их отсутствие не должно ломать экран.
   useEffect(() => {
@@ -361,12 +409,13 @@ export default function InstantDriverTripScreen() {
     return () => ac.abort();
   }, [boot]);
 
-  const online = !!driver?.online;
+  const online = !!driver?.online && getSessionGeneration() === generation;
 
   // ---------------- Presence-heartbeat пока на линии ----------------
   useEffect(() => {
     const geo = navigator.geolocation;
     if (!online || !geo) {
+      if (!online) setPresenceDenied(false);
       setPos(null);
       setGeoNote(online);
       setPresenceFails(0);
@@ -394,12 +443,15 @@ export default function InstantDriverTripScreen() {
       setPos({ lat: p.coords.latitude, lng: p.coords.longitude });
       setGeoNote(false);
     };
+    let lastHeartbeat = 0;
     const send = (p: GeolocationPosition) => {
+      const heartbeat = ++lastHeartbeat;
       lastSent = p.timestamp;
       const pos = p.coords;
       sendPresence(pos.latitude, pos.longitude)
         .then((r) => {
-          if (!alive) return;
+          if (!current() || heartbeat !== lastHeartbeat) return;
+          if (r.ok) setPresenceDenied(false);
           setPresenceFails(0);
           // Смена тикает на сервере — подтягиваем её в шапку без отдельного запроса.
           setWorkday((wd) =>
@@ -409,10 +461,10 @@ export default function InstantDriverTripScreen() {
         .catch((e) => {
           // Отказ в приёме координат не меняет флаг линии. Оставляем водителю
           // возможность выключить её отдельным запросом.
-          if (!alive) return;
-          if (e instanceof ApiError && e.status === 403) {
+          if (!current() || heartbeat !== lastHeartbeat) return;
+          if (e instanceof ApiError && (e.status === 403 || e.status === 409)) {
             setPresenceFails(0);
-            setOfferBlocked("not_approved");
+            setPresenceDenied(true);
           } else {
             setPresenceFails((count) => Math.min(99, count + 1));
           }
@@ -448,16 +500,17 @@ export default function InstantDriverTripScreen() {
 
   // ---------------- Опрос оффера (пока на линии и нет активной поездки) ----------------
   useEffect(() => {
-    if (!online || active) {
+    if (!online || active || needsCheck) {
       setOfferBlocked(null);
       return;
     }
     let alive = true;
     const tick = () => {
+      if (getSessionGeneration() !== generation) return;
       const poll = ++offerPoll.current.requested;
       fetchDriverOffer()
         .then((r) => {
-          if (!alive || poll <= offerPoll.current.applied) return;
+          if (!alive || getSessionGeneration() !== generation || poll <= offerPoll.current.applied) return;
           offerPoll.current.applied = poll;
           // Пустой ответ при назначении не должен открыть кнопку ухода с линии под Enter.
           // Новую карточку при этом принимаем, поздние ошибки отделяет lastNew.
@@ -480,7 +533,7 @@ export default function InstantDriverTripScreen() {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [online, active]);
+  }, [online, active, needsCheck]);
 
   // ---------------- Спрос рядом: раз в минуту, пока на линии без поездки ----------------
   useEffect(() => {
@@ -522,32 +575,22 @@ export default function InstantDriverTripScreen() {
     const orderId = active.id;
     const iv = window.setInterval(() => {
       if (!account || getSessionGeneration() !== generation) return;
+      const sequence = ++activeRead.current.issued;
       fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
-          if (!alive || getSessionGeneration() !== generation ||
+          if (!alive || getSessionGeneration() !== generation || sequence <= activeRead.current.applied ||
               !isCurrentDriverOrderPoll(activeIdRef.current, orderId) ||
               driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
             setTripNote("");
-            setEndedNote(
-              o.status === "cancelled"
-                ? appText(
-                    "Пассажир отменил заказ. Ищем следующий.",
-                    "Пассажир заказды кире алды. Киләһе заказды эҙләйбеҙ."
-                  )
-                : appText(
-                    "Заказ больше не активен. Ищем следующий.",
-                    "Заказ инде әүҙем түгел. Киләһе заказды эҙләйбеҙ."
-                  )
-            );
+            setEnded(o.status === "cancelled" ? "cancelled" : "inactive");
             // Отмену показываем экраном (TaxiDriverCancelledScreen) — с маршрутом, фактами и
             // платой за подачу; «Вернуться на линию» там же. Истёкший заказ просто отпускаем.
-            if (o.status === "cancelled") setCurrentActive(o);
-            else setCurrentActive(null);
+            setCurrentActive(o.status === "cancelled" ? o : null, sequence);
             return;
           }
-          setCurrentActive(o);
+          setCurrentActive(o, sequence);
           if (o.status === "done") {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
           }
@@ -590,51 +633,120 @@ export default function InstantDriverTripScreen() {
     }
   }
 
+  function currentDriver() {
+    const owner = getAccountSession();
+    return !!account && owner?.generation === generation && owner.userId === account.userId;
+  }
+
+  function showAssignment(order: InstantOrder) {
+    clearAssignment(assignmentKey, uncertainOffer.current ?? order.id);
+    uncertainOffer.current = null;
+    setNeedsCheck(false);
+    focusAcceptedOrder.current = order.id;
+    setCurrentActive(order);
+    closeOffer();
+    // Серверное назначение доступно и при отключённом хранилище.
+    try { localStorage.setItem(ACTIVE_KEY, String(order.id)); } catch { /* необязательный кэш */ }
+  }
+
+  async function readAssignment(offeredId: number, retry: boolean): Promise<"accepted" | "closed"> {
+    if (!account || !currentDriver()) return "closed";
+    uncertainOffer.current = offeredId;
+    try {
+      const assigned = await assignmentRequest(s => fetchTaxiDriverAssignment(s, generation));
+      if (!currentDriver()) return "closed";
+      // Первый пустой ответ может обогнать запись назначения. При ручной
+      // проверке дополнительно читаем исходный заказ, даже если карточка исчезла.
+      if (assigned !== null || retry) {
+        const id = assigned ?? offeredId;
+        const unavailable = Symbol("unavailable");
+        const order = await assignmentRequest(s => fetchInstantOrder(id, s, generation)).catch<typeof unavailable>(error => {
+          if (assigned === null && error instanceof ApiError && (error.status === 403 || error.status === 404)) return unavailable;
+          throw error;
+        });
+        if (!currentDriver()) return "closed";
+        const state = order === unavailable ? "released" : driverOrderState(order, id, account.userId);
+        if (order !== unavailable && state === "active") {
+          showAssignment(order);
+          return "accepted";
+        }
+        if (assigned === null && state === "released") {
+          clearAssignment(assignmentKey, offeredId);
+          uncertainOffer.current = null;
+          setNeedsCheck(false);
+          return "closed";
+        }
+      }
+    } catch { /* Ошибка чтения не подтверждает отказ. */ }
+    if (currentDriver()) {
+      closeOffer();
+      setNeedsCheck(true);
+    }
+    return "closed";
+  }
+
+  async function retryAssignment() {
+    if (pendingAccept.current || uncertainOffer.current === null || !currentDriver()) return;
+    pendingAccept.current = true;
+    setAccepting(true);
+    try {
+      await readAssignment(uncertainOffer.current, true);
+    } finally {
+      pendingAccept.current = false;
+      setAccepting(false);
+    }
+  }
+
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
-    if (!offer || offer.price_consent_waiting || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed";
+    if (!offer || !account || !assignmentKey || !currentDriver() || uncertainOffer.current !== null ||
+        offer.price_consent_waiting || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed";
+    try {
+      const previous = pendingAssignment(assignmentKey);
+      if (previous) {
+        uncertainOffer.current = previous;
+        closeOffer();
+        setNeedsCheck(true);
+        return "closed";
+      }
+      localStorage.setItem(assignmentKey, String(offer.id));
+      if (pendingAssignment(assignmentKey) !== offer.id) throw new Error("Intent not saved");
+    } catch {
+      setAcceptNote(appText("Не удалось сохранить номер заказа. Проверь память устройства.",
+        "Заказ номерын һаҡлап булманы. Ҡоролма хәтерен тикшер."));
+      return "retry";
+    }
     pendingAccept.current = true;
     setAcceptNote("");
-    setEndedNote("");
+    setEnded(null);
     setAccepting(true);
     const startedFor = offerPoll.current.lastNew;
     try {
-      const o = await acceptOrder(offer.id);
-      focusAcceptedOrder.current = o.id;
-      setCurrentActive(o);
-      closeOffer();
-      localStorage.setItem(ACTIVE_KEY, String(o.id));
+      const o = await assignmentRequest(s => acceptOrder(offer.id, s, generation), undefined, 30_000);
+      if (!currentDriver()) return "closed";
+      if (driverOrderState(o, offer.id, account.userId) !== "active") return await readAssignment(offer.id, false);
+      showAssignment(o);
       return "accepted";
     } catch (e) {
-      // Успешное назначение выше действительно и после смены карточки, ошибка — только для своей.
-      if (offerPoll.current.lastNew !== startedFor) return "closed";
+      if (!currentDriver()) return "closed";
       const st = e instanceof ApiError ? e.status : -1;
+      const pickupUnavailable = e instanceof ApiError && st === 503 && e.code === "pickup_position_unavailable";
+      if (!pickupUnavailable && (st <= 0 || st === 408 || st >= 500)) return await readAssignment(offer.id, false);
+      clearAssignment(assignmentKey, offer.id);
+      if (offerPoll.current.lastNew !== startedFor) return "closed";
       if (e instanceof ApiError && st === 409 && e.code === "price_consent_required") {
         if (offerPoll.current.visible !== offerWindow(offer)) return "closed";
         offerPoll.current.applied = offerPoll.current.requested;
         setOffer({ ...offer, price_consent_waiting: true });
         return "retry";
       }
-      if (e instanceof ApiError && st === 503 && e.code === "pickup_position_unavailable") {
+      if (pickupUnavailable) {
         setAcceptNote(appText("Обнови геопозицию и попробуй ещё раз.", "Урыныңды яңырт та ҡабатлап ҡара."));
         return offerPoll.current.visible ? "retry" : "closed";
       }
-      if (st === 403 || st === 409 || st === 410) {
-        // Сервер различает истечение предложения и изменение условий допуска.
-        closeOffer();
-        setAcceptNote(e instanceof ApiError && e.message ? e.message :
-          appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел"));
-        return "closed";
-      } else {
-        // Связь оборвалась. Оффер НЕ убираем: раньше он молча исчезал, и водитель
-        // не знал, взял он заказ или нет — а пассажир ждал машину, которая не едет.
-        setAcceptNote(
-          appText(
-            "Не удалось взять заказ. Проверь связь и попробуй снова.",
-            "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла."
-          )
-        );
-        return offerPoll.current.visible ? "retry" : "closed";
-      }
+      closeOffer();
+      setAcceptNote(e instanceof ApiError && e.message ? e.message :
+        appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел"));
+      return "closed";
     } finally {
       pendingAccept.current = false;
       setAccepting(false);
@@ -687,22 +799,25 @@ export default function InstantDriverTripScreen() {
    * следующий круг поллинга подтянет её сам.
    */
   function refreshActive() {
-    if (!active || !account || getSessionGeneration() !== generation) return;
+    if (!active || !account || !currentDriver() || activeIdRef.current !== active.id) return;
     const orderId = active.id;
+    const sequence = ++activeRead.current.issued;
     fetchInstantOrder(orderId, undefined, generation)
       .then((o) => {
-        if (getSessionGeneration() === generation && isCurrentDriverOrderPoll(activeIdRef.current, orderId) &&
-            driverOrderState(o, orderId, account.userId) !== "unknown") setCurrentActive(o);
+        if (currentDriver() && sequence > activeRead.current.applied && isCurrentDriverOrderPoll(activeIdRef.current, orderId) &&
+            driverOrderState(o, orderId, account.userId) !== "unknown") setCurrentActive(o, sequence);
       })
       .catch(() => {});
   }
 
   async function advance(next: "arrived" | "onboard" | "done") {
-    if (!active || tripBusy) return;
+    if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id) return;
     setTripBusy(true);
     try {
       const fn = next === "arrived" ? arrivedOrder : next === "onboard" ? onboardOrder : doneOrder;
       const o = await fn(active.id);
+      if (!currentDriver() || activeIdRef.current !== active.id) return;
+      if (driverOrderState(o, active.id, account.userId) === "unknown") throw new Error("Invalid trip update");
       setCurrentActive(o);
       setTripNote("");
       // «Готово» — экран финала (доход, оценка пассажира); чек — кнопкой с него.
@@ -759,7 +874,7 @@ export default function InstantDriverTripScreen() {
     if (active) clearStoredDriverOrder(localStorage, ACTIVE_KEY, active.id);
     setCurrentActive(null);
     setTripNote("");
-    setEndedNote(""); // отмену человек уже видел экраном — повторять её строкой незачем
+    setEnded(null); // отмену человек уже видел экраном — повторять её строкой незачем
   }
   /** «Завершить смену» на финале: сервер уже выключил линию — отражаем тумблер. */
   function shiftFinished() {
@@ -770,6 +885,31 @@ export default function InstantDriverTripScreen() {
   // ---------------- Рендер ----------------
   const lineAllowed = canJoinTaxiLine(application) && driver?.verified === true &&
     ["none", "verified"].includes(driver.docs_status);
+  const blockedReason = !lineAllowed ? "not_approved" : offerBlocked || (presenceDenied ? "presence_denied" : null);
+  const searching = online && !blockedReason;
+  const endedNote = !ended ? "" : ended === "cancelled"
+    ? searching
+      ? appText("Пассажир отменил заказ. Ищем следующий.", "Пассажир заказды кире алды. Киләһе заказды эҙләйбеҙ.")
+      : appText("Пассажир отменил заказ.", "Пассажир заказды кире алды.")
+    : searching
+      ? appText("Заказ больше не активен. Ищем следующий.", "Заказ инде әүҙем түгел. Киләһе заказды эҙләйбеҙ.")
+      : appText("Заказ больше не активен.", "Заказ инде әүҙем түгел.");
+
+  if (needsCheck && !active) {
+    return (
+      <>
+        <SubHeader title={appText("Я на линии", "Мин линияла")} onBack={() => navigate(-1)} />
+        <div className="state" aria-busy={accepting}>
+          <h2 ref={checkHeading} tabIndex={-1} role="status">
+            {appText("Пока не удалось проверить, назначен ли тебе заказ", "Заказдың һиңә бирелеүен әлегә тикшереп булманы")}
+          </h2>
+          <button className="btn-primary" type="button" disabled={accepting} onClick={retryAssignment}>
+            {appText("Проверить ещё раз", "Ҡабат тикшерергә")}
+          </button>
+        </div>
+      </>
+    );
+  }
 
   if (boot === "loading" && !active) {
     return (
@@ -855,7 +995,7 @@ export default function InstantDriverTripScreen() {
           workday={workday}
           zone={zone}
           connectionLost={presenceFails >= 2}
-          blockedReason={lineAllowed ? offerBlocked : "not_approved"}
+          blockedReason={blockedReason}
           endedNote={endedNote}
           acceptNote={!offer ? acceptNote : ""}
           lineError={lineError}
@@ -1071,9 +1211,11 @@ function DriverWaiting({
 
   const pillText = connectionLost
     ? appText("Нет связи · переподключаемся", "Бәйләнеш юҡ · ҡабат тоташабыҙ")
-    : !pos
-      ? appText("Уточняем геолокацию", "Геолокацияны асыҡлайбыҙ")
-      : appText("На линии · ищем заказ", "Линияла · заказ эҙләйбеҙ");
+    : blockedReason
+      ? appText("На паузе", "Паузала")
+      : !pos
+        ? appText("Уточняем геолокацию", "Геолокацияны асыҡлайбыҙ")
+        : appText("На линии · ищем заказ", "Линияла · заказ эҙләйбеҙ");
   const blocked = blockedReason
     ? BLOCKED_COPY[blockedReason] ?? {
         title: ["Допуск к такси сейчас закрыт", "Такси рөхсәте хәҙер ябыҡ"] as [string, string],
@@ -1090,7 +1232,7 @@ function DriverWaiting({
       map={<YandexMap from={pos} to={null} me={null} height="100%" zones={demandZones} recenterTick={recenterTick} />}
       overlay={
         <>
-          <div className={"tdw-pill" + (connectionLost || !pos ? " is-gold" : "")} role="status">
+          <div className={"tdw-pill" + (connectionLost || blocked || !pos ? " is-gold" : "")} role="status">
             <span className="tdw-pill__dot" aria-hidden><i /></span>
             <span>{pillText}</span>
           </div>
@@ -1106,7 +1248,12 @@ function DriverWaiting({
         </>
       }
       header={
-        stop === "peek" ? (
+        blocked ? (
+          <div className="tdw-blocked" role="status">
+            <strong>{appText(blocked.title[0], blocked.title[1])}</strong>
+            <span>{appText(blocked.detail[0], blocked.detail[1])}</span>
+          </div>
+        ) : stop === "peek" ? (
           <div className="tdw-head" key="compact">
             <h1>{todayLine}</h1>
             <p>{shiftLine}</p>
@@ -1125,13 +1272,6 @@ function DriverWaiting({
       }
       body={
         <>
-          {/* Стоит ПЕРВОЙ: молчащий сервер — временно, а закрытая линия не рассосётся сама. */}
-          {blocked && (
-            <div className="tdw-blocked" role="status">
-              <strong>{appText(blocked.title[0], blocked.title[1])}</strong>
-              <span>{appText(blocked.detail[0], blocked.detail[1])}</span>
-            </div>
-          )}
           {/* Веб: без разрешения на геолокацию сервер водителя не видит — говорим прямо. */}
           {geoNote && (
             <div className="tdw-blocked tdw-blocked--warn" role="status">
@@ -1139,15 +1279,16 @@ function DriverWaiting({
               <span>{appText("Разреши геолокацию в настройках браузера", "Браузер көйләүҙәрендә геолокацияға рөхсәт бир")}</span>
             </div>
           )}
-          {lineError && <p className="tdw-note" role="alert">{lineError}</p>}
           {endedNote && <p className="tdw-note" role="status">{endedNote}</p>}
-          <div className={"tdw-demand" + (problem ? " is-gold" : "")}>
-            <span className="tdw-demand__icon" aria-hidden>{problem ? <IconCloudOff size={24} /> : <IconSearch size={24} />}</span>
-            <span className="tdw-demand__text">
-              <strong>{demandHead}</strong>
-              <small>{demandDetail}</small>
-            </span>
-          </div>
+          {(!blocked || problem || demandLoading || demandZones.length > 0) && (
+            <div className={"tdw-demand" + (problem ? " is-gold" : "")}>
+              <span className="tdw-demand__icon" aria-hidden>{problem ? <IconCloudOff size={24} /> : <IconSearch size={24} />}</span>
+              <span className="tdw-demand__text">
+                <strong>{demandHead}</strong>
+                <small>{demandDetail}</small>
+              </span>
+            </div>
+          )}
           {workday ? (
             <div className="tdw-metrics">
               <Metric icon={<IconClock size={21} />} label={appText("Смена", "Смена")} value={durationLabel(workday.seconds_online, ru)} />
@@ -1172,6 +1313,7 @@ function DriverWaiting({
       }
       footer={
         <>
+          {lineError && <p className="tdw-note" role="alert">{lineError}</p>}
           {acceptNote && <p ref={acceptNoteRef} tabIndex={-1} className="tdw-note" role="status">{acceptNote}</p>}
           <button type="button" className="btn-soft tdw__off" disabled={onlineBusy} onClick={onGoOffline}>
             {appText("Уйти с линии", "Линиянан сығыу")}
@@ -1332,8 +1474,8 @@ function OfferOverlay({
     if (remaining <= 0 && expiryRef.current.expire(order.id)) onSkipRef.current(true);
   }, [remaining <= 0, order.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fromPt: GeoPoint | null = order.from_lat != null && (order.from_lat !== 0 || order.from_lng !== 0) ? { lat: order.from_lat, lng: order.from_lng ?? 0 } : null;
-  const toPt: GeoPoint | null = order.to_lat != null && (order.to_lat !== 0 || order.to_lng !== 0) ? { lat: order.to_lat, lng: order.to_lng ?? 0 } : null;
+  const fromPt = taxiMapPoint(order.from_lat, order.from_lng);
+  const toPt = taxiMapPoint(order.to_lat, order.to_lng);
 
   const km = order.offer_pickup_km ?? null;
   const eta = order.offer_pickup_eta_min ?? null;
@@ -1619,8 +1761,8 @@ function DriverTrip({
     );
   }
 
-  const fromPt: GeoPoint | null = order.from_lat != null ? { lat: order.from_lat, lng: order.from_lng ?? 0 } : null;
-  const toPt: GeoPoint | null = order.to_lat != null ? { lat: order.to_lat, lng: order.to_lng ?? 0 } : null;
+  const fromPt = taxiMapPoint(order.from_lat, order.from_lng);
+  const toPt = taxiMapPoint(order.to_lat, order.to_lng);
   const primary =
     s === "accepted"
       ? { label: appText("Я на месте", "Мин урында"), next: "arrived" as const }
@@ -1716,7 +1858,7 @@ function DriverTrip({
             )}
 
             {/* «Навигатор»: до посадки ведём к подаче (А). */}
-            <button type="button" className="ttrip-navi" onClick={() => openNavigator(order.from_lat, order.from_lng)}>
+            <button type="button" className="ttrip-navi" disabled={!fromPt} onClick={() => openNavigator(order.from_lat, order.from_lng)}>
               <YuRoute size={17} />
               {appText("Навигатор · к пассажиру", "Навигатор · пассажирға")}
             </button>

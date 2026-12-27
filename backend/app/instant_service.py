@@ -1976,18 +1976,30 @@ def apply_waypoints(session: Session, order: InstantOrder, points: list[dict],
 
 def toggle_stop(session: Session, order: InstantOrder,
                 now: Optional[datetime] = None) -> InstantOrder:
-    """«Стоим» ↔ «Поехали». Ожидание на остановке считается по общим правилам подачи.
+    """Переключение для клиентов, выпущенных до версионированной команды."""
+    return set_stop(session, order, standing=order.stop_started_at is None,
+                    expected_revision=order.stop_revision, now=now)
 
-    Тронулись — накопленное за эту стоянку уходит в общий счётчик ожидания заказа. Так
-    человек видит одну понятную сумму, а не отдельный счёт за каждую остановку.
-    """
+
+def set_stop(session: Session, order: InstantOrder, *, standing: bool,
+             expected_revision: int, now: Optional[datetime] = None) -> InstantOrder:
+    was_standing = order.stop_started_at is not None
+    if expected_revision != order.stop_revision:
+        if expected_revision + 1 == order.stop_revision and standing == was_standing:
+            return order
+        raise herr(409, "Остановка уже изменилась", "Туҡталыш үҙгәргән инде", code="stop_changed")
+    if standing == was_standing:
+        return order
     now = now or utcnow()
-    if order.stop_started_at is None:
-        order.stop_started_at = now
-    else:
-        add_waiting_fee(order, order.stop_started_at, now)
-        order.stop_started_at = None
-    session.add(order)
+    values = {"stop_started_at": now if standing else None, "stop_revision": expected_revision + 1}
+    if not standing:
+        values["waiting_fee_kop"] = capped_waiting_kop(order.waiting_fee_kop, order.stop_started_at, now)
+    claim = update(InstantOrder).where(
+        InstantOrder.id == order.id, InstantOrder.status == S.onboard,
+        InstantOrder.driver_id == order.driver_id, InstantOrder.stop_revision == expected_revision,
+    )
+    if session.execute(claim.values(**values)).rowcount != 1:
+        raise herr(409, "Остановка уже изменилась", "Туҡталыш үҙгәргән инде", code="stop_changed")
     session.commit()
     session.refresh(order)
     return order
@@ -2702,7 +2714,8 @@ def _stage_pickup_fee_notice(
 
 
 def transition(session: Session, order_id: int, actor: Actor, target: S,
-               user_id: int, idempotent: bool = True) -> InstantOrder:
+               user_id: int, idempotent: bool = True, *,
+               before_commit: Callable[[InstantOrder], None] | None = None) -> InstantOrder:
     """Один переход состояния заказа. Гонки безопасны на любой БД:
     — row-lock (`with_for_update`, паттерн из bookings.py) для Postgres в проде;
     — атомарный условный UPDATE `WHERE status = <ожидаемый>` — корректно и на SQLite
@@ -2773,6 +2786,9 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
     pickup_notice = (_stage_pickup_fee_notice(session, order, pickup_settlement, pickup_fee_before)
                      if pickup_settlement else None)
+    if before_commit is not None:
+        session.refresh(order)
+        before_commit(order)
     session.commit()
     if target == S.accepted:
         _cleanup_tried(order_id)
@@ -4106,6 +4122,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         # Остановки: пассажир видит свой маршрут, водитель — куда заезжать.
         "stops": parse_waypoints(order.waypoints_json),
         "standing": order.stop_started_at is not None,
+        "stop_revision": order.stop_revision,
         # Промокод: скидку оплачивает платформа, но ЗНАТЬ о ней должны обе стороны — иначе
         # водитель попросит полную сумму, а пассажир будет уверен, что платит со скидкой.
         # passenger_price_kop — сколько человек реально отдаёт водителю (цена минус скидка).

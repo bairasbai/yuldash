@@ -8,15 +8,15 @@
 //  · «Застрял на трассе» — помощь, которая мягче красной кнопки SOS.
 //  (сверка с Android, 2026-08-30)
 // ================================================================
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import {
   acceptDestination,
   ackPaymentMethod,
   ackDestination,
   declineDestination,
-  toggleStop,
+  setStop,
   type DeclineDestinationReason,
   type InstantOrder,
 } from "../api/instant";
@@ -316,6 +316,14 @@ function DriverPaymentMethod({ order, onDone }: { order: InstantOrder; onDone: (
   );
 }
 
+type StopSnapshot = { standing: boolean; revision: number };
+
+function stopSnapshot(standing: boolean | undefined, revision: number | undefined): StopSnapshot | null {
+  return typeof standing === "boolean" && revision !== undefined && Number.isSafeInteger(revision) && revision >= 0
+    ? { standing, revision }
+    : null;
+}
+
 /**
  * «Стоим» на остановке и «Поехали», когда тронулись.
  *
@@ -325,23 +333,66 @@ function DriverPaymentMethod({ order, onDone }: { order: InstantOrder; onDone: (
  */
 function StandingToggle({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
   const { appText } = useLang();
+  const { standing: orderStanding, stop_revision: orderRevision } = order;
+  const [owner] = useState(getAccountSession);
   const [busy, setBusy] = useState(false);
-  const standing = !!order.standing;
+  const [stop, setStopSnapshot] = useState(() => stopSnapshot(orderStanding, orderRevision));
+  const mounted = useRef(false);
+  const inFlight = useRef<AbortController | null>(null);
+  const standing = stop?.standing ?? !!orderStanding;
+  const canSend = stop !== null && owner !== null && owner.userId === order.driver_id && isAccountSession(owner);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      inFlight.current?.abort();
+      inFlight.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const snapshot = stopSnapshot(orderStanding, orderRevision);
+    if (snapshot) {
+      setStopSnapshot((seen) => !seen || snapshot.revision > seen.revision ? snapshot : seen);
+    }
+  }, [orderStanding, orderRevision]);
+
+  async function submit() {
+    if (!mounted.current || inFlight.current || !canSend || !isAccountSession(owner)) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setBusy(true);
+    const current = () => inFlight.current === controller && isAccountSession(owner);
+    const requestedStanding = !stop.standing;
+    try {
+      const result = await setStop(order.id, requestedStanding, stop.revision, owner, controller.signal);
+      const updatedOrder = result.order;
+      const snapshot = stopSnapshot(updatedOrder?.standing, updatedOrder?.stop_revision);
+      if (current() && result.ok === true && updatedOrder?.id === order.id &&
+        updatedOrder.driver_id === owner.userId && updatedOrder.status === "onboard" &&
+        result.standing === requestedStanding && snapshot?.standing === requestedStanding &&
+        snapshot.revision === stop.revision + 1) {
+        // Подтверждение команды приходит раньше, чем новый снимок заказа.
+        setStopSnapshot((seen) => !seen || snapshot.revision >= seen.revision ? snapshot : seen);
+      }
+    } catch {
+      // После конфликта или потери ответа перечитываем состояние заказа.
+    } finally {
+      if (current()) {
+        inFlight.current = null;
+        setBusy(false);
+        onDone();
+      }
+    }
+  }
 
   return (
     <button
       type="button"
       className={standing ? "btn-primary trip-btn" : "btn-soft trip-btn"}
-      disabled={busy}
-      onClick={() => {
-        setBusy(true);
-        toggleStop(order.id)
-          .then(onDone)
-          .catch(() => {
-            /* статус сменился или нет сети — поллинг подтянет правду */
-          })
-          .finally(() => setBusy(false));
-      }}
+      disabled={busy || !canSend}
+      onClick={() => void submit()}
     >
       <IconClock size={18} />{" "}
       {standing ? appText("Поехали", "Киттек") : appText("Стоим на остановке", "Туҡталышта торабыҙ")}
@@ -397,7 +448,7 @@ export default function TaxiDriverTripActions({
         </div>
       )}
 
-      {s === "onboard" && <StandingToggle order={order} onDone={onChanged} />}
+      {s === "onboard" && <StandingToggle key={order.id} order={order} onDone={onChanged} />}
       {s === "onboard" && <RoadsideButton orderId={order.id} />}
     </div>
   );

@@ -81,7 +81,8 @@ internal fun TaxiSearchingScreen(
     val serverSec = serverStartMs?.let { (now - it) / 1000 }?.takeIf { it in 0..7_200L }
     val watchedSec = serverSec ?: ((now - screenOpenedMs) / 1000).coerceAtLeast(0)
     val elapsed = serverSec?.let(::mmSs)
-    val nearby = rememberSearchNearbyState(order)
+    val pickup = taxiOrderMapPoint(order.fromLat, order.fromLng)
+    val nearby = rememberSearchNearbyState(order.id, pickup)
 
     var stop by remember(order.id) { mutableStateOf(TaxiSheetStop.Half) }
 
@@ -103,14 +104,14 @@ internal fun TaxiSearchingScreen(
                     // показывает реальные машины рядом. Жесты выключены — радар остаётся
                     // привязан к точке подачи, а не «уезжает» после случайного свайпа.
                     InstantRouteMap(
-                        from = Point(order.fromLat, order.fromLng),
+                        from = pickup,
                         to = null,
                         nearbyDrivers = nearby.drivers,
                         interactive = false,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
-                SearchRadar(Modifier.align(Alignment.Center))
+                if (pickup != null) SearchRadar(Modifier.align(Alignment.Center))
             }
         },
         header = {
@@ -259,14 +260,15 @@ internal data class SearchNearbyState(
 
 /** Опрос машин засыпает вместе с приложением; при сбое пауза растёт до четырёх минут. */
 @Composable
-private fun rememberSearchNearbyState(order: InstantOrderDto): SearchNearbyState {
-    var state by remember(order.id, order.fromLat, order.fromLng) {
-        mutableStateOf(SearchNearbyState())
+private fun rememberSearchNearbyState(orderId: Int, pickup: Point?): SearchNearbyState {
+    var state by remember(orderId, pickup?.latitude, pickup?.longitude) {
+        mutableStateOf(SearchNearbyState(loaded = pickup == null))
     }
-    RepeatWhileVisible(order.id, order.fromLat, order.fromLng) {
+    RepeatWhileVisible(orderId, pickup?.latitude, pickup?.longitude) {
+        val origin = pickup ?: return@RepeatWhileVisible
         var fails = 0
         while (isActive) {
-            state = searchNearbyResult(ApiClient.getNearbyDrivers(order.fromLat, order.fromLng))
+            state = searchNearbyResult(ApiClient.getNearbyDrivers(origin.latitude, origin.longitude))
             fails = if (state.failed) (fails + 1).coerceAtMost(4) else 0
             delay(15_000L shl fails)
         }

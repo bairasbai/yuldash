@@ -14,6 +14,7 @@ import { reportStorageFailure } from "./storageHealth";
 
 export const SEARCH_HISTORY_KEY = "yuldash.searchHistory";
 export const SCAM_TIP_SEEN_KEY = "yuldash.scamTipSeen";
+export const TAXI_ATTEMPT_PREFIX = "yuldash.taxi.attempt.v1.";
 const ADMIN_RESPONSE_PENDING_PREFIX = "yuldash.adminResponsePending.";
 
 /** Ключи одного человека — уходят вместе с ним. */
@@ -38,7 +39,7 @@ const PERSONAL_KEYS = [
  * другим» занимает минуту. Поэтому чистим и его.
  */
 const PERSONAL_PREFIXES = [
-  "yuldash.taxi.attempt.v1.",
+  TAXI_ATTEMPT_PREFIX, // попытка заказа пассажира и сверка назначения водителю
   "yuldash.winterAsk.", // «доехал?» по конкретным броням
   "yuldash.winterAskOrder.", // то же по такси-заказам: чей это был заказ — личное
   "yuldash.tracked.", // события и временная проба yuldash.tracked.storageProbe. — чистятся вместе

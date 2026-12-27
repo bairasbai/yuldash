@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -107,7 +108,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -141,6 +141,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -814,127 +816,6 @@ internal fun reliableTaxiHeading(
     return normalizeTaxiHeading(bearingDegrees)
 }
 
-/** GPS-фикс для умной метки: координаты, реальная погрешность и курс только при движении. */
-@Composable
-internal fun rememberMyLocationFix(
-    active: Boolean = true,
-    stationary: Boolean = false,
-    onLiveFix: ((TaxiLocationFix?, Long) -> Unit)? = null,
-): State<TaxiLocationFix?> {
-    val context = LocalContext.current
-    val precise = context.hasPreciseTaxiLocation()
-    val granted = precise ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    val liveSink by rememberUpdatedState(onLiveFix)
-    val state = remember {
-        mutableStateOf<TaxiLocationFix?>(
-            LocationPrefs.lastLat?.let { la ->
-                LocationPrefs.lastLng?.let { lo -> TaxiLocationFix(Point(la, lo), null, null) }
-            },
-        )
-    }
-    // Разрешение может быть выдано, пока экран уже открыт. Поэтому оно — ключ эффекта:
-    // после системного диалога GPS-listener запускается сразу, без перезапуска экрана.
-    DisposableEffect(active, granted, precise, stationary) {
-        if (!active) return@DisposableEffect onDispose { }
-        if (!precise) {
-            state.value = state.value?.copy(measuredNanos = 0L)
-            liveSink?.invoke(null, 0L)
-        }
-        if (!granted) return@DisposableEffect onDispose { }
-        val requiredPermission = if (precise) Manifest.permission.ACCESS_FINE_LOCATION else Manifest.permission.ACCESS_COARSE_LOCATION
-        var registered = true
-        val lm = context.getSystemService(Context.LOCATION_SERVICE) as android.location.LocationManager
-        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as android.hardware.SensorManager
-        val rotationSensor = sensorManager.getDefaultSensor(android.hardware.Sensor.TYPE_ROTATION_VECTOR)
-        var latestDeviceHeading: Float? = state.value?.deviceHeadingDegrees
-        val rotationMatrix = FloatArray(9)
-        val orientation = FloatArray(3)
-        val compassListener = object : android.hardware.SensorEventListener {
-            override fun onSensorChanged(event: android.hardware.SensorEvent) {
-                if (event.sensor.type != android.hardware.Sensor.TYPE_ROTATION_VECTOR) return
-                android.hardware.SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-                android.hardware.SensorManager.getOrientation(rotationMatrix, orientation)
-                val measured = Math.toDegrees(orientation[0].toDouble()).toFloat()
-                latestDeviceHeading = smoothTaxiCompassHeading(latestDeviceHeading, measured)
-                state.value = state.value?.copy(deviceHeadingDegrees = latestDeviceHeading)
-            }
-
-            override fun onAccuracyChanged(sensor: android.hardware.Sensor?, accuracy: Int) {
-                if (accuracy == android.hardware.SensorManager.SENSOR_STATUS_UNRELIABLE) {
-                    latestDeviceHeading = null
-                    state.value = state.value?.copy(deviceHeadingDegrees = null)
-                }
-            }
-        }
-        if (rotationSensor != null) {
-            sensorManager.registerListener(
-                compassListener,
-                rotationSensor,
-                android.hardware.SensorManager.SENSOR_DELAY_UI,
-            )
-        }
-        val listener = object : android.location.LocationListener {
-            override fun onLocationChanged(loc: android.location.Location) = updateLocation(loc, live = true)
-
-            fun updateLocation(loc: android.location.Location, live: Boolean) {
-                if (!registered) return
-                if (ContextCompat.checkSelfPermission(context, requiredPermission) != PackageManager.PERMISSION_GRANTED) {
-                    if (live && precise) liveSink?.invoke(null, loc.elapsedRealtimeNanos)
-                    return
-                }
-                val accuracy = loc.accuracy.takeIf { loc.hasAccuracy() && it.isFinite() && it > 0f }
-                val bearingAccuracy = if (
-                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
-                    loc.hasBearingAccuracy()
-                ) loc.bearingAccuracyDegrees else null
-                val fix = TaxiLocationFix(
-                    point = Point(loc.latitude, loc.longitude),
-                    measuredNanos = if (precise) loc.elapsedRealtimeNanos else 0L,
-                    accuracyMeters = accuracy,
-                    headingDegrees = reliableTaxiHeading(
-                        hasBearing = loc.hasBearing(),
-                        bearingDegrees = loc.bearing,
-                        hasSpeed = loc.hasSpeed(),
-                        speedMetersPerSecond = loc.speed,
-                        accuracyMeters = accuracy,
-                        bearingAccuracyDegrees = bearingAccuracy,
-                    ),
-                    deviceHeadingDegrees = latestDeviceHeading,
-                )
-                state.value = fix
-                LocationPrefs.lastLat = loc.latitude; LocationPrefs.lastLng = loc.longitude
-                if (live && precise) liveSink?.invoke(fix, loc.elapsedRealtimeNanos)
-            }
-            override fun onProviderEnabled(provider: String) {}
-            override fun onProviderDisabled(provider: String) {}
-            override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
-        }
-        try {
-            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
-            lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
-            (lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
-                ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER))
-                ?.let { listener.updateLocation(it, live = false) }
-        } catch (e: SecurityException) {
-        } catch (e: IllegalArgumentException) {
-        }
-        onDispose {
-            registered = false
-            runCatching { lm.removeUpdates(listener) }
-            runCatching { sensorManager.unregisterListener(compassListener) }
-        }
-    }
-    return state
-}
-
-/** Старым потребителям нужна только точка; единый GPS-listener при этом остаётся в одном месте. */
-@Composable
-internal fun rememberMyPoint(active: Boolean = true): State<Point?> {
-    val fix = rememberMyLocationFix(active)
-    return remember(fix) { derivedStateOf { fix.value?.point } }
-}
-
 // ------------------------------ Компактная карта маршрута A→B ------------------------------
 /** Реальная Яндекс-карта: точка подачи (A) + назначения (B) + дорожный маршрут между ними.
  *  car/carBearing (B7a-3) — live-позиция машины (нав-стрелка, как у попутки): один placemark,
@@ -950,6 +831,12 @@ private fun fitRouteCamera(map: com.yandex.mapkit.map.Map, from: Point, to: Poin
         val fit = map.cameraPosition(com.yandex.mapkit.geometry.Geometry.fromBoundingBox(bbox))
         map.move(CameraPosition(fit.target, (fit.zoom - 0.6f).coerceIn(3f, 15f), 0f, 0f))
     }
+}
+
+// Старые ответы такси без координат сохраняются в DTO как пара нулей.
+internal fun taxiOrderMapPoint(lat: Double, lng: Double): Point? {
+    if ((lat == 0.0 && lng == 0.0) || lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+    return Point(lat, lng)
 }
 
 @Composable
@@ -2343,8 +2230,10 @@ private fun InstantDestinationPicker(
             placesFailed = failed
         }
     }
-    // Быстрый выбор точки Б: подставляем адрес и координаты сразу (без сети).
+    val pickupLabel = remember(generation) { TaxiPinLabel(generation) }
+    val destinationLabel = remember(generation) { TaxiPinLabel(generation) }
     fun pickDestination(address: String, lat: Double, lng: Double) {
+        destinationLabel.invalidate()
         toPoint = Point(lat, lng); toText = address; query = ""; suggestions = emptyList()
     }
 
@@ -2354,9 +2243,13 @@ private fun InstantDestinationPicker(
     val verifyMsg = appText("Статус заказа неизвестен. Нажми ещё раз для проверки.", "Заказдың хәле билдәһеҙ. Тикшереү өсөн тағы баҫ.")
     val myPosText = appText("Моя позиция", "Минең урын")
     val mapPointText = appText("Точка на карте", "Картала нөктә")
-    // Пока геокодер отвечает. Показываем не пустоту и не «Точка на карте»: человек должен
-    // видеть, что адрес сейчас появится, иначе решит, что так и останется.
-    val resolvingText = appText("Определяем адрес…", "Адресты билдәләйбеҙ…")
+    fun resolvePin(label: TaxiPinLabel, lat: Double, lng: Double, update: (String) -> Unit) {
+        val receive = label.request(update)
+        scope.launch {
+            val address = GeocoderClient.addressAt(lat, lng)
+            if (isCurrentAction()) receive(address)
+        }
+    }
 
     // Единый путь запроса (Permissions.kt): объясняем зачем → просим → если система больше
     // не спрашивает, ведём в настройки. Раньше был голый launch(): после двух отказов кнопка
@@ -2643,7 +2536,7 @@ private fun InstantDestinationPicker(
                             // а видно его было только в раскрытых деталях заказа: человек знал
                             // цену и не знал, во сколько будет на месте.
                             tripMin = estimate?.etaMin?.toInt()?.takeIf { it > 0 },
-                            onEdit = { toPoint = null; query = ""; estimate = null },
+                            onEdit = { destinationLabel.invalidate(); toPoint = null; query = ""; estimate = null },
                         )
 
                     } else {
@@ -2654,7 +2547,7 @@ private fun InstantDestinationPicker(
                             value = query,
                             onValueChange = { q ->
                                 query = q
-                                if (q.isBlank()) { toPoint = null; estimate = null }
+                                if (q.isBlank()) { destinationLabel.invalidate(); toPoint = null; estimate = null }
                                 // Начал печатать — раскрываем: подсказки живут ниже, и в свёрнутом
                                 // виде человек писал бы вслепую.
                                 else if (sheetStop != TaxiSheetStop.Full) { sheetTouched = true; sheetStop = TaxiSheetStop.Full }
@@ -2681,7 +2574,7 @@ private fun InstantDestinationPicker(
                     failed = searchFailed,
                     hits = suggestions,
                     onPick = { hit ->
-                        toPoint = Point(hit.lat, hit.lon); toText = hit.title; query = ""; suggestions = emptyList()
+                        pickDestination(hit.title, hit.lat, hit.lon)
                     },
                     onRetry = { searchTick++ },
                 )
@@ -3295,14 +3188,9 @@ private fun InstantDestinationPicker(
         PickupPickerOverlay(
             initial = toPoint ?: effFrom,
             onConfirm = { lat, lng ->
-                toPoint = Point(lat, lng); toText = resolvingText
-                query = ""; suggestions = emptyList(); pickOnMap = false
-                // Спрашиваем, как называется это место. Не дождались — остаётся «Точка
-                // на карте»: координаты у водителя есть, заказ из-за адреса не ломаем.
-                scope.launch {
-                    val addr = GeocoderClient.addressAt(lat, lng)
-                    toText = if (addr.isNotBlank()) addr else mapPointText
-                }
+                pickDestination(mapPointText, lat, lng)
+                pickOnMap = false
+                resolvePin(destinationLabel, lat, lng) { toText = it }
             },
             onDismiss = { pickOnMap = false },
             // Не «место встречи»: туда едут, а не встречаются.
@@ -3313,12 +3201,9 @@ private fun InstantDestinationPicker(
         PickupPickerOverlay(
             initial = effFrom,
             onConfirm = { lat, lng ->
-                fromPoint = Point(lat, lng); fromText = resolvingText
+                fromPoint = Point(lat, lng); fromText = mapPointText
                 fromManual = true; pickFromOnMap = false
-                scope.launch {
-                    val addr = GeocoderClient.addressAt(lat, lng)
-                    fromText = if (addr.isNotBlank()) addr else mapPointText
-                }
+                resolvePin(pickupLabel, lat, lng) { fromText = it }
             },
             onDismiss = { pickFromOnMap = false },
             hint = appText("Двигай карту — пин там, откуда поедешь", "Картаны күсер — пин сығасаҡ урында"),
@@ -4071,8 +3956,8 @@ internal fun InstantDriverEnRouteCard(
             mapContent(activeMapModifier)
         } else {
             InstantRouteMap(
-                from = Point(order.fromLat, order.fromLng),
-                to = Point(order.toLat, order.toLng),
+                from = taxiOrderMapPoint(order.fromLat, order.fromLng),
+                to = taxiOrderMapPoint(order.toLat, order.toLng),
                 modifier = activeMapModifier,
                 car = carPoint,
                 carBearing = carBearing,
@@ -5726,6 +5611,7 @@ internal fun InstantDriverOnlineController(
     zone: com.yuldash.app.data.InstantZoneDto? = null,
     onGoOffline: () -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
+    zoneSheetOpen: Boolean = false,
     onOpenTrip: (Int) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -5734,30 +5620,41 @@ internal fun InstantDriverOnlineController(
     val offerSession = ApiClient.sessionChanges.collectAsState().value
     var offer by remember(offerSession) { mutableStateOf<InstantOrderDto?>(null) }
     var accepting by remember(offerSession) { mutableStateOf(false) }
-    var presenceFails by remember { mutableIntStateOf(0) }   // подряд-неудачи heartbeat → «нет связи»
+    val stillOnline by rememberUpdatedState(online)
+    var resumeId by remember(offerSession, online) {
+        mutableStateOf(if (online) ApiClient.recoverableTaxiDriverOrder(offerSession) else null)
+    }
+    var checkFailed by remember(offerSession, online, offer?.id) { mutableStateOf(false) }
+    var presenceFails by remember(offerSession, online) { mutableIntStateOf(0) }
+    var presenceDenied by remember(offerSession, online) { mutableStateOf(false) }
     var demandZones by remember { mutableStateOf<List<com.yuldash.app.data.DemandZoneDto>>(emptyList()) }
     var demandLoading by remember { mutableStateOf(false) }
     var demandError by remember { mutableStateOf(false) }
-// пять причин молчали, и экран обещал заказ, которого не будет (аудит сценариев 30.08).
-    var offerBlocked by remember { mutableStateOf<String?>(null) }
+    // Причину меняет только подтверждённый ответ текущей смены, не сбой опроса.
+    var offerBlocked by remember(offerSession, online) { mutableStateOf<String?>(null) }
     // Заказ, от которого водитель ТОЛЬКО ЧТО отказался и по которому мы необязательным шагом
     // спрашиваем «почему». Отказ уже ушёл на сервер — тут остался один вопрос, не блокирующий.
-    var declineAskFor by remember { mutableStateOf<Int?>(null) }
+    var declineAskFor by remember(offerSession) { mutableStateOf<Int?>(null) }
     val offerEndedMsg = appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел")
     val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
 
     // Дублируем сервис линии в фоне. Читаем текущий фикс на каждом тике,
     // даже если карта показывает сохранённую точку или меняется только компас.
-    LaunchedEffect(online) {
-        if (!online) { presenceFails = 0; return@LaunchedEffect }
-        while (isActive) {
+    LaunchedEffect(online, offerSession) {
+        if (!online) return@LaunchedEffect
+        while (isActive && ApiClient.isCurrentSession(offerSession)) {
             val fix = locationFix
             if (fix != null && ctx.canSendTaxiPresence(fix.measuredNanos)) {
-                ApiClient.instantPresence(fix.point.latitude, fix.point.longitude) {
-                    ctx.canSendTaxiPresence(fix.measuredNanos)
+                val result = ApiClient.instantPresence(fix.point.latitude, fix.point.longitude) {
+                    ApiClient.isCurrentSession(offerSession) && ctx.canSendTaxiPresence(fix.measuredNanos)
                 }
-                    .onSuccess { presenceFails = 0 }
-                    .onFailure { presenceFails = (presenceFails + 1).coerceAtMost(99) }
+                if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@LaunchedEffect
+                val presenceStatus = (result.exceptionOrNull() as? ApiException)?.status
+                val denied = presenceStatus == 403 || presenceStatus == 409
+                if (denied || result.isSuccess) {
+                    if (denied || result.getOrNull() == true) presenceDenied = denied
+                    presenceFails = 0
+                } else presenceFails = (presenceFails + 1).coerceAtMost(99)
             } else presenceFails = (presenceFails + 1).coerceAtMost(99)
             delay(12_000)
         }
@@ -5765,8 +5662,12 @@ internal fun InstantDriverOnlineController(
     // Поллинг входящего оффера (пока нет активного на экране) — только пока экран перед глазами.
     // Со свёрнутым приложением офферы ловит фоновый сервис линии и показывает полноэкранное
     // уведомление: это водителю полезнее, чем обновлённый экран, которого он не видит.
-    RepeatWhileVisible(online, offerSession) {
-        if (!online) { offer = null; return@RepeatWhileVisible }
+    RepeatWhileVisible(online, offerSession, resumeId) {
+        if (!online || resumeId != null) {
+            offer = null
+            declineAskFor = null
+            return@RepeatWhileVisible
+        }
         while (isActive) {
             val previous = offer
             if (previous == null || previous.priceConsentWaiting) {
@@ -5776,15 +5677,18 @@ internal fun InstantDriverOnlineController(
                 val состояние = ApiClient.getDriverOfferState(offerSession).getOrNull()
                 if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@RepeatWhileVisible
                 if (previous !== offer) continue
-                if (состояние != null && previous != null) offer = null
-                offerBlocked = состояние?.blocked
+                if (состояние != null) {
+                    if (previous != null) offer = null
+                    offerBlocked = состояние.blocked
+                }
                 val incoming = состояние?.offer
                 if (incoming != null && incoming.status == "offered") {
                     if (instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L) {
+                        declineAskFor = null
                         offer = incoming
                     } else {
                         // Битый или уже истёкший дедлайн не показываем и не даём принять.
-                        ApiClient.instantDecline(incoming.id)
+                        ApiClient.instantDecline(incoming.id, expectedGeneration = offerSession)
                     }
                 }
             }
@@ -5811,7 +5715,7 @@ internal fun InstantDriverOnlineController(
     }
 
     val current = offer
-    if (online && current == null) {
+    if (online && current == null && resumeId == null) {
         InstantDriverWaitingScreen(
             locationFix = locationFix,
             demandZones = demandZones,
@@ -5820,7 +5724,7 @@ internal fun InstantDriverOnlineController(
             workday = workday,
             zone = zone,
             connectionLost = presenceFails >= 2,
-            blockedReason = offerBlocked,
+            blockedReason = offerBlocked ?: "presence_denied".takeIf { presenceDenied },
             onGoOffline = onGoOffline,
             mapContent = mapContent,
         )
@@ -5831,37 +5735,100 @@ internal fun InstantDriverOnlineController(
     InstantDeclineReasonPanel(
         // Новый оффер на экране → вопрос про прошлый молча уходит: время водителя дороже статистики.
         // Ушёл с линии — тем более: с выключенным тумблером отчитываться уже не перед кем.
-        orderId = declineAskFor.takeIf { current == null && online },
+        orderId = declineAskFor.takeIf { current == null && resumeId == null && online && !zoneSheetOpen },
         onPick = { id, code ->
+            if (id != declineAskFor || offer != null || !ApiClient.isCurrentSession(offerSession)) return@InstantDeclineReasonPanel
             declineAskFor = null
             // Причина досылается ВТОРЫМ запросом: сам отказ уже прошёл, заказ ушёл следующему.
             // Упало — молчим: это диагностика матчинга, водителю про неё знать незачем.
-            scope.launch { ApiClient.instantDecline(id, reason = code) }
+            scope.launch { ApiClient.instantDecline(id, reason = code, expectedGeneration = offerSession) }
         },
         onDismiss = { declineAskFor = null },
     )
-    if (online && current != null) {
+    val targetId = resumeId ?: current?.id
+    if (online && targetId != null) {
+        fun stillOffered() = stillOnline && offer === current && ApiClient.isCurrentSession(offerSession) &&
+            (resumeId ?: offer?.id) == targetId
+        suspend fun verifyAcceptance() {
+            val checked = checkTaxiAcceptance(offerSession, targetId)
+            if (!scope.isActive || !stillOffered()) return
+            checkFailed = checked.retry
+            if (!checked.retry) {
+                offer = null
+                resumeId = null
+                if (checked.destination != null) onOpenTrip(targetId)
+                else Toast.makeText(ctx, offerEndedMsg, Toast.LENGTH_LONG).show()
+            }
+        }
+        if (checkFailed || current == null) {
+            fun retryRead() {
+                if (accepting || !stillOffered()) return
+                accepting = true
+                scope.launch { verifyAcceptance(); accepting = false }
+            }
+            InstantOfferLayer(zoneSheetOpen) {
+                Surface(Modifier.fillMaxSize(), color = CanonBg) {
+                    if (accepting) InstantCenterLoader(appText("Загружаем заказ…", "Заказды йөкләйбеҙ…"))
+                    else if (checkFailed) InstantRetryCard(
+                        onRetry = ::retryRead,
+                        onBack = {
+                            if (!accepting && stillOffered()) {
+                                checkFailed = false
+                                resumeId = targetId
+                                offer = null
+                            }
+                        },
+                    )
+                    else Column(
+                        Modifier.fillMaxSize().padding(CanonSpace.md),
+                        verticalArrangement = Arrangement.spacedBy(CanonSpace.sm, Alignment.CenterVertically),
+                    ) {
+                        AppButton(text = appText("Открыть поездку", "Сәфәрҙе асыу"), onClick = ::retryRead)
+                        AppButton(text = appText("Уйти с линии", "Линиянан сығыу"), onClick = onGoOffline,
+                            style = AppButtonStyle.Secondary)
+                    }
+                }
+            }
+            return
+        }
         InstantOfferOverlay(
             order = current,
+            aboveSheet = zoneSheetOpen,
             accepting = accepting,
             mapContent = mapContent,
             onAccept = {
-                if (accepting || current.priceConsentWaiting || current !== offer ||
-                    !ApiClient.isCurrentSession(offerSession)) return@InstantOfferOverlay
+                if (accepting || checkFailed || current.priceConsentWaiting || !stillOffered()) return@InstantOfferOverlay
                 if (instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L) {
-                    scope.launch { ApiClient.instantDecline(current.id) }
+                    scope.launch { ApiClient.instantDecline(current.id, expectedGeneration = offerSession) }
                     offer = null
                     return@InstantOfferOverlay
                 }
                 accepting = true
                 scope.launch {
+                    if (!reserveTaxiAcceptance(offerSession, current.id)) {
+                        if (stillOffered() && ApiClient.recoverableTaxiDriverOrder(offerSession) == current.id) verifyAcceptance()
+                        else if (stillOffered()) Toast.makeText(ctx, acceptNetMsg, Toast.LENGTH_LONG).show()
+                        accepting = false
+                        return@launch
+                    }
+                    if (!isActive || !stillOffered()) { accepting = false; return@launch }
                     val result = ApiClient.instantAccept(current.id, offerSession)
-                    if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@launch
-                    result.onSuccess { offer = null; onOpenTrip(it.id) }
+                    if (!isActive || !stillOffered()) { accepting = false; return@launch }
+                    result.onSuccess {
+                        if (it.matchesDriverTrip(current.id, ApiClient.myUserId()) && it.isActive) {
+                            offer = null
+                            onOpenTrip(it.id)
+                        } else verifyAcceptance()
+                    }
                         .onFailure { e ->
                             // Заказ мог уйти другому водителю или перестать подходить машине.
-                            // Сеть/5xx — не молчим: говорим, что не взяли, оффер оставляем на повтор.
                             val st = (e as? ApiException)?.status
+                            val refused = st == 503 && (e as? ApiException)?.detailCode == "pickup_position_unavailable"
+                            if (!refused && (st == null || st <= 0 || st == 408 || st == 429 || st >= 500)) {
+                                verifyAcceptance()
+                                return@onFailure
+                            }
+                            ApiClient.forgetTaxiDriverOrder(offerSession, current.id)
                             if (st == 409 && (e as? ApiException)?.detailCode == "price_consent_required") {
                                 if (offer === current) offer = current.copy(priceConsentWaiting = true)
                             } else if (st == 409 || st == 410) {
@@ -5878,16 +5845,16 @@ internal fun InstantDriverOnlineController(
             },
             // Дедлайн оффера истёк — отказ без вопросов: водитель ничего не решал, спрашивать нечего.
             onDecline = {
-                if (accepting) return@InstantOfferOverlay
-                scope.launch { ApiClient.instantDecline(current.id) }
+                if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
+                scope.launch { ApiClient.instantDecline(current.id, expectedGeneration = offerSession) }
                 offer = null
             },
             // Водитель сам нажал «Пропустить». Сначала ОТКАЗ — заказ мгновенно уходит следующему
             // и не ждёт, пока водитель за рулём выберет причину. Вопрос — уже вдогонку.
             onSkipTap = {
-                if (accepting) return@InstantOfferOverlay
+                if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
                 val declinedId = current.id
-                scope.launch { ApiClient.instantDecline(declinedId) }
+                scope.launch { ApiClient.instantDecline(declinedId, expectedGeneration = offerSession) }
                 offer = null
                 declineAskFor = declinedId
             },
@@ -5944,7 +5911,9 @@ internal fun InstantDriverWaitingScreen(
         },
         halfBodyFraction = 0.43f,
         header = {
-            AnimatedContent(
+            if (blockedReason != null) {
+                DriverBlockedStrip(blockedReason)
+            } else AnimatedContent(
                 targetState = stop == TaxiSheetStop.Peek,
                 transitionSpec = {
                     fadeIn(tween(CanonMotion.NORMAL))
@@ -5960,20 +5929,12 @@ internal fun InstantDriverWaitingScreen(
             }
         },
         body = {
-            // Стоит ПЕРВОЙ: молчащий сервер — временно, а закрытая линия
-            // не рассосётся сама.
-            AnimatedVisibility(
-                visible = blockedReason != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                DriverBlockedStrip(blockedReason)
-            }
             InstantWaitingDemandCard(
                 zones = demandZones,
                 loading = demandLoading,
                 error = demandError,
                 connectionLost = connectionLost,
+                paused = blockedReason != null,
             )
             if (workday == null) SkeletonCard(lines = 2) else InstantWaitingMetrics(workday)
             InstantWaitingZoneRow(zone)
@@ -5991,6 +5952,7 @@ internal fun InstantDriverWaitingScreen(
             InstantWaitingOnlinePill(
                 connectionLost = connectionLost,
                 locationReady = locationFix != null,
+                paused = blockedReason != null,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .statusBarsPadding()
@@ -6025,6 +5987,7 @@ internal fun InstantDriverWaitingScreen(
 private fun InstantWaitingOnlinePill(
     connectionLost: Boolean,
     locationReady: Boolean,
+    paused: Boolean,
     modifier: Modifier = Modifier,
 ) {
     // rest = 1f, а не край хода: покой этой пульсации лежит ПОСЕРЕДИНЕ (кружок нормального
@@ -6033,10 +5996,11 @@ private fun InstantWaitingOnlinePill(
     val pulse by canonBreath(label = "driverOnlinePulseScale", from = 0.82f, to = 1.18f, rest = 1f)
     val text = when {
         connectionLost -> appText("Нет связи · переподключаемся", "Бәйләнеш юҡ · ҡабат тоташабыҙ")
+        paused -> appText("На паузе", "Паузала")
         !locationReady -> appText("Уточняем геолокацию", "Геолокацияны асыҡлайбыҙ")
         else -> appText("На линии · ищем заказ", "Линияла · заказ эҙләйбеҙ")
     }
-    val accent = if (connectionLost || !locationReady) CanonGold else CanonGreen2
+    val accent = if (connectionLost || paused || !locationReady) CanonGold else CanonGreen2
     Surface(
         color = CanonSurface,
         shape = CircleShape,
@@ -6108,11 +6072,15 @@ private fun InstantWaitingCompactHeader(
  * и где это чинится.
  */
 @Composable
-private fun DriverBlockedStrip(code: String?) {
+private fun DriverBlockedStrip(code: String) {
     val (что, где) = when (code) {
-        "debt" -> appText("Линия закрыта из-за долга по комиссии",
-                          "Комиссия бурысы арҡаһында линия ябыҡ") to
-            appText("Оплати в кабинете — вернёшься сразу", "Кабинетта түлә — шунда уҡ ҡайтаһың")
+        "presence_denied" -> appText("Новые заказы недоступны", "Яңы заказдар алып булмай") to
+            appText("Проверим ещё раз автоматически", "Үҙебеҙ ҡабатлап тикшерербеҙ")
+        "pretrip" -> appText("Подтверди готовность к смене", "Сменаға әҙерлегеңде раҫла") to
+            appText("Открой предрейсовую проверку", "Рейс алдынан тикшереүҙе ас")
+        "debt" -> appText("Линия на паузе из-за комиссии",
+                          "Комиссия арҡаһында линия паузала") to
+            appText("Проверь статус комиссии в кабинете", "Кабинетта комиссияның торошон тикшер")
         "rest" -> appText("Сейчас время отдыха", "Хәҙер ял ваҡыты") to
             appText("Линия откроется, когда отдых закончится",
                     "Ял бөткәс линия асыла")
@@ -6163,7 +6131,9 @@ private fun InstantWaitingDemandCard(
     loading: Boolean,
     error: Boolean,
     connectionLost: Boolean,
+    paused: Boolean,
 ) {
+    if (paused && zones.isEmpty() && !loading && !error && !connectionLost) return
     val requests = zones.sumOf { it.requests }
     val headline = when {
         connectionLost -> appText("Нет связи", "Бәйләнеш юҡ")
@@ -6457,6 +6427,7 @@ internal fun InstantOfferOverlay(
     onAccept: () -> Unit,
     onDecline: () -> Unit,
     onSkipTap: (() -> Unit)? = null,
+    aboveSheet: Boolean = false,
 ) {
     // Водитель за рулём смотрит на дорогу, а не в телефон: у оффера в приложении не было
     // ни звука, ни вибрации — заказ можно было просто не заметить (аудит P1-10).
@@ -6480,10 +6451,10 @@ internal fun InstantOfferOverlay(
     val timerProgress = (remainingMillis.toDouble() / initialWindowMillis.toDouble())
         .toFloat().coerceIn(0f, 1f)
     val from = remember(order.fromLat, order.fromLng) {
-        Point(order.fromLat, order.fromLng).takeIf { order.fromLat != 0.0 || order.fromLng != 0.0 }
+        taxiOrderMapPoint(order.fromLat, order.fromLng)
     }
     val to = remember(order.toLat, order.toLng) {
-        Point(order.toLat, order.toLng).takeIf { order.toLat != 0.0 || order.toLng != 0.0 }
+        taxiOrderMapPoint(order.toLat, order.toLng)
     }
     var sheetShown by remember(order.id) { mutableStateOf(false) }
     LaunchedEffect(order.id) { sheetShown = true }
@@ -6493,7 +6464,7 @@ internal fun InstantOfferOverlay(
         label = "offer-sheet-appear",
     )
 
-    Box(Modifier.fillMaxSize().background(CanonBg)) {
+    InstantOfferLayer(aboveSheet) {
         // Вариант A: маршрут — первый слой решения. Карта не интерактивна, чтобы случайный
         // свайп в последние секунды не отнял у водителя возможность принять заказ.
         if (mapContent != null) {
@@ -6620,6 +6591,27 @@ internal fun InstantOfferOverlay(
                 }
             }
         }
+    }
+}
+
+// Шторка зоны живёт в отдельном окне. Поднимаем только UI заказа, сохраняя черновик и таймер.
+@Composable
+private fun InstantOfferLayer(aboveSheet: Boolean, content: @Composable BoxScope.() -> Unit) {
+    val offer: @Composable () -> Unit = {
+        Box(Modifier.fillMaxSize().background(CanonBg), content = content)
+    }
+    if (aboveSheet) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+            ),
+        ) { AppStatusBarProtection(content = offer) }
+    } else {
+        offer()
     }
 }
 
@@ -6847,9 +6839,15 @@ internal fun InstantDriverTripScreen(
     val scope = rememberCoroutineScope()
     var order by remember(orderId, initialOrder) { mutableStateOf(initialOrder) }
     val driverSession = remember(orderId) { ApiClient.queueSessionGeneration() }
+    val activeGeneration by ApiClient.sessionChanges.collectAsState()
+    fun ownsTrip(snapshot: InstantOrderDto) = ApiClient.isCurrentSession(driverSession) &&
+        snapshot.matchesDriverTrip(orderId, ApiClient.myUserId())
+    fun canAct(shown: InstantOrderDto) = shown.isActive && ownsTrip(shown) &&
+        order?.let { it.status == shown.status && ownsTrip(it) } == true
     val latestOrder by rememberUpdatedState(order)
     var decidingRoute by remember(orderId) { mutableStateOf(false) }
-    var routeRevision by remember(orderId) { mutableIntStateOf(0) }
+    var changingStop by remember(orderId) { mutableStateOf(false) }
+    var orderReadRevision by remember(orderId) { mutableIntStateOf(0) }
     var loading by remember(orderId, initialOrder) { mutableStateOf(initialOrder == null) }
     var busy by remember { mutableStateOf(false) }
     var confirmNoShow by remember { mutableStateOf(false) }
@@ -6863,38 +6861,38 @@ internal fun InstantDriverTripScreen(
     var loadError by remember { mutableStateOf(false) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(orderId, reloadTick, observeRemote, initialOrder) {
+    // Первый GET, ручной повтор и опрос идут последовательно. Возврат на экран читает сразу.
+    RepeatWhileVisible(orderId, reloadTick, observeRemote, initialOrder) {
         if (!observeRemote) {
             order = initialOrder
             loading = false
             loadError = false
-            return@LaunchedEffect
+            return@RepeatWhileVisible
         }
-        loading = true; loadError = false
-        val revision = routeRevision
-        ApiClient.getInstantOrder(orderId, driverSession)
-            .onSuccess { if (revision == routeRevision && !decidingRoute) order = it }
-            .onFailure { e -> loadError = (e as? ApiException)?.status?.let { it >= 500 } ?: true }
-        loading = false
-    }
-
-    // Дальше статус заказа переспрашиваем каждые 5 секунд — но ТОЛЬКО пока экран перед глазами.
-    // Свернул приложение — опрос засыпает вместе с ним: про смену статуса и так придёт пуш, а
-    // будить телефон каждые пять секунд ради экрана, на который никто не смотрит, незачем.
-    // Вернулся — опрос просыпается сразу, до первой паузы, поэтому свежее видно мгновенно.
-    // Первичная загрузка осталась выше отдельно: иначе при каждом возврате мигал бы спиннер.
-    RepeatWhileVisible(orderId, reloadTick, observeRemote) {
-        if (!observeRemote) return@RepeatWhileVisible
-        while (isActive) {
-            if (!decidingRoute) {
-                val revision = routeRevision
-                ApiClient.getInstantOrder(orderId, driverSession).onSuccess {
-                    if (isActive && revision == routeRevision && !decidingRoute) order = it
+        if (order == null) loading = true
+        fun canRefresh() = !busy && !decidingRoute && !changingStop
+        while (isActive && ApiClient.isCurrentSession(driverSession)) {
+            if (canRefresh()) {
+                val revision = orderReadRevision
+                val result = ApiClient.getInstantOrder(orderId, driverSession)
+                if (!isActive || !ApiClient.isCurrentSession(driverSession)) return@RepeatWhileVisible
+                if (revision == orderReadRevision && canRefresh()) {
+                    result.onSuccess { detail ->
+                        order = detail.takeIf(::ownsTrip)
+                        loadError = order == null
+                    }.onFailure { e ->
+                        if (e is ApiException && e.status in setOf(401, 403, 404)) order = null
+                        loadError = (e as? ApiException)?.status?.let { it >= 500 || it == 408 || it == 429 } ?: true
+                    }
+                    loading = false
                 }
             }
-            if (order?.status == "done" || order?.status == "cancelled" || order?.status == "expired") break
+            if (order?.isTerminal == true) break
             delay(5_000)
         }
+    }
+    LaunchedEffect(driverSession, orderId, order?.isTerminal) {
+        if (order?.id == orderId && order?.isTerminal == true) ApiClient.forgetTaxiDriverOrder(driverSession, orderId)
     }
 
     // Live-трек (B7a-3): пока заказ активен — шлём свою позицию пассажиру (WS, не чаще ~5с),
@@ -6902,7 +6900,8 @@ internal fun InstantDriverTripScreen(
     // Окончательный отказ WS важнее запоздалого HTTP-статуса. Состояние принадлежит этому заказу:
     // поздний callback старого канала не должен выключать GPS следующего.
     val trackingTerminated = remember(orderId) { mutableStateOf(false) }
-    val isOrderActive = observeRemote && order?.isActive == true && !trackingTerminated.value
+    val isOrderActive = observeRemote && activeGeneration == driverSession &&
+        order?.let(::canAct) == true && !trackingTerminated.value
     val publishLocation = rememberTaxiTripLocationPublisher(orderId, isOrderActive) {
         trackingTerminated.value = true
     }
@@ -6912,7 +6911,8 @@ internal fun InstantDriverTripScreen(
     // API-вызовы определены один раз, чтобы ветки экрана не расходились снова.
     val acknowledgeDestination: (InstantOrderDto) -> Unit = { ord ->
         scope.launch {
-            ApiClient.ackDestination(ord.id)
+            if (!canAct(ord)) return@launch
+            ApiClient.ackDestination(orderId)
             openNavigator(ctx, ord.toLat, ord.toLng)
         }
     }
@@ -6920,12 +6920,12 @@ internal fun InstantDriverTripScreen(
         // Пустая версия допустима только для явного завершения, когда предложения нет.
         val askedAt = shown.destinationDeclineAskedAt() ?: return
         if (declineReason == null && askedAt.isBlank()) return
-        fun current() = scope.isActive && ApiClient.isCurrentSession(driverSession) &&
+        fun current() = scope.isActive && canAct(shown) &&
             latestOrder?.id == shown.id && latestOrder?.destinationDeclineAskedAt() == askedAt &&
             order?.id == shown.id && order?.destinationDeclineAskedAt() == askedAt && order?.isActive == true
-        if (decidingRoute || !current()) return
+        if (busy || decidingRoute || changingStop || !current()) return
         decidingRoute = true
-        routeRevision++
+        orderReadRevision++
         scope.launch {
             try {
                 if (!current()) return@launch
@@ -6946,10 +6946,56 @@ internal fun InstantDriverTripScreen(
         }
     }
     val acknowledgePayment: (InstantOrderDto) -> Unit = { ord ->
-        scope.launch { ApiClient.ackPaymentMethod(ord.id) }
+        scope.launch { if (canAct(ord)) ApiClient.ackPaymentMethod(orderId) }
     }
-    val toggleStop: (InstantOrderDto) -> Unit = { ord ->
-        scope.launch { ApiClient.toggleStop(ord.id) }
+    fun changeStop(shown: InstantOrderDto) {
+        val expectedRevision = shown.stopRevision
+        fun current() = scope.isActive && canAct(shown) &&
+            latestOrder?.id == shown.id && order?.id == shown.id && order?.status == "onboard"
+        if (busy || decidingRoute || changingStop || !current() ||
+            order?.stopRevision != expectedRevision || order?.standing != shown.standing
+        ) return
+        changingStop = true
+        orderReadRevision++
+        scope.launch {
+            try {
+                submitDriverTaxiStop(
+                    shown, driverSession, ::current,
+                    onOrder = { order = it },
+                    invalidateRevision = { order = order?.copy(stopRevision = null) },
+                    onError = { actionError = it },
+                    fallbackError = actionFailMsg,
+                )
+            } finally {
+                changingStop = false
+            }
+        }
+    }
+
+    fun advanceTrip(shown: InstantOrderDto) {
+        if (busy || decidingRoute || changingStop || !canAct(shown)) return
+        orderReadRevision++
+        busy = true
+        scope.launch {
+            try {
+                if (!canAct(shown)) return@launch
+                val result = when (shown.status) {
+                    "accepted" -> ApiClient.instantArrived(orderId)
+                    "arriving" -> ApiClient.instantOnboard(orderId)
+                    "onboard" -> ApiClient.instantDone(orderId)
+                    else -> return@launch
+                }
+                if (!isActive || !ApiClient.isCurrentSession(driverSession)) return@launch
+                result.onSuccess { updated ->
+                    order = updated.takeIf(::ownsTrip)
+                    loadError = order == null
+                    actionError = null
+                }
+                    .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
+            } finally {
+                busy = false
+            }
+        }
     }
 
     Scaffold(
@@ -6962,7 +7008,7 @@ internal fun InstantDriverTripScreen(
             }
         },
     ) { padding ->
-        val current = order
+        val current = order?.takeIf { !observeRemote || (activeGeneration == driverSession && ownsTrip(it)) }
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 loading && current == null -> InstantCenterLoader(appText("Загружаем заказ…", "Заказды йөкләйбеҙ…"))
@@ -7000,17 +7046,7 @@ internal fun InstantDriverTripScreen(
                     },
                     onSafety = { NavSignals.openSosForOrder.value = current.id },
                     onOpenExternalNavigator = { openNavigator(ctx, current.toLat, current.toLng) },
-                    onFinish = {
-                        if (!busy) {
-                            busy = true
-                            scope.launch {
-                                ApiClient.instantDone(current.id)
-                                    .onSuccess { order = it; actionError = null }
-                                    .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
-                                busy = false
-                            }
-                        }
-                    },
+                    onFinish = { advanceTrip(current) },
                     tripControls = {
                         DriverMutableTripControls(
                             order = current,
@@ -7018,12 +7054,15 @@ internal fun InstantDriverTripScreen(
                             onDestinationAccept = { decideDestination(current) },
                             onDestinationDecline = { reason -> decideDestination(current, reason) },
                             onPaymentAck = { acknowledgePayment(current) },
-                            onStopToggle = { toggleStop(current) },
+                            onStopToggle = { changeStop(current) },
                         )
                     },
                     mapContent = mapContent,
                 )
                 else -> {
+                    val pickup = taxiOrderMapPoint(current.fromLat, current.fromLng)
+                    val destination = taxiOrderMapPoint(current.toLat, current.toLng)
+                    val navigatorPoint = if (current.status == "onboard") destination else pickup
                     val (primaryLabel, nextStatus) = when (current.status) {
                         "accepted" -> appText("Я на месте", "Мин урында") to "arriving"
                         "arriving" -> appText("Пассажир сел", "Пассажир ултырҙы") to "onboard"
@@ -7036,8 +7075,8 @@ internal fun InstantDriverTripScreen(
                         mapContent(tripMapModifier)
                     } else {
                         InstantRouteMap(
-                            from = Point(current.fromLat, current.fromLng),
-                            to = Point(current.toLat, current.toLng),
+                            from = pickup,
+                            to = destination,
                             modifier = tripMapModifier,
                         )
                     }
@@ -7060,7 +7099,7 @@ internal fun InstantDriverTripScreen(
                                 onDestinationAccept = { decideDestination(current) },
                                 onDestinationDecline = { reason -> decideDestination(current, reason) },
                                 onPaymentAck = { acknowledgePayment(current) },
-                                onStopToggle = { toggleStop(current) },
+                                onStopToggle = { changeStop(current) },
                             )
                             // Пассажир + телефон (после accept)
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -7142,14 +7181,8 @@ internal fun InstantDriverTripScreen(
                             // «Навигатор» (B7a-3): до посадки ведём к подаче (А), после — к назначению (Б).
                             // Яндекс Навигатор → Яндекс Карты → любое geo:-приложение.
                             OutlinedButton(
-                                onClick = {
-                                    val toDest = current.status == "onboard"
-                                    openNavigator(
-                                        ctx,
-                                        if (toDest) current.toLat else current.fromLat,
-                                        if (toDest) current.toLng else current.fromLng,
-                                    )
-                                },
+                                onClick = { navigatorPoint?.let { openNavigator(ctx, it.latitude, it.longitude) } },
+                                enabled = navigatorPoint != null,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(14.dp),
                             ) {
@@ -7197,21 +7230,8 @@ internal fun InstantDriverTripScreen(
                                 .padding(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 12.dp),
                         ) {
                             Button(
-                                onClick = {
-                                    if (nextStatus.isBlank() || busy) return@Button
-                                    busy = true
-                                    scope.launch {
-                                        val res = when (nextStatus) {
-                                            "arriving" -> ApiClient.instantArrived(current.id)
-                                            "onboard" -> ApiClient.instantOnboard(current.id)
-                                            else -> ApiClient.instantDone(current.id)
-                                        }
-                                        res.onSuccess { order = it; actionError = null }
-                                        res.onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
-                                        busy = false
-                                    }
-                                },
-                                enabled = !busy && nextStatus.isNotBlank(),
+                                onClick = { advanceTrip(current) },
+                                enabled = !busy && !decidingRoute && !changingStop && nextStatus.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                                 shape = InstantControlShape,
                                 colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
@@ -7230,7 +7250,7 @@ internal fun InstantDriverTripScreen(
     }
         }
     }
-    val activeOrder = order
+    val activeOrder = order?.takeIf(::canAct)
     if (confirmCancel && activeOrder != null) {
         AlertDialog(
             onDismissRequest = { if (!busy) confirmCancel = false },
@@ -7267,10 +7287,13 @@ internal fun InstantDriverTripScreen(
                 TextButton(
                     enabled = !busy,
                     onClick = {
+                        if (busy || decidingRoute || changingStop) return@TextButton
+                        orderReadRevision++
                         busy = true
                         actionError = null
                         scope.launch {
-                            ApiClient.instantCancel(activeOrder.id, reason = "driver_cancel")
+                            if (!canAct(activeOrder)) { busy = false; return@launch }
+                            ApiClient.instantCancel(orderId, reason = "driver_cancel")
                                 .onSuccess { order = it; confirmCancel = false }
                                 .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
                             busy = false
@@ -7301,11 +7324,16 @@ internal fun InstantDriverTripScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
+                    if (busy || decidingRoute || changingStop) return@TextButton
+                    busy = true
+                    orderReadRevision++
                     confirmNoShow = false
                     scope.launch {
-                        ApiClient.instantCancel(activeOrder.id, reason = "no_show")
+                        if (!canAct(activeOrder)) { busy = false; return@launch }
+                        ApiClient.instantCancel(orderId, reason = "no_show")
                             .onSuccess { order = it; actionError = null }
                             .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
+                        busy = false
                     }
                 }) { Text(appText("Да, не вышел", "Эйе, сыҡманы"), color = CanonRed, fontWeight = FontWeight.Bold) }
             },
@@ -7338,6 +7366,7 @@ private fun InstantReceiptReminder() {
 /** Открыть внешний навигатор к точке (B7a-3): Яндекс Навигатор → Яндекс Карты → любое geo:-приложение.
  *  Ничего не установлено → тихо ничего (кнопка не роняет экран). */
 private fun openNavigator(ctx: Context, lat: Double, lng: Double) {
+    if (taxiOrderMapPoint(lat, lng) == null) return
     val uris = listOf(
         "yandexnavi://build_route_on_map?lat_to=$lat&lon_to=$lng",
         "yandexmaps://maps.yandex.ru/?rtext=~$lat,$lng&rtt=auto",

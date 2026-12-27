@@ -23,7 +23,7 @@ from sqlmodel import Session, select
 
 from . import promo_ride
 from .config import settings
-from .models import Booking, InstantOrder, LedgerEntry, LedgerKind
+from .models import Booking, InstantOrder, LedgerEntry, LedgerKind, Payment
 from .timeutil import utcnow
 
 # Способы оплаты, при которых деньги идут ЧЕРЕЗ нас (начисляем водителю через ledger).
@@ -307,7 +307,7 @@ def promo_comp_ext_id(order_id: int) -> str:
 
 
 def post_promo_compensation(session: Session, driver_id: Optional[int], order_id: Optional[int],
-                            amount_kop: int) -> Optional[LedgerEntry]:
+                            amount_kop: int, *, commit: bool = True) -> Optional[LedgerEntry]:
     """Доплатить водителю остаток промо-скидки, который не влез в нашу комиссию.
 
     Скидку пассажиру оплачивает платформа: сначала своей комиссией, а если скидка оказалась
@@ -338,6 +338,9 @@ def post_promo_compensation(session: Session, driver_id: Optional[int], order_id
         note="Компенсация промокода пассажира",
     )
     session.add(entry)
+    if not commit:
+        session.flush()
+        return entry
     try:
         session.commit()
     except IntegrityError:
@@ -384,6 +387,14 @@ def _post_earn_and_fee(session: Session, driver_id: int, amount_kop: int, *,
             driver_id=driver_id, order_id=order_id, booking_id=booking_id,
             kind=LedgerKind.fee, amount_kop=-fee, note=label,
         ))
+
+
+def has_instant_online_attempt(session: Session, order_id: int) -> bool:
+    # Локальный canceled не подтверждает отмену ссылки в банке. Читаем без блокировки
+    # Payment: подтверждение банка берёт локи в обратном порядке, Payment → заказ.
+    return session.exec(
+        select(Payment.id).where(Payment.order_id == order_id, Payment.purpose == "ride").limit(1)
+    ).first() is not None
 
 
 def settle_instant_order(session: Session, order_id: int, method: str, amount_kop: int, *,
@@ -481,7 +492,6 @@ def reconcile(session: Session, date_from, date_to) -> dict:
     на ту же сумму → SUM(earn) должно совпасть с SUM(успешных безналичных Payment ride/booking).
     Расхождение (diff ≠ 0) = сигнал бага/пропущенного/двойного начисления → алерт (вешает Александр).
     Наличные в сверку НЕ входят (деньги мимо нас)."""
-    from .models import Payment
 
     def _in_period(col):
         return (col >= date_from, col <= date_to)

@@ -16,7 +16,7 @@ import { LoadingList, ErrorState, EmptyStateCard } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { MoneyLine, MoneySectionHeader, MoneyTotalsCard } from "../components/moneyUi";
 import { IconCar, IconCheck, IconChevron, IconTrend, IconWallet } from "../components/Icons";
-import { kopExactLabel, payMethodLabel, priceLabel, rubLabel } from "../utils/format";
+import { kopExactLabel, payMethodLabel, priceLabel } from "../utils/format";
 import { serverDate } from "../utils/serverTime";
 
 type Status = "loading" | "error" | "soon" | "ready";
@@ -109,17 +109,17 @@ export default function DriverTaxiRidesScreen() {
         )}
         {status === "ready" && data && data.rides.length > 0 && (
           <>
-            <MoneyTotalsCard label={appText("Чистыми за последние поездки", "Һуңғы сәфәрҙәр өсөн таҙа")} value={rubLabel(data.total_net_kop)}>
-              <MoneyLine icon={<IconWallet size={16} />} label={appText("Пассажиры заплатили", "Юлаусылар түләне")} value={priceLabel(data.total_price, ru)} />
+            <MoneyTotalsCard label={appText("Чистыми за последние поездки", "Һуңғы сәфәрҙәр өсөн таҙа")} value={kopExactLabel(data.total_net_kop)}>
+              <MoneyLine icon={<IconWallet size={16} />} label={appText("Стоимость поездок", "Сәфәрҙәр хаҡы")} value={priceLabel(data.total_price, ru)} />
               <MoneyLine
                 icon={<IconTrend size={16} />}
                 tone="warn"
                 label={appText("Комиссия Юлдаша", "Юлдаш комиссияһы")}
-                value={"− " + rubLabel(data.total_fee_kop)}
+                value={"− " + kopExactLabel(data.total_fee_kop)}
                 valueTone="warn"
               />
               <span className="money-card__rule" aria-hidden />
-              <MoneyLine icon={<IconCheck size={16} />} label={appText("Осталось тебе", "Һиңә ҡалды")} value={rubLabel(data.total_net_kop)} valueTone="green" />
+              <MoneyLine icon={<IconCheck size={16} />} label={appText("Осталось тебе", "Һиңә ҡалды")} value={kopExactLabel(data.total_net_kop)} valueTone="green" />
             </MoneyTotalsCard>
 
             <MoneySectionHeader

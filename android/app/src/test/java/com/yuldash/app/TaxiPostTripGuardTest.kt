@@ -45,6 +45,8 @@ class TaxiPostTripGuardTest {
         assertTrue(receipt.contains("Проблема с поездкой"))
         assertTrue(receipt.contains("ReportCategoryDialog("))
         assertTrue(receipt.contains("FileIncidentDialog("))
-        assertTrue(receipt.contains("PayOnlineCard("))
+        assertTrue(receipt.contains("TaxiPassengerReceiptPayment("))
+        val payment = source("TaxiPassengerReceiptPayment.kt")
+        assertTrue(payment.contains("PayOnlineCard("))
     }
 }

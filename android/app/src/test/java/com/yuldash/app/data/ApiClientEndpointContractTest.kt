@@ -87,6 +87,67 @@ class ApiClientEndpointContractTest {
     }
 
     @Test
+    fun setInstantStopSendsVisibleRevisionAndReturnsUpdatedOrder() = runBlocking {
+        val shown = JSONObject("""{"id":1,"standing":true,"stop_revision":0}""").toInstantOrderDto()
+        server.enqueue(MockResponse().setBody(
+            """{"ok":true,"standing":false,"order":{"id":1,"driver_id":11,"status":"onboard","standing":false,"stop_revision":1}}""",
+        ))
+        val order = ApiClient.setInstantStop(
+            shown.id, !shown.standing, shown.stopRevision, ApiClient.queueSessionGeneration(),
+        ).getOrThrow()
+        val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("PUT", request.method)
+        assertEquals("/instant/orders/1/stop", request.path)
+        val sent = JSONObject(request.body.readUtf8())
+        assertEquals(false, sent.get("standing"))
+        assertEquals(0, sent.get("expected_stop_revision"))
+        assertEquals(2, sent.length())
+        assertEquals(false, order.standing)
+        assertEquals(1, order.stopRevision)
+    }
+
+    @Test
+    fun setInstantStopNeverSendsOrdersWithoutAUsableStopRevision() = runBlocking {
+        val generation = ApiClient.queueSessionGeneration()
+        val legacy = JSONObject("""{"id":1,"standing":false}""").toInstantOrderDto()
+        assertNull(legacy.stopRevision)
+        assertTrue(ApiClient.setInstantStop(legacy.id, true, legacy.stopRevision, generation).isFailure)
+        for (invalid in listOf("null", "-1", "\"0\"", "0.5", "2147483648")) {
+            val order = JSONObject("""{"id":1,"stop_revision":$invalid}""").toInstantOrderDto()
+            assertNull("stop_revision=$invalid", order.stopRevision)
+            assertTrue(ApiClient.setInstantStop(order.id, true, order.stopRevision, generation).isFailure)
+        }
+        assertTrue(ApiClient.setInstantStop(1, true, Int.MAX_VALUE, generation).isFailure)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun setInstantStopRejectsUnexpectedRevisionDriverOrStatus() = runBlocking {
+        val generation = ApiClient.queueSessionGeneration()
+        val valid = """{"id":1,"driver_id":11,"status":"onboard","standing":true,"stop_revision":3}"""
+        for ((field, replacement) in listOf(
+            "\"stop_revision\":3" to "\"stop_revision\":2",
+            "\"driver_id\":11" to "\"driver_id\":12",
+            "\"status\":\"onboard\"" to "\"status\":\"done\"",
+        )) {
+            val order = valid.replace(field, replacement)
+            server.enqueue(MockResponse().setBody("""{"ok":true,"standing":true,"order":$order}"""))
+            val error = ApiClient.setInstantStop(1, true, 2, generation).exceptionOrNull()
+            assertTrue("Ответ принят с $replacement", error is IllegalArgumentException)
+            assertEquals("PUT", requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).method)
+        }
+    }
+
+    @Test
+    fun setInstantStopDoesNotFallBackToToggleOnConflict() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"detail":"stop_changed"}"""))
+        val error = ApiClient.setInstantStop(1, true, 2, ApiClient.queueSessionGeneration()).exceptionOrNull()
+        assertEquals(409, (error as? ApiException)?.status)
+        assertEquals(1, server.requestCount)
+        assertEquals("PUT", requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).method)
+    }
+
+    @Test
     fun controlCallReviewSendsTheRevisionSeenInTheAdminQueue() = runBlocking {
         server.enqueue(MockResponse().setBody("""[{"id":47,"type":"control_call_review","control_call_review_revision":3}]"""))
         val review = ApiClient.adminIncidents("under_review").getOrThrow().single()
@@ -377,9 +438,19 @@ class ApiClientEndpointContractTest {
         Ep("instantAccept", "POST", "/instant/orders/1/accept",
             okBody = """{"id":1,"role":"driver","status":"accepted"}""",
             strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantAccept(id = 1) },
-        Ep("instantArrived", "POST", "/instant/orders/1/arrived") { ApiClient.instantArrived(id = 1) },
-        Ep("instantOnboard", "POST", "/instant/orders/1/onboard") { ApiClient.instantOnboard(id = 1) },
-        Ep("instantDone", "POST", "/instant/orders/1/done") { ApiClient.instantDone(id = 1) },
+        Ep("instantArrived", "POST", "/instant/orders/1/arrived",
+            okBody = """{"id":1,"role":"driver","status":"arriving"}""",
+            strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantArrived(id = 1) },
+        Ep("instantOnboard", "POST", "/instant/orders/1/onboard",
+            okBody = """{"id":1,"role":"driver","status":"onboard"}""",
+            strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantOnboard(id = 1) },
+        Ep("instantDone", "POST", "/instant/orders/1/done",
+            okBody = """{"id":1,"role":"driver","status":"done"}""",
+            strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantDone(id = 1) },
+        Ep("setInstantStop", "PUT", "/instant/orders/1/stop",
+            okBody = """{"ok":true,"standing":true,"order":{"id":1,"driver_id":11,"status":"onboard","standing":true,"stop_revision":3}}""",
+            strictEmptyReason = "Без заказа с ревизией остановку нельзя считать обновлённой",
+        ) { ApiClient.setInstantStop(1, true, 2, ApiClient.queueSessionGeneration()) },
         Ep("scheduleInstantOrder", "POST", "/instant/scheduled/v2") { ApiClient.scheduleInstantOrder(maxPriceKop = 25000, fromLat = 1.0, fromLng = 1.0, toLat = 1.0, toLng = 1.0, scheduledAt = "x") },
         Ep("getScheduledOrders", "GET", "/instant/scheduled") { ApiClient.getScheduledOrders() },
         Ep("activateScheduledOrder", "POST", "/instant/scheduled/1/activate",

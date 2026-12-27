@@ -14,6 +14,21 @@ import com.yuldash.app.data.*
 import kotlinx.coroutines.delay
 import org.json.JSONArray
 
+// Два выбора одного пина — разные запросы. Каждая точка владеет своей подписью.
+internal class TaxiPinLabel(private val generation: Long) {
+    private var revision = 0L
+    fun invalidate() { revision++ }
+
+    fun request(applyLabel: (String) -> Unit): (String) -> Unit {
+        val selected = ++revision
+        return { address ->
+            if (selected == revision && address.isNotBlank() && ApiClient.isCurrentSession(generation)) {
+                applyLabel(address)
+            }
+        }
+    }
+}
+
 internal val InstantPointStateSaver = Saver<MutableState<Point?>, DoubleArray>(
     save = { state -> state.value?.let { doubleArrayOf(it.latitude, it.longitude) } ?: doubleArrayOf() },
     restore = { saved -> mutableStateOf(saved.takeIf { it.size == 2 }?.let { Point(it[0], it[1]) }) },

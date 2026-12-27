@@ -26,7 +26,7 @@ from ..config import settings
 from ..db import get_session
 from ..debt import ledger_note_text
 from ..errors import herr
-from ..ledger import (PayoutError, driver_balance, ledger_entries, owed_to_platform_kop,
+from ..ledger import (PayoutError, driver_balance, has_instant_online_attempt, ledger_entries, owed_to_platform_kop,
                       payable_balance, reconcile, request_payout, _reversal_ext_id)
 from ..models import (
     Booking, BookingStatus, DriverProfile, InstantOrder, InstantOrderStatus,
@@ -41,6 +41,7 @@ router = APIRouter(tags=["wallet"])
 
 # Способы оплаты, которые принимает пассажир на экране «Оплата».
 _METHODS = ("cash", "card", "sbp")
+_CHECKED_TAXI_CASH = "cash_if_clear"
 
 
 class PayIn(BaseModel):
@@ -222,7 +223,10 @@ def pay_instant_order(order_id: int, body: PayIn, user: User = Depends(current_u
         raise herr(409, "У заказа нет водителя", "Заказдың водителе юҡ")
     if order.paid:                                        # идемпотентно: повторная оплата не начисляет второй раз
         return {"status": "already_paid", "method": order.payment_method}
-    _guard_method(body.method)
+    # Старый узел отклонит эту команду. Дополнительное поле запроса он бы просто пропустил.
+    checked_cash = body.method == _CHECKED_TAXI_CASH
+    method = "cash" if checked_cash else body.method
+    _guard_method(method)
     # Пассажир платит цену МИНУС скидку по промокоду (её оплачивает платформа своей комиссией,
     # см. app/promo_ride.py) — без этого промокод молча пропадал бы при оплате картой.
     from .. import promo_ride
@@ -233,7 +237,13 @@ def pay_instant_order(order_id: int, body: PayIn, user: User = Depends(current_u
         # ни карте/СБП (ЮKassa отклонит "0.00" → вечный pending), ни даже "налом" (нечего
         # передавать из рук в руки, а order.paid=True на пустом месте маскирует эту скидку).
         raise herr(409, "У заказа нет суммы к оплате", "Заказда түләргә сумма юҡ")
-    if body.method == "cash":
+    if method == "cash":
+        if checked_cash and has_instant_online_attempt(session, order_id):
+            raise herr(
+                409, "Проверь онлайн-оплату перед расчётом наличными.",
+                "Наличный менән иҫәпләшер алдынан онлайн түләүҙе тикшер.",
+                code="taxi_online_payment_open",
+            )
         from .. import ledger
         result = ledger.settle_instant_order(session, order.id, "cash", amount_kop)
         if result != "settled":
@@ -241,9 +251,10 @@ def pay_instant_order(order_id: int, body: PayIn, user: User = Depends(current_u
             # ждала тапа) — честный ответ «уже оплачено», а не «оплачено налом» поверх чужих
             # денег: человек иначе отдал бы наличные водителю второй раз.
             return {"status": "already_paid", "method": order.payment_method}
-        _cancel_own_pending_cashless(session, user.id, order_id=order.id)
+        if not checked_cash:
+            _cancel_own_pending_cashless(session, user.id, order_id=order.id)
         return {"status": "paid", "method": "cash"}
-    return _pay_cashless(session, user, purpose="ride", amount_kop=amount_kop, method=body.method,
+    return _pay_cashless(session, user, purpose="ride", amount_kop=amount_kop, method=method,
                          description=f"Юлдаш · поездка #{order.id}", order_id=order.id)
 
 

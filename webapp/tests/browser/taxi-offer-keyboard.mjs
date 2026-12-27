@@ -42,7 +42,7 @@ async function run(browser, lang, theme, resolution, height = 750) {
   const expiredAccept = resolution === "slow-503-expired";
   const nextOffer = resolution === "slow-409-next";
   const retry = resolution === "slow-503";
-  const accepted = ["accepted", "slow-200", "slow-503"].includes(resolution);
+  const accepted = ["accepted", "slow-200", "slow-503", "slow-503-expired"].includes(resolution);
   const acceptGate = Promise.withResolvers();
   let stalePoll = null;
   let expiryPoll = null;
@@ -87,7 +87,9 @@ async function run(browser, lang, theme, resolution, height = 750) {
           await acceptGate.promise;
           if (resolution === "slow-503" || expiredAccept) {
             if (expiredAccept) offer = null;
-            return route.fulfill({ status: 503, json: { detail: "Fixture" } });
+            return route.fulfill({ status: 503, json: { detail: expiredAccept ? "Fixture" : {
+              code: "pickup_position_unavailable", ru: "Обнови геопозицию", ba: "Урыныңды яңырт",
+            } } });
           }
           if (resolution === "slow-403") {
             offer = null;
@@ -204,7 +206,7 @@ async function run(browser, lang, theme, resolution, height = 750) {
     const acceptingOffer = resolution !== "expiry";
     const acceptPath = "/instant/orders/701/accept";
     const declinePath = "/instant/orders/701/decline";
-    const path = !acceptingOffer || expiredAccept ? declinePath : acceptPath;
+    const path = acceptingOffer ? acceptPath : declinePath;
     if (acceptingOffer) {
       await page.keyboard.press("Tab");
       await assertFocus(accept);
@@ -241,10 +243,20 @@ async function run(browser, lang, theme, resolution, height = 750) {
         assert.deepEqual(changes, [acceptPath], "Timer must not decline an unresolved acceptance");
       }
       const response = waitForPost(acceptPath);
-      const automaticDecline = expiredAccept ? waitForPost(declinePath) : null;
       acceptGate.resolve();
       assert.equal((await response).status(), Number(resolution.split("-")[1]));
-      if (automaticDecline) assert.equal((await automaticDecline).status(), 200);
+      if (expiredAccept) {
+        await dialog.waitFor({ state: "detached" });
+        const check = page.getByRole("button", { name: lang === "ru" ? "Проверить ещё раз" : "Ҡабат тикшерергә" });
+        await check.waitFor();
+        assert.deepEqual(changes, [acceptPath], "Uncertain acceptance cannot trigger an automatic decline");
+        await assertFocus(page.getByRole("status").filter({ hasText: lang === "ru" ? "Пока не удалось" : "Заказдың" }));
+        active = { ...presentedOffer, role: "driver", driver_id: 19, status: "accepted",
+          passenger_name: "Синтетический пассажир", driver_fee_percent: 15 };
+        await page.keyboard.press("Tab");
+        await assertFocus(check);
+        await page.keyboard.press("Enter");
+      }
       if (retry) {
         const note = dialog.getByRole("status");
         await note.waitFor();
@@ -272,7 +284,7 @@ async function run(browser, lang, theme, resolution, height = 750) {
       ]);
       assert.equal(response.status(), resolution === "accept" ? 409 : 200);
     }
-    const expectedChanges = retry || expiredAccept ? [acceptPath, path] : [path];
+    const expectedChanges = retry ? [acceptPath, path] : [path];
     await dialog.waitFor({ state: "detached" });
     if (accepted) {
       const heading = page.getByRole("heading", { name: lang === "ru" ? "Поездка" : "Сәфәр", exact: true, level: 1 });
@@ -296,12 +308,11 @@ async function run(browser, lang, theme, resolution, height = 750) {
       await heading.waitFor();
       assert.equal(await heading.evaluate(el => el === document.activeElement), false,
         "Restoring an active trip is not a new acceptance and must not move focus");
-    } else if (resolution === "accept" || resolution === "slow-409" || resolution === "slow-403" || expiredAccept || nextOffer) {
+    } else if (resolution === "accept" || resolution === "slow-409" || resolution === "slow-403" || nextOffer) {
       const lost = resolution === "slow-403"
         ? (lang === "ru" ? "Ты не на линии" : "Һин линияла түгел")
         : (lang === "ru" ? "Условия заказа больше не подходят" : "Заказ шарттары башҡа тура килмәй");
-      const unavailable = lang === "ru" ? "Не удалось взять заказ" : "Заказды алып булманы";
-      const note = page.getByRole("status").filter({ hasText: expiredAccept ? unavailable : lost });
+      const note = page.getByRole("status").filter({ hasText: lost });
       // Exercise the old modal's close / return-focus path before pressing Enter again.
       for (const key of ["Enter", "Space"]) await page.keyboard.press(key);
       await page.clock.runFor(250);

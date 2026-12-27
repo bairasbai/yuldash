@@ -17,6 +17,7 @@ from ..antifraud import moderate_open_text
 from ..config import settings as app_settings
 from ..db import get_session
 from ..errors import herr
+from ..ledger import has_instant_online_attempt
 from ..middleware import user_over_limit
 from ..models import (DriverProfile, InstantOrder, InstantOrderStatus as S, PriceComplaint,
                       Rating, Settlement, TaxiApplication, User)
@@ -45,7 +46,14 @@ router = APIRouter(tags=["instant"])
 def _guard_taxi_not_blocked(session: Session, driver_id: int) -> None:
     """Долг по комиссии просрочен / выше порога → водитель НЕ может возить такси.
     ПОПУТКА (плановые Ride/Booking) этим не затрагивается — там своего долга нет."""
-    if debt_mod.taxi_block_reason(session, driver_id) is not None:
+    reason = debt_mod.taxi_block_reason(session, driver_id)
+    if reason in {"declare_stale", "declare_abuse"}:
+        raise herr(
+            403,
+            "Перевод комиссии не подтверждён. Напиши в поддержку.",
+            "Комиссия өсөн күсереү раҫланмаған. Ярҙам хеҙмәтенә яҙ.",
+        )
+    if reason is not None:
         raise herr(403, debt_mod.TAXI_BLOCKED_MSG, debt_mod.TAXI_BLOCKED_MSG_BA)
 
 
@@ -1419,21 +1427,33 @@ def _waypoints(session, order_id, user, body, *, preview):
     return {**quote, "applied": True, "order": isv.order_payload(session, order, user)}
 
 
-@router.post("/instant/orders/{order_id}/stop")
-def toggle_stop(order_id: int, user: User = Depends(current_user),
-                session: Session = Depends(get_session)):
-    """Водитель отмечает «Стоим» на остановке и «Поехали», когда тронулись.
+class StopIn(BaseModel):
+    standing: bool = Field(strict=True)
+    expected_stop_revision: int = Field(ge=0, strict=True)
 
-    Кнопкой, а не автоматом по координатам: машина, застрявшая в пробке у светофора рядом
-    с остановкой, начала бы «зарабатывать» сама, а разбираться потом пришлось бы пассажиру.
-    Нажал — оба видят, что счётчик пошёл: те же правила, что при подаче.
-    """
-    order = session.get(InstantOrder, order_id)
-    if not order or order.driver_id != user.id:
+
+def _locked_driver_stop(session: Session, order_id: int, driver_id: int) -> InstantOrder:
+    order = _locked_order(session, order_id)
+    if not order or order.driver_id != driver_id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.status != S.onboard:
         raise herr(409, "Так можно только в поездке", "Былай тик сәфәр барышында була")
-    order = isv.toggle_stop(session, order)
+    return order
+
+
+@router.post("/instant/orders/{order_id}/stop")
+def toggle_stop(order_id: int, user: User = Depends(current_user),
+                session: Session = Depends(get_session)):
+    order = isv.toggle_stop(session, _locked_driver_stop(session, order_id, user.id))
+    return {"ok": True, "standing": order.stop_started_at is not None,
+            "order": isv.order_payload(session, order, user)}
+
+
+@router.put("/instant/orders/{order_id}/stop")
+def set_stop(order_id: int, body: StopIn, user: User = Depends(current_user),
+             session: Session = Depends(get_session)):
+    order = _locked_driver_stop(session, order_id, user.id)
+    order = isv.set_stop(session, order, standing=body.standing, expected_revision=body.expected_stop_revision)
     return {"ok": True, "standing": order.stop_started_at is not None,
             "order": isv.order_payload(session, order, user)}
 
@@ -1478,7 +1498,7 @@ def passenger_done(order_id: int, user: User = Depends(current_user),
     оплаты НЕ делаем срочным и оставляем след для админа — водитель мог быть без связи, и
     короткий срок сработал бы как молчаливая блокировка за то, чего он не видел.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.passenger_id != user.id:
@@ -1490,12 +1510,15 @@ def passenger_done(order_id: int, user: User = Depends(current_user),
                    "Сәфәр әле бара — водитель тамамлар")
     # Переход выполняем от имени водителя: это его шаг, он его просто не сделал. Так вся
     # денежная логика (цена, ожидание, остановки) остаётся одна на оба пути закрытия.
-    order = isv.transition(session, order_id, isv.Actor.driver, S.done, order.driver_id)
-    debt = debt_mod.accrue_for_order(session, order, pay_now_allowed=False)
-    if debt is not None and not debt.note:
-        debt.note = "Поездку закрыл пассажир (водитель не нажал «Завершил»)"
-        session.add(debt)
-        session.commit()
+    debt = None
+
+    def accrue(finished: InstantOrder) -> None:
+        nonlocal debt
+        debt = debt_mod.accrue_for_order(session, finished, pay_now_allowed=False, commit=False)
+        if debt is not None and not debt.note:
+            debt.note = "Поездку закрыл пассажир (водитель не нажал «Завершил»)"
+
+    order = isv.transition(session, order_id, isv.Actor.driver, S.done, order.driver_id, before_commit=accrue)
     # Предупредить о близком блоке — можно и нужно: это не требование заплатить сейчас,
     # а шанс не проснуться отключённым. Срочный пуш «плати немедленно» намеренно НЕ шлём.
     isv.notify_debt_near_block(session, debt)
@@ -1581,6 +1604,9 @@ def order_receipt(order_id: int, user: User = Depends(current_user),
         "my_stars": int(my_rating.stars) if my_rating else 0,
         "my_rating_tags": (my_rating.tags or "") if my_rating else "",
     }
+
+    if role == "passenger" and not order.paid and payable > 0 and driver is not None:
+        body["cash_mark_available"] = not has_instant_online_attempt(session, order.id)
 
     # Комиссию видит ТОЛЬКО водитель — он её реально платит. Пассажиру её показывать нельзя:
     # в Модели А он платит водителю напрямую, наши 15% через него не проходят, и строка
@@ -1833,7 +1859,7 @@ def cash_received(order_id: int, user: User = Depends(current_user),
     Раньше отметить оплату мог ТОЛЬКО пассажир: он вышел из машины и закрыл приложение —
     и заказ навсегда оставался «не оплачен», а в отчётах зияла дыра (аудит 2026-07-26).
     Деньги при этом мимо платформы (Модель А) — ledger не двигаем, только фиксируем факт."""
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.driver_id != user.id:
@@ -1845,7 +1871,11 @@ def cash_received(order_id: int, user: User = Depends(current_user),
         return {"status": "already_paid", "method": order.payment_method}
     from .. import ledger
     amount_kop = promo_ride.payable_kop(order)   # наличными водитель берёт цену МИНУС скидку
-    ledger.settle_instant_order(session, order.id, "cash", amount_kop)
+    result = ledger.settle_instant_order(session, order.id, "cash", amount_kop)
+    if result == "already":
+        return {"status": "already_paid", "method": order.payment_method}
+    if result != "settled":
+        raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
     return {"status": "paid", "method": "cash", "amount_kop": amount_kop}
 
 

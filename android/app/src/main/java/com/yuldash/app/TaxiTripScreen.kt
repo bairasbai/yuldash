@@ -261,8 +261,8 @@ private fun TaxiTripContent(
                     mapContent(m)
                 } else {
                     InstantRouteMap(
-                        from = Point(order.fromLat, order.fromLng),
-                        to = Point(order.toLat, order.toLng),
+                        from = taxiOrderMapPoint(order.fromLat, order.fromLng),
+                        to = taxiOrderMapPoint(order.toLat, order.toLng),
                         modifier = m,
                         car = carPoint,
                         carBearing = carBearing,

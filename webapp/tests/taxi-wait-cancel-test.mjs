@@ -219,7 +219,7 @@ await historyCheck.test("Предзаказ остаётся в списке п�
       timer.fn();
     }
   };
-  const row = { id: 21, from_text: "Точка А", to_text: "Точка Б", status: "scheduled", scheduled_at: "2030-03-01T14:00:00Z" };
+  const row = { id: 21, role: "passenger", from_text: "Точка А", to_text: "Точка Б", status: "scheduled", scheduled_at: "2030-03-01T14:00:00Z" };
   const h = globalThis.__scheduled = {
     owner: "one", gets: [], posts: [], routes: [],
     get(path) {
