@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Callable, Optional
 
-from sqlalchemy import update
+from sqlalchemy import case, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
@@ -2955,10 +2955,10 @@ def _reassign_after_driver_cancel(session: Session, order_id: int,
             r = _redis()
             r.sadd(_tried_key(order_id), int(cancelled_driver_id))
             r.expire(_tried_key(order_id), 3600)
-        except Exception:  # noqa: BLE001 — Redis лёг: хуже, чем «повторно предложим», не будет
+        except Exception:  # noqa: BLE001 — ближайший подбор исключает этого водителя явно
             pass
     _notify_reassign(session, order)
-    return try_offer_next(session, order)
+    return try_offer_next(session, order, withdrawn_driver=cancelled_driver_id)
 
 
 # ============================ Matcher (подбор + офферы) ============================
@@ -3540,6 +3540,10 @@ def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool 
     из фоновой пачки воскрешал заказ, который водитель уже принял (заказ отбирался у него
     посреди подачи) или который пассажир уже отменил."""
     driver, offered_at, expires_at = expected_offer or _offer_version(order)
+    now = utcnow()
+    # В очереди начинается новый проход. Просроченный таймер прежнего прохода
+    # не должен отдать эту же машину между подтверждением отказа и подбором.
+    searching_at = case((InstantOrder.wait_until > now, now), else_=InstantOrder.searching_at)
     result = session.execute(
         update(InstantOrder)
         # Пока шёл запрос, тот же заказ могли предложить снова, даже тому же водителю.
@@ -3547,7 +3551,7 @@ def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool 
                InstantOrder.current_offer_driver_id == driver,
                InstantOrder.offered_at == offered_at,
                InstantOrder.offer_expires_at == expires_at)
-        .values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None)
+        .values(status=S.searching, searching_at=searching_at, current_offer_driver_id=None, offer_expires_at=None)
     )
     if result.rowcount and before_commit is not None:
         before_commit()
@@ -3555,7 +3559,7 @@ def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool 
     order = session.get(InstantOrder, order.id)
     if result.rowcount == 0:
         return order        # заказ уже не в оффере (принят/отменён/закрыт) — не трогаем
-    return try_offer_next(session, order, notify)
+    return try_offer_next(session, order, notify, withdrawn_driver=driver)
 
 
 def reconcile_offer(session: Session, order: InstantOrder) -> InstantOrder:
