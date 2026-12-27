@@ -1,17 +1,216 @@
+"use client";
+
+import { useEffect, useSyncExternalStore } from "react";
 import { METRIKA_ID } from "./config";
 
-// Отправка цели в Яндекс.Метрику. Срабатывает только если Метрика подключена
-// (METRIKA_ID задан и скрипт загружен). Иначе — тихо ничего не делает.
-export function track(goal: string) {
-  if (!METRIKA_ID) return;
+type Choice = "allow" | "deny";
+type Ym = ((...args: unknown[]) => void) & { a?: unknown[][]; l?: number };
+
+const CHOICE_KEY = "yuldash_analytics_choice";
+const CHOICE_EVENT = "yuldash-analytics-change";
+const counterId = Number(METRIKA_ID);
+const disableCounterKey = `disableYaCounter${counterId}`;
+export const analyticsEnabled = Number.isSafeInteger(counterId) && counterId > 0;
+
+type MetrikaWindow = Window & { ym?: Ym };
+
+let deniedInPage = false;
+let settingsTrigger: HTMLElement | null = null;
+let settingsOpen = false;
+let counterActive = false;
+let tagLoaded = false;
+let metrikaTag: HTMLScriptElement | null = null;
+let ownQueue: Ym | undefined;
+
+function parseChoice(value: string | null): Choice | null {
+  return value === "allow" || value === "deny" ? value : null;
+}
+
+function getChoice(): Choice | null {
+  if (typeof window === "undefined") return null;
+  if (deniedInPage) return "deny";
   try {
-    const ym = (window as unknown as { ym?: unknown }).ym;
-    // typeof-проверка (не только optional-chaining): на localhost/без сети ym может
-    // существовать, но ещё не быть функцией → иначе TypeError.
-    if (typeof ym === "function") {
-      (ym as (...a: unknown[]) => void)(Number(METRIKA_ID), "reachGoal", goal);
-    }
+    if (window.sessionStorage.getItem(CHOICE_KEY) === "deny") return "deny";
   } catch {
-    /* no-op */
+    // Local storage can remain available when tab storage is blocked.
   }
+  try {
+    return parseChoice(window.localStorage.getItem(CHOICE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function subscribe(listener: () => void) {
+  function onStorage(event: StorageEvent) {
+    if (event.key !== CHOICE_KEY && event.key !== null) return;
+    try {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+    } catch {
+      // Read the current preference again even if local storage is now inaccessible.
+    }
+    listener();
+  }
+  window.addEventListener(CHOICE_EVENT, listener);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(CHOICE_EVENT, listener);
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+export function useAnalyticsChoice() {
+  return useSyncExternalStore(subscribe, getChoice, (): Choice | null | undefined => undefined);
+}
+
+export function useAnalyticsSettingsOpen() {
+  return useSyncExternalStore(subscribe, () => settingsOpen, () => false);
+}
+
+export function openAnalyticsSettings(trigger: HTMLElement) {
+  settingsTrigger = trigger;
+  settingsOpen = true;
+  window.dispatchEvent(new Event(CHOICE_EVENT));
+}
+
+export function closeAnalyticsSettings() {
+  const trigger = settingsTrigger;
+  settingsTrigger = null;
+  settingsOpen = false;
+  window.dispatchEvent(new Event(CHOICE_EVENT));
+  if (trigger?.isConnected) trigger.focus();
+}
+
+export function setAnalyticsChoice(choice: Choice): boolean {
+  let saved = false;
+  try {
+    window.localStorage.setItem(CHOICE_KEY, choice);
+    saved = true;
+  } catch {
+    if (choice === "deny") {
+      try {
+        window.localStorage.removeItem(CHOICE_KEY);
+      } catch {
+        // Keep the denial in this document even if both storage writes fail.
+      }
+    }
+  }
+  if (saved || choice === "deny") deniedInPage = !saved;
+
+  try {
+    if (!saved && choice === "deny") window.sessionStorage.setItem(CHOICE_KEY, "deny");
+    else if (saved && choice === "allow") window.sessionStorage.removeItem(CHOICE_KEY);
+  } catch {
+    // An in-page denial still applies when all storage writes are blocked.
+  }
+
+  const applied = saved && getChoice() === choice;
+  if (applied) closeAnalyticsSettings();
+  else {
+    settingsOpen = true;
+    window.dispatchEvent(new Event(CHOICE_EVENT));
+  }
+  return applied;
+}
+
+function callCounter(command: "init" | "destruct" | "reachGoal", ...args: unknown[]) {
+  const ym = (window as MetrikaWindow).ym;
+  if (typeof ym !== "function" || ym === ownQueue) return false;
+  try {
+    ym(counterId, command, ...args);
+    return true;
+  } catch {
+    // Аналитику можно заблокировать в браузере; основное действие продолжает работать.
+    return false;
+  }
+}
+
+function discardTag() {
+  const tag = metrikaTag;
+  metrikaTag = null;
+  if (tag) {
+    tag.onload = null;
+    tag.onerror = null;
+    tag.remove();
+  }
+
+  const metrikaWindow = window as MetrikaWindow;
+  if (ownQueue && metrikaWindow.ym === ownQueue) delete metrikaWindow.ym;
+  ownQueue = undefined;
+}
+
+function syncCounter() {
+  if (!analyticsEnabled) return;
+  const metrikaWindow = window as MetrikaWindow;
+  const allowed = getChoice() === "allow";
+  if (!allowed) {
+    if (counterActive) {
+      counterActive = false;
+      callCounter("destruct");
+    }
+    Reflect.set(metrikaWindow, disableCounterKey, true);
+    discardTag();
+    return;
+  }
+
+  Reflect.set(metrikaWindow, disableCounterKey, false);
+  if (tagLoaded) {
+    if (!counterActive) {
+      counterActive = callCounter("init", {
+        clickmap: true,
+        trackLinks: true,
+        accurateTrackBounce: true,
+        webvisor: false,
+        defer: true,
+      });
+    }
+    return;
+  }
+
+  if (metrikaTag) return;
+  if (typeof metrikaWindow.ym !== "function") {
+    const queue: Ym = (...args) => { queue.a?.push(args); };
+    queue.a = [];
+    queue.l = Date.now();
+    metrikaWindow.ym = ownQueue = queue;
+  }
+  const script = document.createElement("script");
+  script.async = true;
+  script.src = "https://mc.yandex.ru/metrika/tag.js";
+  script.onload = () => {
+    if (metrikaTag !== script) return;
+    if (typeof metrikaWindow.ym !== "function" || metrikaWindow.ym === ownQueue) {
+      discardTag();
+      return;
+    }
+    tagLoaded = true;
+    syncCounter();
+  };
+  script.onerror = () => {
+    if (metrikaTag === script) discardTag();
+  };
+  metrikaTag = script;
+  document.head.append(script);
+}
+
+export function LandingAnalytics() {
+  useEffect(() => {
+    syncCounter();
+    const unsubscribe = subscribe(syncCounter);
+    window.addEventListener("pageshow", syncCounter);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("pageshow", syncCounter);
+    };
+  }, []);
+  return null;
+}
+
+export function track(goal: string) {
+  if (!counterActive) return;
+  if (getChoice() !== "allow") {
+    syncCounter();
+    return;
+  }
+  callCounter("reachGoal", goal);
 }

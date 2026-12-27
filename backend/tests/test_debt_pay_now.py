@@ -12,7 +12,7 @@
 - предупреждение: короткий срок блокирует только того, у кого был шанс о нём узнать, а долг,
   подошедший к порогу, сообщает о себе ДО блокировки и ровно один раз.
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlmodel import Session
 
@@ -28,9 +28,8 @@ TZ = 5  # Уфа, UTC+5 (settings.local_tz_offset_hours)
 
 
 def _utc_at_local_hour(hour: int):
-    """Наивный UTC-момент, которому в Уфе соответствует ровно `hour` часов."""
-    base = utcnow().replace(minute=0, second=0, microsecond=0)
-    return base.replace(hour=(hour - TZ) % 24)
+    """Наивный UTC-момент для заданного часа 1 января 2027 года в Уфе."""
+    return datetime(2027, 1, 1, hour) - timedelta(hours=TZ)
 
 
 # ------------------------------ размер комиссии решает срок ------------------------------
@@ -65,8 +64,7 @@ def test_night_ride_is_not_due_before_morning(monkeypatch):
     _quiet_on(monkeypatch)
     night = _utc_at_local_hour(1)
     due = debt_mod._due_at(night, settings.debt_now_threshold_kop)
-    local_due_hour = (due + timedelta(hours=TZ)).hour
-    assert local_due_hour == settings.quiet_hours_to + settings.debt_now_grace_hours
+    assert due == _utc_at_local_hour(settings.quiet_hours_to) + timedelta(hours=settings.debt_now_grace_hours)
     assert due > night + timedelta(hours=settings.debt_now_grace_hours)
     # И всё же это по-прежнему «сразу», а не недельный цикл.
     assert due - night < timedelta(days=1)
@@ -181,25 +179,14 @@ def test_ride_finished_exactly_at_morning_starts_the_clock_at_once(monkeypatch):
 # Ни один из них наружу не сообщает — значит блокировать по трём часам можно только того,
 # у кого был шанс о них узнать.
 
-_order_no = {"n": 9000}
-
-
-def _owe(driver_id, *, created, due, amount=50000, status=DebtStatus.unpaid):
-    """Долг за НАСТОЯЩИЙ завершённый заказ: у долга внешний ключ на заказ, и выдуманный
-    номер база не примет. Заодно тест идёт тем же путём, что живые деньги."""
-    _order_no["n"] += 1
-    n = _order_no["n"]
+def _owe(user_factory, driver_id, *, created, due, amount=50000, status=DebtStatus.unpaid):
+    """Сохранить долг с внешним ключом на завершённый тестовый заказ."""
+    passenger = user_factory("Пассажир")
     with Session(engine) as s:
-        pax = User(phone=f"tg-debt-pax-{n}", name="Пассажир", telegram_id=f"debtpax{n}",
-                   verified=True)
-        s.add(pax)
-        s.commit()
-        s.refresh(pax)
-        order = InstantOrder(passenger_id=pax.id, driver_id=driver_id,
+        order = InstantOrder(passenger_id=passenger["id"], driver_id=driver_id,
                              status=InstantOrderStatus.done, price_estimate=500, price_final=500)
         s.add(order)
-        s.commit()
-        s.refresh(order)
+        s.flush()
         s.add(CommissionDebt(driver_id=driver_id, order_id=order.id, amount_kop=amount,
                              week="2026-W34", created_at=created, due_at=due, status=status))
         s.commit()
@@ -222,7 +209,7 @@ def test_short_deadline_does_not_block_a_driver_who_could_not_know(user_factory)
     """Предупреждение не дошло, в приложение водитель не заходил — тихой блокировки быть не должно."""
     drv = user_factory("ДолгНеЗнал", role=UserRole.driver)
     started = utcnow() - timedelta(hours=5)
-    _owe(drv["id"], created=started, due=started + timedelta(hours=3))
+    _owe(user_factory, drv["id"], created=started, due=started + timedelta(hours=3))
     _last_seen(drv["id"], started - timedelta(hours=1))       # был до поездки, после — ни разу
     assert _reason(drv["id"]) is None
 
@@ -231,7 +218,7 @@ def test_short_deadline_blocks_when_the_driver_has_been_in_the_app(user_factory)
     """А вот заходил после поездки — значит требование видел, и три часа работают."""
     drv = user_factory("ДолгЗнал", role=UserRole.driver)
     started = utcnow() - timedelta(hours=5)
-    _owe(drv["id"], created=started, due=started + timedelta(hours=3))
+    _owe(user_factory, drv["id"], created=started, due=started + timedelta(hours=3))
     _last_seen(drv["id"], started + timedelta(minutes=10))
     assert _reason(drv["id"]) == "overdue"
 
@@ -240,7 +227,7 @@ def test_weekly_deadline_blocks_even_if_the_driver_never_came_back(user_factory)
     """Лазейки «не заходи — не заблокируют» нет: недельный срок работает как работал."""
     drv = user_factory("ДолгНеделя", role=UserRole.driver)
     started = utcnow() - timedelta(days=10)
-    _owe(drv["id"], created=started, due=started + timedelta(days=settings.debt_due_days))
+    _owe(user_factory, drv["id"], created=started, due=started + timedelta(days=settings.debt_due_days))
     _last_seen(drv["id"], started - timedelta(days=1))
     assert _reason(drv["id"]) == "overdue"
 
@@ -252,7 +239,7 @@ def test_batch_check_judges_exactly_like_the_single_gate(user_factory):
     loud = user_factory("ПакетЗнал", role=UserRole.driver)
     started = utcnow() - timedelta(hours=5)
     for drv, seen in ((quiet, started - timedelta(hours=1)), (loud, started + timedelta(minutes=10))):
-        _owe(drv["id"], created=started, due=started + timedelta(hours=3))
+        _owe(user_factory, drv["id"], created=started, due=started + timedelta(hours=3))
         _last_seen(drv["id"], seen)
     now = utcnow()
     with Session(engine) as s:
@@ -268,7 +255,7 @@ def test_declared_payment_stops_the_short_clock(user_factory):
     водитель обязан работать: деньги он отправил, ждём человека, а не его."""
     drv = user_factory("ДолгЗаявил", role=UserRole.driver)
     started = utcnow() - timedelta(hours=5)
-    _owe(drv["id"], created=started, due=started + timedelta(hours=3))
+    _owe(user_factory, drv["id"], created=started, due=started + timedelta(hours=3))
     _last_seen(drv["id"], started + timedelta(minutes=10))
     assert _reason(drv["id"]) == "overdue"          # до заявления — блок
 
@@ -300,10 +287,10 @@ def test_warning_fires_on_the_ride_that_crosses_the_line(user_factory):
     drv = user_factory("ПорогПересёк", role=UserRole.driver)
     line = _warn_line_kop()
     now = utcnow()
-    _owe(drv["id"], created=now, due=now + timedelta(days=7), amount=line - 5000)
+    _owe(user_factory, drv["id"], created=now, due=now + timedelta(days=7), amount=line - 5000)
     assert _crossed(drv["id"], line - 5000) is None      # до линии не дотянули — молчим
 
-    _owe(drv["id"], created=now, due=now + timedelta(days=7), amount=10000)
+    _owe(user_factory, drv["id"], created=now, due=now + timedelta(days=7), amount=10000)
     assert _crossed(drv["id"], 10000) == line + 5000     # этой поездкой перешагнули
 
 
@@ -312,10 +299,10 @@ def test_warning_does_not_repeat_after_every_next_ride(user_factory):
     drv = user_factory("ПорогПовтор", role=UserRole.driver)
     line = _warn_line_kop()
     now = utcnow()
-    _owe(drv["id"], created=now, due=now + timedelta(days=7), amount=line + 1000)
+    _owe(user_factory, drv["id"], created=now, due=now + timedelta(days=7), amount=line + 1000)
     assert _crossed(drv["id"], line + 1000) is not None  # первый раз — сказали
 
-    _owe(drv["id"], created=now, due=now + timedelta(days=7), amount=1000)
+    _owe(user_factory, drv["id"], created=now, due=now + timedelta(days=7), amount=1000)
     assert _crossed(drv["id"], 1000) is None             # дальше молчим
 
 
@@ -324,7 +311,7 @@ def test_no_warning_to_a_driver_already_over_the_limit(user_factory):
     drv = user_factory("ПорогПревышен", role=UserRole.driver)
     now = utcnow()
     over = settings.debt_block_threshold_kop + 50000
-    _owe(drv["id"], created=now, due=now + timedelta(days=7), amount=over)
+    _owe(user_factory, drv["id"], created=now, due=now + timedelta(days=7), amount=over)
     assert _crossed(drv["id"], over) is None
 
 
@@ -333,7 +320,7 @@ def test_warning_can_be_switched_off(monkeypatch, user_factory):
     drv = user_factory("ПорогВыкл", role=UserRole.driver)
     monkeypatch.setattr(settings, "debt_warn_ratio", 0.0)
     now = utcnow()
-    _owe(drv["id"], created=now, due=now + timedelta(days=7),
+    _owe(user_factory, drv["id"], created=now, due=now + timedelta(days=7),
          amount=settings.debt_block_threshold_kop - 1)
     assert _crossed(drv["id"], settings.debt_block_threshold_kop - 1) is None
 
@@ -344,7 +331,7 @@ def test_paid_debts_do_not_count_towards_the_warning(user_factory):
     drv = user_factory("ПорогОплачен", role=UserRole.driver)
     line = _warn_line_kop()
     now = utcnow()
-    _owe(drv["id"], created=now, due=now + timedelta(days=7), amount=line,
+    _owe(user_factory, drv["id"], created=now, due=now + timedelta(days=7), amount=line,
          status=DebtStatus.paid)
-    _owe(drv["id"], created=now, due=now + timedelta(days=7), amount=10000)
+    _owe(user_factory, drv["id"], created=now, due=now + timedelta(days=7), amount=10000)
     assert _crossed(drv["id"], 10000) is None

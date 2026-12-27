@@ -372,10 +372,12 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
         try:
             fresh = session.exec(
                 select(ParcelDelivery).where(ParcelDelivery.id == p.id).with_for_update()
+                .execution_options(populate_existing=True)
             ).first()
             if (not fresh or fresh.status in _PARCEL_FINAL
                     or fresh.status not in _PARCEL_STUCK_STATUSES
                     or _last_parcel_move_at(fresh) > cutoff):
+                session.rollback()
                 continue                                # успели закрыть/сдвинуть параллельно
             prev_courier = fresh.courier_id
             route = f"{fresh.from_city} → {fresh.to_city}"

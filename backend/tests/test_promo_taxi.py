@@ -276,17 +276,22 @@ def driver_balance_of(driver_id: int) -> int:
         return driver_balance(s, driver_id)
 
 
-def _done_order_in_db(driver_id: int, passenger_id: int, price_rub: int) -> int:
+def _done_order_in_db(driver_id: int, passenger_id: int, price_rub: int, *, discount_kop: int = 0) -> int:
     """Готовый завершённый заказ прямо в БД (минуем matcher — проверяем деньги)."""
     from app.timeutil import utcnow as _now
     with Session(engine) as s:
         o = InstantOrder(passenger_id=passenger_id, driver_id=driver_id,
                          from_lat=ORIG[0], from_lng=ORIG[1], to_lat=DEST[0], to_lng=DEST[1],
-                         from_text="А", to_text="Б", status=S.done,
-                         price_estimate=price_rub, price_final=price_rub, done_at=_now())
+                         from_text="А", to_text="Б", price_estimate=price_rub)
         s.add(o)
         s.commit()
-        s.refresh(o)
+        if discount_kop:
+            assert promo_ride.consume(s, passenger_id, o) == discount_kop
+        o.status = S.done
+        o.price_final = price_rub
+        o.done_at = _now()
+        s.add(o)
+        s.commit()
         return o.id
 
 
@@ -314,9 +319,7 @@ def test_card_payment_keeps_driver_whole(client, user_factory, discount_rub):
                        json={"method": "card"}).status_code == 200
     plain_delta = driver_balance_of(drv["id"]) - before
 
-    promo_id = _done_order_in_db(drv["id"], promo_pax["id"], 200)
-    with Session(engine) as s:
-        assert promo_ride.consume(s, promo_pax["id"], s.get(InstantOrder, promo_id)) == discount_rub * 100
+    promo_id = _done_order_in_db(drv["id"], promo_pax["id"], 200, discount_kop=discount_rub * 100)
     before = driver_balance_of(drv["id"])
     with Session(engine) as s:
         debt_mod.accrue_for_order(s, s.get(InstantOrder, promo_id))
