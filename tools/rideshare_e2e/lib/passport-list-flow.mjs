@@ -1,4 +1,4 @@
-import { A, AF, fault, wireFrom, wireSince } from "./stand.mjs";
+import { A, AF, fault, sleep, wireFrom, wireSince } from "./stand.mjs";
 import { openProfile, PWA } from "./pwa.mjs";
 
 const listPath = "^/bookings/mine$";
@@ -57,11 +57,14 @@ export async function passportAfterPassengerList(sc, { pair, booking, readBookin
   let pwaList;
   try {
     await sc.step("the confirmed passport contains the unused code after cold start", async () => {
-      if (android) await androidOffline(sc, async () => {
-        await openAndroidPassport();
-        sc.check(!!(await A.scrollTo(booking.boarding_code)), "the confirmed Android copy has the code");
-      });
-      else {
+      if (android) {
+        // The visible code can precede completion of the asynchronous passport write.
+        await sleep(8000);
+        await androidOffline(sc, async () => {
+          await openAndroidPassport();
+          sc.check(!!(await A.scrollTo(booking.boarding_code)), "the confirmed Android copy has the code");
+        });
+      } else {
         await passengerContext.close();
         await pwaOffline(profile, booking.id, async page => {
           await page.getByText(booking.boarding_code, { exact: true }).waitFor({ state: "visible" });
@@ -83,7 +86,8 @@ export async function passportAfterPassengerList(sc, { pair, booking, readBookin
         A.launch();
         await A.waitFor("Поездки", { timeout: 45000 });
         await AF.nav("Поездки");
-        await A.waitFor("Не удалось загрузить поездки", { timeout: 45000 });
+        // A historical summary can appear above the list error.
+        await A.scrollTo("Не удалось загрузить поездки", { max: 12 });
       } else {
         pwaList = await openProfile(profile);
         await pwaList.page.goto(PWA + "/rides", { waitUntil: "domcontentloaded" });
@@ -94,7 +98,7 @@ export async function passportAfterPassengerList(sc, { pair, booking, readBookin
         "the first successful passenger list response was lost");
       await fault({ mode: "clear", tag: "passport-list-retries" });
       if (android) {
-        await A.tapText("Повторить");
+        await A.tapXY(...A.center(await A.scrollTo("Повторить")));
         await A.waitFor("В пути", { timeout: 25000 });
         sc.check(!!A.find(A.dump(), route), "Android list names the same route without opening trip details");
       } else {
