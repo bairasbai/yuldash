@@ -62,8 +62,8 @@ class BodySizeLimitMiddleware(BaseHTTPMiddleware):
                 size = 0
             limit = _limit_for(request.url.path)
             if size > limit:
-                log.warning("[BODY] запрос отбит по размеру: %s байт при потолке %s на %s",
-                            size, limit, request.url.path)
+                # Путь ещё не сопоставлен с маршрутом и может содержать личные данные.
+                log.warning("[BODY] запрос отбит по размеру: %s байт при потолке %s", size, limit)
                 return JSONResponse(
                     status_code=413,
                     content={"detail": {
