@@ -8,6 +8,7 @@
 """
 from sqlmodel import Session, select
 
+from test_driver_review_version import review_version
 from app.config import settings
 from app.db import engine
 from app.models import DriverProfile, Notification, User, UserRole
@@ -39,8 +40,9 @@ def _pending_driver(user_factory):
 
 def test_admin_approval_tells_driver_once(client, user_factory):
     adm, drv = _admin(user_factory), _pending_driver(user_factory)
+    version = review_version(client, adm, drv["id"])
     for _ in range(2):   # второе нажатие — не новость, второго сообщения нет
-        r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=adm["auth"], json={"approve": True})
+        r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=adm["auth"], json={"review_version": version, "approve": True})
         assert r.status_code == 200 and r.json()["verified"] is True
     assert _titles(drv["id"]).count("Документы проверены") == 1
     with Session(engine) as s:
@@ -51,7 +53,7 @@ def test_admin_approval_tells_driver_once(client, user_factory):
 
 def test_admin_rejection_tells_driver_what_to_do(client, user_factory):
     adm, drv = _admin(user_factory), _pending_driver(user_factory)
-    r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=adm["auth"], json={"approve": False})
+    r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=adm["auth"], json={"review_version": review_version(client, adm, drv["id"]), "approve": False})
     assert r.status_code == 200 and r.json()["docs_status"] == "rejected"
     assert _titles(drv["id"]) == ["Документы не приняты"]
 
@@ -62,8 +64,9 @@ def test_telegram_button_approval_tells_driver(client, user_factory, monkeypatch
     monkeypatch.setattr(settings, "admin_telegram_chat_id", "5141534025")
     monkeypatch.setattr("app.routers.auth._telegram_api", lambda method, payload: None)
     drv = _pending_driver(user_factory)
+    version = review_version(client, _admin(user_factory), drv["id"])
     r = client.post("/telegram/webhook", headers={"x-telegram-bot-api-secret-token": "secret"}, json={
-        "callback_query": {"id": "cb-verdict", "from": {"id": 5141534025}, "data": f"drv:ok:{drv['id']}",
+        "callback_query": {"id": "cb-verdict", "from": {"id": 5141534025}, "data": f"drv:ok:{drv['id']}:{version}",
                            "message": {"message_id": 77, "chat": {"id": 5141534025}}}})
     assert r.status_code == 200
     with Session(engine) as s:

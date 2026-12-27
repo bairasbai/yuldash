@@ -21,6 +21,7 @@ from ..antifraud import (MESSAGE_FLAG_CONTACT, guard_device_not_banned, moderate
                          remember_login_device, notify_login_device, notify_phone_release)
 from ..config import _phone_key, settings
 from ..db import engine, get_session
+from ..driver_docs_review import require_driver_review
 from ..errors import herr
 from ..login_methods import available_methods, refuse_disabled
 from ..logs import admin_action, log
@@ -40,7 +41,7 @@ from ..security import (
     telegram_login_required,
 )
 from ..services import (
-    driver_docs_complete, find_user_by_phone, guard_own_media_url, set_driver_docs_verdict,
+    find_user_by_phone, guard_own_media_url, set_driver_docs_verdict,
     set_user_gender, tell_driver_docs_verdict, user_rating,
 )
 from ..safety_logic import GENDERS
@@ -725,7 +726,9 @@ def _handle_admin_callback(callback: dict):
 
     parts = data.split(":")
     has_offer_version = len(parts) == 4 and parts[:2] == ["resp", "ok"]
-    if (len(parts) != 3 and not has_offer_version) or parts[0] not in ("drv", "ad", "pay", "resp") or parts[1] not in ("ok", "no"):
+    has_driver_version = len(parts) == 4 and parts[0] == "drv"
+    if ((len(parts) != 3 and not (has_offer_version or has_driver_version))
+            or parts[0] not in ("drv", "ad", "pay", "resp") or parts[1] not in ("ok", "no")):
         if cb_id:
             _telegram_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Неизвестная команда"})
         return {"ok": True}
@@ -748,34 +751,31 @@ def _handle_admin_callback(callback: dict):
     #
     # Владелец у бота один (`_is_owner_telegram` выше), но в этом и смысл следа: он нужен
     # не чтобы ловить чужого, а чтобы через год можно было ответить, кто и когда решил.
-    admin_action(_telegram_admin(frm), f"telegram.{parts[0]}", decision=parts[1], target=user_id,
-                 via="telegram")
+    if parts[0] != "drv":
+        admin_action(_telegram_admin(frm), f"telegram.{parts[0]}", decision=parts[1], target=user_id,
+                     via="telegram")
     # Решение по рекламе приходит и отсюда, и из админки — текст один на оба входа
     # (локальный импорт: роутеры друг друга на старте не тянут).
     from .ads import notify_ad_decision
     with Session(engine) as s:
         if parts[0] == "drv":
-            target = s.exec(select(User).where(User.id == user_id)
-                            .with_for_update(key_share=True)).first()
-            if not target:
-                text = f"Пользователь #{user_id} не найден"
+            try:
+                target, dp, apply = require_driver_review(
+                    s, user_id, parts[3] if has_driver_version else None, approve=approve,
+                )
+            except HTTPException as exc:
+                text = f"{exc.detail['ru']} / {exc.detail['ba']}"
             else:
-                dp = s.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)
-                            .with_for_update().execution_options(populate_existing=True)).first()
-                if not dp:
-                    dp = DriverProfile(user_id=user_id)
-                if dp.docs_status == "car_changed":
-                    text = "Машина изменилась. Дождись нового фото / Машина үҙгәрҙе. Яңы фотоһын көт"
-                elif approve and not driver_docs_complete(dp):
-                    text = "Дождись фото прав и машины / Права һәм машина фотоһын көт"
-                else:
-                    # Тот же вердикт, что и кнопкой в админке, — через общий хелпер: отказ
-                    # гасит подтверждение пола (его давали по этим правам).
+                if apply:
+                    text = f"{'Одобрен' if approve else 'Отклонён'} водитель #{user_id}: {target.name or target.phone}"
                     changed = set_driver_docs_verdict(s, target, dp, approved=approve)
                     s.commit()
-                    if changed:   # итог водителю — только записанный вердикт (после commit)
+                    admin_action(_telegram_admin(frm), "telegram.drv", decision=parts[1], target=user_id,
+                                 via="telegram")
+                    if changed:
                         tell_driver_docs_verdict(s, user_id, approved=approve)
-                    text = f"{'Одобрен' if approve else 'Отклонён'} водитель #{user_id}: {target.name or target.phone}"
+                else:
+                    text = "Решение уже принято / Ҡарар ҡабул ителгән"
         elif parts[0] == "ad":
             ad = s.get(Ad, user_id)
             if not ad:

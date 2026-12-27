@@ -3,6 +3,7 @@ from datetime import timedelta, timezone
 
 from sqlmodel import Session, select
 
+from test_driver_review_version import review_version
 from app.config import settings
 from app.db import engine
 from app.models import (
@@ -235,7 +236,7 @@ def test_telegram_webhook_secret_contact_and_unknown_start(monkeypatch, client):
     assert unknown_start.json()["method"] == "sendMessage"
 
 
-def test_admin_telegram_callback_moderates_driver(monkeypatch, client):
+def test_admin_telegram_callback_moderates_driver(monkeypatch, client, user_factory):
     monkeypatch.setattr(settings, "telegram_webhook_secret", "secret")
     monkeypatch.setattr(settings, "admin_telegram_chat_id", "5141534025")
     monkeypatch.setattr("app.routers.auth._telegram_api", lambda method, payload: None)
@@ -248,6 +249,8 @@ def test_admin_telegram_callback_moderates_driver(monkeypatch, client):
                                   license_url="/secure/docs/license.jpg", car_photo_url="/secure/docs/car.jpg"))
         session.commit()
         driver_id = driver.id
+    admin = user_factory("CallbackAdmin", role=UserRole.admin)
+    version = review_version(client, admin, driver_id)
 
     headers = {"x-telegram-bot-api-secret-token": "secret"}
     forbidden = client.post(
@@ -257,7 +260,7 @@ def test_admin_telegram_callback_moderates_driver(monkeypatch, client):
             "callback_query": {
                 "id": "cb0",
                 "from": {"id": 1},
-                "data": f"drv:ok:{driver_id}",
+                "data": f"drv:ok:{driver_id}:{version}",
                 "message": {"message_id": 10, "chat": {"id": 1}},
             }
         },
@@ -273,7 +276,7 @@ def test_admin_telegram_callback_moderates_driver(monkeypatch, client):
             "callback_query": {
                 "id": "cb1",
                 "from": {"id": 5141534025},
-                "data": f"drv:ok:{driver_id}",
+                "data": f"drv:ok:{driver_id}:{version}",
                 "message": {"message_id": 11, "chat": {"id": 5141534025}},
             }
         },

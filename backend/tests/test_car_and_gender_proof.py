@@ -15,6 +15,7 @@
 """
 from sqlmodel import Session, select
 
+from test_driver_review_version import resubmit_car, review_version
 from app.db import engine
 from app.models import DriverProfile, User, UserRole
 
@@ -107,7 +108,7 @@ def test_moderator_confirms_and_badge_appears(client, user_factory):
     admin = user_factory("GenderAdmin", role=UserRole.admin)
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "female"})
     r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                    json={"approve": True, "gender_verified": True})
+                    json={"review_version": review_version(client, admin, drv["id"]), "approve": True, "gender_verified": True})
     assert r.status_code == 200, r.text
     assert r.json()["gender_verified"] is True
     _publish(client, drv)
@@ -123,7 +124,7 @@ def test_changing_gender_drops_the_confirmation(client, user_factory):
     admin = user_factory("GenderAdmin3", role=UserRole.admin)
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "female"})
     client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                json={"approve": True, "gender_verified": True})
+                json={"review_version": review_version(client, admin, drv["id"]), "approve": True, "gender_verified": True})
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "male"})
     with Session(engine) as s:
         dp = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
@@ -135,7 +136,7 @@ def test_empty_gender_cannot_be_confirmed(client, user_factory):
     drv = _driver_with_docs(client, user_factory, "GenderDrv4")
     admin = user_factory("GenderAdmin4", role=UserRole.admin)
     r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                    json={"approve": True, "gender_verified": True})
+                    json={"review_version": review_version(client, admin, drv["id"]), "approve": True, "gender_verified": True})
     assert r.status_code == 200, r.text
     assert r.json()["gender_verified"] is False
 
@@ -146,21 +147,23 @@ def test_rejecting_docs_removes_the_confirmation(client, user_factory):
     admin = user_factory("GenderAdmin5", role=UserRole.admin)
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "female"})
     client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                json={"approve": True, "gender_verified": True})
+                json={"review_version": review_version(client, admin, drv["id"]), "approve": True, "gender_verified": True})
+    resubmit_car(client, drv)
     r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                    json={"approve": False})
+                    json={"review_version": review_version(client, admin, drv["id"]), "approve": False})
     assert r.json()["gender_verified"] is False
 
 
-def test_old_client_without_the_field_still_works(client, user_factory):
-    """Старая админка шлёт только approve — она не должна ни падать, ни менять подтверждение."""
+def test_approval_without_gender_field_still_works(client, user_factory):
+    """Админка не передаёт gender_verified — она не должна ни падать, ни менять подтверждение."""
     drv = _driver_with_docs(client, user_factory, "GenderDrv6")
     admin = user_factory("GenderAdmin6", role=UserRole.admin)
     client.post("/driver/gender", headers=drv["auth"], json={"gender": "female"})
     client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                json={"approve": True, "gender_verified": True})
+                json={"review_version": review_version(client, admin, drv["id"]), "approve": True, "gender_verified": True})
+    resubmit_car(client, drv)
     r = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"],
-                    json={"approve": True})
+                    json={"review_version": review_version(client, admin, drv["id"]), "approve": True})
     assert r.status_code == 200, r.text
     assert r.json()["gender_verified"] is True     # не тронули
 

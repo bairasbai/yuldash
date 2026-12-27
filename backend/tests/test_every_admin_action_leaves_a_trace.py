@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 from sqlmodel import Session
 
+from test_driver_review_version import prepare_review
 from app.config import settings
 from app.db import engine
 from app.models import Rating, User, UserRole
@@ -163,11 +164,13 @@ def test_решение_кнопкой_в_телеграме_тоже_остав
     monkeypatch.setattr(settings, "telegram_webhook_secret", "")
     водитель = user_factory("СледТгВодитель", role=UserRole.driver)
 
+    monkeypatch.setattr("app.routers.auth._telegram_api", lambda *args: None)
+    version = prepare_review(client, user_factory, водитель)
     with caplog.at_level("INFO", logger="yuldash"):
         client.post("/telegram/webhook", json={
             "callback_query": {
                 "id": "cb-1", "from": {"id": 555000},
-                "data": f"drv:ok:{водитель['id']}",
+                "data": f"drv:ok:{водитель['id']}:{version}",
             }
         })
 

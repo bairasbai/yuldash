@@ -71,7 +71,6 @@ import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.ChildCare
-import androidx.compose.material.icons.filled.Woman
 import androidx.compose.material.icons.filled.SmokingRooms
 import androidx.compose.material.icons.filled.Luggage
 import androidx.compose.material.icons.filled.AcUnit
@@ -205,7 +204,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -1160,21 +1158,6 @@ internal fun PersonRow(name: String, actionLabel: String, danger: Boolean, onAct
     }
 }
 
-@Composable
-private fun DocImage(url: String, token: String) {
-    val ctx = LocalContext.current
-    if (url.isBlank()) {
-        Text(appText("нет файла", "файл юҡ"), color = CanonMuted, fontSize = 12.sp)
-        return
-    }
-    coil.compose.AsyncImage(
-        model = authedImageRequest(ctx, url, token),
-        contentDescription = null,
-        modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(14.dp)),
-        contentScale = ContentScale.Crop,
-    )
-}
-
 /**
  * След экрана для разбора мигающих админ-тестов. Пишет в тот же приёмник, что и сетевой клиент
  * (`ApiClient.testTrace`), чтобы события экрана и события сети легли в ОДНУ ленту по времени —
@@ -1191,147 +1174,6 @@ private fun DocImage(url: String, token: String) {
  */
 internal inline fun screenTrace(what: () -> String) {
     ApiClient.testTrace?.invoke(what())
-}
-
-/**
- * Админ: модерация водителей — умная обёртка. Держит стейт, грузит список, ходит в ApiClient/Toast.
- * Весь рендер вынесен в чистый [AdminDriversContent] → его покрывают Robolectric-тесты на JVM.
- */
-@Composable
-internal fun AdminDriversScreen(onBack: () -> Unit) {
-    // Права и фото машины водителя — чужие документы (волна 30).
-    SecureWindow()
-    val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
-    var list by remember { mutableStateOf<List<com.yuldash.app.data.PendingDriverDto>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val token = remember { ApiClient.currentToken() ?: "" }
-    val approvedMsg = appText("Водитель одобрен", "Йөрөтөүсе раҫланды")
-    val rejectedMsg = appText("Отклонено", "Кире ҡағылды")
-    val actionErrMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Сетте тикшереп ҡабатла.")
-    val loadErr = appText("Не удалось загрузить. Проверь интернет.", "Йөкләп булманы. Интернетты тикшер.")
-    // error отделяет «сеть упала» от «список пуст» — иначе админ решит, что заявок на проверку нет.
-    fun reload() {
-        loading = true; error = null
-        screenTrace { "экран Водители: reload() позвали (поток ${Thread.currentThread().name})" }
-        scope.launch {
-            screenTrace { "экран Водители: корутина стартовала (поток ${Thread.currentThread().name})" }
-            val r = ApiClient.getPendingDrivers()
-            screenTrace { "экран Водители: результат вернулся, успех=${r.isSuccess} (поток ${Thread.currentThread().name})" }
-            r.onSuccess { list = it }.onFailure { error = loadErr }
-            loading = false
-            screenTrace { "экран Водители: стейт записан, loading=false (поток ${Thread.currentThread().name})" }
-        }
-    }
-    LaunchedEffect(Unit) { reload() }
-    Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Модерация водителей", "Йөрөтөүселәрҙе модерациялау"), onBack) }) { padding ->
-        AdminDriversContent(
-            loading = loading,
-            error = error,
-            drivers = list,
-            token = token,
-            onRetry = { reload() },
-            onApprove = { d, genderOk -> val id = d.userId; scope.launch { ApiClient.moderateDriver(id, true, genderOk).onSuccess { Toast.makeText(ctx, approvedMsg, Toast.LENGTH_SHORT).show(); reload() }.onFailure { Toast.makeText(ctx, serverSaid(it, actionErrMsg), Toast.LENGTH_LONG).show() } } },
-            onReject = { d -> val id = d.userId; scope.launch { ApiClient.moderateDriver(id, false).onSuccess { Toast.makeText(ctx, rejectedMsg, Toast.LENGTH_SHORT).show(); reload() }.onFailure { Toast.makeText(ctx, serverSaid(it, actionErrMsg), Toast.LENGTH_LONG).show() } } },
-            modifier = Modifier.padding(padding),
-        )
-    }
-}
-
-/**
- * Чистый рендер экрана модерации водителей: все состояния (загрузка / ошибка+повтор / пусто / список).
- * Данные и колбэки приходят параметрами → без сети/стейта/эффектов → тестируется на JVM (Robolectric).
- */
-@Composable
-internal fun AdminDriversContent(
-    loading: Boolean,
-    error: String?,
-    drivers: List<com.yuldash.app.data.PendingDriverDto>,
-    token: String,
-    onRetry: () -> Unit,
-    // Второй параметр — подтверждение пола: true/false, если водитель его заявил, иначе null
-    // («не трогать»). Так одобрение документов и подтверждение пола едут одним запросом.
-    onApprove: (com.yuldash.app.data.PendingDriverDto, Boolean?) -> Unit,
-    onReject: (com.yuldash.app.data.PendingDriverDto) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    LazyColumn(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 16.dp)) {
-        item { Text(appText("Проверь права и фото авто. Одобри или отклони.", "Права һәм авто фотоһын тикшер. Раҫла йәки кире ҡаҡ."), color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp) }
-        if (loading) {
-            item { Text(appText("Загрузка…", "Йөкләнә…"), color = CanonMuted) }
-        } else if (error != null) {
-            item { ListedError(error) { onRetry() } }
-        } else if (drivers.isEmpty()) {
-            item { ListedEmpty(appText("Нет заявок на проверку", "Тикшереүгә заявка юҡ"), appText("Здесь появятся водители, отправившие документы.", "Бында документ ебәргән йөрөтөүселәр күренер")) }
-        } else {
-            items(drivers.size, key = { drivers[it].userId }) { i ->
-                val d = drivers[i]
-                Surface(color = CanonSurface, shape = CanonItemShape, border = BorderStroke(1.dp, CanonBorder)) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(d.name, color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Text((d.car.ifBlank { "—" }) + " · " + d.phone, color = CanonMuted, fontSize = 14.sp)
-                        AutoCheckRow(d.autocheckResult, d.autocheckData)
-                        Text(appText("Водительское удостоверение", "Йөрөтөүсе таныҡлығы"), color = CanonMuted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        DocImage(d.licenseUrl, token)
-                        Text(appText("Фото автомобиля", "Автомобиль фотоһы"), color = CanonMuted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        DocImage(d.carPhotoUrl, token)
-                        // Пол подтверждает модератор по фото прав, которые уже перед глазами.
-                        // Пока не подтверждён — бейдж «женщина за рулём» не показывается и женские
-                        // заказы такси такому водителю не приходят. Самодекларации недостаточно:
-                        // иначе фильтр, который женщина включает ради безопасности, ничего не значит.
-                        var confirmGender by remember(d.userId) { mutableStateOf(d.genderVerified) }
-                        if (d.genderClaimed.isNotBlank()) {
-                            SettingSwitchRow(
-                                Icons.Default.Woman,
-                                if (d.genderClaimed == "female") appText("Это женщина — подтверждаю", "Был ҡатын-ҡыҙ — раҫлайым")
-                                else appText("Это мужчина — подтверждаю", "Был ир-ат — раҫлайым"),
-                                appText("Сверь с фото прав. Без подтверждения бейдж и женские заказы не работают.",
-                                    "Права фотоһы менән сағыштыр. Раҫлауһыҙ билдә лә, ҡатын-ҡыҙ заказы ла эшләмәй."),
-                                confirmGender,
-                            ) { confirmGender = it }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { onApprove(d, if (d.genderClaimed.isNotBlank()) confirmGender else null) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2)) { Text(appText("Одобрить", "Раҫлау"), fontWeight = FontWeight.Bold) }
-                            OutlinedButton(onClick = { onReject(d) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) { Text(appText("Отклонить", "Кире ҡағыу"), color = CanonRed, fontWeight = FontWeight.Bold) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** Бейдж авто-проверки прав (OCR) в карточке модерации: вердикт + распознанные данные. */
-@Composable
-internal fun AutoCheckRow(result: String, dataJson: String) {
-    if (result.isBlank()) return
-    val parsed = remember(dataJson) {
-        try { org.json.JSONObject(dataJson) } catch (e: Exception) { org.json.JSONObject() }
-    }
-    val num = parsed.optString("license_number")
-    val expiry = parsed.optString("expiry")
-    val (label, color) = when (result) {
-        "pass" -> appText("🤖 Авто: похоже на действительные права", "🤖 Авто: ысын права кеүек") to CanonGreen2
-        "reject" -> appText("🤖 Авто: фото не распознано", "🤖 Авто: фото танылманы") to CanonRed
-        "error" -> appText("🤖 Авто: проверка недоступна", "🤖 Авто: тикшереп булманы") to CanonMuted
-        else -> appText("🤖 Авто: нужна ручная проверка", "🤖 Авто: ҡул менән тикшерергә") to CanonMuted
-    }
-    val numLabel = appText("№ прав ", "права № ")
-    val expLabel = appText("срок до ", "ваҡыты ")
-    Surface(color = color.copy(alpha = 0.10f), shape = RoundedCornerShape(8.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(label, color = color, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            if (num.isNotBlank() || expiry.isNotBlank()) {
-                val recog = buildString {
-                    if (num.isNotBlank()) append(numLabel).append(num)
-                    if (num.isNotBlank() && expiry.isNotBlank()) append("  ·  ")
-                    if (expiry.isNotBlank()) append(expLabel).append(expiry)
-                }
-                Text(recog, color = CanonMuted, fontSize = 12.sp)
-            }
-        }
-    }
 }
 
 /**

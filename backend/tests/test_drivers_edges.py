@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 from sqlmodel import Session
 
+from test_driver_review_version import review_version
 from app.config import settings
 from app.db import engine
 from app.models import DriverProfile, User, UserRole
@@ -137,10 +138,14 @@ def test_admin_driver_moderation_reject_and_missing_target(client, user_factory)
     admin = user_factory("DriverAdminReject", role=UserRole.admin)
     driver = user_factory("DriverToReject", role=UserRole.driver)
 
-    missing = client.post("/admin/drivers/99999999/moderate", headers=admin["auth"], json={"approve": False})
+    from test_women_driver import _submit_docs
+    _submit_docs(client, driver)
+    version = review_version(client, admin, driver["id"])
+    missing = client.post("/admin/drivers/99999999/moderate", headers=admin["auth"],
+                          json={"approve": False, "review_version": version})
     assert missing.status_code == 404
 
-    rejected = client.post(f"/admin/drivers/{driver['id']}/moderate", headers=admin["auth"], json={"approve": False})
+    rejected = client.post(f"/admin/drivers/{driver['id']}/moderate", headers=admin["auth"], json={"review_version": version, "approve": False})
     assert rejected.status_code == 200
     assert rejected.json()["verified"] is False
     assert rejected.json()["docs_status"] == "rejected"

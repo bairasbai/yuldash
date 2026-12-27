@@ -10,6 +10,7 @@ from datetime import timedelta
 
 from sqlmodel import Session
 
+from test_driver_review_version import review_version
 from app.db import engine
 from app.models import Ride
 from app.models import UserRole
@@ -552,7 +553,7 @@ def test_driver_profile_verify_moderate(client, user_factory):
     # модерация: обычный юзер не может
     assert client.post(f"/admin/drivers/{drv['id']}/moderate", headers=drv["auth"], json={"approve": True}).status_code == 403
     admin = user_factory("Admin", role=UserRole.admin)
-    m = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"], json={"approve": True})
+    m = client.post(f"/admin/drivers/{drv['id']}/moderate", headers=admin["auth"], json={"review_version": review_version(client, admin, drv["id"]), "approve": True})
     assert m.status_code == 200 and m.json()["verified"] is True and m.json()["docs_status"] == "verified"
 
 

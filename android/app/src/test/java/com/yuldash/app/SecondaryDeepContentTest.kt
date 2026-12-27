@@ -33,7 +33,7 @@ class SecondaryDeepContentTest {
     private fun driver(userId: Int = 1, name: String = "Айрат", phone: String = "+79990001122", car: String = "Lada Vesta",
                        genderClaimed: String = "", genderVerified: Boolean = false) =
         PendingDriverDto(userId = userId, name = name, phone = phone, car = car, licenseUrl = "", carPhotoUrl = "",
-            genderClaimed = genderClaimed, genderVerified = genderVerified)
+            genderClaimed = genderClaimed, genderVerified = genderVerified, reviewVersion = "a".repeat(32))
 
     @Test
     fun loading_showsSpinnerNotList() {

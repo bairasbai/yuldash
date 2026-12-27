@@ -141,7 +141,11 @@ with TestClient(app) as c:
         _s.commit()
     ah = {"Authorization": f"Bearer {av['access_token']}"}
     driver_id = v["user"]["id"]
-    mod = c.post(f"/admin/drivers/{driver_id}/moderate", headers=ah, json={"approve": True}).json()
+    queue = c.get("/admin/drivers/pending", headers=ah)
+    assert queue.status_code == 200, queue.text
+    review = next(driver for driver in queue.json() if driver["user_id"] == driver_id)
+    mod = c.post(f"/admin/drivers/{driver_id}/moderate", headers=ah,
+                 json={"approve": True, "review_version": review["review_version"]}).json()
     print("moderate:", mod)
     assert mod["verified"] is True and mod["docs_status"] == "verified"
 
