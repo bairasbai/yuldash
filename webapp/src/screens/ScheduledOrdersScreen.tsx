@@ -145,13 +145,19 @@ export default function ScheduledOrdersScreen() {
         && Number.isFinite(serverMs(o.scheduled_at)) && typeof o.from_text === "string" && typeof o.to_text === "string";
       const live = (o: InstantOrder) => shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until);
       const visible = new Map<number, InstantOrder>();
+      // /mine прочитан позже: поиск мог начаться между двумя ответами.
+      for (const o of loaded.scheduled) if (own(o) && o.status === "scheduled") visible.set(o.id, o);
       for (const o of loaded.activated) if (own(o)) visible.set(o.id, o);
       for (const o of recent ?? []) {
         if (own(o) && o.status !== "scheduled" && (live(o) || shown.current.has(o.id) || visible.has(o.id))) {
           visible.set(o.id, o);
         }
       }
-      for (const o of loaded.scheduled) if (own(o) && o.status === "scheduled") visible.set(o.id, o);
+      // Устаревшее подтверждение недействительно уже во время чтения других заказов.
+      for (const id of confirmedScheduled.current) {
+        if (!recent || visible.get(id)?.status !== "scheduled") confirmedScheduled.current.delete(id);
+      }
+      setCancelTarget(target => target && confirmedScheduled.current.has(target.id) ? target : null);
       const missing: InstantOrder[] = [];
       for (const previous of shown.current.values()) {
         if (visible.has(previous.id)) continue;

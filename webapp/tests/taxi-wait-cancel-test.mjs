@@ -446,6 +446,46 @@ await historyCheck.test("Предзаказ остаётся в списке п�
     assert.equal(findCancel(), undefined);
     const refresh=async()=>{advance(30_000);await view.settle();};
     const cards=()=>historyNodes(view.tree).filter(n=>n.props?.className==="sched-live");
+    for (const [status, label] of [["offered","Пора ехать"],["accepted","Водитель едет к тебе"],
+      ["cancelled","Заказ отменён"],["expired","Поиск завершён"]]) {
+      h.owner="race-"+status;
+      const scheduled={...row,id:71,passenger_id:5};
+      h.pending=[scheduled,{...row,id:72}];
+      h.history=[];
+      h.details=[];
+      await refresh();
+      findCancel().props.onClick();
+      await view.settle();
+      const oldConfirm=findCancelDialog().props.confirm.onClick;
+      const before=h.posts.length;
+      // Пока читаются детали 72, /mine уже подтвердил переход 71 из scheduled.
+      let finishOther;
+      h.pending=[scheduled];
+      h.history=[{...scheduled,status,wait_until:null}];
+      h.detail=()=>new Promise(resolve=>{finishOther=resolve;});
+      await refresh();
+      assert.equal(h.details.at(-1)[0],"/instant/orders/72");
+      assert.equal(findCancelDialog(),undefined,"не ждём ответа по другому заказу для закрытия диалога");
+      oldConfirm();
+      await view.settle();
+      finishOther({...row,id:72});
+      await view.settle();
+      assert.equal(h.posts.length,before,status+": старый диалог не отменяет уже активированный заказ");
+      assert.equal(findCancelDialog(),undefined);
+      assert.equal(cards().length,1);
+      assert.match(historyText(cards()[0]),new RegExp(label));
+      cards()[0].props.onClick();
+      assert.deepEqual(h.routes.pop(),["/taxi",{scheduledOrderId:71,generation:h.owner}]);
+      oldConfirm();
+      await view.settle();
+      assert.equal(h.posts.length,before,status+": после загрузки старое подтверждение не восстанавливается");
+    }
+    h.owner="owner-check";
+    h.pending=[{...row,id:71,passenger_id:5}];
+    h.history=[{...row,id:71,status:"accepted",passenger_id:8}];
+    await refresh();
+    assert.equal(cards().length,0,"чужая строка /mine не заменяет предзаказ");
+    assert.match(historyText(view.tree),/Не удалось обновить/);
     h.owner="visible";
     h.details=[];
     h.history=Array.from({length:5},(_,i)=>({...row,id:60+i,status:"done"}));
