@@ -807,7 +807,7 @@ export function isQueueSnapshot(result: InstantOrder, id: number) {
   return !!owner && result?.id === id && result.status !== "scheduled" && isPassengerOrderSnapshot(result, owner.userId)
     && (result.status !== "cancelled" || (result.wait_until === null
       && Number.isSafeInteger(result.cancel_fee_kop) && result.cancel_fee_kop >= 0
-      && (result.no_show == null || typeof result.no_show === "boolean")));
+      && typeof result.no_show === "boolean"));
 }
 
 /**
@@ -854,8 +854,8 @@ export function WaitForCarCard({ order, waiting, onWaiting, onClosed, onCancelle
             controller.signal).catch(() => null);
           if (!current()) return;
           if (stopped?.status === "cancelled" && isQueueSnapshot(stopped, order.id)) {
-            if (stopped.cancel_fee_kop > 0 || stopped.no_show) onClosed(stopped);
-            else afterStop();
+            if (stopped.cancel_by === "passenger" && stopped.cancel_fee_kop === 0 && stopped.no_show === false) afterStop();
+            else onClosed(stopped);
             return;
           }
           setNote(appText("Не удалось подтвердить остановку поиска. Проверь заказ и попробуй снова.",

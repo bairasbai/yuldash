@@ -35,6 +35,7 @@ const all=n=>!n||typeof n!=='object'?[]:[n,...[n.props?.children].flat(Infinity)
 const text=n=>[n.props?.children].flat(Infinity).filter(v=>typeof v==='string').join('');
 const find=(tree,label)=>all(tree).find(n=>n.type==='button'&&text(n).includes(label));
 const queued={id:18,status:'expired',role:'passenger',wait_until:new Date(Date.now()+1200000).toISOString()};
+const cancelled={...queued,status:'cancelled',wait_until:null,cancel_fee_kop:0,cancel_by:'passenger',no_show:false};
 const props={order:queued,onWaiting:async()=>{h.refreshes++;return true;},onCancelled:()=>h.closed++,onNewOrder:()=>h.retried++};
 const render=()=>{h.si=h.ri=0;h.effects=[];return WaitForCarCard({...props,waiting:Date.parse(props.order.wait_until)>Date.now()})};
 let tree=render();
@@ -44,7 +45,7 @@ const stopping=find(tree,'Не ждать машину').props.onClick();
 find(tree,'Попробовать снова').props.onClick();
 assert.deepEqual(h.cancels,[[18,"changed_mind",0,"owner"]],'Одновременно идёт только одна отмена');
 assert.equal(h.closed,0,'До подтверждения сервера очередь не скрывается');
-resolve({id:18,role:'passenger',status:'cancelled',wait_until:null,cancel_fee_kop:0});await stopping;
+resolve(cancelled);await stopping;
 assert.equal(h.closed,1);
 h.states=[];h.refs=[];h.cancels=[];h.closed=0;h.retried=0;
 h.cancel=async()=>{throw new Error('503')};
@@ -53,7 +54,7 @@ assert.equal(h.retried,0,'При HTTP/сетевой ошибке старый �
 assert.equal(h.refreshes,1,'После потери ответа обновляем заказ без автоматической отмены');
 assert.equal(h.cancels.length,1);
 tree=render();assert.ok(find(tree,'Не ждать машину'));assert.ok(all(tree).some(n=>n.props.role==='status'));
-h.cancel=async()=>({id:18,role:'passenger',status:'cancelled',wait_until:null,cancel_fee_kop:0});
+h.cancel=async()=>cancelled;
 await find(tree,'Попробовать снова').props.onClick();assert.deepEqual(h.cancels,[[18,"changed_mind",0,"owner"],[18,"changed_mind",0,"owner"]]);assert.equal(h.retried,1,'Новый заказ только после остановки старой очереди');
 h.states=[];h.refs=[];h.cancels=[];h.retried=0;
 h.cancel=async()=>{throw Error('lost');};
@@ -113,40 +114,46 @@ assert.ok(find(tree,'Подождать машину'),'Сервер завер�
 assert.ok(!all(tree).some(n=>n.props.role==='status'&&text(n)===successNotice),'Старое подтверждение не оставляем после окончания ожидания');
 assert.deepEqual(h.waits,[19],'Перечитывание не создаёт новое ожидание само');
 
-const cancelled={...queued,status:'cancelled',wait_until:null,cancel_fee_kop:0};
 function resetQueue(order=queued){
   h.states=[];h.refs=[];h.waits=[];h.cancels=[];h.retried=0;h.closed=0;
   props.order=order;
   props.onWaiting=async()=>false;
 }
-for(const invalid of [{id:37},{passenger_id:8},{role:'driver'},{from_lat:54,from_lng:null},
-  {cancel_fee_kop:null},{cancel_fee_kop:-1},{cancel_fee_kop:0.5},{no_show:1},{wait_until:queued.wait_until}]){
+const exitActions=['Попробовать снова','Не ждать машину'];
+for(const action of exitActions) for(const invalid of [{id:37},{passenger_id:8},{role:'driver'},{from_lat:54,from_lng:null},
+  {cancel_fee_kop:null},{cancel_fee_kop:-1},{cancel_fee_kop:0.5},{wait_until:queued.wait_until},
+  {no_show:undefined},{no_show:null},{no_show:1},{no_show:'false'}]){
   resetQueue();
   const broken={...cancelled,...invalid};
-  const owner=parent(queued,async()=>broken);
+  if(broken.no_show===undefined)delete broken.no_show;
+  let reads=0;
+  const owner=parent(queued,async()=>{reads++;return broken;});
   h.cancel=async()=>broken;
   props.onWaiting=owner.refreshOrder;
-  await find(render(),'Попробовать снова').props.onClick();
-  assert.equal(find(render(),'Попробовать снова').props.disabled,true,JSON.stringify(invalid));
+  props.onClosed=()=>assert.fail('Неполная отмена не должна закрывать очередь');
+  await find(render(),action).props.onClick();
+  assert.equal(find(render(),'Попробовать снова').props.disabled,true,action+' требует сверки '+JSON.stringify(broken));
   owner.applyRefresh(broken);
   assert.equal(owner.current(),queued);
   await find(render(),'Проверить заказ').props.onClick();
-  assert.deepEqual([h.cancels.length,h.closed,h.retried],[1,0,0]);
+  assert.deepEqual([reads,h.cancels.length,h.closed,h.retried],[2,1,0,0]);
   owner.applyRefresh(cancelled);
   assert.equal(owner.current(),cancelled);
 }
-for(const outcome of [{no_show:true},{cancel_fee_kop:1259}]){
+for(const action of exitActions) for(const outcome of [
+  {cancel_by:'driver'},{cancel_by:null},{no_show:true},{cancel_fee_kop:1259}
+]){
   resetQueue();
   const final={...cancelled,...outcome};
   h.cancel=async()=>final;
   let receipt;
   props.onClosed=o=>{receipt=o;};
-  await find(render(),'Попробовать снова').props.onClick();
-  assert.equal(receipt,final);
-  assert.deepEqual([h.retried,h.closed],[0,0]);
+  await find(render(),action).props.onClick();
+  assert.equal(receipt,final,action+' сохраняет итог '+JSON.stringify(outcome));
+  assert.deepEqual([h.cancels.length,h.retried,h.closed],[1,0,0]);
 }
-for (const action of ['Попробовать снова','Подождать машину']){
-  const stop=action==='Попробовать снова';
+for (const action of [...exitActions,'Подождать машину']){
+  const stop=action!=='Подождать машину';
   const original=stop?queued:{...queued,wait_until:null};
   resetQueue(original);
   h.cancel=h.wait=async()=>{throw Error('lost');};
@@ -163,7 +170,7 @@ for (const action of ['Попробовать снова','Подождать м
   find(render(),'Попробовать снова').props.onClick();
   await find(render(),'Проверить заказ').props.onClick();
   assert.equal(owner.current(),stop?cancelled:queued);
-  assert.deepEqual([reads,h.cancels.length,h.waits.length,h.retried],[2,+stop,+!stop,0]);
+  assert.deepEqual([reads,h.cancels.length,h.waits.length,h.retried,h.closed],[2,+stop,+!stop,0,0]);
 }
 resetQueue();
 h.cancel=()=>new Promise(r=>resolve=r);
