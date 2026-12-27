@@ -1,12 +1,12 @@
 "use client";
 
-import { createContext, useContext, useState, ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AnimatePresence, m } from "framer-motion";
 import { useLang } from "./lang";
 import { APP_READY, APK_URL, SOCIAL } from "./config";
 import { track } from "./analytics";
 
-type Ctx = { ready: boolean; request: () => void };
+type Ctx = { ready: boolean; request: (event: MouseEvent<HTMLButtonElement>) => void };
 const DownloadCtx = createContext<Ctx | null>(null);
 
 export function useDownload() {
@@ -18,13 +18,28 @@ export function useDownload() {
 export function DownloadProvider({ children }: { children: ReactNode }) {
   const { tr } = useLang();
   const [open, setOpen] = useState(false);
+  const titleId = useId();
+  const descriptionId = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const telegramRef = useRef<HTMLAnchorElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
 
-  const request = () => {
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (open && dialog && !dialog.open) {
+      dialog.showModal();
+      closeRef.current?.focus();
+    }
+  }, [open]);
+
+  const request = (event: MouseEvent<HTMLButtonElement>) => {
     if (APP_READY) {
       track("download");
       window.location.assign(APK_URL);
     } else {
       track("download_intent"); // спрос до релиза
+      triggerRef.current = event.currentTarget;
       setOpen(true);
     }
   };
@@ -33,24 +48,44 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
     <DownloadCtx.Provider value={{ ready: APP_READY, request }}>
       {children}
 
-      <AnimatePresence>
+      <AnimatePresence onExitComplete={() => {
+        dialogRef.current?.close();
+        const trigger = triggerRef.current;
+        triggerRef.current = null;
+        if (trigger?.isConnected) trigger.focus();
+      }}>
         {open && (
-          <m.div
+          <m.dialog
+            ref={dialogRef}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setOpen(false)}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-5 backdrop-blur-sm"
-            role="dialog"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) setOpen(false);
+            }}
+            onCancel={(event) => {
+              event.preventDefault();
+              setOpen(false);
+            }}
+            onKeyDown={(event) => {
+              if (event.key !== "Tab") return;
+              const first = telegramRef.current;
+              const last = closeRef.current;
+              const boundary = event.shiftKey ? first : last;
+              if (event.target !== boundary) return;
+              event.preventDefault();
+              (event.shiftKey ? last : first)?.focus();
+            }}
+            className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none items-center justify-center bg-black/70 p-5 text-inherit backdrop-blur-sm backdrop:bg-transparent open:flex"
             aria-modal="true"
-            aria-label={tr("cs_title")}
+            aria-labelledby={titleId}
+            aria-describedby={descriptionId}
           >
             <m.div
               initial={{ scale: 0.92, opacity: 0, y: 16 }}
               animate={{ scale: 1, opacity: 1, y: 0 }}
               exit={{ scale: 0.95, opacity: 0, y: 10 }}
               transition={{ type: "spring", stiffness: 300, damping: 26 }}
-              onClick={(e) => e.stopPropagation()}
               className="glass relative w-full max-w-md overflow-hidden rounded-[28px] p-8 text-center"
             >
               <div className="pointer-events-none absolute -top-20 left-1/2 h-48 w-48 -translate-x-1/2 rounded-full bg-green-bright/25 blur-3xl" />
@@ -63,11 +98,12 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
                 {tr("cs_badge")}
               </span>
 
-              <h3 className="relative mt-5 font-display text-2xl font-extrabold">{tr("cs_title")}</h3>
-              <p className="relative mt-3 text-[15px] leading-relaxed text-white/65">{tr("cs_text")}</p>
+              <h3 id={titleId} className="relative mt-5 font-display text-2xl font-extrabold">{tr("cs_title")}</h3>
+              <p id={descriptionId} className="relative mt-3 text-[15px] leading-relaxed text-white/65">{tr("cs_text")}</p>
 
               <div className="relative mt-7 flex flex-col gap-3">
                 <a
+                  ref={telegramRef}
                   href={SOCIAL.telegram}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -78,6 +114,8 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
                   {tr("cs_tg")}
                 </a>
                 <button
+                  ref={closeRef}
+                  type="button"
                   onClick={() => setOpen(false)}
                   className="rounded-canon px-6 py-3 text-sm font-semibold text-white/60 transition-colors hover:text-white"
                 >
@@ -85,7 +123,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
                 </button>
               </div>
             </m.div>
-          </m.div>
+          </m.dialog>
         )}
       </AnimatePresence>
     </DownloadCtx.Provider>

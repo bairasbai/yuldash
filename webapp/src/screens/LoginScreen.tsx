@@ -294,7 +294,12 @@ export default function LoginScreen() {
                   <em>{appText("или", "йәки")}</em>
                   <span />
                 </div>}
-                <button type="button" className="btn-soft login-phone" onClick={() => { flow.current?.invalidate(); setSmsOpen((v) => !v); setSmsError(null); }}>
+                <button type="button" className="btn-soft login-phone" onClick={() => {
+                  flow.current?.invalidate();
+                  setSmsOpen((v) => !v);
+                  setError(null);
+                  setSmsError(null);
+                }}>
                   <IconPhone size={24} /> {appText("Войти по номеру телефона", "Телефон номеры аша инеү")}
                 </button>
                 {smsOpen && (
@@ -343,7 +348,13 @@ export default function LoginScreen() {
                           placeholder={appText("Код из SMS", "SMS коды")}
                           aria-label={appText("Код из SMS", "SMS коды")}
                         />
-                        <button type="button" className="btn-ghost" onClick={() => { flow.current?.invalidate(); setSmsStep("phone"); setSmsCode(""); setSmsError(null); }}>
+                        <button type="button" className="btn-ghost" onClick={() => {
+                          flow.current?.invalidate();
+                          setSmsStep("phone");
+                          setSmsCode("");
+                          setSmsName("");
+                          setSmsError(null);
+                        }}>
                           {appText("Изменить номер", "Номерҙы үҙгәртеү")}
                         </button>
                         {smsError && <div className="auth__error">{errorText(smsError)}</div>}

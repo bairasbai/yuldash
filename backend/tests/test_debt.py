@@ -8,16 +8,17 @@
 - анти-IDOR (чужой долг не виден/не трогается; админ-эндпоинты только админу);
 - границы (нулевая комиссия долг не создаёт; ничего не должен → пусто).
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import fakeredis
 import pytest
 from sqlmodel import Session, select
 
-from app.db import engine
+from app import debt as debt_mod
 from app import instant_service as isv
+from app.db import engine
 from app.config import settings
-from app.models import CommissionDebt, DebtStatus, InstantOrder, InstantOrderStatus as S, User, UserRole
+from app.models import CommissionDebt, DebtStatus, InstantOrder, InstantOrderStatus as S, UserRole
 from app.timeutil import utcnow
 
 ORIG = (52.591, 58.317)
@@ -56,20 +57,42 @@ def _order_body(frm=ORIG, to=DEST, **extra):
             "from_text": "Баймак", "to_text": "Сибай", **extra}
 
 
-def _order_to_done(client, user_factory, fake_redis, dname="DoneDrv", pname="DonePax"):
-    """Прогнать заказ до done: онлайн-водитель → оффер → accept → arrived → onboard → done."""
+def _order_to_onboard(client, user_factory, dname, pname):
     d = _driver_online(client, user_factory, dname)
     assert _heartbeat(client, d).status_code == 200
     pax = user_factory(pname)
-    order = client.post("/instant/orders", headers=pax["auth"], json=_order_body()).json()
+    created = client.post("/instant/orders", headers=pax["auth"], json=_order_body())
+    assert created.status_code == 200, created.text
+    order = created.json()
     assert order["status"] == "offered", order
     oid = order["id"]
-    assert client.post(f"/instant/orders/{oid}/accept", headers=d["auth"]).status_code == 200
-    assert client.post(f"/instant/orders/{oid}/arrived", headers=d["auth"]).status_code == 200
-    assert client.post(f"/instant/orders/{oid}/onboard", headers=d["auth"]).status_code == 200
-    done = client.post(f"/instant/orders/{oid}/done", headers=d["auth"]).json()
-    assert done["status"] == "done"
-    return d, pax, done
+    for action, target in (("accept", S.accepted), ("arrived", S.arriving), ("onboard", S.onboard)):
+        response = client.post(f"/instant/orders/{oid}/{action}", headers=d["auth"])
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == target.value
+    return d, pax, oid
+
+
+def _finish_order(client, driver, oid):
+    response = client.post(f"/instant/orders/{oid}/done", headers=driver["auth"])
+    assert response.status_code == 200, response.text
+    done = response.json()
+    assert done["status"] == S.done.value
+    return done
+
+
+def _order_to_done(client, user_factory, fake_redis, dname="DoneDrv", pname="DonePax"):
+    d, pax, oid = _order_to_onboard(client, user_factory, dname, pname)
+    return d, pax, _finish_order(client, d, oid)
+
+
+def _set_order_price(oid, amount_rub):
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order is not None
+        order.price_estimate = order.price_final = amount_rub
+        session.add(order)
+        session.commit()
 
 
 def _make_overdue(driver_id: int):
@@ -155,18 +178,19 @@ def test_nearby_drivers_empty_without_online(client, user_factory, fake_redis):
 
 
 # ============================ Начисление долга ============================
-def test_debt_accrued_on_instant_done(client, user_factory, fake_redis):
-    d, pax, done = _order_to_done(client, user_factory, fake_redis, "AccDrv", "AccPax")
-    price_rub = done["price_final"]
-    row = _debt_row(d["id"])
+def test_debt_accrued_on_instant_done(client, user_factory, fake_redis, monkeypatch):
+    monkeypatch.setattr(settings, "fee_tier1_percent", 12.5)
+    driver, _, oid = _order_to_onboard(client, user_factory, "AccDrv", "AccPax")
+    _set_order_price(oid, 101)
+    monkeypatch.setattr(debt_mod, "utcnow", lambda: datetime(2027, 1, 1, 8))
+    done = _finish_order(client, driver, oid)
+    assert done["price_final"] == 101
+    row = _debt_row(driver["id"])
     assert row is not None
-    assert row.order_id == done["id"]
+    assert row.order_id == oid
     assert row.status == DebtStatus.unpaid
-    # Новичок (первый done-заказ) платит 1-ю ступень лесенки (3%), копейки, ROUND_HALF_UP.
-    expected = round(price_rub * 100 * settings.fee_tier1_percent / 100)
-    assert row.amount_kop == expected
-    assert row.amount_kop > 0
-    assert row.week.startswith(str(utcnow().year))
+    assert row.amount_kop == 1263  # 101 ₽ × 12,5% = 1262,5 коп.; округление вверх
+    assert row.week == "2026-W53"
 
 
 def test_debt_accrual_idempotent(client, user_factory, fake_redis):
@@ -344,23 +368,11 @@ def test_admin_confirm_unknown_debt_404(client, user_factory):
 # ============================ Границы ============================
 def test_zero_price_no_debt(client, user_factory, fake_redis):
     """Заказ с нулевой ценой (грошовый) не создаёт долг (комиссия 0)."""
-    d = _driver_online(client, user_factory, "ZeroDrv")
-    assert _heartbeat(client, d).status_code == 200
-    pax = user_factory("ZeroPax")
-    order = client.post("/instant/orders", headers=pax["auth"], json=_order_body()).json()
-    oid = order["id"]
-    client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
-    client.post(f"/instant/orders/{oid}/arrived", headers=d["auth"])
-    client.post(f"/instant/orders/{oid}/onboard", headers=d["auth"])
-    # Обнуляем цену до done → комиссия = 0 → долг не заводим.
-    with Session(engine) as s:
-        o = s.get(InstantOrder, oid)
-        o.price_estimate = 0
-        o.price_final = 0
-        s.add(o)
-        s.commit()
-    client.post(f"/instant/orders/{oid}/done", headers=d["auth"])
-    assert _debt_row(d["id"]) is None
+    driver, _, oid = _order_to_onboard(client, user_factory, "ZeroDrv", "ZeroPax")
+    _set_order_price(oid, 0)
+    done = _finish_order(client, driver, oid)
+    assert done["price_final"] == 0
+    assert _debt_row(driver["id"]) is None
 
 
 def test_declare_paid_with_no_debt_is_noop(client, user_factory):

@@ -297,6 +297,94 @@ for (const lang of ["ru", "ba"]) {
     } finally { s.unmount(); screen.unmount(); }
   });
 
+  await t.test(lang + ": обе кнопки сначала показывают тот же текст, который уйдёт в отправку или буфер", async () => {
+    reset();
+    h.share = async () => {};
+    h.receiptDateLabel = "QA дата";
+    h.taxiReceipt = async id => ({
+      order_id: id, role: "passenger", paid: false, from_text: "QA A", to_text: "QA B",
+      driver_name: "QA Driver", amount_kop: 45000, payment_method: "cash", my_stars: 4,
+    });
+    const app = open(Taxi);
+    const root = app.render();
+    const s = open(root.type, root.props);
+    const actions = lang === "ba" ? {
+      open: "Чек менән бүлешеү", title: "Юлдаш · Сәфәр чегы", driver: "Йөрөтөүсе", copy: "Күсереү",
+    } : { open: "Поделиться чеком", title: "Юлдаш · Чек за поездку", driver: "Водитель", copy: "Копировать" };
+    const expected = [actions.title, "Заказ № 42", "QA A → QA B", "QA дата", "Сумма: 45000 коп. · cash", actions.driver + ": QA Driver"].join("\n");
+    try {
+      await s.settle();
+      const header = all(s.tree).find(node => node.type === "button" && node.props["aria-label"] === actions.open);
+      header.props.onClick();
+      await s.settle();
+      assert.equal(h.shares.length, 0);
+      assert.equal(h.clips.length, 0);
+      const first = findLeaf(s, "AlertDialog")?.props;
+      assert.ok(first);
+      assert.ok(text(first.children).includes(expected));
+      first.dismiss.onClick();
+      await s.settle();
+      assert.equal(h.shares.length, 0);
+
+      const row = all(s.tree).find(node => node.type?.name === "ActionRow" && node.props.title === actions.open);
+      assert.ok(row);
+      row.props.onClick();
+      await s.settle();
+      const preview = findLeaf(s, "AlertDialog")?.props;
+      assert.ok(preview);
+      assert.ok(text(preview.children).includes(expected));
+      assert.equal(h.shares.length, 0);
+      assert.equal(h.clips.length, 0);
+      await preview.confirm.onClick();
+      assert.deepEqual(h.shares, [{ title: actions.title, text: expected }]);
+      await button(preview.children, actions.copy).props.onClick();
+      assert.deepEqual(h.clips, [expected]);
+    } finally { s.unmount(); app.unmount(); }
+  });
+
+  await t.test(lang + ": без системной отправки нужен явный клик, а повторная загрузка гасит старый предпросмотр", async () => {
+    reset();
+    h.taxiReceipt = async id => ({
+      order_id: id, role: "passenger", paid: false, from_text: "QA A", to_text: "QA B",
+      driver_name: "QA Driver", amount_kop: 45000, payment_method: "cash", my_stars: 4,
+    });
+    const title = lang === "ba" ? "Чек менән бүлешеү" : "Поделиться чеком";
+    const copyText = lang === "ba" ? "Күсереү" : "Копировать";
+    const app = open(Taxi);
+    const root = app.render();
+    const s = open(root.type, root.props);
+    try {
+      await s.settle();
+      const openPreview = () => all(s.tree).find(node => node.type === "button" && node.props["aria-label"] === title);
+      const oldHeader = openPreview();
+      oldHeader.props.onClick();
+      await s.settle();
+      assert.equal(h.clips.length, 0);
+      const stalePreview = findLeaf(s, "AlertDialog")?.props;
+      assert.ok(stalePreview);
+      assert.equal(stalePreview.confirm, undefined);
+      const staleCopy = button(stalePreview.children, copyText).props.onClick;
+      findLeaf(s, "PayTripCard").props.onPaid();
+      await s.settle();
+      staleCopy();
+      oldHeader.props.onClick();
+      await s.settle();
+      assert.equal(h.clips.length, 0);
+      assert.equal(findLeaf(s, "AlertDialog"), undefined);
+
+      openPreview().props.onClick();
+      await s.settle();
+      const current = findLeaf(s, "AlertDialog")?.props;
+      assert.ok(current);
+      await button(current.children, copyText).props.onClick();
+      assert.equal(h.clips.length, 1);
+      assert.ok(text(current.children).includes(h.clips[0]));
+      h.generation = "B";
+      await button(current.children, copyText).props.onClick();
+      assert.equal(h.clips.length, 1);
+    } finally { s.unmount(); app.unmount(); }
+  });
+
   await t.test(`${lang}: потерянный банковский ответ и смена квитанции не создают второй платёж`, async () => {
     reset(); timers.clear();
     h.taxiPay = async () => { throw new h.ApiError(503); };
@@ -378,6 +466,24 @@ for (const lang of ["ru", "ba"]) {
       assert.equal(h.pays.length, 1);
     } finally {
       window.location.pathname = originalPath;
+      s.unmount();
+    }
+  });
+  await t.test(`${lang}: the receipt caption does not prescribe a payment method`, async () => {
+    reset();
+    const { fixture } = checkoutFixture("start");
+    const s = open(Screen);
+    try {
+      const idleOffer = await checkoutUntil(s, read => read.offer?.action === "start");
+      assert.equal(idleOffer.holdsDirect, false);
+      assert.ok(findLeaf(s, "PayTripCard"));
+      const caption = all(s.tree).find(node => node.props?.className === "receipt__foot");
+      assert.equal(text(caption), lang === "ru"
+        ? "Это запись о поездке, как вы договорились."
+        : "Был — килешеү буйынса сәфәр яҙмаһы.");
+      assert.deepEqual(fixture.posts, []);
+      assert.deepEqual(h.pays, []);
+    } finally {
       s.unmount();
     }
   });

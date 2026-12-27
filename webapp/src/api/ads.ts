@@ -8,6 +8,7 @@
 //
 //  Кабинет:
 //    GET  /ad-packages        — тарифы (город/маршрут/главный), прайс
+//    GET  /ads/mine/page      — страница объявлений и статистика по ней
 //    GET  /ads/mine           — мои объявления (все статусы + оплата)
 //    GET  /ads/mine/stats     — показы/клики/CTR/срок по каждому
 //    GET  /ads/{id}/stats     — статистика одного
@@ -17,7 +18,7 @@
 //    POST /ads/{id}/pay       — заявка на оплату размещения (СБП «на доверии»)
 //  Появится на проде после мержа release → мягкая деградация.
 // ================================================================
-import { apiGet, apiPost } from "./client";
+import { ApiError, apiGet, apiPost } from "./client";
 
 // ---------- Витрина ----------
 
@@ -155,6 +156,34 @@ export function fetchAdsMine(signal?: AbortSignal): Promise<AdMine[]> {
 
 export function fetchAdsMineStats(signal?: AbortSignal): Promise<AdStat[]> {
   return apiGet<AdStat[]>("/ads/mine/stats", { signal });
+}
+
+export interface AdsMinePage {
+  items: AdMine[];
+  stats: AdStat[];
+  next_before_id: number | null;
+}
+
+export async function fetchAdsMinePage(beforeId: number | null, signal?: AbortSignal): Promise<AdsMinePage> {
+  const path = beforeId === null ? "/ads/mine/page" : `/ads/mine/page?before_id=${beforeId}`;
+  try {
+    const page = await apiGet<AdsMinePage>(path, { signal });
+    if (!Array.isArray(page?.items) || !Array.isArray(page.stats) ||
+      (page.next_before_id !== null &&
+        (!Number.isSafeInteger(page.next_before_id) || page.next_before_id <= 0 ||
+          page.next_before_id === beforeId || page.items.length === 0))) {
+      throw new TypeError("Invalid advertisement page");
+    }
+    return page;
+  } catch (error) {
+    if (signal?.aborted || beforeId !== null || !(error instanceof ApiError) ||
+      (error.status !== 404 && error.status !== 405)) throw error;
+    const [items, stats] = await Promise.all([
+      fetchAdsMine(signal),
+      fetchAdsMineStats(signal).catch(() => [] as AdStat[]),
+    ]);
+    return { items, stats, next_before_id: null };
+  }
 }
 
 export function createAd(body: AdCreateIn): Promise<AdMine> {

@@ -17,6 +17,7 @@
 (они уже курьер-сторона); для courier/buy_bring-типов accept гейтится _guard_courier (см. parcels.py).
 """
 from datetime import date, datetime, timedelta
+from itertools import islice
 from typing import Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -36,7 +37,7 @@ from ..db import get_session
 from ..driver_doc_files import lock_doc_owner
 from ..logs import admin_action
 from ..errors import herr
-from ..models import (CourierApplication, CourierProfile, ParcelDelivery, Payment, Rating,
+from ..models import (CourierApplication, CourierProfile, ParcelDelivery, Payment, Rating, Settlement,
                       User)
 from ..safety_logic import ensure_active
 from .drivers import _ensure_owned_doc_url
@@ -179,7 +180,7 @@ def _my_profile(session: Session, user_id: int) -> Optional[CourierProfile]:
     return session.exec(select(CourierProfile).where(CourierProfile.user_id == user_id)).first()
 
 
-def _guard_courier_debt(session: Session, courier_id: int) -> None:
+def _guard_courier_debt(session: Session, courier_id: int, *, settle_wallet: bool = True) -> None:
     """Неоплаченная комиссия ≥ порога → новых заказов не берём.
 
     У такси такая блокировка была с самого начала, у курьера — не было ВООБЩЕ: можно было
@@ -189,7 +190,8 @@ def _guard_courier_debt(session: Session, courier_id: int) -> None:
     """
     # Сначала зачёт (волна 216): снимать человека с работы за долг, который его же деньги
     # в кошельке покрывают, — то же самое, что отобрать заработок за свои деньги.
-    settle_courier_commission_from_wallet(session, courier_id)
+    if settle_wallet:
+        settle_courier_commission_from_wallet(session, courier_id)
     owed = _commission_owed_kop(session, courier_id)
     if owed < settings.courier_debt_block_threshold_kop:
         return
@@ -228,17 +230,7 @@ def courier_rating(session: Session, courier_id: int) -> Tuple[float, int]:
     «оценил–оценённый» и то же окно свежести. Другой здесь только НАБОР строк — не все
     оценки человека, а те, где он был курьером доставки.
     """
-    from ..services import _rating_from_rows
-    rows = list(session.exec(
-        select(Rating.rater_id, Rating.stars, Rating.created_at)
-        .join(ParcelDelivery, Rating.parcel_id == ParcelDelivery.id)      # type: ignore[arg-type]
-        .where(
-            Rating.ratee_id == courier_id,
-            Rating.excluded == False,        # noqa: E712 — снятые оценки вне среднего
-            ParcelDelivery.courier_id == courier_id,
-        )
-    ).all())
-    return _rating_from_rows(rows)
+    return prio.courier_ratings(session, [courier_id]).get(courier_id, (0.0, 0))
 
 
 def _maybe_courier_soft_ladder(session: Session, courier_id: int, avg: float, cnt: int) -> None:
@@ -460,7 +452,7 @@ def courier_pickup_fee_kop(straight_km: Optional[float], zone: str) -> int:
     return min(int(round(оплачиваемые * per_km / 1000.0)) * 1000, max_kop)   # округление до 10 ₽
 
 
-def settle_courier_pickup(session: Session, parcel, courier_id: int, now=None) -> None:
+def settle_courier_pickup(session: Session, parcel, courier_id: int) -> None:
     """Зафиксировать дорогу курьера к посылке в момент, когда он взял заказ.
 
     Почему только сейчас. При создании заказа курьера ещё нет, и честного числа не
@@ -478,7 +470,6 @@ def settle_courier_pickup(session: Session, parcel, courier_id: int, now=None) -
     from .. import geo as geo_mod
     from ..services import haversine_km
 
-    now = now or utcnow()
     if not bool(getattr(parcel, "pickup_pending", False)):
         return
     prof = _my_profile(session, courier_id)
@@ -487,7 +478,6 @@ def settle_courier_pickup(session: Session, parcel, courier_id: int, now=None) -
     if точка is None or parcel.from_lat is None or parcel.from_lng is None:
         parcel.pickup_pending = False
         session.add(parcel)
-        session.commit()
         return
     прямая = haversine_km(точка.lat, точка.lng, parcel.from_lat, parcel.from_lng)
     зона = "intercity" if прямая > float(settings.instant_intercity_km) else "city"
@@ -498,7 +488,6 @@ def settle_courier_pickup(session: Session, parcel, courier_id: int, now=None) -
     if сумма > 0:
         parcel.delivery_price_kop = int(parcel.delivery_price_kop or 0) + сумма
     session.add(parcel)
-    session.commit()
 
 
 # ============================ Платное ожидание курьера ============================
@@ -539,7 +528,6 @@ def settle_courier_waiting(session: Session, parcel, now=None) -> int:
             parcel.delivery_price_kop = int(parcel.delivery_price_kop or 0) + добавили
     parcel.waiting_started_at = None
     session.add(parcel)
-    session.commit()
     return добавили
 
 
@@ -1095,6 +1083,7 @@ def courier_offline(user: User = Depends(current_user), session: Session = Depen
 def _order_matches_zone(
     session: Session, p: ParcelDelivery, prof: CourierProfile,
     area_cache: dict | None = None,
+    direction_targets: dict[int, Settlement] | None = None,
 ) -> bool:
     """Подходит ли заказ под зону курьера. Правила общие с такси (`geo.zone_allows`):
     база — свой НП или свой район, выезд за неё — по тумблерам «загород»/«соседние регионы».
@@ -1108,17 +1097,17 @@ def _order_matches_zone(
     def место(name: str):
         имя = name or ""
         if area_cache is None:
-            return geo_mod.area_by_name(session, имя)
+            return geo_mod.area_by_parcel_name(session, имя)
         ключ = имя.strip().casefold()
         if ключ not in area_cache:
-            area_cache[ключ] = geo_mod.area_by_name(session, имя)
+            area_cache[ключ] = geo_mod.area_by_parcel_name(session, имя)
         return area_cache[ключ]
 
     return geo_mod.zone_allows(
         session,
         zone=prof.zone, work_city=prof.work_city, work_district=prof.work_district,
         intercity=bool(prof.work_intercity), regions=bool(prof.work_regions),
-        direction_id=prof.work_direction_id,
+        direction_id=prof.work_direction_id, direction_targets=direction_targets,
         a=место(p.from_city),
         b=место(p.to_city),
         local_km=settings.instant_intercity_km,   # общий порог «местная поездка / межгород»
@@ -1134,43 +1123,61 @@ def courier_available(from_city: Optional[str] = None, to_city: Optional[str] = 
     ensure_active(session, user.id)   # отстранённому разбором витрина заказов не нужна (волна 61)
     prof = _my_profile(session, user.id)
     _guard_not_paused(prof)   # C3: на мягкой паузе заказы не берём
+    feed_conditions = (*live_parcel_conds(), ParcelDelivery.delivery_type.in_(_COURIER_TYPES))
     rows = session.exec(
         select(ParcelDelivery).where(
-            *live_parcel_conds(),                   # протухшие в ленту не попадают (см. parcels.py)
-            ParcelDelivery.sender_id != user.id,
-            ParcelDelivery.delivery_type.in_(_COURIER_TYPES),
-        ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)   # потолок витрины (волна 89)
+            *feed_conditions, ParcelDelivery.sender_id != user.id,
+        ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)
     ).all()
-    # ⭐ Фора приоритетным (app/priority.py): свежий заказ первые секунды виден только тем,
-    # кто работает много и хорошо. Никто заказа не теряет — через полминуты он у всех.
-    # Задержка включается ТОЛЬКО если на линии есть приоритетный курьер: иначе это была бы
-    # пустая пауза, когда заказ не виден никому, а отправитель смотрит на «ищем курьера».
-    задержка = prio.visible_delay_sec(session, prio.courier_points(session, user.id)["points"])
-    if задержка > 0:
-        порог = utcnow() - timedelta(seconds=задержка)
-        rows = [p for p in rows if (p.created_at or порог) <= порог]
+    viewer_window = [(p.id, p.sender_id) for p in rows]
+    priority_window = None
+
+    def window_for_courier(courier_id: int) -> set[int]:
+        nonlocal priority_window
+        if priority_window is None:
+            # В исходное окно не вошли заявки наблюдателя. Для соперника они могут
+            # заполнить потолок ленты. Старее последней карточки наблюдателя не нужны.
+            newer_own_ids = session.exec(select(ParcelDelivery.id).where(
+                *feed_conditions, ParcelDelivery.sender_id == user.id,
+                ParcelDelivery.id > viewer_window[-1][0],
+            ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)).all()
+            priority_window = sorted(
+                [*viewer_window, *((order_id, user.id) for order_id in newer_own_ids)],
+                reverse=True,
+            )
+        return set(islice(
+            (order_id for order_id, sender_id in priority_window if sender_id != courier_id),
+            FEED_MAX,
+        ))
     if from_city:
         fc = from_city.strip().casefold()
         rows = [p for p in rows if (p.from_city or "").strip().casefold() == fc]
     if to_city:
         tc = to_city.strip().casefold()
         rows = [p for p in rows if (p.to_city or "").strip().casefold() == tc]
+    area_cache: dict = {}
     if prof is not None:
         # Один словарь городов на всю ленту: «Сибай» переводится в справочник один раз,
         # а не на каждую посылку. Пересчитывать его между запросами нельзя — справочник
         # общий, но живёт он ровно на время этого ответа.
-        area_cache: dict = {}
-        rows = [p for p in rows if _order_matches_zone(session, p, prof, area_cache)]
+        direction_targets = geo_mod.load_direction_targets(session, [prof.work_direction_id])
+        rows = [p for p in rows if _order_matches_zone(session, p, prof, area_cache, direction_targets)]
     # Заблокированных не показываем — как в обычной ленте посылок. Раньше этой витрине про
     # блокировку не сказали: курьер видел заказ человека, который его заблокировал, жал
     # «Взять» и получал 403 без объяснения (аудит 2026-08-08, волна 73).
     rows = visible_parcels(rows, user, session)
+    now = utcnow()
+    hidden = prio.hidden_courier_order_ids(
+        session, rows, user.id, now,
+        lambda order, rival, directions: _order_matches_zone(session, order, rival, area_cache, directions),
+        window_for_courier,
+    )
+    rows = [p for p in rows if p.id not in hidden]
     # Комиссию в списке пересчитываем под СТАЖ ЭТОГО курьера. В заказе она сохранена по дефолтной
     # ступени (8%) — при создании курьер ещё не назначен. Курьеру на промо/tier1 показывался чужой,
     # заниженный доход: в кабинете «ты платишь 3%», а на карточке заказа вычиталось 8%. Финальная
     # комиссия по-прежнему считается при вручении (finalize_commission_kop) — здесь только витрина,
     # сохранённое значение не трогаем. Процент берём один раз на тип, а не на каждую заявку.
-    now = utcnow()
     pct_by_type = {t: courier_commission_percent(session, user.id, t, now)[0] for t in _COURIER_TYPES}
     out = []
     for p in rows:
@@ -1364,6 +1371,8 @@ def courier_order_create(body: CourierOrderIn, user: User = Depends(current_user
     if twin is not None:
         return parcels_mod._parcel_for_sender(twin, session)
 
+    geo_mod.require_qualified_settlements(session, from_city=from_city, to_city=to_city)
+
     parcel = ParcelDelivery(
         sender_id=user.id,
         from_city=from_city,
@@ -1442,7 +1451,7 @@ def courier_goods_cost(order_id: int, body: GoodsCostIn, user: User = Depends(cu
     именно эту сумму + доставку. Только назначенный курьер (courier_id==me, иначе 404 — IDOR закрыт),
     только buy_bring (иначе 409), только до вручения (иначе 409). Сумма > 0 и ≤ потолок (иначе 422).
     Возвращает блок settlement — «к оплате получателем» (товар + доставка = итого)."""
-    parcel = session.get(ParcelDelivery, order_id)
+    parcel = session.get(ParcelDelivery, order_id, with_for_update=True, populate_existing=True)
     if not parcel or parcel.courier_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if (getattr(parcel, "delivery_type", "poputka") or "poputka") != "buy_bring":
@@ -1494,7 +1503,7 @@ def courier_raise_budget(order_id: int, body: RaiseBudgetIn, user: User = Depend
     провести расчёт нельзя, и оба остаются в подвешенном состоянии. Поднимать может ТОЛЬКО
     заказчик и только вверх — курьер сумму своего же счёта не двигает. До вручения.
     """
-    parcel = session.get(ParcelDelivery, order_id)
+    parcel = session.get(ParcelDelivery, order_id, with_for_update=True, populate_existing=True)
     if not parcel or parcel.sender_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if (getattr(parcel, "delivery_type", "poputka") or "poputka") != "buy_bring":

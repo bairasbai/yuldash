@@ -9,7 +9,20 @@
 //  в журнале сервера. Тексты — те же, что в приложении (AdminDebtMsgs.kt).
 // ================================================================
 
+import type { DebtActionResult } from "../api/admin";
+
 export type DebtAction = "confirm" | "reject" | "forgive";
+
+export function isExpectedDebtResult(res: DebtActionResult | null | undefined, action: DebtAction, amountKop: number) {
+  if (res?.ok !== true || (res.already !== undefined && typeof res.already !== "boolean")) return false;
+  if (action === "forgive") {
+    return res.status === "paid" && (res.already === true
+      || (typeof res.forgiven_kop === "number" && Number.isSafeInteger(res.forgiven_kop) && res.forgiven_kop >= 0));
+  }
+  const closedKop = action === "confirm" ? res.paid_kop : res.unpaid_kop;
+  if (res.already === true) return res.status === "paid" && closedKop === 0;
+  return res.status === (action === "confirm" ? "paid" : "unpaid") && closedKop === amountKop;
+}
 
 /** Ответ сервера — «уже оплачено, ничего не изменилось»? */
 export function isDebtAlreadySettled(res: unknown): boolean {

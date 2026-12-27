@@ -8,7 +8,42 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
+
+internal fun JSONObject.withPassengerTaxiOrderDetails(
+    maxPriceKop: Int,
+    options: List<String>,
+    comment: String,
+    entrance: String,
+    forName: String,
+    forPhone: String,
+    womenOnly: Boolean,
+    paymentMethod: String,
+): JSONObject = apply {
+    put("max_price_kop", maxPriceKop)
+    if (options.isNotEmpty()) put("options", JSONArray(options))
+    if (comment.isNotBlank()) put("comment", comment.take(300))
+    if (entrance.isNotBlank()) put("entrance", entrance.take(60))
+    if (forName.isNotBlank()) put("for_name", forName.take(120))
+    if (forPhone.isNotBlank()) put("for_phone", forPhone.take(32))
+    if (womenOnly) put("women_only", true)
+    if (paymentMethod.isNotBlank()) put("payment_method", paymentMethod)
+}
+
+internal fun taxiOrderBeforeSend(
+    path: String,
+    generation: Long,
+    quoteIsFresh: (() -> Boolean)?,
+): (() -> Unit)? {
+    if (path != "/instant/orders/attempt/v2" && path != "/instant/scheduled/v2") return null
+    return {
+        ApiClient.testTrace?.invoke("перед отправкой POST $path")
+        val fresh = quoteIsFresh?.invoke() != false
+        if (!ApiClient.isCurrentSession(generation)) throw TaxiOrderSessionChangedException()
+        if (!fresh) throw TaxiQuoteExpiredException()
+    }
+}
 
 /** Один незавершённый запрос на аккаунт. Адреса, токены и тело заказа не пишутся. */
 internal object TaxiOrderAttempt {
@@ -114,7 +149,12 @@ internal object TaxiOrderAttempt {
         }
     }
 
-    suspend fun send(context: Context?, generation: Long, body: JSONObject): Result<Delivery> = guarded {
+    suspend fun send(
+        context: Context?,
+        generation: Long,
+        body: JSONObject,
+        quoteIsFresh: (() -> Boolean)?,
+    ): Result<Delivery> = guarded {
         val lock = mutexFor(generation)
         check(lock.tryLock())
         try {
@@ -124,9 +164,15 @@ internal object TaxiOrderAttempt {
             val id = UUID.randomUUID().toString()
             marker.write(id)
             val result = ApiClient.taxiAttemptPost("/instant/orders/attempt/v2",
-                body.put("request_key", id), generation).mapCatching { marker.verified(it.toInstantOrderSnapshot()) }
+                body.put("request_key", id), generation, quoteIsFresh = quoteIsFresh)
+                .mapCatching { marker.verified(it.toInstantOrderSnapshot()) }
             val order = result.getOrElse { cause ->
                 if (cause is CancellationException) throw cause
+                if (cause is TaxiOrderBeforeSendException) {
+                    // Маркер сменившейся сессии доступен её владельцу при восстановлении.
+                    if (cause is TaxiQuoteExpiredException && marker.read() == id) marker.write(null)
+                    throw cause
+                }
                 if (cause is ApiException && cause.status == 409 && cause.detailCode == "price_changed") {
                     marker.write(null)
                     throw cause

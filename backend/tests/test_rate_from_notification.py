@@ -152,8 +152,10 @@ def test_web_push_delivers_rating_buttons_only_to_a_current_bound_login(client, 
 def test_rideshare_reminder_waits_until_morning_and_builds_bound_actions(client, user_factory, monkeypatch):
     bid, passenger, driver, depart = _booking(user_factory, age=timedelta(days=5))
     sent = []
-    monkeypatch.setattr(rate_reminder, "push_notification",
-                        lambda _s, uid, *_args, **kw: sent.append((uid, kw)))
+    def capture(_s, uid, _ntype, _title_ru, _title_ba, _body_ru, _body_ba, ref_kind, ref_id, **kw):
+        sent.append((uid, {"ref_kind": ref_kind, "ref_id": ref_id, **kw}))
+
+    monkeypatch.setattr(services, "_send_notification_push", capture)
     monkeypatch.setattr(rate_reminder, "suspended_user_ids", lambda _s: {passenger["id"]})
     monkeypatch.setattr(rate_reminder, "_is_quiet_hour", lambda _now: True)
     with Session(engine) as session:
