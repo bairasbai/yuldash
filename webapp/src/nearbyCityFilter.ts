@@ -44,24 +44,25 @@ export function useNearbyCityFilter(reloadKey: number): NearbyCityFilter {
   const [toOptions, setToOptions] = useState<RideCity[]>([]);
   const [found, setFound] = useState<RideCity[]>([]);
 
-  // Один загрузчик на жизнь экрана: он помнит, когда список приходил в последний раз.
-  const loader = useRef<ReturnType<typeof createRideCitiesLoader> | null>(null);
-  if (!loader.current) loader.current = createRideCitiesLoader((signal) => fetchRideCities(signal));
-
-  // Запрос не отменяем при каждом обновлении ленты: загрузчик и так не пускает второй запрос
-  // поверх идущего, а отмена оставила бы «идёт» без результата. Уходим с экрана — просто
-  // не записываем ответ.
-  const alive = useRef(true);
+  const cityRequests = useRef<{
+    loader: ReturnType<typeof createRideCitiesLoader>;
+    signal: AbortSignal;
+  } | null>(null);
   useEffect(() => {
-    alive.current = true;
+    const controller = new AbortController();
+    cityRequests.current = { loader: createRideCitiesLoader(fetchRideCities), signal: controller.signal };
     return () => {
-      alive.current = false;
+      cityRequests.current = null;
+      controller.abort();
     };
   }, []);
 
   useEffect(() => {
-    void loader.current?.refresh().then((cities) => {
-      if (!cities || !alive.current) return;
+    const requests = cityRequests.current;
+    if (!requests) return;
+    const { loader, signal } = requests;
+    void loader.refresh(signal).then((cities) => {
+      if (!cities || signal.aborted) return;
       setFromOptions(cities.from);
       setToOptions(cities.to);
     });
