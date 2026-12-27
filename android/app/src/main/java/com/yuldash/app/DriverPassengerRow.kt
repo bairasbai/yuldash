@@ -131,6 +131,16 @@ internal fun DriverMeetingProposal(
     }
 }
 
+@Composable
+internal fun PendingDriverBookingDetails(booking: DriverBookingDto) {
+    BookingSegmentNote(
+        booking.pickupStop, booking.dropoffStop, booking.rideHasStops, booking.fromCity, booking.toCity,
+        pausedMeetingPoints = booking.pausedMeetingPoints,
+    )
+    ManualBookingDriverDetails(booking)
+    PassengerMeetingPoint(booking)
+}
+
 /** RS-03 А: точное место встречи/высадки пассажира для водителя.
  *  До подтверждения — только факт «место указано» (чужая геоточка закрыта); при confirmed/onboard —
  *  ориентир/пояснение и «Маршрут» в навигатор; после поездки — «место было указано». */

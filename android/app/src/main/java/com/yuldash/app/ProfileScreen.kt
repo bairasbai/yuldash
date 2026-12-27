@@ -3302,10 +3302,7 @@ internal fun DriverCabinetContent(
                         if (b.minorPassenger && !bookingDecisionBlocked(b.bookingId)) {
                             PendingGuardianContactAction(b, boardingOwner)
                         }
-                        BookingSegmentNote(b.pickupStop, b.dropoffStop, b.rideHasStops, b.fromCity, b.toCity,
-                            pausedMeetingPoints = b.pausedMeetingPoints)
-                        ManualBookingDriverDetails(b)
-                        PassengerMeetingPoint(b)   // RS-03 А: «место указано» — водитель знает до подтверждения
+                        PendingDriverBookingDetails(b)
                         if (b.seats > 0) {
                             Text(   // RS-02 А: сколько мест и за сколько — видно ДО подтверждения («1 место · 300 ₽»).
                                 appText("${b.seats} ${pluralRu(b.seats, "место", "места", "мест")} · ${b.price} ₽",
