@@ -72,7 +72,7 @@ export default function OfflineTripPass({ pass }: { pass: TripPass | null }) {
         )}
       </p>
 
-      <div className="info-list" style={{ marginTop: 0 }}>
+      <div className="info-list offline-trip-pass-list" style={{ marginTop: 0 }}>
         <div className="info-row">
           <span className="info-row__k">{appText("Рейс водителя", "Йөрөтөүсенең сәфәре")}</span>
           <span className="info-row__v">

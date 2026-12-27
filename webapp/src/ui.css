@@ -2935,6 +2935,18 @@ button.list-row:active {
   font-weight: var(--weight-semibold);
   color: var(--text);
 }
+.offline-trip-pass-list > .info-row {
+  flex-wrap: wrap;
+  row-gap: var(--space-xs);
+}
+.offline-trip-pass-list > .info-row > span {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+.offline-trip-pass-list .info-row__v {
+  margin-inline-start: auto;
+}
 .detour-fare-row {
   flex-wrap: wrap;
   gap: var(--space-xs) var(--space-sm);
