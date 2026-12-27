@@ -76,7 +76,7 @@ def build_digest(session: Session, day: date) -> str:
         f"такси-заказов {orders} (done {orders_done}, отмен {orders_cancelled}),\n"
         f"новых пользователей {new_users},\n"
         f"водителей на линии {drivers_online},\n"
-        f"выручка-комиссия ~{fee_kop // 100} ₽,\n"
+        f"комиссия начислена / комиссия иҫәпләнде ~{fee_kop // 100} ₽,\n"
         f"жалоб новых {reports},\n"
         f"{waiting}"
     )

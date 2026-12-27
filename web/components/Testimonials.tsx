@@ -9,21 +9,28 @@ import { DownloadButton } from "./DownloadButton";
 import { LIVE_TESTIMONIALS, TESTIMONIALS_API, type Testimonial } from "./config";
 
 // Нормализованный отзыв для отображения (одна строка текста под текущий язык).
-type View = { quote: string; name: string; city?: string; stars: number };
+type View = { quote: string; name: string; city?: string; stars?: number };
+
+function reviewStars(value: unknown): number | undefined {
+  if (typeof value === "string" && /^[1-5]$/.test(value.trim())) return Number(value);
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 5) return value;
+  return undefined;
+}
 
 function fromConfig(list: Testimonial[], lang: "ru" | "ba"): View[] {
   return list.map((t) => ({
     quote: lang === "ba" ? t.quoteBa : t.quoteRu,
     name: t.name,
     city: lang === "ba" ? t.cityBa : t.cityRu,
-    stars: t.stars ?? 5,
+    stars: reviewStars(t.stars),
   }));
 }
 
-function Stars({ n }: { n: number }) {
+function Stars({ n, lang }: { n: number; lang: "ru" | "ba" }) {
+  const label = lang === "ba" ? `5-тән ${n}` : `${n} из 5`;
   return (
-    <div className="mb-3 flex gap-0.5 text-gold-light" aria-label={`${n} из 5`}>
-      {Array.from({ length: Math.max(0, Math.min(5, n)) }).map((_, i) => (
+    <div className="mb-3 flex gap-0.5 text-gold-light" role="img" aria-label={label}>
+      {Array.from({ length: n }).map((_, i) => (
         <svg key={i} width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <path d="m12 2 3 6.3 6.9.9-5 4.8 1.2 6.9L12 17.8 5.9 20.9 7.1 14l-5-4.8 6.9-.9L12 2Z" />
         </svg>
@@ -57,7 +64,7 @@ export function Testimonials() {
             quote: String(r.text),
             name: String(r.name ?? "Аноним"),
             city: r.city ? String(r.city) : undefined,
-            stars: Number(r.stars ?? 5),
+            stars: reviewStars(r.stars),
           }));
         // Если сервер пуст — мягко падаем на ручной список
         setItems(mapped.length ? mapped : fromConfig(LIVE_TESTIMONIALS, lang));
@@ -111,7 +118,7 @@ export function Testimonials() {
                     transition={{ type: "spring", stiffness: 300, damping: 20 }}
                     className="glass flex h-full flex-col rounded-canon p-6"
                   >
-                    <Stars n={it.stars} />
+                    {it.stars !== undefined && <Stars n={it.stars} lang={lang} />}
                     <blockquote className="flex-1 text-[15px] leading-relaxed text-white/80">
                       «{it.quote}»
                     </blockquote>

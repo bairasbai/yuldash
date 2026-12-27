@@ -2131,8 +2131,8 @@ private fun CourierCarryingCard(
             }
             if (delivered) {
                 if (rated) ParcelRatedRow() else ParcelRateButton(onClick = onRate)
-                // Чек за доставку: у попутки и такси он был, у доставки не было — хотя деньги
-                // тут настоящие, а спор «я отдал / он не отдал» решается только документом.
+            }
+            if (delivered || p.status == "returned") {
                 TextButton(onClick = onReceipt, modifier = Modifier.fillMaxWidth()) {
                     Text(
                         appText("Квитанция за доставку", "Илтеү өсөн квитанция"),

@@ -92,6 +92,23 @@ data class ParcelDto(
     // overdue считает сервер («срок вышел, а доставка не завершена») — клиент его не выводит сам.
     val deliverBy: String? = null,
     val overdue: Boolean = false,
+    val courierServicePriceKop: Int? = null,
+    val courierExpenseReview: ParcelCourierExpenseReviewDto? = null,
+    val canReleaseCourier: Boolean? = null,
+)
+
+/** Расходы по каждому назначению доступны только в списке поддержки. */
+data class ParcelCourierExpenseDto(
+    val courierId: Int?,
+    val pickupFeeKop: Int,
+    val waitingSenderKop: Int,
+    val waitingReceiverKop: Int,
+    val openWaitingKop: Int?,
+)
+
+data class ParcelCourierExpenseReviewDto(
+    val released: List<ParcelCourierExpenseDto>,
+    val current: ParcelCourierExpenseDto?,
 )
 
 /** C2: расчёт «купи и привези» — сколько получатель вернёт курьеру (товар + доставка).

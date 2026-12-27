@@ -20,8 +20,11 @@ _ALIEN_PHOTO = "https://evil.example.com/track.jpg"
 
 def _accepted_parcel(client, sender, courier):
     """Заявка, взятая курьером: следующий шаг — «забрал и повёз»."""
-    pid = _create_parcel(client, sender).json()["id"]
-    assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
+    created = _create_parcel(client, sender)
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
+    accepted = client.post(f"/parcels/{pid}/accept", headers=courier["auth"])
+    assert accepted.status_code == 200, accepted.text
     return pid
 
 
@@ -87,8 +90,26 @@ def test_pickup_photo_not_leaked_to_strangers(client, user_factory):
     в открытом списке свободных заказов его быть не может (там ещё и курьера-то нет)."""
     sender, courier = user_factory(name="ЛентаОтпр"), user_factory(name="ЛентаКурьер")
     pid = _accepted_parcel(client, sender, courier)
-    _to_transit(client, courier, pid, _OWN_PHOTO)
+    photo = f"/media/parcel_pickup_neon_{pid}.jpg"
+    transit = _to_transit(client, courier, pid, photo)
+    assert transit.status_code == 200, transit.text
+    assert transit.json()["status"] == "in_transit"
+
+    mine = client.get("/parcels/mine", headers=sender["auth"])
+    assert mine.status_code == 200, mine.text
+    owned = next(parcel for parcel in mine.json() if parcel["id"] == pid)
+    assert owned["pickup_photo_url"] == photo
+
+    control = _create_parcel(client, sender, description="Открытая контрольная посылка")
+    assert control.status_code == 200, control.text
+    open_parcel = control.json()
+    assert open_parcel["status"] == "created"
+    assert open_parcel["id"] != pid
 
     stranger = user_factory(name="Посторонний")
-    available = client.get("/parcels/available", headers=stranger["auth"]).json()
-    assert pid not in [p["id"] for p in available]   # взятая посылка вообще не в открытой ленте
+    available = client.get("/parcels/available", headers=stranger["auth"])
+    assert available.status_code == 200, available.text
+    visible_ids = {parcel["id"] for parcel in available.json()}
+    assert open_parcel["id"] in visible_ids
+    assert pid not in visible_ids
+    assert photo not in available.text

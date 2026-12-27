@@ -32,18 +32,31 @@ export default function AdminDebtsScreen() {
 function AdminDebtsSession({ generation }: { generation: string }) {
   const { appText } = useLang();
   const navigate = useNavigate();
-  const isLive = useAdminQueueLifetime(generation);
-  const debtsRead = useAdminQueueRead(isLive, fetchAdminDebts, isAdminDebtList);
-  const debtActions = useAdminDebtActions(isLive);
+  const lifetime = useAdminQueueLifetime(generation);
+  const debtsRead = useAdminQueueRead(lifetime, fetchAdminDebts, isAdminDebtList);
+  const debtActions = useAdminDebtActions(lifetime);
   const state = debtsRead.state.phase;
   const rows = debtsRead.state.phase === "ready" ? debtsRead.state.data : [];
   const [note, setNote] = useState("");
+  const [reviewNote, setReviewNote] = useState("");
 
   const total = rows.reduce((sum, r) => sum + r.amount_kop, 0);
+  const header = <SubHeader title={appText("Долги по комиссии", "Комиссия бурыстары")} onBack={() => navigate(-1)} />;
+
+  if (lifetime.denied) {
+    return (
+      <>
+        {header}
+        <div className="alist">
+          <p className="dl-hint" role="status">{appText("Доступ к заявкам на оплату закрыт.", "Түләү заявкаларына инеү ябылған.")}</p>
+        </div>
+      </>
+    );
+  }
 
   return (
     <>
-      <SubHeader title={appText("Долги по комиссии", "Комиссия бурыстары")} onBack={() => navigate(-1)} />
+      {header}
       <div className="alist">
         <AdminIntro>
           {appText(
@@ -72,7 +85,8 @@ function AdminDebtsSession({ generation }: { generation: string }) {
           </div>
         )}
 
-        {note && <p className="dl-hint">{note}</p>}
+        {note && <p className="dl-hint" role="status">{note}</p>}
+        {reviewNote && <p className="dl-hint" role="status">{reviewNote}</p>}
 
         {state === "ready" &&
           rows.map((d) => (
@@ -81,9 +95,11 @@ function AdminDebtsSession({ generation }: { generation: string }) {
               debt={d}
               busy={false}
               actions={debtActions}
-              onDone={(msg) => {
-                setNote(msg);
-                debtsRead.reload();
+              isCurrent={debtsRead.isCurrent}
+              onDone={(msg, needsReview) => {
+                if (needsReview) setReviewNote(msg);
+                else setNote(msg);
+                return debtsRead.reload();
               }}
             />
           ))}

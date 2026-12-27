@@ -190,6 +190,63 @@ export function resolveBookingCommand(
   });
 }
 
+type TaxiPaymentHold = { orderId: number; key: string };
+// A null key records a paid receipt and cannot match an earlier reservation during cleanup.
+type TaxiPaymentRow = TaxiPaymentHold | { orderId: number; key: null };
+
+function taxiPaymentKey(owner: BookingCommandOwner): string {
+  return JSON.stringify(["taxi.order_payment", owner.namespace]);
+}
+
+function taxiPaymentTransaction<T>(
+  owner: BookingCommandOwner, edit: (rows: TaxiPaymentRow[]) => Edit<T, TaxiPaymentRow>, requireCurrent = true,
+): Promise<T> {
+  return transaction<T, TaxiPaymentRow>(owner, rows => {
+    if (!Array.isArray(rows) || rows.some(row => !Number.isSafeInteger(row?.orderId) || row.orderId <= 0 ||
+      (row.key !== null && (typeof row.key !== "string" || !row.key)))) {
+      throw new Error("Invalid taxi payment storage");
+    }
+    return edit(rows);
+  }, requireCurrent, taxiPaymentKey(owner));
+}
+
+export function hasTaxiPaymentHold(owner: BookingCommandOwner, orderId: number): Promise<boolean> {
+  return taxiPaymentTransaction(owner, rows => ({ result: rows.some(row => row.orderId === orderId) }));
+}
+
+export function reserveTaxiPaymentHold(owner: BookingCommandOwner, orderId: number): Promise<TaxiPaymentHold | null> {
+  // Check the owner before saving and return the key even if sign-out occurs immediately after the commit.
+  return taxiPaymentTransaction<TaxiPaymentHold | null>(owner, rows => {
+    if (!isCurrentBookingOwner(owner) || !Number.isSafeInteger(orderId) || orderId <= 0) {
+      throw new Error("Invalid taxi payment request");
+    }
+    if (rows.some(row => row.orderId === orderId)) return { result: null };
+    const hold = { orderId, key: crypto.randomUUID() };
+    return { result: hold, updated: [...rows, hold] };
+  }, false);
+}
+
+export function ownsTaxiPaymentHold(owner: BookingCommandOwner, hold: TaxiPaymentHold): Promise<boolean> {
+  return taxiPaymentTransaction(owner, rows => ({
+    result: rows.some(row => row.orderId === hold.orderId && row.key === hold.key),
+  }));
+}
+
+export function releaseTaxiPaymentHold(owner: BookingCommandOwner, hold: TaxiPaymentHold): Promise<void> {
+  return taxiPaymentTransaction(owner, rows => {
+    const remaining = rows.filter(row => row.orderId !== hold.orderId || row.key !== hold.key);
+    return { result: undefined, updated: remaining.length === rows.length ? undefined : remaining };
+  }, false);
+}
+
+export function recordPaidTaxiReceipt(owner: BookingCommandOwner, orderId: number): Promise<void> {
+  return taxiPaymentTransaction(owner, rows => {
+    if (rows.some(row => row.orderId === orderId && row.key === null)) return { result: undefined };
+    const remaining = rows.filter(row => row.orderId !== orderId);
+    return { result: undefined, updated: [...remaining, { orderId, key: null }] };
+  });
+}
+
 function publicationKey(owner: BookingCommandOwner): string {
   return JSON.stringify(["ride.create", owner.namespace]);
 }
@@ -673,6 +730,7 @@ export async function purgeBookingCommands(owner: BookingCommandOwner): Promise<
     passengerTripStatuses.purge(owner),
     purgeLegacyPassengerStatuses(owner),
     cardConfirmationTransaction(owner, () => ({ result: undefined, updated: null }), false),
+    transaction(owner, () => ({ result: undefined, updated: null }), false, taxiPaymentKey(owner)),
     detourOwnerTransaction(owner, () => ({ result: undefined, updated: null }), false),
     shortfallCoverTransaction(owner, () => ({ result: undefined, updated: null }), false),
     driverRefusalTransaction(owner, () => ({ result: undefined, updated: null }), false),

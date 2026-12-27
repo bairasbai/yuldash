@@ -11,9 +11,12 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -186,13 +189,13 @@ class AuditDelta08ScheduledPayloadTest {
         composeRule.onNodeWithText("Его телефон")
             .performScrollTo().performTextInput("+79991234567")
 
-        val roundTripSwitch = composeRule.onAllNodes(isToggleable())[0]
+        val roundTripSwitch = orderSwitch("taxi-round-trip")
         roundTripSwitch.performScrollTo().performClick().assertIsOn()
         waitForText("Сколько ждать на месте")
         composeRule.onNode(hasText("3 ч").and(hasClickAction()))
             .performScrollTo().performClick()
 
-        val womenSwitch = composeRule.onAllNodes(isToggleable())[1]
+        val womenSwitch = orderSwitch("taxi-women-only")
         womenSwitch.performScrollTo().performClick().assertIsOn()
 
         waitForConfiguredEstimate()
@@ -281,6 +284,15 @@ class AuditDelta08ScheduledPayloadTest {
         timeDialog.updateTime(hour, minute)
         timeDialog.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    private fun orderSwitch(tag: String): SemanticsNodeInteraction {
+        val selector = isToggleable().and(hasAnyAncestor(hasTestTag(tag)))
+        composeRule.waitUntil(timeoutMillis = 20_000) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            composeRule.onAllNodes(selector).fetchSemanticsNodes().size == 1
+        }
+        return composeRule.onNode(selector)
     }
 
     private fun waitForText(text: String) {

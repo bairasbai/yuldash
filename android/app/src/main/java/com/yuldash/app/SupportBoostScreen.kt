@@ -215,6 +215,7 @@ import android.view.MotionEvent
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -252,31 +253,26 @@ import com.yuldash.app.ui.theme.YuldashTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * Экран-обёртка («умная» часть): держит стейт доната, ходит в ApiClient за реквизитами СБП,
- * показывает нижний лист перевода. Весь рендер вынесен в чистый [SupportContent].
- * `SbpTransferSheet` тянет буфер обмена / QR / `LocalContext` (`SberPayBlock`) — он НЕ чистый,
- * поэтому остаётся здесь и отдаётся в Content слотом `sbpSlot`.
- */
+/** Загружает реквизиты добровольной поддержки и открывает лист перевода. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SupportScreen(onBack: () -> Unit) {
     val minAmount = 10
-    val maxAmount = 5_000
     var selectedAmount by remember { mutableIntStateOf(50) }
     var customMode by remember { mutableStateOf(false) }
     var customInput by remember { mutableStateOf("") }
-    var completed by remember { mutableStateOf(false) }
-    var showSbp by remember { mutableStateOf(false) }
+    val owner = ApiClient.sessionChanges.collectAsState().value
+    var completed by remember(owner) { mutableStateOf(false) }
+    var showSbp by remember(owner) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var donation by remember { mutableStateOf<com.yuldash.app.data.BoostResultDto?>(null) }
-    var sending by remember { mutableStateOf(false) }
-    var sendError by remember { mutableStateOf(false) }
+    var donation by remember(owner) { mutableStateOf<BoostResultDto?>(null) }
+    var sending by remember(owner) { mutableStateOf(false) }
+    var sendError by remember(owner) { mutableStateOf<String?>(null) }
+    val sendErrorFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
+    val priorInvoiceMessage = appText("Проверь прежний платёж перед новой оплатой.", "Яңы түләү алдынан элекке түләүҙе тикшер.")
 
-    // Сумма к отправке: либо пресет, либо введённая вручную (если режим «своя сумма»).
-    val customAmount = customInput.toIntOrNull()
-    val effectiveAmount = if (customMode) customAmount else selectedAmount
-    val amountValid = effectiveAmount != null && effectiveAmount in minAmount..maxAmount
+    val effectiveAmount = if (customMode) customInput.toIntOrNull() else selectedAmount
+    val amountValid = effectiveAmount != null && effectiveAmount in minAmount..5_000
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -296,28 +292,31 @@ internal fun SupportScreen(onBack: () -> Unit) {
                 selectedAmount = amount
                 customMode = false
                 completed = false
-                sendError = false
+                sendError = null
             },
             onToggleCustom = {
                 customMode = !customMode
                 completed = false
-                sendError = false
+                sendError = null
             },
             onCustomInputChange = { new ->
-                // Только цифры, максимум 4 знака (до 5 000 ₽).
                 customInput = new.filter { it.isDigit() }.take(4)
                 completed = false
-                sendError = false
+                sendError = null
             },
             onDonate = {
                 val amount = effectiveAmount ?: return@SupportContent
+                if (sending || !ApiClient.isCurrentSession(owner)) return@SupportContent
                 sending = true
-                sendError = false
+                sendError = null
                 scope.launch {
-                    // Новый эндпоинт добровольной поддержки: суммы в копейках (₽ · 100).
-                    ApiClient.supportDonate(amount * 100)
-                        .onSuccess { donation = it; showSbp = true }
-                        .onFailure { sendError = true }
+                    if (ApiClient.isCurrentSession(owner)) {
+                        val response = ApiClient.supportDonate(amount * 100)
+                        ApiClient.runIfCurrentSession(owner) {
+                            response.onSuccess { donation = it; showSbp = true }
+                                .onFailure { sendError = supportPaymentError(it, sendErrorFallback, priorInvoiceMessage) }
+                        }
+                    }
                     sending = false
                 }
             },
@@ -325,8 +324,7 @@ internal fun SupportScreen(onBack: () -> Unit) {
             modifier = Modifier.padding(padding),
         )
         if (showSbp) SbpTransferSheet(
-            // Лист перевода принимает копейки; донат человек выбирает в рублях (100/300/500),
-            // и сервер отвечает тоже в рублях — переводим здесь, у самой границы.
+            // Форма и ответ поддержки в рублях, лист перевода принимает копейки.
             (donation?.amount ?: effectiveAmount ?: selectedAmount) * 100,
             onPaid = { showSbp = false; completed = true },
             onDismiss = { showSbp = false },
@@ -335,11 +333,12 @@ internal fun SupportScreen(onBack: () -> Unit) {
     }
 }
 
-/**
- * Чистый рендер экрана поддержки: суммы-пресеты, «своя сумма», кнопка доната, ошибка, «ждём перевод».
- * Стейт и действия — параметрами/колбэками → без сети/эффектов → тестируется на JVM (Robolectric).
- * Нижний лист перевода (`SbpTransferSheet` с QR/буфером) живёт в обёртке [SupportScreen], не тут.
- */
+internal fun supportPaymentError(error: Throwable, fallback: String, priorInvoiceFallback: String): String =
+    if (error is ApiException && error.status == 409 && error.detailCode == "prior_invoice_pending")
+        serverSaid(error, priorInvoiceFallback)
+    else fallback
+
+/** Рендер формы без сетевых вызовов. */
 @Composable
 internal fun SupportContent(
     selectedAmount: Int,
@@ -347,7 +346,7 @@ internal fun SupportContent(
     customInput: String,
     completed: Boolean,
     sending: Boolean,
-    sendError: Boolean,
+    sendError: String?,
     minAmount: Int,
     effectiveAmount: Int?,
     amountValid: Boolean,
@@ -359,7 +358,6 @@ internal fun SupportContent(
     modifier: Modifier = Modifier,
 ) {
     val amounts = listOf(20, 50, 100)
-    val errMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     LazyColumn(
         modifier = modifier.padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -430,9 +428,9 @@ internal fun SupportContent(
                 enabled = amountValid && !sending,
             )
         }
-        if (sendError) {
+        if (sendError != null) {
             item {
-                Text(errMsg, color = CanonRed, fontSize = 14.sp, modifier = Modifier.fillMaxWidth())
+                Text(sendError, color = CanonRed, fontSize = 14.sp, modifier = Modifier.fillMaxWidth())
             }
         }
         if (completed) {
