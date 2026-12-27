@@ -365,7 +365,7 @@ internal fun CounterPriceDialog(
                         // Насколько ты отходишь от цены на столе — считается на лету и меняется плавно,
                         // чтобы «минус полтинник» было видно до нажатия, а не после ответа сервера.
                         AnimatedVisibility(
-                            visible = ok && price != current,
+                            visible = price != null && price != current,
                             enter = fadeIn(tween(CanonMotion.QUICK)),
                             exit = fadeOut(tween(CanonMotion.QUICK)),
                         ) {
@@ -449,7 +449,7 @@ internal fun CounterPriceDialog(
                     } else {
                         Text(
                             appText("Предложить", "Тәҡдим итеү"),
-                            color = if (ok) CanonGreen2 else CanonMuted,
+                            color = if (price != null) CanonGreen2 else CanonMuted,
                             fontWeight = FontWeight.Bold,
                             fontSize = BargainBody,
                             lineHeight = BargainBodyLine,
