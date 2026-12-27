@@ -9,18 +9,30 @@ import okio.BufferedSink
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+internal sealed class TaxiOrderBeforeSendException(message: String) : IOException(message)
+internal class TaxiQuoteExpiredException : TaxiOrderBeforeSendException("Taxi quote expired before send")
+internal class TaxiOrderSessionChangedException : TaxiOrderBeforeSendException("Taxi session changed before send")
+
 // A NEW client per request, not newBuilder() of a shared one: OkHttp keeps "failed" addresses in the
 // client's route database, so one lost reply sent every later mutation to the other address (IPv6)
 // with no fallback. The pool keeps no idle socket: a server-closed one must not eat an explicit retry.
-internal fun oneShotTransport(connectMs: Int, readMs: Int, totalTimeoutMs: Long, singleRead: Boolean = false): OkHttpClient =
+internal fun oneShotTransport(
+    connectMs: Int,
+    readMs: Int,
+    totalTimeoutMs: Long,
+    singleRead: Boolean = false,
+    beforeSend: (() -> Unit)? = null,
+): OkHttpClient =
     OkHttpClient.Builder().retryOnConnectionFailure(false)
     .connectionPool(ConnectionPool(0, 1, TimeUnit.NANOSECONDS))
     .apply {
-        if (singleRead) {
-            // A GET has no one-shot body. Refuse even an HTTP 503 Retry-After: 0 follow-up before it reaches the wire.
+        if (singleRead || beforeSend != null) {
             var sent = false
             addNetworkInterceptor { chain ->
-                if (sent) throw IOException("Reconciliation read already sent")
+                // Check after connecting, before even the headers are written.
+                // Only the first attempt can fail as a local refusal.
+                if (sent) throw IOException("One-shot request already sent")
+                beforeSend?.invoke()
                 sent = true
                 chain.proceed(chain.request())
             }

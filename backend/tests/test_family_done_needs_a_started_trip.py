@@ -46,7 +46,9 @@ def test_passenger_cannot_close_a_trip_that_has_not_departed(client, user_factor
 
     r = client.post(f"/bookings/{bid}/trip-status", headers=pax["auth"], json={"status": "done"})
     assert r.status_code == 409, f"поездку 2027 года закрыли как состоявшуюся: {r.text}"
-    assert r.json()["detail"]["ba"], "ошибка обязана быть двуязычной"
+    detail = r.json()["detail"]
+    assert detail["ru"] == "Поездка ещё не началась — завершить можно после времени выезда"
+    assert detail["ba"] == "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була"
 
     with Session(engine) as s:
         assert s.get(Booking, bid).status == BookingStatus.onboard

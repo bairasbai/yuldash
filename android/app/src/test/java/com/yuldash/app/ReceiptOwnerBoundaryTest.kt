@@ -44,6 +44,7 @@ class ReceiptOwnerBoundaryTest {
     @Volatile private var holdPath=""
     @Volatile private var heldStatus=200
     @Volatile private var receiptStatus=200
+    @Volatile private var cardOffer = false
     @Volatile private var pickupRaw="\"Ургаза\""
     @Volatile private var dropoffRaw="\"Бурибай\""
 
@@ -56,7 +57,15 @@ class ReceiptOwnerBoundaryTest {
                 val id=path.split('/').getOrNull(2)?.toIntOrNull()?:42
                 val isReceipt=path.startsWith("/trips/") && path.endsWith("/receipt")
                 val code=if(q.getHeader("Authorization")=="Bearer $tokenB" && isReceipt)403 else if(isReceipt)receiptStatus else 200
-                val body=if(isReceipt) receipt(id) else if(path.endsWith("/tip")) """{"already_thanked":false}""" else "{}"
+                val body = when {
+                    isReceipt -> receipt(id)
+                    path.endsWith("/tip") -> """{"already_thanked":false}"""
+                    cardOffer && path == "/bookings/42/card-payment" ->
+                        """{"currency":"RUB","payment_status":"unavailable","amount_kop":30000,"paid_kop":0,"refund_status":"not_started","refunded_kop":0,"refund_coverage":"none"}"""
+                    cardOffer && path == "/bookings/42/card-payment/terms" ->
+                        """{"action":"start","confirmation":{"amount_kop":30000,"paid_revision":1,"card_revision":1,"recipient_version":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","driver_consent_at":"2026-11-21T04:00:00Z","retry_after_payment_id":null}}"""
+                    else -> "{}"
+                }
                 if(path==holdPath && holdClaimed.compareAndSet(false,true)) {
                     held.countDown()
                     if(!release.await(35,TimeUnit.SECONDS))return MockResponse().setResponseCode(503).setBody("{}")
@@ -98,6 +107,15 @@ class ReceiptOwnerBoundaryTest {
         assertNull("Old receipt action launched an Intent",Shadows.shadowOf(app).nextStartedActivity)
         assertNull("Old receipt action published a toast",ShadowToast.getTextOfLatestToast())
     }
+    @Test fun receiptCaptionAllowsCashAndCardOffer() {
+        cardOffer = true
+        mount()
+        await { shown("Оплатить картой") && shown("Наличными") }
+        compose.onNodeWithText("Это запись о поездке, как вы договорились.").assertExists()
+        compose.onNodeWithText("Оплата — напрямую между вами.", substring = true).assertDoesNotExist()
+        assertTrue(records.none { (method, _, _) -> method == "POST" })
+    }
+
     private fun retainedReceiptActions():List<()->Boolean> {
         loaded();return listOf(retain("Сказать рәхмәт"),retain("Я забыл вещь в машине"),retain("Поделиться"))
     }

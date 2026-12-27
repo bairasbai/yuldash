@@ -79,9 +79,14 @@ for (const lang of ["ru", "ba"]) {
     assert.ok(!text(s.tree).includes(lang === "ru" ? "Для безопасности нужен номер" : "Хәүефһеҙлек өсөн номер кәрәк"));
     s.unmount();
   });
-  const Pay = await bundleComponent("src/components/PayTripCard.tsx", { mocks: {
+  const Pay = await bundleComponent("src/components/PayTripCard.tsx", { real: ["/utils/bookingCommandStore"], mocks: {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
-    "/api/wallet": `export const payBooking=async(id,method)=>{globalThis.__honestPromises.pays.push({id,method});return {ok:true};};export const payInstantOrder=async()=>{throw new globalThis.__honestPromises.ApiError(503);};`,
+    "/auth/AuthProvider": 'export const useAuth=()=>({user:{id:12,created_at:"2026-01-01T00:00:00Z"}});',
+    "react-router-dom": "export const Link='Link';",
+    "/api/wallet": `export const payBooking=async(id,method)=>{globalThis.__honestPromises.pays.push({id,method});return {ok:true};};
+    export const payInstantOrder=async(_id,_method,scope)=>{const ErrorClass=globalThis.__honestPromises.ApiError;
+    if(!await scope.allowAttempt()) throw new ErrorClass(409,'fixture','command_scope_changed');
+    throw new ErrorClass(503);};`,
   } });
   await t.test(`${lang}: booking never displays a bank button and cash still records the agreement`, async () => {
     h.pays = [];
@@ -93,6 +98,7 @@ for (const lang of ["ru", "ba"]) {
     assert.deepEqual(h.pays, [{ id: 42, method: "cash" }]); s.unmount();
   });
   await t.test(`${lang}: order keeps bank buttons but 503 explains the current refusal`, async () => {
+    globalThis.indexedDB = new IDBFactory();
     const s = mount(Pay, { kind: "order", id: 42, amountLabel: "450 ₽" }); await s.settle();
     await button(s.tree, lang === "ru" ? "Картой" : "Карта менән").props.onClick(); await s.settle();
     assert.ok(text(s.tree).includes(lang === "ru" ? "Оплата картой сейчас недоступна" : "Карта менән түләү хәҙер мөмкин түгел"));

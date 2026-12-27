@@ -33,7 +33,7 @@ from app import payments
 from app.config import Settings, settings
 from app.db import engine
 from app.models import (
-    CommissionDebt, DebtStatus, InstantOrder, ParcelDelivery, Payment, Ride, UserRole,
+    CommissionDebt, DebtStatus, InstantOrder, InstantOrderStatus, ParcelDelivery, Payment, Ride, UserRole,
 )
 
 from test_courier_c2 import _accept, _make_courier, _order
@@ -199,10 +199,79 @@ def test_ride_card_payment_is_not_free(client, user_factory, monkeypatch, bad, e
     oid = _make_done_order(pax["id"], drv["id"])
     monkeypatch.setattr(settings, "env", env)
     monkeypatch.setattr(settings, "payments_provider", bad)
-    _assert_soon(client.post(f"/instant/orders/{oid}/pay", headers=pax["auth"], json={"method": "card"}))
+    response = client.post(f"/instant/orders/{oid}/pay", headers=pax["auth"], json={"method": "card"})
+    _assert_soon(response)
+    assert response.json()["detail"]["code"] == "taxi_cashless_unavailable"
     with Session(engine) as s:
         assert s.get(InstantOrder, oid).paid is False
         assert not s.exec(select(Payment).where(Payment.order_id == oid)).all()
+
+
+@pytest.mark.parametrize("payment_status", ["pending", "canceled", "succeeded", "refund_due"])
+def test_closed_taxi_online_pay_leaves_previous_attempt_unresolved(client, user_factory, monkeypatch, payment_status):
+    pax = user_factory("GuardPreviousPayPax")
+    drv = user_factory("GuardPreviousPayDrv", role=UserRole.driver)
+    oid = _make_done_order(pax["id"], drv["id"])
+    with Session(engine) as session:
+        payment = Payment(
+            user_id=pax["id"], purpose="ride", amount_kop=15_000, method="yookassa",
+            order_id=oid, status=payment_status,
+        )
+        session.add(payment)
+        session.commit()
+        session.refresh(payment)
+        payment_id = payment.id
+
+    monkeypatch.setattr(settings, "env", "prod")
+    monkeypatch.setattr(settings, "payments_provider", "mock")
+    response = client.post(f"/instant/orders/{oid}/pay", headers=pax["auth"], json={"method": "card"})
+    _assert_soon(response)
+    assert "code" not in response.json()["detail"]
+    with Session(engine) as session:
+        attempts = session.exec(select(Payment).where(Payment.order_id == oid)).all()
+        assert [(attempt.id, attempt.status) for attempt in attempts] == [(payment_id, payment_status)]
+        assert session.get(InstantOrder, oid).paid is False
+
+
+@pytest.mark.parametrize("order_changes", [
+    {"status": InstantOrderStatus.onboard},
+    {"driver_id": None},
+    {"price_final": 0},
+])
+@pytest.mark.parametrize("previous_attempt", [False, True])
+def test_taxi_rejection_marks_only_orders_without_previous_attempts(
+    client, user_factory, monkeypatch, order_changes, previous_attempt,
+):
+    pax = user_factory("GuardRejectedTaxiPax")
+    drv = user_factory("GuardRejectedTaxiDrv", role=UserRole.driver)
+    oid = _make_done_order(pax["id"], drv["id"])
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        for field, value in order_changes.items():
+            setattr(order, field, value)
+        session.add(order)
+        expected_attempts = []
+        if previous_attempt:
+            payment = Payment(
+                user_id=pax["id"], purpose="ride", amount_kop=15_000, method="yookassa",
+                order_id=oid, status="pending",
+            )
+            session.add(payment)
+            session.flush()
+            expected_attempts = [(payment.id, "pending")]
+        session.commit()
+
+    monkeypatch.setattr(settings, "env", "prod")
+    monkeypatch.setattr(settings, "payments_provider", "mock")
+    response = client.post(f"/instant/orders/{oid}/pay", headers=pax["auth"], json={"method": "card"})
+
+    assert response.status_code == 409, response.text
+    expected_code = None if previous_attempt else "taxi_payment_not_started"
+    assert response.json()["detail"].get("code") == expected_code
+    with Session(engine) as session:
+        attempts = session.exec(select(Payment).where(Payment.order_id == oid)).all()
+        assert [(attempt.id, attempt.status) for attempt in attempts] == expected_attempts
+        assert session.get(InstantOrder, oid).paid is False
 
 
 @pytest.mark.parametrize("bad, env", BAD_CASES)

@@ -35,6 +35,7 @@ from ..errors import herr
 from ..features import guard_parcels
 from ..flood import (TOO_FAST_CREATING, TOO_MANY_CARRYING, TOO_MANY_PARCELS, guard_burst,
                      guard_open_items)
+from ..geo import require_qualified_settlements
 from ..models import ParcelDelivery, User
 from ..safety_logic import (ensure_active,
                             guard_own_evidence, is_own_media_url)
@@ -101,7 +102,7 @@ def _guard_papers_not_expired(session: Session, user_id: int) -> None:
         raise herr(403, taxi_mod.MSG_DOCS_EXPIRED["ru"], taxi_mod.MSG_DOCS_EXPIRED["ba"])
 
 
-def _guard_courier_can_take(session: Session, user: User) -> None:
+def _guard_courier_can_take(session: Session, user: User, *, settle_wallet: bool = True) -> None:
     """ВЕСЬ список проверок ЧЕЛОВЕКА на приёме курьерского заказа (волна 223).
 
     Зачем отдельной функцией. Волна 222 донесла до рассылки «новая доставка рядом» ОДНУ
@@ -143,7 +144,7 @@ def _guard_courier_can_take(session: Session, user: User) -> None:
     quality_mod.guard_not_under_severe_review(session, user.id)
     # Комиссия платформы копится долгом (Модель А). У такси блокировка была с начала,
     # у курьера — не было вообще: можно было возить месяцами и не платить (аудит 2026-07-26).
-    _guard_courier_debt(session, user.id)
+    _guard_courier_debt(session, user.id, settle_wallet=settle_wallet)
 
 
 def courier_can_take_now(session: Session, user_id: int) -> bool:
@@ -768,6 +769,8 @@ def parcel_create(body: ParcelIn, user: User = Depends(current_user), session: S
     if twin is not None:
         return _parcel_for_sender(twin, session)
 
+    require_qualified_settlements(session, from_city=from_city, to_city=to_city)
+
     # Описание посылки видит каждый курьер в ленте — это открытое объявление на 2000 знаков,
     # самое просторное поле в приложении. С курьера берётся комиссия, поэтому телефон в описании
     # помечаем так же, как в заказе такси. Проверялись заявка, отклик и отзыв — это поле нет
@@ -858,8 +861,8 @@ def _notify_couriers_new_parcel(session: Session, parcel: ParcelDelivery) -> int
         sent = 0
         from .. import geo as geo_mod
         from ..config import settings as _settings
-        area_a = geo_mod.area_by_name(session, parcel.from_city or "")
-        area_b = geo_mod.area_by_name(session, parcel.to_city or "")
+        area_a = geo_mod.area_by_parcel_name(session, parcel.from_city or "")
+        area_b = geo_mod.area_by_parcel_name(session, parcel.to_city or "")
         for prof in rows:
             if prof.user_id == parcel.sender_id:
                 continue                       # свою же посылку курьеру не предлагаем
@@ -1121,7 +1124,7 @@ def parcel_arrived(parcel_id: int, user: User = Depends(current_user),
     Правила ожидания — общие с такси: первые минуты бесплатно, дальше поминутно, потолок
     на всю доставку. Повторное нажатие ничего не ломает: счётчик уже идёт.
     """
-    parcel = session.get(ParcelDelivery, parcel_id)
+    parcel = session.get(ParcelDelivery, parcel_id, with_for_update=True, populate_existing=True)
     if not parcel:
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     if parcel.courier_id != user.id:
@@ -1135,13 +1138,12 @@ def parcel_arrived(parcel_id: int, user: User = Depends(current_user),
     if parcel.status not in ("accepted", "in_transit", "returning"):
         raise herr(409, "Сейчас отметить приезд нельзя", "Хәҙер килеүҙе билдәләп булмай")
     _guard_really_there(parcel)
-    if parcel.waiting_started_at is None:
+    started = parcel.waiting_started_at is None
+    if started:
         parcel.waiting_started_at = utcnow()
         session.add(parcel)
-        session.commit()
-        session.refresh(parcel)
     from .courier import courier_waiting_total_kop
-    return {
+    response = {
         "ok": True,
         "where": "receiver" if parcel.status == "in_transit" else "sender",
         "waiting_started_at": parcel.waiting_started_at.isoformat(),
@@ -1149,22 +1151,25 @@ def parcel_arrived(parcel_id: int, user: User = Depends(current_user),
         "wait_fee_rub_per_min": settings.wait_fee_rub_per_min,
         "waiting_fee_kop": courier_waiting_total_kop(parcel),
     }
+    if started:
+        session.commit()
+    return response
 
 
-@router.post("/parcels/{parcel_id}/accept")
-def parcel_accept(parcel_id: int, body: Optional[ParcelAcceptIn] = None,
-                  user: User = Depends(current_user), session: Session = Depends(get_session)):
-    """Стать курьером заявки (created→accepted). Нельзя принять свою (409) или уже принятую/иную (409).
-    Отменённой/несуществующей нет → 404. После принятия курьер видит телефоны отправителя и получателя.
+def _courier_load_filters(courier_id: int):
+    return (ParcelDelivery.courier_id == courier_id, ParcelDelivery.status.in_(_CARRYING_STATUSES))
 
-    pickup_photo_url (опц.) — фото «взял целой». Принимаем ТОЛЬКО свой URL (/media, /secure/evidence):
-    чужой хост при открытии у оппонента слил бы его IP. Чужой/пустой — молча игнорируем."""
-    # Приостановленный за нарушения не берёт новые посылки (см. комментарий в parcel_create).
-    ensure_active(session, user.id)
-    # H1: под row-lock — иначе два курьера параллельно проходят проверку `created` и оба «берут»
-    # посылку (last-write-wins на courier_id). FOR UPDATE сериализует: второй ждёт коммита первого
-    # и видит уже `accepted` → 409. (На SQLite no-op, но тесты однопоточные.)
-    parcel = session.exec(select(ParcelDelivery).where(ParcelDelivery.id == parcel_id).with_for_update()).one_or_none()
+
+def _lock_and_check_parcel_accept(
+        session: Session, courier_id: int, parcel_id: int, *, settle_wallet: bool) -> tuple[ParcelDelivery, bool]:
+    # Общий лимит защищает замок курьера, затем берём замок конкретной посылки.
+    user = session.exec(select(User).where(User.id == courier_id).with_for_update(key_share=True)
+                        .execution_options(populate_existing=True)).first()
+    if user is None:
+        raise herr(404, "Пользователь не найден", "Ҡулланыусы табылманы")
+    transaction = session.get_transaction()
+    ensure_active(session, courier_id, refresh=False)
+    parcel = session.get(ParcelDelivery, parcel_id, with_for_update=True, populate_existing=True)
     if not parcel or parcel.status == "canceled":
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     # Протухшая: из ленты она уже ушла, но прямая ссылка (старый пуш, открытый экран) обходила
@@ -1190,8 +1195,7 @@ def parcel_accept(parcel_id: int, body: Optional[ParcelAcceptIn] = None,
     # больше не видят, а отправитель уверен, что она едет. У такси такой захват невозможен
     # (занятому водителю заказы не предлагают), у попутки его ограничивают места в машине —
     # у доставки не ограничивало ничто. Доставил → место освободилось.
-    guard_open_items(session, ParcelDelivery.id, ParcelDelivery.courier_id == user.id,
-                     ParcelDelivery.status.in_(("accepted", "in_transit", "returning")),
+    guard_open_items(session, ParcelDelivery.id, *_courier_load_filters(user.id),
                      limit=settings.flood_carrying_parcels_max,
                      ru=TOO_MANY_CARRYING[0], ba=TOO_MANY_CARRYING[1])
     # C1: courier/buy_bring-заказы берут только одобренные курьеры на линии (гейт).
@@ -1207,54 +1211,73 @@ def parcel_accept(parcel_id: int, body: Optional[ParcelAcceptIn] = None,
         # «новая доставка рядом» (`courier_can_take_now`). Два списка расходятся всегда:
         # волна 222 донесла до рассылки одну проверку из восьми, остальные остались за бортом
         # (отдых, готовность к рейсу, живой заказ такси, документы, разбор жалобы) — волна 223.
-        _guard_courier_can_take(session, user)
+        _guard_courier_can_take(session, user, settle_wallet=settle_wallet)
+    return parcel, session.get_transaction() is transaction
+
+
+@router.post("/parcels/{parcel_id}/accept")
+def parcel_accept(parcel_id: int, body: Optional[ParcelAcceptIn] = None,
+                  user: User = Depends(current_user), session: Session = Depends(get_session)):
+    """Назначить курьера и открыть ему контакты после сохранения назначения."""
+    courier_id = user.id
+    ensure_active(session, courier_id)
+    parcel, holds_locks = _lock_and_check_parcel_accept(session, courier_id, parcel_id, settle_wallet=True)
+    if not holds_locks:
+        # Зачёт комиссии может успеть сохранить собственную транзакцию. Проверяем заново
+        # с актуальными данными, без повторного зачёта.
+        parcel, holds_locks = _lock_and_check_parcel_accept(session, courier_id, parcel_id, settle_wallet=False)
+    if not holds_locks:
+        raise herr(503, "Не получилось принять посылку. Повтори.",
+                   "Бандеролде алып булманы. Ҡабатла.")
     # Проверяем фото до назначения: отказ 403 не должен оставлять заказ принятым.
     photo = ((body.pickup_photo_url if body else "") or "").strip()
-    guard_own_evidence([photo] if photo else None, user.id, already=parcel.pickup_photo_url or "")
-    # Посылку ЗАБИРАЕМ атомарно: условие «она всё ещё свободна» живёт внутри UPDATE.
-    #
-    # Блокировка строки выше (`with_for_update`) закрывает гонку на PostgreSQL, но SQLite её
-    # игнорирует — а на нём работают тесты, локальная разработка и демо-база. Там два курьера
-    # проходили проверку `status != "created"` одновременно, и побеждал тот, кто записал
-    # последним: первый видел «посылка твоя», вёз её, а в базе курьером стоял другой —
-    # с его телефоном у отправителя и его правом отметить вручение.
-    # И главное: саму защиту не проверял ни один тест — на SQLite блокировка пустая операция,
-    # её удаление при рефакторинге не уронило бы ничего.
+    guard_own_evidence([photo] if photo else None, courier_id, already=parcel.pickup_photo_url or "")
     now = utcnow()
+    # SQLite игнорирует строковые замки. Условия проверяются и в самом UPDATE.
+    conditions = _courier_load_filters(courier_id)
+    load = select(func.count(ParcelDelivery.id)).where(*conditions).correlate(None).scalar_subquery()
     taken = session.execute(
         update(ParcelDelivery)
-        .where(ParcelDelivery.id == parcel.id, ParcelDelivery.status == "created")
-        .values(courier_id=user.id, status="accepted", accepted_at=now)
+        .where(
+            ParcelDelivery.id == parcel_id,
+            ParcelDelivery.status == "created",
+            load < settings.flood_carrying_parcels_max,
+        )
+        .values(courier_id=courier_id, status="accepted", accepted_at=now)
     )
     if taken.rowcount == 0:
         session.rollback()
+        current = session.get(ParcelDelivery, parcel_id)
+        if current is not None and current.status == "created":
+            guard_open_items(session, ParcelDelivery.id, *conditions,
+                             limit=settings.flood_carrying_parcels_max,
+                             ru=TOO_MANY_CARRYING[0], ba=TOO_MANY_CARRYING[1])
         raise herr(409, "Посылку уже взяли", "Бандерольде инде алғандар")
-    session.commit()
     session.refresh(parcel)
     # Дорога КУРЬЕРА к посылке: до этого момента честного числа не было (курьера не было).
     # Считается от города, где он работает, — координат курьера у нас нет.
     if (getattr(parcel, "delivery_type", "poputka") or "poputka") != "poputka":
         from .courier import settle_courier_pickup
-        settle_courier_pickup(session, parcel, user.id, now)
-    session.refresh(parcel)
+        settle_courier_pickup(session, parcel, courier_id)
     if photo and is_own_media_url(photo):
         parcel.pickup_photo_url = photo
     session.add(parcel)
+    payload = _parcel_for_courier(parcel, session)
+    sender_id = parcel.sender_id
+    route = f"{parcel.from_city} → {parcel.to_city}"
+    who = user.name or "Курьер"
     session.commit()
-    session.refresh(parcel)
     try:  # отправителю — best-effort, без телефонов
-        route = f"{parcel.from_city} → {parcel.to_city}"
-        who = user.name or "Курьер"
         push_notification(
-            session, parcel.sender_id, "parcel",
+            session, sender_id, "parcel",
             "Курьер найден 📦", "Курьер табылды 📦",
             f"{who} везёт твою посылку {route}.",
             f"{who} һинең бандеролеңде {route} алып бара.",
-            ref_kind="parcel", ref_id=parcel.id, data=_parcel_data(parcel.id),
+            ref_kind="parcel", ref_id=parcel_id, data=_parcel_data(parcel_id),
         )
     except Exception:
         pass
-    return _parcel_for_courier(parcel, session)
+    return payload
 
 
 @router.post("/parcels/{parcel_id}/status")
@@ -1263,7 +1286,7 @@ def parcel_status(parcel_id: int, body: ParcelStatusIn, user: User = Depends(cur
 
     delivered требует code (получатель называет курьеру при передаче): совпал → delivered + delivered_at;
     не совпал → 422. Сбор fee_kop по delivered учитывается доходом платформы (statement в /admin/parcels)."""
-    parcel = session.get(ParcelDelivery, parcel_id)
+    parcel = session.get(ParcelDelivery, parcel_id, with_for_update=True, populate_existing=True)
     if not parcel or parcel.courier_id != user.id:
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     new_status = (body.status or "").strip()
@@ -1343,31 +1366,32 @@ def parcel_status(parcel_id: int, body: ParcelStatusIn, user: User = Depends(cur
             parcel.settled_at = utcnow()
 
     session.add(parcel)
+    payload = _parcel_for_courier(parcel, session)
+    sender_id = parcel.sender_id
+    route = f"{parcel.from_city} → {parcel.to_city}"
     session.commit()
-    session.refresh(parcel)
     # Отправителю — на каждом шаге, а не только в конце. Раньше про «курьер забрал и поехал»
     # он не узнавал вообще: посылка молча висела «принята» до самой доставки (аудит 2026-08-03).
-    route = f"{parcel.from_city} → {parcel.to_city}"
     try:  # best-effort, без телефонов
-        if parcel.status == "in_transit":
+        if new_status == "in_transit":
             push_notification(
-                session, parcel.sender_id, "parcel",
+                session, sender_id, "parcel",
                 "Посылка в пути 🚗", "Бандероль юлда 🚗",
                 f"Курьер забрал посылку и повёз её {route}.",
                 f"Курьер бандерольде алды һәм {route} юлға сыҡты.",
-                ref_kind="parcel", ref_id=parcel.id, data=_parcel_data(parcel.id),
+                ref_kind="parcel", ref_id=parcel_id, data=_parcel_data(parcel_id),
             )
-        elif parcel.status == "delivered":
+        elif new_status == "delivered":
             push_notification(
-                session, parcel.sender_id, "parcel",
+                session, sender_id, "parcel",
                 "Посылка доставлена ✅", "Бандероль еткерелде ✅",
                 f"Твоя посылка {route} вручена получателю. Спасибо!",
                 f"Һинең бандеролең {route} алыусыға тапшырылды. Рәхмәт!",
-                ref_kind="parcel", ref_id=parcel.id, data=_parcel_data(parcel.id),
+                ref_kind="parcel", ref_id=parcel_id, data=_parcel_data(parcel_id),
             )
     except Exception:
         pass
-    return _parcel_for_courier(parcel, session)
+    return payload
 
 
 @router.post("/parcels/{parcel_id}/release")
@@ -1870,7 +1894,7 @@ def _notify_parties(session: Session, parcel: ParcelDelivery, title_ru: str, tit
 def admin_cancel_parcel(parcel_id: int, body: Optional[ParcelReasonIn] = None,
                         user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     """Принудительно отменить доставку (разбор вручную, обе стороны получают причину)."""
-    parcel = session.get(ParcelDelivery, parcel_id)
+    parcel = session.get(ParcelDelivery, parcel_id, with_for_update=True, populate_existing=True)
     if not parcel:
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     if parcel.status in _FINAL_STATUSES:
@@ -1893,7 +1917,7 @@ def admin_release_courier(parcel_id: int, body: Optional[ParcelReasonIn] = None,
                           user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     """Снять курьера с доставки: он пропал, не отвечает, физически не может довезти.
     Посылка возвращается в общий список и её сможет взять другой курьер."""
-    parcel = session.get(ParcelDelivery, parcel_id)
+    parcel = session.get(ParcelDelivery, parcel_id, with_for_update=True, populate_existing=True)
     if not parcel:
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     if parcel.status in _FINAL_STATUSES:
@@ -1943,7 +1967,7 @@ def admin_close_parcel(parcel_id: int, body: AdminCloseIn,
 
     Комиссию берём только за реально доставленное: при returned/canceled обнуляем — услуга
     не оказана, брать деньги не за что."""
-    parcel = session.get(ParcelDelivery, parcel_id)
+    parcel = session.get(ParcelDelivery, parcel_id, with_for_update=True, populate_existing=True)
     if not parcel:
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     status = (body.status or "").strip()

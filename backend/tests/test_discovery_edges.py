@@ -1,8 +1,10 @@
 """Regression tests for discovery/feed/geocode/media endpoints."""
 
 import base64
+from unittest.mock import Mock
 
 import httpx
+import pytest
 
 from app.config import settings
 from app.models import UserRole
@@ -33,11 +35,23 @@ def test_popular_routes_and_feed_return_cache_hits(client, monkeypatch):
     assert client.get("/feed").json()["donations_total"] == 6
 
 
+_GEOCODE_REQUEST = httpx.Request("GET", "https://geocoder.example.test/")
+
+
+def _geocode_provider_reply(members, status=200):
+    return httpx.Response(status, request=_GEOCODE_REQUEST, json={
+        "response": {"GeoObjectCollection": {"featureMember": members}},
+    })
+
+
 def test_geocode_uses_cache_and_parses_remote_response(client, monkeypatch, user_factory):
     auth = user_factory("ГеоКеш")["auth"]
     monkeypatch.setattr(settings, "yandex_geocoder_key", "key")
     monkeypatch.setattr("app.routers.discovery.cache_get_json", lambda key: {"items": [{"title": "Cached", "lat": 1, "lon": 2}]} if key.endswith("cached") else None)
+    provider = Mock(side_effect=AssertionError("cache hit must not call the provider"))
+    monkeypatch.setattr(httpx, "get", provider)
     cached = client.get("/geocode", headers=auth, params={"q": "cached"}).json()
+    provider.assert_not_called()
     assert cached == {"items": [{"title": "Cached", "lat": 1, "lon": 2}]}
 
     saved = {}
@@ -47,28 +61,63 @@ def test_geocode_uses_cache_and_parses_remote_response(client, monkeypatch, user
         saved["value"] = value
         saved["ttl"] = ttl
 
-    def fake_get(url, params, timeout):
-        return FakeResponse({
-            "response": {
-                "GeoObjectCollection": {
-                    "featureMember": [
-                        {"GeoObject": {"name": "Ufa", "description": "Bashkortostan", "Point": {"pos": "55.958 54.735"}}},
-                        {"GeoObject": {"name": "Bad", "Point": {"pos": "broken"}}},
-                        {"GeoObject": {"name": "", "Point": {"pos": "58.664 52.716"}}},
-                    ],
-                },
-            },
-        })
-
+    reply = _geocode_provider_reply([
+        {"GeoObject": {"name": "Ufa", "description": "Bashkortostan", "Point": {"pos": "55.958 54.735"}}},
+        None,
+        {"GeoObject": {"name": "Bad", "Point": {"pos": "broken"}}},
+        {"GeoObject": {"name": "Out of range", "Point": {"pos": "181 54.735"}}},
+        {"GeoObject": {"name": "", "Point": {"pos": "58.664 52.716"}}},
+    ])
     monkeypatch.setattr("app.routers.discovery.cache_set_json", fake_set)
-    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(httpx, "get", Mock(return_value=reply))
     body = client.get("/geocode", headers=auth, params={"q": "remote"}).json()
     assert body == {"items": [{"title": "Ufa, Bashkortostan", "lat": 54.735, "lon": 55.958}]}
     assert saved["key"] == "geocode:v1:remote"
     assert saved["ttl"] == 86400
 
-    monkeypatch.setattr(httpx, "get", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("network")))
-    assert client.get("/geocode", headers=auth, params={"q": "error"}).json() == {"items": []}
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError("synthetic network failure"),
+        _geocode_provider_reply([], status=503),
+        httpx.Response(200, request=_GEOCODE_REQUEST, content=b"{"),
+        _geocode_provider_reply({"invalid": "shape"}),
+        _geocode_provider_reply([None, {"GeoObject": {"Point": []}}]),
+        _geocode_provider_reply([{"GeoObject": {"name": "Broken", "Point": {"pos": "NaN 45"}}}]),
+    ],
+    ids=["connect", "http", "json", "container", "members", "coordinates"],
+)
+def test_geocode_failure_is_not_cached_and_the_same_query_can_recover(client, monkeypatch, user_factory, failure):
+    auth = user_factory("ГеоПовтор")["auth"]
+    monkeypatch.setattr(settings, "yandex_geocoder_key", "synthetic-geocoder")
+    provider = Mock(side_effect=[failure, _geocode_provider_reply([])])
+    monkeypatch.setattr(httpx, "get", provider)
+    cached = {}
+
+    def save(key, value, ttl):
+        assert ttl == 86400
+        cached[key] = value
+
+    monkeypatch.setattr("app.routers.discovery.cache_get_json", cached.get)
+    monkeypatch.setattr("app.routers.discovery.cache_set_json", save)
+    params = {"q": "retry test address"}
+
+    failed = client.get("/geocode", headers=auth, params=params)
+    assert failed.status_code == 502
+    assert failed.json()["detail"] == {
+        "code": "geocode_unavailable",
+        "ru": "Поиск адресов временно недоступен. Попробуй ещё раз.",
+        "ba": "Адрес эҙләү ваҡытлыса эшләмәй. Ҡабатлап ҡара.",
+    }
+    assert cached == {}
+
+    recovered = client.get("/geocode", headers=auth, params=params)
+    assert recovered.status_code == 200
+    assert recovered.json() == {"items": []}
+    assert cached == {"geocode:v1:retry test address": {"items": []}}
+    assert client.get("/geocode", headers=auth, params=params).json() == {"items": []}
+    assert provider.call_count == 2
 
 
 def test_my_routes_counts_passenger_history(client, user_factory):
