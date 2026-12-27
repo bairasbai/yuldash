@@ -221,6 +221,43 @@ def test_driver_accepts_the_big_change(client, user_factory):
         assert order.destination_ack_at is not None
 
 
+@pytest.mark.parametrize("versioned", [False, True], ids=["legacy", "versioned"])
+def test_only_assigned_driver_can_confirm_destination_change(client, user_factory, versioned):
+    passenger = user_factory("DestinationPassenger")
+    driver = user_factory("DestinationAssigned", role=UserRole.driver)
+    other_driver = user_factory("DestinationOther", role=UserRole.driver)
+    order_id = _make_order(passenger["id"], driver["id"])
+
+    proposal = {"to_lat": 52.7160, "to_lng": 58.6630, "to_text": "Сибай"}
+    offered = client.post(f"/instant/orders/{order_id}/destination", headers=passenger["auth"], json=proposal)
+    assert offered.status_code == 200, offered.text
+    assert offered.json()["waiting_driver"] is True
+    assert offered.json()["applied"] is False
+
+    with Session(engine) as session:
+        order = session.get(InstantOrder, order_id)
+        assert order.pending_to_lat == pytest.approx(proposal["to_lat"])
+        assert order.pending_to_lng == pytest.approx(proposal["to_lng"])
+        assert order.pending_asked_at is not None
+        before = order.model_dump()
+        command = {"asked_at": order.pending_asked_at.isoformat()} if versioned else None
+
+    path = f"/instant/orders/{order_id}/destination/accept"
+    for user in (passenger, other_driver):
+        denied = client.post(path, headers=user["auth"], json=command)
+        assert denied.status_code == 404, denied.text
+        with Session(engine) as session:
+            assert session.get(InstantOrder, order_id).model_dump() == before
+
+    accepted = client.post(path, headers=driver["auth"], json=command)
+    assert accepted.status_code == 200, accepted.text
+    with Session(engine) as session:
+        order = session.get(InstantOrder, order_id)
+        assert order.to_lat == pytest.approx(proposal["to_lat"])
+        assert order.pending_to_lat is None
+        assert order.destination_ack_at is not None
+
+
 def test_driver_refuses_the_big_change_and_the_ride_goes_on(client, user_factory):
     """Отказ от НОВОГО маршрута не рвёт тот, на который человек соглашался."""
     pax = user_factory("BigPax3")

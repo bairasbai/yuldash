@@ -87,14 +87,18 @@ INK = [("CanonGoldInk", "CanonGold", 4.5, "тёмный текст на золо
 
 def main() -> int:
     t = parse()
+    rows = PAIRS + INK
+    required = {name for fg, bg, _, _ in rows for name in (fg, bg)}
+    required.update(bg for bg, _, _ in BUTTONS)
+    missing = sorted(required - t.keys())
+    if missing:
+        print(f"✗ не найдены обязательные токены: {', '.join(missing)}", file=sys.stderr)
+        return 1
+
     bad = []
     print(f"{'пара':52} {'светлая':>9} {'тёмная':>9}  порог")
     print("-" * 84)
-    rows = [(f, b, thr, why) for f, b, thr, why in PAIRS] + [(f, b, thr, why) for f, b, thr, why in INK]
     for fg, bg, thr, why in rows:
-        if fg not in t or bg not in t:
-            print(f"  ! нет токена: {fg} / {bg}")
-            continue
         light = ratio(t[fg][0], t[bg][0])
         dark = ratio(t[fg][1], t[bg][1])
         mark = "" if min(light, dark) >= thr else "  ✗"

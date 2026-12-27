@@ -20,6 +20,7 @@ import {
   type TaxiReceipt,
 } from "../api/instant";
 import { thankOrder, fetchOrderTip, type TipInfo } from "../api/family";
+import AlertDialog from "../components/AlertDialog";
 import FileIncidentCard from "../components/FileIncidentCard";
 import { RideCardSkeleton, ErrorState } from "../components/States";
 import SbpPay from "../components/SbpPay";
@@ -46,6 +47,8 @@ type State =
   | { kind: "error" }
   | { kind: "soft"; reason: "notyet" | "pending" }
   | { kind: "ready"; r: TaxiReceipt };
+
+type SharePreview = { title: string; text: string };
 
 /** Строка счёта: слева за что (muted), справа сколько (Bold, цвет причины); ниже — подсказка. */
 function Line({ label, value, tone = "text", hint }: { label: string; value: string; tone?: "text" | "warn" | "green" | "red"; hint?: string }) {
@@ -105,6 +108,9 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
   const [lostOpened, setLostOpened] = useState(false);
   const [errText, setErrText] = useState("");
   const [successText, setSuccessText] = useState("");
+  const [sharePreview, setSharePreview] = useState<SharePreview | null>(null);
+  const activeSharePreview = useRef<SharePreview | null>(null);
+  const [shareFeedback, setShareFeedback] = useState("");
   const [problem, setProblem] = useState<"none" | "choice" | "dispute">("none");
   const [disputeFiled, setDisputeFiled] = useState(false);
   // Чем поблагодарить: тёплое «рәхмәт» всегда, деньги — только если водитель
@@ -113,10 +119,16 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
   const mounted = useRef(false);
   const receiptRequest = useRef<AbortController | null>(null);
   const currentReceipt = useCallback(() => mounted.current && owner === getSessionGeneration(), [owner]);
+  const closeSharePreview = useCallback(() => {
+    activeSharePreview.current = null;
+    setSharePreview(null);
+    setShareFeedback("");
+  }, []);
 
   const load = useCallback(
     () => {
       if (!currentReceipt()) return;
+      closeSharePreview();
       receiptRequest.current?.abort();
       if (!id) {
         setState({ kind: "error" });
@@ -141,7 +153,7 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
           setState({ kind: "error" });
         });
     },
-    [currentReceipt, id, owner]
+    [closeSharePreview, currentReceipt, id, owner]
   );
 
   useLayoutEffect(() => {
@@ -239,20 +251,49 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
     ].join("\n");
   }
 
-  function shareReceipt(r: TaxiReceipt) {
-    if (!currentReceipt()) return;
-    const text = shareText(r);
-    if (navigator.share) {
-      navigator.share({ title: appText("Юлдаш · Чек за поездку", "Юлдаш · Сәфәр чегы"), text }).catch(() => {});
-    } else {
-      navigator.clipboard?.writeText(text).then(
-        () => setSuccessText(appText("Чек скопирован", "Чек күсерелде")),
-        () => {}
-      );
+  function openSharePreview(r: TaxiReceipt, request: AbortController | null) {
+    if (!currentReceipt() || !request || request.signal.aborted || request !== receiptRequest.current) return;
+    const preview = { title: appText("Юлдаш · Чек за поездку", "Юлдаш · Сәфәр чегы"), text: shareText(r) };
+    activeSharePreview.current = preview;
+    setSharePreview(preview);
+    setShareFeedback("");
+  }
+
+  function isCurrentSharePreview(preview: SharePreview) {
+    return currentReceipt() && activeSharePreview.current === preview;
+  }
+
+  async function sendReceipt(preview: SharePreview) {
+    if (!isCurrentSharePreview(preview) || typeof navigator.share !== "function") return;
+    setShareFeedback("");
+    try {
+      await navigator.share({ title: preview.title, text: preview.text });
+    } catch (error) {
+      if (isCurrentSharePreview(preview) && (error as Error)?.name !== "AbortError") {
+        setShareFeedback(appText("Не удалось открыть меню отправки.", "Ебәреү менюһын асып булманы."));
+      }
+    }
+  }
+
+  async function copyReceipt(preview: SharePreview) {
+    if (!isCurrentSharePreview(preview) || typeof navigator.clipboard?.writeText !== "function") return;
+    setShareFeedback("");
+    try {
+      await navigator.clipboard.writeText(preview.text);
+      if (isCurrentSharePreview(preview)) setShareFeedback(appText("Чек скопирован", "Чек күсерелде"));
+    } catch {
+      if (isCurrentSharePreview(preview)) {
+        setShareFeedback(appText("Не удалось скопировать чек.", "Чекте күсереп булманы."));
+      }
     }
   }
 
   const r = state.kind === "ready" ? state.r : null;
+  const readyRequest = r ? receiptRequest.current : null;
+  const shareLabel = appText("Поделиться чеком", "Чек менән бүлешеү");
+  const dismissShare = () => {
+    if (sharePreview && isCurrentSharePreview(sharePreview)) closeSharePreview();
+  };
   const isDriver = r?.role === "driver";
   const distanceText = r && r.distance_km != null && r.distance_km > 0 ? `${r.distance_km.toFixed(1).replace(".", ",")} ${appText("км", "км")}` : "";
   const meta = r ? [r.done_at ? formatWhen(r.done_at, ru) : "", distanceText].filter(Boolean).join("  ·  ") : "";
@@ -281,7 +322,7 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
           <div style={{ flex: 1 }}>
             <h1>{appText("Детали поездки", "Сәфәр ентеклектәре")}</h1>
           </div>
-          <button type="button" className="subheader__back" onClick={() => r && shareReceipt(r)} disabled={!r} aria-label={appText("Поделиться чеком", "Чек менән бүлешеү")}>
+          <button type="button" className="subheader__back" onClick={() => r && openSharePreview(r, readyRequest)} disabled={!r} aria-label={shareLabel} aria-haspopup="dialog">
             <IconShare size={22} />
           </button>
         </div>
@@ -440,7 +481,7 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
               </div>
             )}
 
-            <ActionRow icon={<IconShare size={20} />} title={appText("Поделиться чеком", "Чек менән бүлешеү")} text={appText("Отправить маршрут и сумму поездки", "Сәфәр юлын һәм суммаһын ебәреү")} onClick={() => shareReceipt(r)} />
+            <ActionRow icon={<IconShare size={20} />} title={shareLabel} text={appText("Отправить маршрут и сумму поездки", "Сәфәр юлын һәм суммаһын ебәреү")} onClick={() => openSharePreview(r, readyRequest)} />
 
             {/* Забытая вещь — обеим сторонам: чат снова открыт на 48 часов. */}
             <ActionRow
@@ -510,6 +551,26 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
           </>
         )}
       </div>
+      {r && sharePreview && (
+        <AlertDialog
+          title={shareLabel}
+          modal
+          panelStyle={{ maxHeight: "100%", overflow: "auto", overscrollBehavior: "contain" }}
+          onClose={dismissShare}
+          dismiss={{ label: appText("Закрыть", "Ябыу"), onClick: dismissShare }}
+          confirm={typeof navigator.share === "function"
+            ? { label: appText("Отправить", "Ебәреү"), onClick: () => void sendReceipt(sharePreview) }
+            : undefined}
+        >
+          <p className="inc-hint" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{sharePreview.text}</p>
+          {typeof navigator.clipboard?.writeText === "function" && (
+            <button type="button" className="btn-soft" onClick={() => void copyReceipt(sharePreview)}>
+              {appText("Копировать", "Күсереү")}
+            </button>
+          )}
+          {shareFeedback && <p className="inc-hint" role="status">{shareFeedback}</p>}
+        </AlertDialog>
+      )}
     </>
   );
 }

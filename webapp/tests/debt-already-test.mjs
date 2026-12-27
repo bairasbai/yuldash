@@ -26,8 +26,9 @@ assert.ok(DEBT_ALREADY.confirm.ru.includes("СБП"), "при подтвержд
 console.log("✓ тексты на двух языках, у подтверждения — подсказка про лишний перевод");
 
 const screen = await readFile(new URL("../src/screens/AdminPaymentRequestsScreen.tsx", import.meta.url), "utf8");
-assert.match(screen, /isDebtAlreadySettled\(res\)/, "карточка долга не смотрит на already");
-for (const action of ["confirm", "reject", "forgive"]) {
-  assert.match(screen, new RegExp(`"${action}"\\)`), `кнопка ${action} не передаёт своё действие`);
-}
-console.log("✓ карточка долга различает «уже оплачено» на всех трёх кнопках");
+assert.match(screen, /isDebtAlreadySettled\(result\)/, "карточка долга не смотрит на already");
+assert.match(screen, /decide\("confirm"\)/, "подтверждение не передаёт своё действие");
+assert.match(screen, /decide\("reject"\)/, "отклонение не передаёт своё действие");
+assert.match(screen, /forgiveDebtGroup\(preview\.group, explanation, options\)/, "списание не отправляет показанную группу");
+assert.doesNotMatch(screen, /\bforgiveDebt\(/, "списание не должно вызывать команду одного долга");
+console.log("✓ карточка различает уже закрытый долг и отправляет состав при списании группы");

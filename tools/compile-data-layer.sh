@@ -59,16 +59,56 @@ echo "✓ слой данных компилируется ($(find out -name '*.
 # слепой зоной — а компилирует их та же джоба, что и приложение.
 ALLSRC="$ROOT/android/app/src"
 echo "→ синтаксическая проверка всех исходников (main + debug + test)"
+source_paths=$(find "$ALLSRC" -name '*.kt')
+if [ -z "$source_paths" ]; then
+  echo "✗ синтаксическая проверка: не найдены исходники Kotlin" >&2
+  exit 1
+fi
+sources=()
+while IFS= read -r source_path; do
+  sources+=("$source_path")
+done <<< "$source_paths"
+
+syntax_status=0
 JAVA_TOOL_OPTIONS="" ./kotlinc/bin/kotlinc \
   -cp "$(ls libs/*.jar | tr '\n' ':')" -jvm-target 17 -nowarn -d out-syntax \
-  $(find "$ALLSRC" -name "*.kt") stubs/*.kt 2>&1 | grep -v "^Picked up" > syntax.log || true
-BAD=$(grep -ci "syntax error\|Expecting\|Unexpected token" syntax.log || true)
-if [ "$BAD" -gt 0 ]; then
-  echo "✗ ошибки разбора:"; grep -i "syntax error\|Expecting\|Unexpected token" syntax.log | head -20; exit 1
+  "${sources[@]}" stubs/*.kt > syntax.log 2>&1 || syntax_status=$?
+
+syntax_incomplete() {
+  local status=$syntax_status
+  if [ "$status" -eq 0 ]; then
+    status=1
+  fi
+  echo "✗ синтаксическая проверка не завершилась (код kotlinc: $syntax_status)" >&2
+  sed -n '1,20p' syntax.log >&2
+  exit "$status"
+}
+
+# Аварийный журнал важнее уже напечатанной ошибки недостающей зависимости.
+if [ "$syntax_status" -gt 1 ] || grep -qiE \
+  -e '^[[:space:]]*((e|error|exception|Caused by):[[:space:]]+)*((java\.lang\.)?(OutOfMemoryError|StackOverflowError)|org\.jetbrains\.kotlin\.util\.FileAnalysisException|Out of memory|Java heap space|GC overhead limit exceeded)(:|[[:space:]]|$)' \
+  -e '^(e:[[:space:]]*)?(Exception:|Exception in thread|Fatal error|Internal (Kotlin )?(compiler|compilation) error|Backend internal error|Error occurred during initialization of VM|Error: Could not (create the Java Virtual Machine|reserve enough space))' \
+  -e '^[[:space:]]*(#[[:space:]]*)?(There is insufficient memory for the Java Runtime Environment to continue|A fatal error has been detected by the Java Runtime Environment)' \
+  -e '^([^[:cntrl:]]*: line [0-9]+:[[:space:]]*([0-9]+[[:space:]]+)?)?(Killed|Terminated|Aborted)([[:space:]]|$)' syntax.log; then
+  syntax_incomplete
 fi
-# Дубль импорта компилятор ловит и БЕЗ Compose — это не «unresolved reference», а честная ошибка.
-DUP=$(grep -ci "conflicting import" syntax.log || true)
-if [ "$DUP" -gt 0 ]; then
-  echo "✗ конфликтующие импорты (дубли после слияния):"; grep -i "conflicting import" syntax.log | head -20; exit 1
+
+parse_errors='syntax error|Expecting|Unexpected token'
+if grep -qiE "$parse_errors" syntax.log; then
+  echo "✗ ошибки разбора:"
+  grep -iEm 20 "$parse_errors" syntax.log
+  exit 1
 fi
-echo "✓ ошибок разбора нет во всех $(find "$ALLSRC" -name '*.kt' | wc -l) файлах"
+# Дубль импорта компилятор ловит и без Compose.
+if grep -qi 'conflicting import' syntax.log; then
+  echo "✗ конфликтующие импорты (дубли после слияния):"
+  grep -im 20 'conflicting import' syntax.log
+  exit 1
+fi
+if [ "$syntax_status" -eq 1 ]; then
+  if ! grep -qiE '(^e: .*|error:[[:space:]]+)unresolved reference' syntax.log; then
+    syntax_incomplete
+  fi
+  echo "ℹ без Android SDK часть зависимостей недоступна"
+fi
+echo "✓ ошибок разбора нет во всех ${#sources[@]} файлах"
