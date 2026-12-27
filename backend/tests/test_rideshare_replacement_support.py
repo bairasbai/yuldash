@@ -101,7 +101,7 @@ def test_only_exact_owner_can_create_and_read_private_standard_thread(client, us
     assert thread["subject"] == "Помощь с заменой поездки"
     assert thread["status"] == "open"
     assert [(row["sender"], row["body"]) for row in thread["messages"]] == [
-        ("user", "Мою бронь отменили, а приложение не предложило замену. Помогите, пожалуйста, найти рейс."),
+        ("user", "Мою бронь отменили, а приложение не предложило замену. Нужна помощь с поиском рейса."),
     ]
     rows = ticket_rows(owner)
     assert [(row.id, row.replacement_booking_id) for row in rows] == [(ticket_id, bid)]
@@ -171,7 +171,9 @@ def test_new_option_prevents_creation_but_never_replaces_an_existing_ticket(clie
     }
     thread = client.get(f"/support/tickets/{ticket_id}", headers=owner["auth"]).json()
     assert thread["subject"] == "Сәфәргә алмаш табыу"
-    assert len(thread["messages"]) == 1
+    assert [(row["sender"], row["body"]) for row in thread["messages"]] == [
+        ("user", "Бронымды ғәмәлдән сығарҙылар, ә ҡушымта алмаш рейс тәҡдим итмәне. Рейс эҙләүҙә ярҙам кәрәк."),
+    ]
     assert created_ticket(client, bid, owner) == ticket_id
 
 

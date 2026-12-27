@@ -9,7 +9,7 @@ from sqlmodel import Session, select
 
 from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, Payment, RequestResponse, Ride, RideRequest, UserRole
+from app.models import Block, Booking, BookingStatus, Payment, RequestResponse, Ride, RideRequest, UserRole
 from app.routers.requests import accept_request_response
 from fastapi import HTTPException
 from test_rideshare_child_restraint_driver import CAR, SEAT, _stock, scene  # noqa: F401
@@ -75,6 +75,40 @@ def assert_no_booking(rid, request_id):
         assert session.get(RideRequest, request_id).status == "active"
         assert session.get(Ride, rid).seats_left == 4
         assert session.exec(select(Booking).where(Booking.ride_id == rid)).first() is None
+
+
+def test_review_is_private_unlisted_and_does_not_reserve_a_booking(client, opportunity, user_factory):
+    driver, passenger, rid = opportunity
+    outsider = user_factory("Other driver", role=UserRole.driver)
+    reqid = add_request(client, passenger, child_restraint_request=SEAT)["id"]
+    path = f"/requests/{reqid}/child-restraint-offer"
+    assert client.get(path, params={"ride_id": rid, "price": PRICE}).status_code == 401
+    assert review(client, passenger, reqid, rid).status_code == 409
+    mismatch = review(client, outsider, reqid, rid)
+    assert mismatch.status_code == 409
+    assert mismatch.json()["detail"]["code"] == "request_child_restraint_ride_required"
+
+    quote = review(client, driver, reqid, rid)
+    assert quote.status_code == 200, quote.text
+    assert quote.headers["cache-control"] == "no-store"
+    reviewed = quote.json()
+    assert reviewed["ride_id"] == rid and reviewed["child_restraint_request"] == SEAT
+    assert_no_booking(rid, reqid)
+    with Session(engine) as session:
+        assert session.exec(select(RequestResponse).where(RequestResponse.request_id == reqid)).first() is None
+
+
+@pytest.mark.parametrize("driver_blocks", [True, False])
+def test_review_rejects_a_block_in_either_direction(client, opportunity, driver_blocks):
+    driver, passenger, rid = opportunity
+    reqid = add_request(client, passenger, child_restraint_request=SEAT)["id"]
+    blocker, blocked = (driver, passenger) if driver_blocks else (passenger, driver)
+    with Session(engine) as session:
+        session.add(Block(user_id=blocker["id"], blocked_user_id=blocked["id"]))
+        session.commit()
+
+    assert review(client, driver, reqid, rid).status_code == 409
+    assert_no_booking(rid, reqid)
 
 
 def test_owner_accepts_reviewed_device_at_same_price_and_replays_exactly(client, opportunity, user_factory):

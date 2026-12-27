@@ -269,10 +269,10 @@ def create_support_ticket(session: Session, booking_id: int, user: User, now: da
 
     if user.language == "ba":
         subject = "Сәфәргә алмаш табыу"
-        body = "Бронымды ғәмәлдән сығарҙылар, ә ҡушымта алмаш рейс тәҡдим итмәне. Зинһар, рейс табырға ярҙам итегеҙ."
+        body = "Бронымды ғәмәлдән сығарҙылар, ә ҡушымта алмаш рейс тәҡдим итмәне. Рейс эҙләүҙә ярҙам кәрәк."
     else:
         subject = "Помощь с заменой поездки"
-        body = "Мою бронь отменили, а приложение не предложило замену. Помогите, пожалуйста, найти рейс."
+        body = "Мою бронь отменили, а приложение не предложило замену. Нужна помощь с поиском рейса."
     ticket = SupportTicket(user_id=user_id, replacement_booking_id=booking_id, subject=subject)
     session.add(ticket)
     try:

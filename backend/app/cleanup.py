@@ -97,6 +97,7 @@ CLEANED_BY_CASCADE = {
 # Снимок ответа остаётся в деле после очистки старой брони. FK отвязывает бронь.
 DETACHED_BY_SET_NULL = {
     "detourownerresponse": {"booking_id": "booking.id"},
+    "supportticket": {"replacement_booking_id": "booking.id"},
     # История поездки удаляется в обычный срок, ключ не разрешает новый заказ.
     "taxiorderattempt": {"order_id": "instantorder.id"},
 }
