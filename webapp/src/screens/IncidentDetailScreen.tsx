@@ -44,6 +44,11 @@ function mayEditDetour(incident: Incident, action: DetourAction) {
   return action === "respond" ? canRespondToDetour(incident) : canAppealDetour(incident);
 }
 
+function mayRespondToChildCase(incident: Incident) {
+  return incident.type === CHILD_RESTRAINT_TYPE && incident.my_role === "respondent" &&
+    ["open", "awaiting_response", "under_review"].includes(incident.status);
+}
+
 /** Защищённые фото лежат на нашем сервере: путь → полный адрес. */
 /**
  * Фото-доказательство → адрес для <img>. Только свой хост: ссылку в спор
@@ -71,13 +76,17 @@ export default function IncidentDetailScreen() {
   const [err, setErr] = useState("");
   const routeScope = useRef<AbortController | null>(null);
   const [detourForm, setDetourForm] = useState<{ id: number; kind: DetourAction; revision: number | null } | null>(null);
+  const [childResponseRevision, setChildResponseRevision] = useState<number | null>(null);
   const detour = inc?.type === DETOUR_TYPE;
+  const childRestraint = inc?.type === CHILD_RESTRAINT_TYPE;
 
   function openEditor(kind: DetourAction) {
+    const childResponse = kind === "respond" && inc && mayRespondToChildCase(inc);
     setSheet(kind);
-    setDraft(kind === "respond" && inc?.type === CHILD_RESTRAINT_TYPE ? inc.respondent_statement : "");
+    setDraft(childResponse ? inc.respondent_statement : "");
     setErr("");
     setDetourForm(inc && detour ? { id: inc.id, kind, revision: inc.detour_revision ?? null } : null);
+    setChildResponseRevision(childResponse ? inc.child_restraint_revision ?? null : null);
   }
 
   const load = useCallback(
@@ -108,6 +117,7 @@ export default function IncidentDetailScreen() {
     setErr("");
     setBusy(false);
     setDetourForm(null);
+    setChildResponseRevision(null);
     load(ac.signal);
     return () => ac.abort();
   }, [load]);
@@ -154,18 +164,44 @@ export default function IncidentDetailScreen() {
     }
   }
 
+  async function refreshChildResponse() {
+    const signal = routeScope.current?.signal;
+    if (busy || !inc || inc.id !== incidentId || !signal || signal.aborted) return;
+    setBusy(true);
+    setErr("");
+    try {
+      const refreshed = await fetchIncident(inc.id, signal);
+      if (signal.aborted) return;
+      setInc(refreshed);
+      if (mayRespondToChildCase(refreshed)) {
+        setChildResponseRevision(refreshed.child_restraint_revision ?? null);
+      } else {
+        setSheet("none");
+        setChildResponseRevision(null);
+        setErr(appText("Состояние разбора изменилось. Это действие уже недоступно.",
+          "Бәхәсте ҡарау хәле үҙгәрҙе. Был ғәмәл башҡарыла алмай."));
+      }
+    } catch (error) {
+      if (!signal.aborted) setErr(message(error));
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  }
+
   async function submit(kind: Sheet) {
     const signal = routeScope.current?.signal;
     if (busy || !inc || inc.id !== incidentId || !signal || signal.aborted) return;
     const revision = detourForm?.id === inc.id && detourForm.kind === kind ? detourForm.revision : null;
     if (detour && (revision == null || (kind !== "respond" && kind !== "appeal") || !mayEditDetour(inc, kind))) return;
+    const childResponse = childRestraint && kind === "respond";
+    if (childResponse && (childResponseRevision == null || !mayRespondToChildCase(inc))) return;
     setBusy(true);
     setErr("");
     try {
       const text = draft.trim();
       const updated =
         kind === "respond"
-          ? await respondIncident(inc.id, text, [], revision ?? undefined)
+          ? await respondIncident(inc.id, text, [], revision ?? undefined, childResponse ? childResponseRevision ?? undefined : undefined)
           : kind === "appeal"
             ? await appealIncident(inc.id, text, revision ?? undefined)
             : await withdrawIncident(inc.id);
@@ -174,10 +210,14 @@ export default function IncidentDetailScreen() {
       setSheet("none");
       setDraft("");
       setDetourForm(null);
+      setChildResponseRevision(null);
     } catch (error) {
       if (signal.aborted) return;
       if (detourForm && detour && error instanceof ApiError && error.status === 409) {
         setDetourForm({ ...detourForm, revision: null });
+      }
+      if (childResponse && error instanceof ApiError && error.status === 409) {
+        setChildResponseRevision(null);
       }
       setErr(message(error));
     } finally {
@@ -186,15 +226,14 @@ export default function IncidentDetailScreen() {
   }
 
   const disruption = inc?.type === LATE_DISRUPTION_TYPE;
-  const childRestraint = inc?.type === CHILD_RESTRAINT_TYPE;
   const canRespond = inc && (detour ? canRespondToDetour(inc)
-    : inc.my_role === "respondent" && (inc.status === "awaiting_response" ||
-      (childRestraint && (inc.status === "open" || inc.status === "under_review"))));
+    : childRestraint ? mayRespondToChildCase(inc) : inc.my_role === "respondent" && inc.status === "awaiting_response");
   const canPeace =
     inc != null && !disruption && !detour && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
   const canAppeal = inc && (detour ? canAppealDetour(inc) : inc.status === "resolved" && !inc.appeal_text &&
     (!disruption || (inc.my_role === "respondent" && !inc.appeal_status && inc.resolution === LATE_DISRUPTION_CONFIRMED)));
-  const refreshNeeded = detour && detourForm?.revision == null;
+  const childResponseSheet = childRestraint && sheet === "respond";
+  const refreshNeeded = (detour && detourForm?.revision == null) || (childResponseSheet && childResponseRevision == null);
 
   return (
     <>
@@ -466,6 +505,7 @@ export default function IncidentDetailScreen() {
                   rows={5}
                   maxLength={2000}
                   value={draft}
+                  disabled={childResponseSheet && busy}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={appText("Спокойно и по делу…", "Тыныс һәм эш буйынса…")}
                 />
@@ -476,7 +516,7 @@ export default function IncidentDetailScreen() {
               {err && <div className="auth__error" role="alert">{err}</div>}
               <div className="act-card__actions">
                 {refreshNeeded ? (
-                  <button type="button" className="btn-primary" onClick={refreshDetour} disabled={busy}>
+                  <button type="button" className="btn-primary" onClick={childResponseSheet ? refreshChildResponse : refreshDetour} disabled={busy}>
                     {appText("Обновить разбор", "Ҡарауҙы яңыртыу")}
                   </button>
                 ) : (
@@ -494,12 +534,13 @@ export default function IncidentDetailScreen() {
                 <button
                   type="button"
                   className="btn-ghost"
-                  disabled={detour && busy}
+                  disabled={(detour || childResponseSheet) && busy}
                   onClick={() => {
                     setSheet("none");
                     setDraft("");
                     setErr("");
                     setDetourForm(null);
+                    setChildResponseRevision(null);
                   }}
                 >
                   {appText("Отмена", "Баш тартыу")}

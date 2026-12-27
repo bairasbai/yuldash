@@ -58,6 +58,7 @@ class IncidentIn(BaseModel):
 
 class RespondIn(BaseModel):
     expected_detour_revision: Optional[int] = Field(None, ge=0)
+    expected_child_restraint_revision: Optional[int] = Field(None, ge=0, strict=True)
     statement: str = Field("", max_length=2000)
     evidence_urls: Optional[List[str]] = Field(None, max_length=10)   # право на защиту — тоже с фото
 
@@ -599,8 +600,15 @@ def respond_incident(incident_id: int, body: RespondIn,
         guard_own_evidence(body.evidence_urls, user.id, already=inc.respondent_evidence_urls)
         inc.respondent_evidence_urls = csv_from_urls(body.evidence_urls)
     if child_restraint:
-        if (inc.responded_at is not None and inc.respondent_statement == previous_statement
-                and inc.respondent_evidence_urls == previous_evidence):
+        repeated = (inc.responded_at is not None and inc.respondent_statement == previous_statement
+                    and inc.respondent_evidence_urls == previous_evidence)
+        expected = body.expected_child_restraint_revision
+        if expected is not None and expected != inc.child_restraint_revision:
+            if not repeated or expected + 1 != inc.child_restraint_revision:
+                raise herr(409, "Разбор изменился. Обнови карточку перед отправкой.",
+                           "Тикшереү үҙгәрҙе. Ебәрер алдынан карточканы яңырт.",
+                           code="child_restraint_review_changed", current_revision=inc.child_restraint_revision)
+        if repeated:
             return _incident_out(session, inc, user)
         inc.child_restraint_revision += 1
     inc.responded_at = utcnow()

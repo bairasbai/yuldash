@@ -669,6 +669,8 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
     var reload by remember { mutableIntStateOf(0) }
 
     var statement by remember(incidentId, session) { mutableStateOf("") }
+    var childResponseRevision by remember(incidentId, session) { mutableStateOf<Int?>(null) }
+    var childPhotoOwner by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     var appealText by remember(incidentId, session) { mutableStateOf("") }
     var photos by remember(incidentId, session) { mutableStateOf<List<String>>(emptyList()) }
     var uploading by remember(incidentId, session) { mutableStateOf(false) }
@@ -701,12 +703,18 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
     val uploadFail = appText("Фото не загрузилось, попробуй ещё раз", "Фото йөкләнмәне, тағы ҡабатла")
 
     val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val owner = childPhotoOwner
+        childPhotoOwner = null
+        if (uri == null || (owner != null && (owner.first != incidentId || !ApiClient.isCurrentSession(owner.second)))) {
+            return@rememberLauncherForActivityResult
+        }
         uploading = true; errText = null
         scope.launch {
             val bytes = withContext(Dispatchers.IO) { decodeToJpeg(ctx, uri) }
             if (bytes == null) { uploading = false; errText = uploadFail; return@launch }
-            ApiClient.uploadEvidence(bytes)
+            val result = ApiClient.uploadEvidence(bytes, expectedGeneration = owner?.second)
+            if (owner != null && (!isActive || !ApiClient.isCurrentSession(owner.second))) return@launch
+            result
                 .onSuccess { url -> if (url.isNotBlank()) photos = photos + url }
                 .onFailure { errText = uploadFail }
             uploading = false
@@ -718,7 +726,13 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
         loading = true; error = false
         val result = ApiClient.getIncident(incidentId, expectedGeneration = generation)
         if (!isActive || !ApiClient.isCurrentSession(generation)) return@LaunchedEffect
-        result.onSuccess { inc = it }.onFailure { error = true }
+        result.onSuccess { updated ->
+            if (updated.type == CHILD_RESTRAINT_INCIDENT_TYPE && updated.myRole == "respondent") {
+                if (inc == null) statement = updated.respondentStatement
+                childResponseRevision = updated.childRestraintRevision
+            }
+            inc = updated
+        }.onFailure { error = true }
         loading = false
     }
 
@@ -730,8 +744,20 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
             if (!ApiClient.isCurrentSession(generation)) return@launch
             val result = block()
             if (!isActive || !ApiClient.isCurrentSession(generation)) return@launch
-            result.onSuccess { inc = it; statement = ""; appealText = ""; photos = emptyList() }
-                .onFailure { errText = (it as? ApiException)?.message ?: errFallback }
+            result.onSuccess { updated ->
+                inc = updated
+                val childResponse = updated.type == CHILD_RESTRAINT_INCIDENT_TYPE && updated.myRole == "respondent"
+                statement = if (childResponse) updated.respondentStatement else ""
+                if (childResponse) childResponseRevision = updated.childRestraintRevision
+                appealText = ""
+                photos = emptyList()
+            }.onFailure { failure ->
+                val apiFailure = failure as? ApiException
+                if (inc?.type == CHILD_RESTRAINT_INCIDENT_TYPE && apiFailure?.status == 409) {
+                    childResponseRevision = null
+                }
+                errText = apiFailure?.message ?: errFallback
+            }
             busy = false
         }
     }
@@ -820,8 +846,11 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 1. Право объясниться — главное в системе. Показываем крупно и первым из действий.
-                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.needsMyStatement &&
-                        (i.type != CHILD_RESTRAINT_INCIDENT_TYPE || i.status != "appealed")) {
+                    val childCase = i.type == CHILD_RESTRAINT_INCIDENT_TYPE
+                    val canRespond = if (childCase) {
+                        i.myRole == "respondent" && i.status in setOf("open", "awaiting_response", "under_review")
+                    } else i.type != AGREED_DETOUR_INCIDENT_TYPE && i.needsMyStatement
+                    if (canRespond) {
                         item(key = "statement") {
                             Box(Modifier.appearIn(4)) {
                                 AppCard {
@@ -829,11 +858,10 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                         Modifier.padding(FairCardPad),
                                         verticalArrangement = Arrangement.spacedBy(FairGap),
                                     ) {
-                                        StatusPill(
-                                            appText("Твоя очередь", "Һинең сират"),
-                                            CanonWarnBg,
-                                            CanonWarn,
-                                        )
+                                        val revising = childCase && i.respondedAt != null
+                                        if (!revising) {
+                                            StatusPill(appText("Твоя очередь", "Һинең сират"), CanonWarnBg, CanonWarn)
+                                        }
                                         Text(
                                             appText("Расскажи, как было", "Нисек булғанын һөйлә"),
                                             color = CanonText,
@@ -856,6 +884,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                         OutlinedTextField(
                                             value = statement,
                                             onValueChange = { statement = it.take(2000) },
+                                            enabled = !childCase || !busy,
                                             label = {
                                                 Text(
                                                     appText("Как было на самом деле", "Ысынында нисек булды"),
@@ -867,14 +896,45 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                             shape = FairFieldShape,
                                             colors = fairFieldColors(),
                                         )
-                                        EvidencePicker(photos, uploading) { pickPhoto.launch("image/*") }
-                                        AppButton(
-                                            text = appText("Отправить объяснение", "Аңлатманы ебәреү"),
-                                            onClick = { act { ApiClient.respondIncident(i.id, statement, photos) } },
-                                            enabled = statement.isNotBlank() && !uploading,
-                                            loading = busy,
-                                            icon = Icons.Default.Send,
-                                        )
+                                        val evidence = if (childCase) (i.respondentEvidenceUrls + photos).distinct() else photos
+                                        EvidencePicker(evidence, uploading, canPick = !childCase || (!busy && !loading && !error)) {
+                                            if (childCase) childPhotoOwner = i.id to session
+                                            pickPhoto.launch("image/*")
+                                        }
+                                        if (childCase && evidence.size > 10) {
+                                            AppButton(
+                                                text = appText("Убрать новые фото", "Яңы фотоларҙы алып ташларға"),
+                                                onClick = { photos = emptyList() },
+                                                style = AppButtonStyle.Secondary,
+                                                enabled = !busy && !uploading,
+                                            )
+                                        }
+                                        if (childCase && childResponseRevision == null) {
+                                            AppButton(
+                                                text = appText("Обновить разбор", "Ҡарауҙы яңыртыу"),
+                                                onClick = { reload++ },
+                                                enabled = !busy && !loading && !uploading,
+                                            )
+                                        } else {
+                                            val revision = if (childCase) childResponseRevision else null
+                                            AppButton(
+                                                text = if (revising) appText("Уточнить объяснение", "Аңлатманы аныҡлау")
+                                                    else appText("Отправить объяснение", "Аңлатманы ебәреү"),
+                                                onClick = {
+                                                    val text = statement
+                                                    val generation = if (childCase) session else null
+                                                    act {
+                                                        ApiClient.respondIncident(
+                                                            i.id, text, evidence, revision, generation,
+                                                        )
+                                                    }
+                                                },
+                                                enabled = statement.isNotBlank() && !uploading &&
+                                                    (!childCase || (!loading && !error && evidence.size <= 10)),
+                                                loading = busy,
+                                                icon = Icons.Default.Send,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1303,7 +1363,7 @@ private fun ViewerArrow(icon: ImageVector, label: String, enabled: Boolean, onCl
 }
 /** Прикрепление фото-доказательств: приватные, видят только стороны спора и разбирающий. */
 @Composable
-private fun EvidencePicker(photos: List<String>, uploading: Boolean, onPick: () -> Unit) {
+private fun EvidencePicker(photos: List<String>, uploading: Boolean, canPick: Boolean = true, onPick: () -> Unit) {
     // Раньше вместо снимков стояли зелёные плашки «Фото 1», «Фото 2». Приложил не тот кадр —
     // и понять это было нельзя до самой отправки. Теперь видно, что именно уходит.
     var viewerAt by remember(photos) { mutableIntStateOf(-1) }
@@ -1340,7 +1400,7 @@ private fun EvidencePicker(photos: List<String>, uploading: Boolean, onPick: () 
             style = AppButtonStyle.Secondary,
             icon = Icons.Default.PhotoCamera,
             loading = uploading,
-            enabled = !uploading && photos.size < 10,
+            enabled = canPick && !uploading && photos.size < 10,
         )
         Text(
             appText(

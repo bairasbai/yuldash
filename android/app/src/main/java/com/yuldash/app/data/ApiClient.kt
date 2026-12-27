@@ -5544,10 +5544,18 @@ object ApiClient {
     }
 
     /** «Объясниться» — право на защиту второй стороны (с фото). */
-    suspend fun respondIncident(id: Int, statement: String, evidenceUrls: List<String> = emptyList()): Result<IncidentDto> {
+    suspend fun respondIncident(
+        id: Int,
+        statement: String,
+        evidenceUrls: List<String> = emptyList(),
+        expectedChildRestraintRevision: Int? = null,
+        expectedGeneration: Long? = null,
+    ): Result<IncidentDto> {
         val body = JSONObject().put("statement", statement.take(2000))
         if (evidenceUrls.isNotEmpty()) body.put("evidence_urls", JSONArray(evidenceUrls))
-        return call("POST", "/incidents/$id/respond", body, auth = true).map { it.toIncidentDto() }
+        if (expectedChildRestraintRevision != null) body.put("expected_child_restraint_revision", expectedChildRestraintRevision)
+        return call("POST", "/incidents/$id/respond", body, auth = true, expectedGeneration = expectedGeneration)
+            .map { it.toIncidentDto() }
     }
 
     /** Апелляция — только на решённый спор и только один раз (сервер даёт 409 иначе). */

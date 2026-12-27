@@ -14,6 +14,7 @@ from app.config import settings
 from app.db import engine
 from app.models import Booking, BookingStatus, Incident, Notification, Payment, Ride, SafetyProfile, UserRole
 from app.timeutil import utcnow
+from conftest import upload_evidence
 from test_arrival_honesty import BAYMAK, FAR, _trip, at as gps_fixture
 from test_rideshare_detour_emergency import _depart, agreed_trip as agreed_detour_fixture, trip as detour_fixture
 
@@ -270,6 +271,49 @@ def test_moderator_records_and_can_reverse_one_warning(client, user_factory, pic
     assert _refuse(client, driver, bid, version).status_code == 200
     _, _, cases, _, payments = _state(bid)
     assert len(cases) == 1 and not cases[0].applied_warning and not payments
+
+
+def test_child_restraint_response_conflict_preserves_current_statement_and_evidence(client, pickup):
+    driver, passenger, bid, version = pickup
+    assert _refuse(client, driver, bid, version).status_code == 200
+    case_id = _state(bid)[2][0].id
+    url = f"/incidents/{case_id}/respond"
+    first_photo, new_photo, competing_photo = [upload_evidence(client, passenger["auth"]) for _ in range(3)]
+    initial = {"statement": "Первое объяснение.", "evidence_urls": [first_photo],
+               "expected_child_restraint_revision": 0}
+    response = client.post(url, headers=passenger["auth"], json=initial)
+    assert response.status_code == 200 and response.json()["child_restraint_revision"] == 1
+
+    accepted = {"statement": "Уточнённое объяснение.", "evidence_urls": [first_photo, new_photo],
+                "expected_child_restraint_revision": 1}
+    response = client.post(url, headers=passenger["auth"], json=accepted)
+    assert response.status_code == 200 and response.json()["child_restraint_revision"] == 2
+    retry = client.post(url, headers=passenger["auth"], json=accepted)
+    assert retry.status_code == 200 and retry.json() == response.json()
+
+    stale = {"statement": "Черновик со второго устройства.", "evidence_urls": [first_photo, competing_photo],
+             "expected_child_restraint_revision": 1}
+    rejected = client.post(url, headers=passenger["auth"], json=stale)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"]["code"] == "child_restraint_review_changed"
+    assert rejected.json()["detail"]["current_revision"] == 2
+    assert client.post(url, headers=driver["auth"], json=stale).status_code == 403
+    for participant in (driver, passenger):
+        detail = client.get(f"/incidents/{case_id}", headers=participant["auth"])
+        assert detail.status_code == 200 and detail.json()["respondent_statement"] == accepted["statement"]
+        assert detail.json()["respondent_evidence_urls"] == [first_photo, new_photo]
+
+    foreign_photo = upload_evidence(client, driver["auth"])
+    forbidden = client.post(url, headers=passenger["auth"], json={
+        "statement": "Добавляю чужое фото.", "evidence_urls": [foreign_photo],
+        "expected_child_restraint_revision": 2,
+    })
+    assert forbidden.status_code == 403
+    updated = client.post(url, headers=passenger["auth"], json={
+        "statement": "Обновление текста без фото.", "expected_child_restraint_revision": 2,
+    })
+    assert updated.status_code == 200 and updated.json()["child_restraint_revision"] == 3
+    assert updated.json()["respondent_evidence_urls"] == [first_photo, new_photo]
 
 
 def test_ruling_and_first_safety_profile_roll_back_together(client, user_factory, pickup, monkeypatch):
