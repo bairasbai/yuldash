@@ -1592,6 +1592,7 @@ private fun InstantOrderContent(
     //
     // Запрос идёт ПЕРЕД паузой: вернулся на экран — данные свежие сразу, а не через три секунды.
     val activeId = order?.takeIf { !it.isTerminal || it.isWaitingQueue }?.id
+    val queue = remember(generation, order?.id) { TaxiPassengerQueue(generation) }
     val pollLifecycleOwner = LocalLifecycleOwner.current
     var confirming by remember(activeId) { mutableStateOf(false) }
     var consentError by remember(activeId, order?.priceConsent) { mutableStateOf(false) }
@@ -1615,26 +1616,35 @@ private fun InstantOrderContent(
             }
         }
     }
-    LaunchedEffect(generation, activeId, pollLifecycleOwner, consentRevision) {
-        if (confirming) return@LaunchedEffect
+    LaunchedEffect(generation, activeId, pollLifecycleOwner, consentRevision, queue.revision) {
+        if (confirming || queue.busy) return@LaunchedEffect
+        val queueRevision = queue.revision
         val revision = consentRevision
         val id = activeId ?: return@LaunchedEffect
         pollLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 if (!TaxiNavigationState.isScreenOwner(generation, publisher)) return@repeatOnLifecycle
-                ApiClient.getInstantOrder(id, expectedGeneration = generation)
+                // После назначения wait_until может остаться от очереди. У поездки уже свой итог, включая неявку.
+                val inQueue = order?.let { it.status == "expired" || (it.isSearching && it.waitUntil != null) } == true
+                ApiClient.getInstantOrder(id, expectedGeneration = generation, freshRead = inQueue)
                     .onSuccess { fresh ->
                         ApiClient.runIfCurrentSession(generation) {
-                            if (revision == consentRevision && TaxiNavigationState.isScreenOwner(generation, publisher) &&
+                            if (isActive && revision == consentRevision && queueRevision == queue.revision &&
+                                TaxiNavigationState.isScreenOwner(generation, publisher) &&
                                 order?.id == id && fresh.id == id) {
-                                order = fresh
-                                pollOffline = false
+                                if (inQueue) {
+                                    pollOffline = !queue.receive(fresh, id) { order = it }
+                                } else {
+                                    order = fresh
+                                    pollOffline = false
+                                }
                             }
                         }
                     }
                     .onFailure {
                         ApiClient.runIfCurrentSession(generation) {
-                            if (revision == consentRevision && TaxiNavigationState.isScreenOwner(generation, publisher)) pollOffline = true
+                            if (isActive && revision == consentRevision && queueRevision == queue.revision &&
+                                TaxiNavigationState.isScreenOwner(generation, publisher)) pollOffline = true
                         }
                     }   // связь потеряна — не глотаем, показываем баннер
                 val o = order
@@ -1826,9 +1836,14 @@ private fun InstantOrderContent(
                     "expired" -> current?.let { o ->
                         InstantNoDriversCard(
                             order = o,
-                            onRetry = { order = null },
+                            queue = queue,
+                            isCurrent = {
+                                scope.isActive && ApiClient.isCurrentSession(generation) &&
+                                    TaxiNavigationState.isScreenOwner(generation, publisher) &&
+                                    order?.id == o.id && order?.status == "expired"
+                            },
                             onDone = onBack,
-                            onOrderUpdated = { order = it },
+                            onOrderUpdated = { order = it; pollOffline = false },
                         )
                     }
                     "cancelled" -> current?.let { o ->
@@ -4874,17 +4889,18 @@ private fun InstantShareContent(
 @Composable
 private fun InstantNoDriversCard(
     order: InstantOrderDto,
-    onRetry: () -> Unit,
+    queue: TaxiPassengerQueue,
+    isCurrent: () -> Boolean,
     onDone: () -> Unit,
-    onOrderUpdated: (InstantOrderDto) -> Unit,
+    onOrderUpdated: (InstantOrderDto?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var busy by remember(order.id) { mutableStateOf(false) }
-    var waitAck by remember(order.id) { mutableStateOf<String?>(null) }
-    var err by remember(order.id) { mutableStateOf<String?>(null) }
-    val waiting = rememberTaxiQueueActive(order.waitUntil)
+    val waiting = rememberTaxiQueueActive(order.waitUntil) ||
+        order.waitUntil?.let { parseIsoUtcMillis(it) == null } == true
     val ambiguousExpiry = order.cancelBy == "system" && order.cancelReason == "stuck_timeout"
-    val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
+    fun change(action: TaxiQueueAction) {
+        scope.launch { queue.change(action, order, isCurrent, onOrderUpdated) }
+    }
 
     InstantFinalCard(
         // Два РАЗНЫХ состояния, и выглядеть они обязаны по-разному. «Рядом никого» — тупик,
@@ -4898,7 +4914,7 @@ private fun InstantNoDriversCard(
             else -> appText("Рядом пока никого", "Яҡында әлегә бер кем дә юҡ")
         },
         subtitle = when {
-            waiting && waitAck == order.waitUntil -> appText("Ожидание подтверждено.", "Көтөү раҫланды.")
+            waiting && queue.waitAck == order.waitUntil -> appText("Ожидание подтверждено.", "Көтөү раҫланды.")
             waiting -> appText(
                 "Поиск продолжается. Как машина найдётся — сразу пришлём уведомление, приложение можно закрыть.",
                 "Эҙләү дауам итә. Машина табылыу менән хәбәр итәбеҙ, ҡулланманы ябырға була.",
@@ -4921,41 +4937,35 @@ private fun InstantNoDriversCard(
         },
         action = if (waiting) appText("Заказать заново", "Яңынан заказ итеү")
         else appText("Попробовать ещё раз", "Ҡабат итеп ҡарау"),
-        onAction = onRetry,
+        onAction = {
+            if (isCurrent() && !queue.busy && queue.pending == null) {
+                if (waiting || order.isWaitingQueue) change(TaxiQueueAction.Reorder) else onOrderUpdated(null)
+            }
+        },
+        actionEnabled = !queue.busy && queue.pending == null,
         onSecondary = onDone,
         extra = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // Очередь ожидания: живая полоска — единственное доказательство, что поиск идёт,
                 // когда экран статичен, а телефон лежит в кармане.
                 if (waiting) InstantQueuePulse()
-                if (!waiting) {
-                    AppButton(
-                        text = appText("Подожду машину", "Машинаны көтәм"),
-                        onClick = {
-                            if (busy) return@AppButton
-                            busy = true; err = null
-                            scope.launch {
-                                ApiClient.waitForDriver(order.id)
-                                    .onSuccess { w ->
-                                        // Старый ответ подтверждал срок без вложенного заказа.
-                                        val confirmed = w.order ?: w.waitUntil.takeIf { parseIsoUtcMillis(it) != null }
-                                            ?.let { order.copy(waitUntil = it) }
-                                        if (confirmed != null && confirmed.id == order.id) {
-                                            waitAck = confirmed.waitUntil
-                                            onOrderUpdated(confirmed)
-                                        }
-                                    }
-                                    .onFailure { err = (it as? ApiException)?.message ?: errFallback }
-                                busy = false
-                            }
-                        },
-                        icon = Icons.Default.AccessTime,
-                        loading = busy,
-                    )
-                }
-                err?.let {
+                AppButton(
+                    text = when {
+                        queue.pending != null -> appText("Проверить заказ", "Заказды тикшерергә")
+                        waiting -> appText("Не ждать машину", "Машинаны көтмәҫкә")
+                        else -> appText("Подожду машину", "Машинаны көтәм")
+                    },
+                    onClick = { change(if (waiting) TaxiQueueAction.Stop else TaxiQueueAction.Wait) },
+                    icon = if (waiting) Icons.Default.Close else Icons.Default.AccessTime,
+                    loading = queue.busy,
+                )
+                queue.failure?.let { failure ->
+                    val message = if (failure == TaxiQueueAction.Wait) {
+                        appText("Не получилось встать в очередь. Попробуй ещё раз.", "Сиратҡа баҫып булманы. Тағы ҡабатла.")
+                    } else appText("Не удалось подтвердить остановку поиска. Проверь заказ и попробуй снова.",
+                        "Эҙләүҙең туҡтағанын раҫлап булманы. Заказды тикшер ҙә тағы ҡабатла.")
                     Text(
-                        it, color = CanonRed, fontSize = TxCaption, lineHeight = LhCaption,
+                        message, color = CanonRed, style = CanonCaption,
                         textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -5068,6 +5078,7 @@ private fun InstantFinalCard(
     action: String,
     onAction: () -> Unit,
     onSecondary: () -> Unit,
+    actionEnabled: Boolean = true,
     // Цвет кружка с иконкой. Good — зелёный (успех, ожидание), Bad — красный (отмена, «не найден»).
     tone: InstantTone = InstantTone.Good,
     extra: (@Composable () -> Unit)? = null,   // §9: блок оценки/жалобы после done
@@ -5108,6 +5119,7 @@ private fun InstantFinalCard(
         Spacer(Modifier.height(24.dp))
         Button(
             onClick = onAction,
+            enabled = actionEnabled,
             // heightIn, а не height: при системном крупном шрифте фиксированная высота срезает надпись.
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).appearIn(5),
             shape = InstantControlShape,

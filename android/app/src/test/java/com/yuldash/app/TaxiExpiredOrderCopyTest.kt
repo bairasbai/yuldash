@@ -20,6 +20,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Live Compose card using the actual status fetch, not inferred dates or an automatic retry. */
 @RunWith(RobolectricTestRunner::class)
@@ -33,11 +35,15 @@ class TaxiExpiredOrderCopyTest {
     private val reads = CopyOnWriteArrayList<String>()
     @Volatile private var order = ""
     @Volatile private var waitResponse = "{}"
+    @Volatile private var waitStatus = 200
+    @Volatile private var orderReadStatus = 200
+    @Volatile private var cancelReply: (() -> MockResponse)? = null
+    private val cancellations = CopyOnWriteArrayList<String>()
 
     @Before fun setup() {
         ApiClient.resetForTest()
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
-        ApiClient.saveToken("local-expiry-fixture-session")
+        ApiClient.saveToken("header.eyJzdWIiOiI5In0.signature")
         LocationPrefs.sharingEnabled = false
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -47,8 +53,14 @@ class TaxiExpiredOrderCopyTest {
                     return when (path) {
                         "/instant/availability" -> json("""{"enabled":true}""")
                         "/instant/orders/mine" -> json("""{"items":[{"id":76,"status":"searching","role":"passenger"}]}""")
-                        "/instant/orders/76" -> order.let { reads.add(it); json(it) }
-                        "/instant/orders/76/wait" -> json(waitResponse)
+                        "/instant/orders/76" -> order.let { reads.add(it); json(it, orderReadStatus) }
+                        "/instant/orders/76/wait" -> json(waitResponse, waitStatus)
+                        "/instant/orders/76/cancel" -> {
+                            cancellations.add(request.body.readUtf8())
+                            cancelReply?.invoke() ?: json("{}", 503)
+                        }
+                        "/places/saved" -> json("""{"items":[{"id":10,"kind":"home","label":"Дом","address":"Тестовая улица","lat":54.751,"lng":56.001}]}""")
+                        "/places/recent" -> json("""{"items":[]}""")
                         else -> json("{}", 404)
                     }
                 }
@@ -88,6 +100,127 @@ class TaxiExpiredOrderCopyTest {
 
     @Test fun acknowledgementExpiresWithoutFreshOrder() =
         serverEndsWait(AppLanguage.Ru, waitReply = WaitReply.CURRENT, expireLocally = true)
+
+    private fun queued() = """{"id":76,"role":"passenger","passenger_id":9,"status":"expired","wait_until":"${Instant.now().plusSeconds(600)}"}"""
+    private val stopped = """{"id":76,"role":"passenger","passenger_id":9,"status":"cancelled","cancel_by":"passenger","cancel_fee_kop":0,"no_show":false,"wait_until":null}"""
+
+    private fun visible(text: String) {
+        waitUntil { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun openQueue() {
+        order = queued()
+        mount(AppLanguage.Ru)
+        visible("Заказать заново")
+    }
+
+    private fun checkOneCancellation() {
+        assertTrue(writes.toList() == listOf("/instant/orders/76/cancel"))
+        val body = JSONObject(cancellations.single())
+        assertTrue(body.getString("reason") == "changed_mind")
+        assertTrue(body.getInt("max_cancel_fee_kop") == 0)
+    }
+
+    @Test fun queueReorderWaitsForConfirmedStop() {
+        val gate = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 10_000
+        cancelReply = {
+            gate.await(10, TimeUnit.SECONDS)
+            order = stopped
+            json(stopped)
+        }
+        openQueue()
+        try {
+            compose.onNodeWithText("Заказать заново").performScrollTo().performClick()
+            waitUntil { cancellations.isNotEmpty() || compose.onAllNodesWithText("Заказать заново").fetchSemanticsNodes().isEmpty() }
+            assertTrue("Очередь скрыта до запроса отмены", cancellations.size == 1)
+            compose.onNodeWithText("Ищем машину дальше").assertExists()
+            compose.onNodeWithText("Заказать заново").assertIsNotEnabled()
+        } finally {
+            gate.countDown()
+        }
+        visible("Дом")
+        checkOneCancellation()
+    }
+
+    @Test fun queueStopLostResponseOnlyReadsUntilConfirmed() {
+        cancelReply = {
+            orderReadStatus = 503
+            MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        }
+        openQueue()
+        compose.onNodeWithText("Не ждать машину").performScrollTo().performClick()
+        visible("Проверить заказ")
+        compose.onNodeWithText("Заказать заново").assertIsNotEnabled()
+        compose.onNodeWithText("Ищем машину дальше").assertExists()
+        order = stopped
+        orderReadStatus = 200
+        compose.onNodeWithText("Проверить заказ").performScrollTo().performClick()
+        visible("Заказ отменён")
+        checkOneCancellation()
+    }
+
+    @Test fun queueReorderRejectsPaidForeignAndPartialConfirmations() {
+        val invalid = listOf(
+            stopped.replace("\"cancel_fee_kop\":0", "\"cancel_fee_kop\":2500"),
+            stopped.replace("\"id\":76", "\"id\":77"),
+            stopped.replace("\"passenger_id\":9", "\"passenger_id\":11"),
+            stopped.replace("\"role\":\"passenger\"", "\"role\":\"driver\""),
+            stopped.replace("\"cancel_fee_kop\":0,", ""),
+            stopped.replace("\"cancel_fee_kop\":0", "\"cancel_fee_kop\":\"0\""),
+            stopped.replace("\"no_show\":false,", ""),
+            stopped.dropLast(1) + ""","from_lat":54.5}""",
+            stopped.replace("\"no_show\":false", "\"no_show\":true"),
+            stopped.replace("\"wait_until\":null", "\"wait_until\":\"still-waiting\""),
+        )
+        cancelReply = { order = invalid.first(); json(order) }
+        openQueue()
+        compose.onNodeWithText("Заказать заново").performScrollTo().performClick()
+        visible("Проверить заказ")
+        for (bad in invalid.drop(1)) {
+            order = bad
+            compose.onNodeWithText("Проверить заказ").performScrollTo().performClick()
+            waitUntil { bad in reads }
+            waitUntil { compose.onAllNodes(hasText("Проверить заказ") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Ищем машину дальше").assertExists()
+            compose.onNodeWithText("Новый заказ").assertDoesNotExist()
+        }
+        order = stopped
+        compose.onNodeWithText("Проверить заказ").performScrollTo().performClick()
+        visible("Дом")
+        checkOneCancellation()
+    }
+
+    @Test fun queueWaitLostResponseChecksStatusBeforeReorder() {
+        order = """{"id":76,"role":"passenger","status":"expired","wait_until":null}"""
+        waitStatus = 503
+        mount(AppLanguage.Ru)
+        visible("Подожду машину")
+        order = queued()
+        compose.onNodeWithText("Подожду машину").performScrollTo().performClick()
+        visible("Ищем машину дальше")
+        assertTrue(writes.toList() == listOf("/instant/orders/76/wait"))
+    }
+
+    @Test fun queueDeadlineOnAnAssignedRideDoesNotHideOwnFinalResult() {
+        order = JSONObject(queued()).put("status", "arriving").put("driver_id", 10)
+            .put("driver_name", "Тестовый водитель").toString()
+        mount(AppLanguage.Ru)
+        visible("Машина на месте")
+        order = JSONObject(stopped).put("cancel_by", "driver").put("no_show", true).toString()
+        visible("Поездка не состоялась")
+        assertTrue(writes.none { it.endsWith("/cancel") })
+    }
+
+    @Test fun queueStopInBashkirShowsConfirmedCancellation() {
+        order = queued()
+        cancelReply = { order = stopped; json(stopped) }
+        mount(AppLanguage.Ba)
+        visible("Машинаны көтмәҫкә")
+        compose.onNodeWithText("Машинаны көтмәҫкә").performScrollTo().performClick()
+        visible("Заказ ҡабул ителмәне")
+        checkOneCancellation()
+    }
 
     private fun serverEndsWait(lang: AppLanguage, waitReply: WaitReply? = null, expireLocally: Boolean = false) {
         val ba = lang == AppLanguage.Ba

@@ -5100,12 +5100,12 @@ object ApiClient {
     }
 
     /** «Подожду машину» после «рядом никого»: заказ встаёт в очередь, воркер продолжит поиск. */
-    suspend fun waitForDriver(orderId: Int): Result<InstantWaitDto> =
-        call("POST", "/instant/orders/$orderId/wait", JSONObject(), auth = true).map { o ->
+    suspend fun waitForDriver(orderId: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantWaitDto> =
+        taxiAttemptPost("/instant/orders/$orderId/wait", JSONObject(), expectedGeneration).mapCatching { o ->
             InstantWaitDto(
-                waitUntil = o.optString("wait_until"),
+                waitUntil = if (!o.has("ok") || o.opt("ok") == true) o.getString("wait_until") else "",
                 waitMinutes = o.optInt("wait_minutes"),
-                order = o.optJSONObject("order")?.toInstantOrderDto(),
+                order = if (o.has("order")) o.getJSONObject("order").toInstantOrderSnapshot() else null,
             )
         }
 
@@ -6001,6 +6001,7 @@ data class InstantOrderDto(
     val priceConsentApprovedKop: Int? = null,
     val stopRevision: Int? = null,
     val driverReleased: Boolean = false,
+    val validQueueResult: Boolean = false,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100

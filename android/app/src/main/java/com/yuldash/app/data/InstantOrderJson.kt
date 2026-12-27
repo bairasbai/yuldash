@@ -28,9 +28,24 @@ private fun JSONObject.isPassengerRecoverySnapshot(ownerId: Int?): Boolean {
     if (id <= 0 || opt("role") != "passenger" || status !in passengerRecoveryStatuses) return false
     if (!isNull("passenger_id") && opt("passenger_id") != ownerId) return false
     if (!hasValidRoutePoints()) return false
-    if (status != "expired") return true
+    return status != "expired" || validQueueDeadline()
+}
+
+private fun JSONObject.validQueueDeadline(): Boolean {
     if (!has("wait_until")) return false
     return isNull("wait_until") || (opt("wait_until") as? String)?.let(::parseIsoUtcMillis) != null
+}
+
+// Не превращать пропущенную сумму в подтверждённый ноль через optInt.
+private fun JSONObject.validQueueResult(): Boolean {
+    if (opt("role") != "passenger" || (!isNull("passenger_id") && opt("passenger_id") !is Int)) return false
+    return when (opt("status")) {
+        "cancelled" -> has("wait_until") && isNull("wait_until") && opt("cancel_fee_kop") == 0 &&
+            opt("no_show") == false && hasValidRoutePoints()
+        "expired" -> validQueueDeadline()
+        "created", "searching", "offered", "accepted", "arriving", "onboard", "done" -> true
+        else -> false
+    }
 }
 
 internal fun JSONObject.toInstantOrderSnapshot(): InstantOrderDto {
@@ -84,6 +99,7 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         status = optString("status"),
         role = optString("role"),
         driverReleased = driverReleased,
+        validQueueResult = validQueueResult(),
         priceConsent = if (opt("role") == "passenger") optJSONObject("price_consent")?.toTaxiConsent() else null,
         priceConsentWaiting = opt("price_consent_waiting") == true,
         priceConsentApprovedKop = (opt("price_consent_approved_kop") as? Int)
