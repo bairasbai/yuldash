@@ -40,7 +40,7 @@ internal class TaxiPassengerQueue(private val generation: Long) {
             }
         }
         val reopen = action == TaxiQueueAction.Reorder && fresh.status == "cancelled" &&
-            fresh.cancelBy == "passenger"
+            fresh.cancelBy == "passenger" && fresh.cancelFeeKop == 0 && !fresh.noShow
         publish(if (reopen) null else fresh)
         return true
     }

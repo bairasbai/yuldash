@@ -137,7 +137,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
             val confirmedSchedule = loaded.scheduled + verified.filter { it.status == "scheduled" }
             val previouslyVisible = data.scheduled.filter { it.id in unconfirmed }
             data = mergeScheduledOrders(loaded.copy(scheduled = confirmedSchedule + previouslyVisible),
-                history, data.activated, shownPending)
+                history, data.activated, shownPending, ownerId = ApiClient.myUserId(), recentIsFresh = already != null)
             unverified = unconfirmed
             shownPending.removeAll(inaccessible.toSet())
             shownPending.removeAll(data.activated.filter { it.isTerminal && !it.isWaitingQueue }.map { it.id }.toSet())
@@ -145,7 +145,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
             found.forEach { (id, _) ->
                 if (id in unconfirmed && shownPending.remove(id)) shownPending.add(id)
             }
-            if (loaded.scheduled.none { it.id == actionNote?.first && it.priceConsent == null }) actionNote = null
+            if (data.scheduled.none { it.id == actionNote?.first && it.priceConsent == null }) actionNote = null
             stale = already == null
             cancelTarget = cancelTarget?.takeIf { canChangeSchedule(it.id) }
         } else {

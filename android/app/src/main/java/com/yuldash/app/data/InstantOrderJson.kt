@@ -40,8 +40,9 @@ private fun JSONObject.validQueueDeadline(): Boolean {
 private fun JSONObject.validQueueResult(): Boolean {
     if (opt("role") != "passenger" || (!isNull("passenger_id") && opt("passenger_id") !is Int)) return false
     return when (opt("status")) {
-        "cancelled" -> has("wait_until") && isNull("wait_until") && opt("cancel_fee_kop") == 0 &&
-            opt("no_show") == false && hasValidRoutePoints()
+        "cancelled" -> has("wait_until") && isNull("wait_until") &&
+            (opt("cancel_fee_kop") as? Int)?.let { it >= 0 } == true &&
+            opt("no_show") is Boolean && hasValidRoutePoints()
         "expired" -> validQueueDeadline()
         "created", "searching", "offered", "accepted", "arriving", "onboard", "done" -> true
         else -> false

@@ -160,9 +160,9 @@ class TaxiExpiredOrderCopyTest {
         checkOneCancellation()
     }
 
-    @Test fun queueReorderRejectsPaidForeignAndPartialConfirmations() {
+    @Test fun queueReorderRejectsForeignAndPartialConfirmations() {
         val invalid = listOf(
-            stopped.replace("\"cancel_fee_kop\":0", "\"cancel_fee_kop\":2500"),
+            stopped.replace("\"cancel_fee_kop\":0", "\"cancel_fee_kop\":-1"),
             stopped.replace("\"id\":76", "\"id\":77"),
             stopped.replace("\"passenger_id\":9", "\"passenger_id\":11"),
             stopped.replace("\"role\":\"passenger\"", "\"role\":\"driver\""),
@@ -170,7 +170,7 @@ class TaxiExpiredOrderCopyTest {
             stopped.replace("\"cancel_fee_kop\":0", "\"cancel_fee_kop\":\"0\""),
             stopped.replace("\"no_show\":false,", ""),
             stopped.dropLast(1) + ""","from_lat":54.5}""",
-            stopped.replace("\"no_show\":false", "\"no_show\":true"),
+            stopped.replace("\"no_show\":false", "\"no_show\":\"false\""),
             stopped.replace("\"wait_until\":null", "\"wait_until\":\"still-waiting\""),
         )
         cancelReply = { order = invalid.first(); json(order) }
@@ -200,6 +200,49 @@ class TaxiExpiredOrderCopyTest {
         compose.onNodeWithText("Подожду машину").performScrollTo().performClick()
         visible("Ищем машину дальше")
         assertTrue(writes.toList() == listOf("/instant/orders/76/wait"))
+    }
+
+    @Test fun queueJumpToNoShowDisplaysFinalWithoutSeeingTheAssignment() {
+        openQueue()
+        order = JSONObject(stopped).put("cancel_by", "driver").put("no_show", true).toString()
+        visible("Поездка не состоялась")
+        compose.onNodeWithText("Платы за отмену нет.", substring = true).assertExists()
+        compose.onNodeWithText("Ищем машину дальше").assertDoesNotExist()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun queueJumpToPaidResultShowsTheReceiptWithoutOpeningDraft() {
+        openQueue()
+        order = JSONObject(stopped).put("cancel_fee_kop", 2500).toString()
+        visible("Заказ отменён")
+        compose.onNodeWithText("Переведи водителю 25 ₽ за отмену.", substring = true).assertExists()
+        compose.onNodeWithText("Дом").assertDoesNotExist()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun queueReorderWithPaidResultShowsReceiptAndNeverCreatesOrder() {
+        cancelReply = {
+            order = JSONObject(stopped).put("cancel_fee_kop", 2500).toString()
+            json(order)
+        }
+        openQueue()
+        compose.onNodeWithText("Заказать заново").performScrollTo().performClick()
+        visible("Заказ отменён")
+        compose.onNodeWithText("Переведи водителю 25 ₽ за отмену.", substring = true).assertExists()
+        compose.onNodeWithText("Дом").assertDoesNotExist()
+        checkOneCancellation()
+    }
+
+    @Test fun queueReorderNeverTreatsNoShowAsAFreeStop() {
+        cancelReply = {
+            order = JSONObject(stopped).put("no_show", true).toString()
+            json(order)
+        }
+        openQueue()
+        compose.onNodeWithText("Заказать заново").performScrollTo().performClick()
+        visible("Поездка не состоялась")
+        compose.onNodeWithText("Дом").assertDoesNotExist()
+        checkOneCancellation()
     }
 
     @Test fun queueDeadlineOnAnAssignedRideDoesNotHideOwnFinalResult() {

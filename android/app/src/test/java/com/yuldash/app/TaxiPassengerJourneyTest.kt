@@ -453,7 +453,8 @@ class TaxiPassengerJourneyTest {
         selectedReservationFixture = true
         liveRideFixture = true
         mountSelectedReservation()
-        waitForText("Водитель едет к тебе")
+        waitForText("Тестовый водитель едет")
+        compose.runOnIdle { assertEquals(72, TaxiNavigationState.currentTrip()?.orderId) }
         assertTrue(polls.isEmpty())
         assertTrue(creates.isEmpty())
     }

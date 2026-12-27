@@ -49,17 +49,33 @@ internal fun mergeScheduledOrders(
     recent: List<InstantOrderDto>?,
     previous: List<InstantOrderDto>,
     shownPending: Set<Int> = emptySet(),
+    ownerId: Int? = null,
+    recentIsFresh: Boolean = true,
 ): ScheduledOrdersDto {
     val visible = loaded.activated.associateByTo(linkedMapOf()) { it.id }
+    val pending = loaded.scheduled.mapTo(mutableSetOf()) { it.id }
+    val promoted = mutableSetOf<Int>()
     val shown = previous.mapTo(mutableSetOf()) { it.id }
     for (order in previous) {
         if (recent == null || (order.isTerminal && !order.isWaitingQueue)) visible.putIfAbsent(order.id, order)
     }
     for (order in recent.orEmpty()) {
+        // /mine загружается после /scheduled. Старый снимок при сбое /mine такого приоритета не имеет.
+        if (order.id in pending) {
+            if (recentIsFresh && order.id > 0 && order.role == "passenger" &&
+                (order.passengerId == null || order.passengerId == ownerId) &&
+                scheduledOrderTime(order.scheduledAt) != null && (order.isSearching || order.isActive || order.isTerminal)
+            ) {
+                promoted += order.id
+                visible[order.id] = order
+            }
+            continue
+        }
         if (shouldShowActivatedScheduled(order.status, order.scheduledAt, order.waitUntil) ||
             (order.isTerminal && (order.id in shown || order.id in visible || order.id in shownPending))
         ) visible[order.id] = order
     }
-    loaded.scheduled.forEach { visible.remove(it.id) }
-    return loaded.copy(activated = visible.values.toList())
+    val scheduled = loaded.scheduled.filterNot { it.id in promoted }
+    scheduled.forEach { visible.remove(it.id) }
+    return ScheduledOrdersDto(scheduled, visible.values.toList())
 }
