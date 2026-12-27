@@ -37,7 +37,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -54,7 +54,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ba) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -70,7 +70,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = { picked = it }, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -86,7 +86,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = {}, onToggleCustom = { toggled = true }, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -101,7 +101,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = true, customInput = "", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = null, amountValid = false,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = null, amountValid = false,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -117,7 +117,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = true, customInput = "5", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = 5, amountValid = false,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = 5, amountValid = false,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -131,7 +131,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = true, customInput = "", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = null, amountValid = false,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = null, amountValid = false,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -148,7 +148,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = { donated = true }, onBack = {},
                 )
             }
@@ -164,7 +164,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = false,
-                    sending = true, sendError = false, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = true, sendError = null, minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -178,7 +178,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = false,
-                    sending = false, sendError = true, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = false, sendError = "Не получилось. Проверь сеть и повтори.", minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -192,7 +192,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = true,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = {},
                 )
             }
@@ -207,7 +207,7 @@ class SupportBoostDeep2ContentTest {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 SupportContent(
                     selectedAmount = 30, customMode = false, customInput = "", completed = false,
-                    sending = false, sendError = false, minAmount = 10, effectiveAmount = 30, amountValid = true,
+                    sending = false, sendError = null, minAmount = 10, effectiveAmount = 30, amountValid = true,
                     onSelectAmount = {}, onToggleCustom = {}, onCustomInputChange = {}, onDonate = {}, onBack = { backed = true },
                 )
             }

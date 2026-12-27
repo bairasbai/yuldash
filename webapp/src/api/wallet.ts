@@ -6,7 +6,7 @@
 //  fee/payout (−), adj (любой знак). Появятся на проде после мержа release
 //  → мягкая деградация (404/405 → «скоро»).
 // ================================================================
-import { apiGet, apiPost } from "./client";
+import { apiCommand, apiGet, apiPost } from "./client";
 
 export interface WalletBalance {
   balance_kop: number;
@@ -86,8 +86,8 @@ export function requestPayout(
  * отметка «наличными» гасит висящую банковскую ссылку, иначе человек, который
  * передумал и заплатил налом, мог позже открыть старую ссылку и заплатить дважды.
  *
- * 503 = онлайн-оплата в этом городе ещё не включена: карту прячем, остаются
- * наличные и перевод «на доверии».
+ * Код taxi_cashless_unavailable означает, что онлайн-оплата закрыта и попыток ещё не было.
+ * Общий 503 оставляет исход отправленной команды неизвестным.
  */
 export type PayMethodKey = "cash" | "card" | "sbp";
 
@@ -103,6 +103,16 @@ export function payBooking(bookingId: number, method: PayMethodKey): Promise<Pay
   return apiPost<PayTripResult>(`/bookings/${bookingId}/pay`, { method });
 }
 
-export function payInstantOrder(orderId: number, method: PayMethodKey): Promise<PayTripResult> {
-  return apiPost<PayTripResult>(`/instant/orders/${orderId}/pay`, { method });
+export function payInstantOrder(
+  orderId: number,
+  method: PayMethodKey,
+  scope: { owner: { generation: string; userId: number }; signal: AbortSignal; allowAttempt: () => Promise<boolean> },
+): Promise<PayTripResult> {
+  return apiCommand<PayTripResult>(`/instant/orders/${orderId}/pay`, scope.owner, {
+    method: "POST",
+    body: JSON.stringify({ method: method === "cash" ? "cash_if_clear" : method }),
+    signal: scope.signal,
+    allowAttempt: scope.allowAttempt,
+    oneShot: true,
+  });
 }

@@ -53,6 +53,11 @@ def _guard_method(method: str) -> None:
         raise herr(400, "Неизвестный способ оплаты", "Билдәһеҙ түләү ысулы")
 
 
+def _taxi_refusal_code_if_no_attempt(session: Session, order_id: int, code: str) -> str | None:
+    # Заказ уже заблокирован. Отказ нового запроса не выясняет исход прежней попытки.
+    return None if has_instant_online_attempt(session, order_id) else code
+
+
 def _cancel_own_pending_cashless(session: Session, user_id: int, *, order_id=None, booking_id=None) -> None:
     """Оплата налом закрывает СВОЙ висящий безнал-платёж на тот же заказ/бронь. Иначе живая
     ссылка ЮKassa переживает нал: пассажир «передумал → нал → позже открыл старую ссылку» платит
@@ -82,10 +87,12 @@ def _pay_cashless(session: Session, payer: User, *, purpose: str, amount_kop: in
     (активируем и начисляем); yookassa → confirmation_url, начисление придёт по webhook."""
     # Онлайн-оплата поездки идёт ТОЛЬКО через реальный yookassa. В проде любой другой провайдер
     # (mock/sbp_manual) вернул бы «succeeded» без денег → начисление фантома. Блокируем 503:
-    # клиент по 503 прячет карту (OnlinePayGate), остаётся нал / перевод «на доверии».
     # Неизвестный провайдер — то же «скоро» и вне прода: иначе строка платежа зависала бы pending.
     if payments_closed() or (settings.is_prod and settings.payments_provider != "yookassa"):
-        raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
+        code = None
+        if order_id is not None:
+            code = _taxi_refusal_code_if_no_attempt(session, order_id, "taxi_cashless_unavailable")
+        raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ", code=code)
     # Дедуп pending: уже есть висящий платёж на этот заказ/бронь → возвращаем его, НЕ создаём второй
     # (иначе два тапа «Оплатить» / ретрай при задержке вебхука = два реальных списания). Образец — debt.py.
     dq = select(Payment).where(
@@ -218,9 +225,15 @@ def pay_instant_order(order_id: int, body: PayIn, user: User = Depends(current_u
     if order.passenger_id != user.id:                     # анти-IDOR: чужой заказ не оплатить
         raise herr(403, "Это не твой заказ", "Был һинең заказың түгел")
     if order.status != InstantOrderStatus.done:
-        raise herr(409, "Оплатить можно только завершённую поездку", "Тик тамамланған сәфәр өсөн түләп була")
+        raise herr(
+            409, "Оплатить можно только завершённую поездку", "Тик тамамланған сәфәр өсөн түләп була",
+            code=_taxi_refusal_code_if_no_attempt(session, order_id, "taxi_payment_not_started"),
+        )
     if order.driver_id is None:
-        raise herr(409, "У заказа нет водителя", "Заказдың водителе юҡ")
+        raise herr(
+            409, "У заказа нет водителя", "Заказдың водителе юҡ",
+            code=_taxi_refusal_code_if_no_attempt(session, order_id, "taxi_payment_not_started"),
+        )
     if order.paid:                                        # идемпотентно: повторная оплата не начисляет второй раз
         return {"status": "already_paid", "method": order.payment_method}
     # Старый узел отклонит эту команду. Дополнительное поле запроса он бы просто пропустил.
@@ -236,7 +249,10 @@ def pay_instant_order(order_id: int, body: PayIn, user: User = Depends(current_u
         # случай уже закрыт в _booking_amount_kop — здесь симметрично: 0 к оплате не уходит
         # ни карте/СБП (ЮKassa отклонит "0.00" → вечный pending), ни даже "налом" (нечего
         # передавать из рук в руки, а order.paid=True на пустом месте маскирует эту скидку).
-        raise herr(409, "У заказа нет суммы к оплате", "Заказда түләргә сумма юҡ")
+        raise herr(
+            409, "У заказа нет суммы к оплате", "Заказда түләргә сумма юҡ",
+            code=_taxi_refusal_code_if_no_attempt(session, order_id, "taxi_payment_not_started"),
+        )
     if method == "cash":
         if checked_cash and has_instant_online_attempt(session, order_id):
             raise herr(
@@ -397,7 +413,7 @@ def save_payout_requisite(body: PayoutRequisiteIn, user: User = Depends(current_
     """Сохранить карту для выплат. Храним ТОЛЬКО последние 4 цифры + токен провайдера — НЕ полный номер."""
     digits = "".join(c for c in body.card_number if c.isdigit())
     last4 = (digits[-4:] if len(digits) >= 4 else "") or "".join(c for c in body.card_last4 if c.isdigit())[-4:]
-    if not last4 or (digits and len(digits) < 12):
+    if len(last4) != 4 or (digits and len(digits) < 12):
         raise herr(400, "Проверь номер карты для вывода", "Сығарыу өсөн карта номерын тикшер")
     dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user.id)).first()
     if not dp:

@@ -355,38 +355,48 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
         — единственное, по чему потом можно открыть спор и найти посылку.
     Денег не двигаем и страйков не ставим (Модель А): пропавшая связь — не доказанная вина.
     """
+    from sqlalchemy import and_
+
+    from .parcel_reassignment import custody_free_conditions, reassigned_service_price, release_assignment
+
     cutoff = utcnow() - timedelta(hours=settings.parcel_stuck_hours)
     rows = session.exec(
         select(ParcelDelivery).where(
             ParcelDelivery.status.in_(_PARCEL_STUCK_STATUSES),
-            ParcelDelivery.created_at <= cutoff,         # грубый предфильтр по индексу
+            ParcelDelivery.created_at <= cutoff,
+            or_(ParcelDelivery.status != "accepted", and_(*custody_free_conditions())),
         ).limit(500)
     ).all()
     handled = []
     for p in rows:
         if _last_parcel_move_at(p) > cutoff:
             continue                                    # двигалась недавно — не трогаем
+        parcel_id = p.id
         if dry_run:
-            handled.append(p.id)
+            handled.append(parcel_id)
             continue
         try:
             fresh = session.exec(
-                select(ParcelDelivery).where(ParcelDelivery.id == p.id).with_for_update()
+                select(ParcelDelivery).where(ParcelDelivery.id == parcel_id).with_for_update()
+                .execution_options(populate_existing=True)
             ).first()
             if (not fresh or fresh.status in _PARCEL_FINAL
                     or fresh.status not in _PARCEL_STUCK_STATUSES
                     or _last_parcel_move_at(fresh) > cutoff):
+                session.rollback()
                 continue                                # успели закрыть/сдвинуть параллельно
             prev_courier = fresh.courier_id
             route = f"{fresh.from_city} → {fresh.to_city}"
             released = fresh.status == "accepted"
             if released:
-                fresh.courier_id = None
-                fresh.status = "created"
-                fresh.accepted_at = None
-                fresh.pickup_photo_url = ""             # фото относилось к снятому курьеру
-                fresh.return_reason = "stuck_timeout"
+                if not release_assignment(session, fresh, "timeout", "stuck_timeout"):
+                    session.rollback()
+                    continue
             else:
+                if fresh.courier_id is not None and reassigned_service_price(session, fresh) is not None:
+                    from .routers.courier import settle_courier_waiting
+
+                    settle_courier_waiting(session, fresh)
                 fresh.status = "canceled"               # courier_id оставляем — это след «кто вёз»
                 fresh.return_reason = "stuck_timeout"
             session.add(fresh)
@@ -416,7 +426,8 @@ def close_stuck_parcels(session: Session, dry_run: bool = False) -> list:
                 except Exception:  # noqa: BLE001 — уведомление вторично
                     pass
         except Exception as e:  # noqa: BLE001 — одна посылка не должна ронять прогон
-            log.warning(f"[TAXI-WORKER] зависшая посылка #{p.id}: {type(e).__name__}: {e}")
+            session.rollback()
+            log.warning(f"[TAXI-WORKER] зависшая посылка #{parcel_id}: {type(e).__name__}: {e}")
     return handled
 
 

@@ -115,10 +115,12 @@ export default function SupportYuldashScreen() {
     } catch (e) {
       if (!current() || attempt.current !== intent) return;
       intent.waiting = false;
-      // Ошибки входной проверки сервер возвращает до создания платежа.
-      if (e instanceof ApiError && (e.status === 400 || e.status === 422)) {
+      const priorInvoicePending = e instanceof ApiError && e.status === 409 && e.code === "prior_invoice_pending";
+      if (e instanceof ApiError && (e.status === 400 || e.status === 422 || priorInvoicePending)) {
         attempt.current = null;
-        setError(e.message || appText("Проверь сумму и попробуй ещё раз.", "Сумманы тикшереп, тағы ҡара."));
+        setError(e.message || (priorInvoicePending
+          ? appText("Проверь прежний платёж перед новой оплатой.", "Яңы түләү алдынан элекке түләүҙе тикшер.")
+          : appText("Проверь сумму и попробуй ещё раз.", "Сумманы тикшереп, тағы ҡара.")));
         setSubmission("idle");
         return;
       }
