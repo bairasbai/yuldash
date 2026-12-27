@@ -49,7 +49,7 @@ class SupportBoostDeep4ContentTest {
         customInput: String = "",
         completed: Boolean = false,
         sending: Boolean = false,
-        sendError: Boolean = false,
+        sendError: String? = null,
         effectiveAmount: Int? = 30,
         amountValid: Boolean = true,
         onSelectAmount: (Int) -> Unit = {},
@@ -77,13 +77,15 @@ class SupportBoostDeep4ContentTest {
     }
 
     @Test
-    fun support_bashkir_sendError_showsBashkirErrorMessage() {
+    fun support_bashkir_showsPreviousPaymentMessage() {
+        val message = "№17 түләүе әле раҫланмаған. Уны банкта тикшер."
+        val error = com.yuldash.app.data.ApiException(409, message, "prior_invoice_pending")
         composeRule.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ba) {
-                Support(sendError = true)
+                Support(sendError = supportPaymentError(error, "Хата", "Элекке түләүҙе тикшер."))
             }
         }
-        composeRule.onNodeWithText("Булманы. Селтәрҙе тикшереп ҡабатла.").assertIsDisplayed()
+        composeRule.onNodeWithText(message).assertIsDisplayed()
     }
 
     @Test

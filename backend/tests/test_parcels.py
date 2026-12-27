@@ -4,7 +4,12 @@
 in_transit → delivered по коду → statement) и ошибки (правила, размер, чужие/свои, неверный код,
 приватность телефона в /available). Все detail для 4xx — двуязычный dict {ru, ba}: ассертим str(detail).
 """
-from app.models import UserRole
+from sqlalchemy.exc import SQLAlchemyError
+from sqlmodel import Session, select
+
+from app import geo
+from app.db import engine
+from app.models import ParcelDelivery, Settlement, UserRole
 
 
 def _create_parcel(client, sender, **overrides):
@@ -122,6 +127,43 @@ def test_city_filter(client, user_factory):
 
 
 # ------------------------- НЕГАТИВ -------------------------
+
+def test_parcel_creation_requires_a_known_explicit_district(client, user_factory, monkeypatch):
+    sender = user_factory(name="Отправитель с районом")
+    place = f"Тестовое село {sender['id']}"
+    with Session(engine) as session:
+        session.add_all([
+            Settlement(name_ru=place, region="РБ", kind="village", district="Первый р-н", lat=54.1, lng=56.1),
+            Settlement(name_ru=place, region="РБ", kind="village", district="Второй р-н", lat=54.2, lng=56.2),
+        ])
+        session.commit()
+
+    for field in ("from_city", "to_city"):
+        rejected = _create_parcel(client, sender, **{field: f"{place} (Другой р-н)"})
+        assert rejected.status_code == 422
+        detail = rejected.json()["detail"]
+        assert detail["code"] == "settlement_district_unresolved"
+        assert detail["field"] == field and detail["ru"] and detail["ba"]
+
+    route = {"from_city": f"{place} (Первый р-н)", "to_city": f"{place} (Второй р-н)"}
+    created = _create_parcel(client, sender, **route)
+    assert created.status_code == 200
+    parcel_id = created.json()["id"]
+
+    def unavailable_catalog(_session):
+        raise SQLAlchemyError("Synthetic catalog failure")
+
+    monkeypatch.setattr(geo, "fresh_catalog", unavailable_catalog)
+    repeat = _create_parcel(client, sender, **route)
+    assert repeat.status_code == 200 and repeat.json()["id"] == parcel_id
+    rejected = _create_parcel(client, sender, **route, description="Новая посылка")
+    assert rejected.status_code == 503
+    assert rejected.json()["detail"]["code"] == "settlement_catalog_unavailable"
+
+    with Session(engine) as session:
+        query = select(ParcelDelivery.id).where(ParcelDelivery.sender_id == sender["id"])
+        assert session.exec(query).all() == [parcel_id]
+
 
 def test_create_requires_rules(client, user_factory):
     sender = user_factory()

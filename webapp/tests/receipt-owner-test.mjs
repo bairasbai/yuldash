@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { IDBFactory } from "fake-indexeddb";
 import { all, bundleComponent, button, checker, langMock, mount, text } from "./shallow-harness.mjs";
 
@@ -11,8 +13,8 @@ const bankReceipt = (status = "unavailable") => ({ currency: "RUB", payment_stat
   paid_kop: status === "succeeded" ? 45000 : 0, refund_status: "not_started", refunded_kop: 0,
   refund_coverage: "none", payout_status: null, paid_out_kop: null, payout_remaining_kop: null });
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
-const clientMock = `export class ApiError extends Error{constructor(status){super('fixture');this.status=status;}}
-const h=globalThis.__receiptOwner;
+const clientMock = `const h=globalThis.__receiptOwner;
+export const ApiError=h.ApiError??class ApiError extends Error{constructor(status,code=''){super('fixture');this.status=status;this.code=code;}};
 h.ApiError=ApiError;
 export const API_BASE='http://127.0.0.1:8000';
 export const getSessionGeneration=()=>h.generation;
@@ -22,10 +24,10 @@ export const isAccountSession=(owner)=>owner.userId===h.user?.id&&owner.generati
 export const apiCommand=(...args)=>h.command(...args);`;
 function reset() {
   globalThis.indexedDB = new IDBFactory();
-  Object.assign(h, { generation: "A", bookingId: 42, user: null, receiptDateLabel: undefined, calls: [], routes: [], clips: [], shares: [], thanks: [], pays: [], remembered: [], bankLinks: [],
+  Object.assign(h, { generation: "A", bookingId: 42, user: { id: 12, created_at: "2025-01-01T00:00:00Z" }, receiptDateLabel: undefined, calls: [], routes: [], clips: [], shares: [], thanks: [], pays: [], remembered: [], bankLinks: [],
     receipt: async id => receipt(id), tip: async () => ({ already_thanked: false, money: { sbp: "+70000000001", name: "PRIVATE-42" } }),
     thank: async () => ({}), pay: async () => ({ ok: true }), bank: async () => bankReceipt(), share: undefined, clip: async () => {},
-    taxiPay: async () => { throw Error("unexpected order payment"); },
+    beforeTaxiPost: undefined, taxiPay: async () => { throw Error("unexpected order payment"); },
     taxiReceipt: async id => ({ order_id: id, role: "passenger", paid: false }) });
 }
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
@@ -41,14 +43,15 @@ globalThis.window = { location: { pathname: "/trips/42/receipt", href: "", assig
 const mocks = lang => ({
   "/i18n/lang": langMock(lang),
   "/auth/AuthProvider": `export const useAuth=()=>({user:globalThis.__receiptOwner.user});`,
-  "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__receiptOwner.routes.push(a),useParams=()=>({id:String(globalThis.__receiptOwner.bookingId),orderId:String(globalThis.__receiptOwner.bookingId)});`,
+  "react-router-dom": `export const Link='Link',useNavigate=()=> (...a)=>globalThis.__receiptOwner.routes.push(a),useParams=()=>({id:String(globalThis.__receiptOwner.bookingId),orderId:String(globalThis.__receiptOwner.bookingId)});`,
   "/api/client": clientMock,
   "./client": clientMock,
   "/api/bookings": `export const fetchReceipt=(id,signal)=>{const h=globalThis.__receiptOwner;h.calls.push({kind:'receipt',id,generation:h.generation,signal});return h.receipt(id,signal);};export const reportBookingLostItem=async()=>({ok:true,chat_open_until:'2030-01-01T00:00:00Z'});`,
   "/api/family": `export const fetchBookingTip=(id,signal)=>{const h=globalThis.__receiptOwner;h.calls.push({kind:'tip',id,generation:h.generation,signal});return h.tip(id,signal);};export const thankBooking=id=>{const h=globalThis.__receiptOwner;h.thanks.push({id,generation:h.generation});return h.thank(id);};
     export const fetchOrderTip=async()=>({already_thanked:false}),thankOrder=async()=>({});`,
   "/api/wallet": `export const payBooking=(id,method)=>{const h=globalThis.__receiptOwner;h.pays.push({id,method,generation:h.generation});return h.pay(id,method);};
-    export const payInstantOrder=(id,method)=>{const h=globalThis.__receiptOwner;h.pays.push({id,method,generation:h.generation});return h.taxiPay(id,method);};`,
+    export const payInstantOrder=async(id,method,scope)=>{const h=globalThis.__receiptOwner;await h.beforeTaxiPost?.();
+    if(!await scope.allowAttempt()) throw new h.ApiError(409,'command_scope_changed');h.pays.push({id,method,generation:h.generation});return h.taxiPay(id,method);};`,
   "/api/instant": `export const fetchTaxiReceipt=(id,signal)=>{const h=globalThis.__receiptOwner;h.calls.push({kind:'taxi-receipt',id,signal});return h.taxiReceipt(id,signal);};
     export const fetchInstantOrder=()=>{},markCashReceived=()=>{},rateInstantOrder=()=>{},reportLostItem=()=>{};`,
   "/api/myData": `export const fetchMyData=async()=>({rides:0,bookings:0,messages:0,voices:0,notifications:0,driver_docs:0});
@@ -136,8 +139,8 @@ for (const lang of ["ru", "ba"]) {
   const Screen = await bundleComponent("src/screens/TripReceiptScreen.tsx", { mocks: mocks(lang),
     real: ["/utils/completedBookingPrivacy", "/utils/useRideshareCardPayment", "/api/rideshareCardPayment",
       "/utils/useRideshareCardCheckout", "/utils/bookingCommandStore", "/api/detourFareAgreement"] });
-  const Pay = await bundleComponent("src/components/PayTripCard.tsx", { mocks: mocks(lang), real: ["/api/rideshareCardCheckout"] });
-  const Taxi = await bundleComponent("src/screens/TaxiReceiptScreen.tsx", { mocks: mocks(lang), real: ["/utils/useTaxiRating"] });
+  const Pay = await bundleComponent("src/components/PayTripCard.tsx", { mocks: mocks(lang), real: ["/api/rideshareCardCheckout", "/utils/bookingCommandStore"] });
+  const Taxi = await bundleComponent("src/screens/TaxiReceiptScreen.tsx", { mocks: mocks(lang), real: ["/utils/useTaxiRating", "/utils/bookingCommandStore"] });
   const MyData = await bundleComponent("src/screens/MyDataScreen.tsx", { mocks: mocks(lang) });
   const Sbp = await bundleComponent("src/components/SbpPay.tsx", { mocks: mocks(lang) });
   const payCard = lang === "ru" ? "Картой" : "Карта менән";
@@ -297,6 +300,94 @@ for (const lang of ["ru", "ba"]) {
     } finally { s.unmount(); screen.unmount(); }
   });
 
+  await t.test(lang + ": обе кнопки сначала показывают тот же текст, который уйдёт в отправку или буфер", async () => {
+    reset();
+    h.share = async () => {};
+    h.receiptDateLabel = "QA дата";
+    h.taxiReceipt = async id => ({
+      order_id: id, role: "passenger", paid: false, from_text: "QA A", to_text: "QA B",
+      driver_name: "QA Driver", amount_kop: 45000, payment_method: "cash", my_stars: 4,
+    });
+    const app = open(Taxi);
+    const root = app.render();
+    const s = open(root.type, root.props);
+    const actions = lang === "ba" ? {
+      open: "Чек менән бүлешеү", title: "Юлдаш · Сәфәр чегы", driver: "Йөрөтөүсе", copy: "Күсереү",
+    } : { open: "Поделиться чеком", title: "Юлдаш · Чек за поездку", driver: "Водитель", copy: "Копировать" };
+    const expected = [actions.title, "Заказ № 42", "QA A → QA B", "QA дата", "Сумма: 45000 коп. · cash", actions.driver + ": QA Driver"].join("\n");
+    try {
+      await s.settle();
+      const header = all(s.tree).find(node => node.type === "button" && node.props["aria-label"] === actions.open);
+      header.props.onClick();
+      await s.settle();
+      assert.equal(h.shares.length, 0);
+      assert.equal(h.clips.length, 0);
+      const first = findLeaf(s, "AlertDialog")?.props;
+      assert.ok(first);
+      assert.ok(text(first.children).includes(expected));
+      first.dismiss.onClick();
+      await s.settle();
+      assert.equal(h.shares.length, 0);
+
+      const row = all(s.tree).find(node => node.type?.name === "ActionRow" && node.props.title === actions.open);
+      assert.ok(row);
+      row.props.onClick();
+      await s.settle();
+      const preview = findLeaf(s, "AlertDialog")?.props;
+      assert.ok(preview);
+      assert.ok(text(preview.children).includes(expected));
+      assert.equal(h.shares.length, 0);
+      assert.equal(h.clips.length, 0);
+      await preview.confirm.onClick();
+      assert.deepEqual(h.shares, [{ title: actions.title, text: expected }]);
+      await button(preview.children, actions.copy).props.onClick();
+      assert.deepEqual(h.clips, [expected]);
+    } finally { s.unmount(); app.unmount(); }
+  });
+
+  await t.test(lang + ": без системной отправки нужен явный клик, а повторная загрузка гасит старый предпросмотр", async () => {
+    reset();
+    h.taxiReceipt = async id => ({
+      order_id: id, role: "passenger", paid: false, from_text: "QA A", to_text: "QA B",
+      driver_name: "QA Driver", amount_kop: 45000, payment_method: "cash", my_stars: 4,
+    });
+    const title = lang === "ba" ? "Чек менән бүлешеү" : "Поделиться чеком";
+    const copyText = lang === "ba" ? "Күсереү" : "Копировать";
+    const app = open(Taxi);
+    const root = app.render();
+    const s = open(root.type, root.props);
+    try {
+      await s.settle();
+      const openPreview = () => all(s.tree).find(node => node.type === "button" && node.props["aria-label"] === title);
+      const oldHeader = openPreview();
+      oldHeader.props.onClick();
+      await s.settle();
+      assert.equal(h.clips.length, 0);
+      const stalePreview = findLeaf(s, "AlertDialog")?.props;
+      assert.ok(stalePreview);
+      assert.equal(stalePreview.confirm, undefined);
+      const staleCopy = button(stalePreview.children, copyText).props.onClick;
+      findLeaf(s, "PayTripCard").props.onPaid();
+      await s.settle();
+      staleCopy();
+      oldHeader.props.onClick();
+      await s.settle();
+      assert.equal(h.clips.length, 0);
+      assert.equal(findLeaf(s, "AlertDialog"), undefined);
+
+      openPreview().props.onClick();
+      await s.settle();
+      const current = findLeaf(s, "AlertDialog")?.props;
+      assert.ok(current);
+      await button(current.children, copyText).props.onClick();
+      assert.equal(h.clips.length, 1);
+      assert.ok(text(current.children).includes(h.clips[0]));
+      h.generation = "B";
+      await button(current.children, copyText).props.onClick();
+      assert.equal(h.clips.length, 1);
+    } finally { s.unmount(); app.unmount(); }
+  });
+
   await t.test(`${lang}: потерянный банковский ответ и смена квитанции не создают второй платёж`, async () => {
     reset(); timers.clear();
     h.taxiPay = async () => { throw new h.ApiError(503); };
@@ -360,6 +451,277 @@ for (const lang of ["ru", "ba"]) {
       } finally { s.unmount(); }
     }
   });
+  await t.test(`${lang}: ожидание оплаты такси сохраняется после перезапуска PWA`, async () => {
+    for (const outcome of ["pending", "lost", "in-flight"]) {
+      reset();
+      const pending = deferred();
+      h.taxiPay = async () => {
+        if (outcome === "lost") throw new h.ApiError(0);
+        if (outcome === "in-flight") return pending.promise;
+        return { status: "pending", confirmation_url: "" };
+      };
+      const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+      const starting = open(Pay, props);
+      await starting.settle();
+      button(starting.tree, payCard).props.onClick();
+      await starting.settle();
+      assert.equal(h.pays.length, 1);
+      starting.unmount();
+
+      h.generation = "B";
+      const reopened = open(Pay, props);
+      try {
+        await reopened.settle();
+        const cash = lang === "ru" ? "Наличными" : "Наличный менән";
+        assert.equal(
+          [payCard, cash, "СБП"].filter(method => button(reopened.tree, method)).length,
+          0, `после ${outcome} повтор оплаты должен быть скрыт`,
+        );
+        button(reopened.tree, checkPay).props.onClick();
+        await reopened.settle();
+        assert.equal(h.pays.length, 1);
+        assert(button(reopened.tree, checkPay), "неоплаченная квитанция сохраняет ожидание");
+      } finally {
+        pending.resolve({ status: "pending", confirmation_url: "" });
+        reopened.unmount();
+      }
+    }
+  });
+
+  await t.test(`${lang}: две вкладки такси делят одну попытку оплаты`, async () => {
+    reset();
+    const pending = deferred();
+    h.taxiPay = () => pending.promise;
+    const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+    const first = open(Pay, props);
+    const second = open(Pay, props);
+    try {
+      await first.settle();
+      await second.settle();
+      button(first.tree, payCard).props.onClick();
+      button(second.tree, lang === "ru" ? "Наличными" : "Наличный менән").props.onClick();
+      await first.settle();
+      await second.settle();
+      assert.equal(h.pays.length, 1, "одна вкладка получает право отправить команду");
+      assert(button(second.tree, checkPay) || button(first.tree, checkPay));
+    } finally {
+      pending.resolve({ status: "pending", confirmation_url: "" });
+      first.unmount();
+      second.unmount();
+    }
+  });
+
+  await t.test(`${lang}: вторая вкладка после точного отказа перечитывает освобождённую попытку`, async () => {
+    reset();
+    const refused = deferred();
+    h.taxiPay = () => refused.promise;
+    const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+    const first = open(Pay, props);
+    const second = open(Pay, props);
+    try {
+      await first.settle();
+      await second.settle();
+      button(first.tree, payCard).props.onClick();
+      await first.settle();
+      button(second.tree, payCard).props.onClick();
+      await second.settle();
+      assert.equal(h.pays.length, 1);
+      button(second.tree, checkPay).props.onClick();
+      await second.settle();
+      assert.equal(button(second.tree, payCard), undefined);
+
+      refused.reject(new h.ApiError(409, "taxi_payment_not_started"));
+      await first.settle();
+      button(second.tree, checkPay).props.onClick();
+      await second.settle();
+      assert.ok(button(second.tree, payCard));
+      assert.equal(h.pays.length, 1, "сверка не отправляет платёж");
+      h.taxiPay = async () => ({ status: "paid" });
+      button(second.tree, payCard).props.onClick();
+      await second.settle();
+      assert.equal(h.pays.length, 2, "новая команда только после нового нажатия");
+    } finally { first.unmount(); second.unmount(); }
+  });
+
+  await t.test(`${lang}: смена сеанса до отправки снимает только неотправленную попытку`, async () => {
+    reset();
+    const gate = deferred();
+    let reserved = false;
+    h.beforeTaxiPost = () => { reserved = true; return gate.promise; };
+    const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+    const starting = open(Pay, props);
+    await starting.settle();
+    button(starting.tree, payCard).props.onClick();
+    await starting.settle();
+    assert.equal(reserved, true);
+    starting.unmount();
+    h.generation = "B";
+    gate.resolve();
+    await starting.settle();
+    const reopened = open(Pay, props);
+    try {
+      await reopened.settle();
+      assert.equal(h.pays.length, 0);
+      assert(button(reopened.tree, payCard));
+    } finally { reopened.unmount(); }
+  });
+
+  await t.test(`${lang}: чужой аккаунт не наследует ожидание такси, оплаченная квитанция сохраняет запрет повтора`, async () => {
+    reset();
+    const account = h.user;
+    h.taxiPay = async () => ({ status: "pending", confirmation_url: "" });
+    const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+    const first = open(Pay, props);
+    await first.settle();
+    button(first.tree, payCard).props.onClick();
+    await first.settle();
+    assert(button(first.tree, checkPay));
+    first.unmount();
+
+    h.user = { ...account, id: 34 }; h.generation = "B";
+    const other = open(Pay, props);
+    await other.settle();
+    assert(button(other.tree, payCard));
+    other.unmount();
+
+    h.user = account; h.generation = "C";
+    h.taxiReceipt = async id => ({
+      order_id: id, role: "passenger", paid: true, amount: 450, amount_kop: 45000, payment_method: "card",
+    });
+    const shell = open(Taxi);
+    const receiptView = shell.render();
+    const paid = open(receiptView.type, receiptView.props);
+    await paid.settle();
+    assert.equal(findLeaf(paid, "PayTripCard"), undefined);
+    const reopened = open(Pay, props);
+    try {
+      await reopened.settle();
+      assert.equal(button(reopened.tree, payCard), undefined, "оплаченная квитанция сохраняет запрет новой команды");
+      assert.equal(h.pays.length, 1);
+    } finally { reopened.unmount(); paid.unmount(); shell.unmount(); }
+  });
+
+  await t.test(`${lang}: подтверждение оплаченной квитанции блокирует команду из старой вкладки`, async () => {
+    reset();
+    h.taxiPay = async () => ({ status: "pending", confirmation_url: "" });
+    const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+    const paying = open(Pay, props);
+    const stale = open(Pay, props);
+    try {
+      await paying.settle();
+      await stale.settle();
+      const staleCash = button(stale.tree, lang === "ru" ? "Наличными" : "Наличный менән").props.onClick;
+      button(paying.tree, payCard).props.onClick();
+      await paying.settle();
+      h.taxiReceipt = async id => ({ order_id: id, role: "passenger", paid: true });
+      button(paying.tree, checkPay).props.onClick();
+      await paying.settle();
+      assert(text(paying.tree).includes(donePay));
+      staleCash();
+      await stale.settle();
+      assert.equal(h.pays.length, 1, "старая вкладка не отправляет новую команду после подтверждённой оплаты");
+    } finally { paying.unmount(); stale.unmount(); }
+  });
+
+  await t.test(`${lang}: поздняя отмена своей команды сохраняет отметку оплаченного заказа`, async () => {
+    reset();
+    const gate = deferred();
+    h.beforeTaxiPost = () => gate.promise;
+    const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+    const starting = open(Pay, props);
+    await starting.settle();
+    button(starting.tree, payCard).props.onClick();
+    await starting.settle();
+
+    h.taxiReceipt = async id => ({
+      order_id: id, role: "passenger", paid: true, amount: 450, amount_kop: 45000, payment_method: "card",
+    });
+    const shell = open(Taxi);
+    const receiptView = shell.render();
+    const paid = open(receiptView.type, receiptView.props);
+    await paid.settle();
+    starting.unmount();
+    gate.resolve();
+    await starting.settle();
+
+    const reopened = open(Pay, props);
+    try {
+      await reopened.settle();
+      assert.equal(h.pays.length, 0);
+      assert.equal(button(reopened.tree, payCard), undefined);
+    } finally { reopened.unmount(); paid.unmount(); shell.unmount(); }
+  });
+
+  await t.test(`${lang}: перед отправкой открытая вкладка учитывает подтверждённую квитанцию`, async () => {
+    reset();
+    const gate = deferred();
+    h.beforeTaxiPost = () => gate.promise;
+    const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+    const starting = open(Pay, props);
+    await starting.settle();
+    button(starting.tree, payCard).props.onClick();
+    await starting.settle();
+
+    h.taxiReceipt = async id => ({
+      order_id: id, role: "passenger", paid: true, amount: 450, amount_kop: 45000, payment_method: "card",
+    });
+    const shell = open(Taxi);
+    const receiptView = shell.render();
+    const paid = open(receiptView.type, receiptView.props);
+    await paid.settle();
+    gate.resolve();
+    await starting.settle();
+
+    const reopened = open(Pay, props);
+    try {
+      await reopened.settle();
+      assert.equal(h.pays.length, 0);
+      assert.equal(button(reopened.tree, payCard), undefined);
+    } finally { starting.unmount(); reopened.unmount(); paid.unmount(); shell.unmount(); }
+  });
+
+  await t.test(`${lang}: точный отказ до платежа возвращает наличные, неопределённый 503 их скрывает`, async () => {
+    for (const [status, code, retry] of [
+      [401, "", true], [503, "taxi_cashless_unavailable", true], [503, "", false],
+      [409, "taxi_payment_not_started", true], [409, "", false],
+    ]) {
+      reset();
+      h.taxiPay = async () => { throw new h.ApiError(status, code); };
+      const props = { kind: "order", id: 42, amountLabel: "450 ₽" };
+      const first = open(Pay, props);
+      const cash = lang === "ru" ? "Наличными" : "Наличный менән";
+      try {
+        await first.settle();
+        button(first.tree, payCard).props.onClick();
+        await first.settle();
+        assert.equal(Boolean(button(first.tree, cash)), retry, `status ${status}, code ${code}`);
+      } finally { first.unmount(); }
+      const reopened = open(Pay, props);
+      try {
+        await reopened.settle();
+        assert.equal(Boolean(button(reopened.tree, cash)), retry, "решение сохраняется после перезапуска");
+        assert.equal(h.pays.length, 1, "без автоматических повторов");
+      } finally { reopened.unmount(); }
+    }
+  });
+
+  await t.test(`${lang}: недоступное хранилище блокирует оплату до успешной сверки`, async () => {
+    reset();
+    const indexedDB = globalThis.indexedDB;
+    globalThis.indexedDB = undefined;
+    const s = open(Pay, { kind: "order", id: 42, amountLabel: "450 ₽" });
+    try {
+      await s.settle();
+      assert.equal(button(s.tree, payCard), undefined);
+      assert.equal(all(s.tree).find(n => n.type === "Link")?.props.to, "/support");
+      globalThis.indexedDB = indexedDB;
+      button(s.tree, checkPay).props.onClick();
+      await s.settle();
+      assert(button(s.tree, payCard));
+      assert.equal(h.pays.length, 0);
+    } finally { globalThis.indexedDB = indexedDB; s.unmount(); }
+  });
+
   await t.test(`${lang}: поздняя банковская ссылка не открывается после смены адреса страницы`, async () => {
     reset();
     const originalPath = window.location.pathname;
@@ -370,6 +732,8 @@ for (const lang of ["ru", "ba"]) {
     try {
       await s.settle();
       button(s.tree, payCard).props.onClick();
+      await s.settle();
+      assert.equal(h.pays.length, 1, "the bank request must have left before changing routes");
       window.location.pathname = "/taxi-receipt/43";
       pending.resolve({ status: "pending", confirmation_url: "https://yookassa.ru/checkout", payment_id: 17 });
       await s.settle();
@@ -378,6 +742,24 @@ for (const lang of ["ru", "ba"]) {
       assert.equal(h.pays.length, 1);
     } finally {
       window.location.pathname = originalPath;
+      s.unmount();
+    }
+  });
+  await t.test(`${lang}: the receipt caption does not prescribe a payment method`, async () => {
+    reset();
+    const { fixture } = checkoutFixture("start");
+    const s = open(Screen);
+    try {
+      const idleOffer = await checkoutUntil(s, read => read.offer?.action === "start");
+      assert.equal(idleOffer.holdsDirect, false);
+      assert.ok(findLeaf(s, "PayTripCard"));
+      const caption = all(s.tree).find(node => node.props?.className === "receipt__foot");
+      assert.equal(text(caption), lang === "ru"
+        ? "Это запись о поездке, как вы договорились."
+        : "Был — килешеү буйынса сәфәр яҙмаһы.");
+      assert.deepEqual(fixture.posts, []);
+      assert.deepEqual(h.pays, []);
+    } finally {
       s.unmount();
     }
   });
@@ -732,4 +1114,47 @@ for (const lang of ["ru", "ba"]) {
     assert.ok(!text(late.tree).includes(lang === "ru" ? "Скопировано" : "Күсерелде")); late.unmount(); s.unmount();
   });
 }
+await t.test("taxi cash uses checked wire payment with one POST even after 401", async () => {
+  const bundle = await build({
+    stdin: {
+      contents: "export { initializeSessionStorage } from './src/api/client'; export { payInstantOrder } from './src/api/wallet';",
+      resolveDir: fileURLToPath(new URL("../", import.meta.url)),
+      loader: "ts",
+    },
+    bundle: true, write: false, format: "esm", platform: "node",
+    define: { "import.meta.env": JSON.stringify({ VITE_API_BASE: "https://taxi-receipt.test" }) },
+  });
+  const token = "header." + Buffer.from(JSON.stringify({ sub: "7" })).toString("base64url") + ".sig";
+  const values = new Map([
+    ["yuldash.session", "taxi-wire-owner"], ["yuldash.token", token], ["yuldash.refresh", "fixture-refresh"],
+  ]);
+  const saved = { fetch: globalThis.fetch, localStorage: globalThis.localStorage, indexedDB: globalThis.indexedDB };
+  globalThis.indexedDB = new IDBFactory();
+  globalThis.localStorage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+  try {
+    const api = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+    await api.initializeSessionStorage();
+    const posts = [];
+    globalThis.fetch = async (url, options) => {
+      posts.push({ url, method: options.method, redirect: options.redirect, body: JSON.parse(options.body) });
+      return new Response("{}", { status: 401 });
+    };
+    const scope = { owner: { generation: "taxi-wire-owner", userId: 7 }, signal: new AbortController().signal };
+    await assert.rejects(api.payInstantOrder(42, "cash", { ...scope, allowAttempt: async () => false }),
+      { status: 409, code: "command_scope_changed" });
+    assert.equal(posts.length, 0);
+    await assert.rejects(api.payInstantOrder(42, "cash", { ...scope, allowAttempt: async () => true }), { status: 401 });
+    assert.deepEqual(posts, [{
+      url: "https://taxi-receipt.test/instant/orders/42/pay", method: "POST", redirect: "error",
+      body: { method: "cash_if_clear" },
+    }]);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});
+
 t.done();
