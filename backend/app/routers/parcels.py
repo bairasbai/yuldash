@@ -35,6 +35,7 @@ from ..errors import herr
 from ..features import guard_parcels
 from ..flood import (TOO_FAST_CREATING, TOO_MANY_CARRYING, TOO_MANY_PARCELS, guard_burst,
                      guard_open_items)
+from ..geo import require_qualified_settlements
 from ..models import ParcelDelivery, User
 from ..safety_logic import (ensure_active,
                             guard_own_evidence, is_own_media_url)
@@ -767,6 +768,8 @@ def parcel_create(body: ParcelIn, user: User = Depends(current_user), session: S
     ).first()
     if twin is not None:
         return _parcel_for_sender(twin, session)
+
+    require_qualified_settlements(session, from_city=from_city, to_city=to_city)
 
     # Описание посылки видит каждый курьер в ленте — это открытое объявление на 2000 знаков,
     # самое просторное поле в приложении. С курьера берётся комиссия, поэтому телефон в описании
