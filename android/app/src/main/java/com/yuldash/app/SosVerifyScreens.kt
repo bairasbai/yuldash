@@ -720,9 +720,9 @@ private fun VerifyDriverScreenContent(owner: Long, onSelectTab: (HomeTab) -> Uni
                 carColor = saved.carColor
                 plate = saved.carPlate
                 if (saved.seats > 0) seats = saved.seats.toString()
-                license.seed(saved.licenseUrl)
-                carPhoto.seed(saved.carPhotoUrl)
             }
+            license.refreshSaved(status?.licenseUrl, saved.licenseUrl)
+            carPhoto.refreshSaved(status?.carPhotoUrl, saved.carPhotoUrl)
             status = saved
         }
         statusFailed = result.isFailure
@@ -734,7 +734,10 @@ private fun VerifyDriverScreenContent(owner: Long, onSelectTab: (HomeTab) -> Uni
     val editedCar = listOf(make.trim(), model.trim(), carColor.trim(), plate.trim())
     val carChanged = currentCar != null && currentCar != editedCar
     val eligibleCarPhoto = driverVerificationPhoto(carPhoto.url, status?.carPhotoUrl, carChanged)
-    val canSubmit = license.url != null && eligibleCarPhoto != null && !submitting && !statusLoading && !statusFailed
+    val needsReplacement = status?.docsStatus == "rejected" &&
+        status?.licenseUrl == license.url && status?.carPhotoUrl == eligibleCarPhoto
+    val canSubmit = license.url != null && eligibleCarPhoto != null && !needsReplacement &&
+        !submitting && !statusLoading && !statusFailed
 
     fun submit() {
         val licenseUrl = license.url ?: return
@@ -800,9 +803,6 @@ private fun VerifyDriverScreenContent(owner: Long, onSelectTab: (HomeTab) -> Uni
         onSelectTab = onSelectTab,
     )
 }
-
-internal fun driverVerificationPhoto(current: String?, saved: String?, carChanged: Boolean) =
-    current?.takeUnless { carChanged && it == saved }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -890,9 +890,9 @@ internal fun VerifyDriverContent(
             if (!statusKnown) return@LazyColumn
             item {
                 when {
-                    verified -> StatusBanner(Icons.Default.Verified, appText("Профиль подтверждён", "Профиль раҫланды"), appText("Тебе доверяют — значок «Проверен» виден пассажирам.", "Һеҙгә ышаналар — «Тикшерелгән» билдәһе күренә."), CanonMint, CanonGreen2)
                     docsStatus == "pending" -> StatusBanner(Icons.Default.Schedule, appText("На проверке", "Тикшереүҙә"), appText("Обычно занимает немного времени. Сообщим о результате.", "Ғәҙәттә әҙ ваҡыт ала. Һөҙөмтә тураһында хәбәр итәбеҙ."), CanonMint, CanonGreen2)
                     docsStatus == "rejected" -> StatusBanner(Icons.Default.Shield, appText("Отклонено", "Кире ҡағылды"), appText("Проверь фото и отправь снова.", "Фотоларҙы тикшереп, ҡабат ебәр."), CanonDangerBg, CanonRed)
+                    verified -> StatusBanner(Icons.Default.Verified, appText("Профиль подтверждён", "Профиль раҫланды"), appText("Тебе доверяют — значок «Проверен» виден пассажирам.", "Һеҙгә ышаналар — «Тикшерелгән» билдәһе күренә."), CanonMint, CanonGreen2)
                     else -> StatusBanner(Icons.Default.Shield, appText("Проверка не пройдена", "Тикшереү үтелмәгән"), appText("Заполни данные авто и загрузи фото.", "Машина мәғлүмәтен тултырып, фото йөклә."), CanonMint, CanonGreen2)
                 }
             }

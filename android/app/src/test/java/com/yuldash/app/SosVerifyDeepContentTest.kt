@@ -546,9 +546,22 @@ class SosVerifyDeepContentTest {
 
     @Test
     fun verify_verified_showsApprovedBanner() {
-        // verified=true перекрывает docsStatus.
-        setVerify(verified = true, docsStatus = "pending")
+        setVerify(verified = true, docsStatus = "verified")
         composeRule.onNodeWithText("Профиль подтверждён").assertIsDisplayed()
+    }
+
+    @Test
+    fun verify_russianShowsPendingDocumentsWhileProfileBadgeRemains() {
+        setVerify(verified = true, docsStatus = "pending")
+        composeRule.onNodeWithText("На проверке").assertIsDisplayed()
+        composeRule.onNodeWithText("Профиль подтверждён").assertDoesNotExist()
+    }
+
+    @Test
+    fun verify_bashkirShowsPendingDocumentsWhileProfileBadgeRemains() {
+        setVerify(lang = AppLanguage.Ba, verified = true, docsStatus = "pending")
+        composeRule.onNodeWithText("Тикшереүҙә").assertIsDisplayed()
+        composeRule.onNodeWithText("Профиль раҫланды").assertDoesNotExist()
     }
 
     // ---------------- VerifyDriverContent: форма и её колбэки ----------------
