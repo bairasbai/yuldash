@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [34], application = Application::class)
 internal class SnapshotTransportWiringTest : SnapshotWiringFixture() {
     @Test fun coldBytesAndCachedDtoCannotGrantLiveOrPrivateUntilOwnActualDetails200() = runBlocking {
+        tripStatus = "confirmed"
         warm()
         val candidate = requireNotNull(OfflineTripSnapshots.privatePass(11))
         reopenAuthority()
@@ -221,6 +222,7 @@ internal class SnapshotTransportWiringTest : SnapshotWiringFixture() {
         } finally { release.countDown() }
     }
     @Test fun processOnlyScopeKeepsFreshOnlineProjectionButPerformsNoSnapshotOrPassIo() = runBlocking {
+        tripStatus = "confirmed"
         val calls = AtomicInteger()
         OfflineTripSnapshots.installForTest(object : SnapshotDisk {
             private fun forbidden(): Nothing { calls.incrementAndGet(); error("process-only disk IO") }
@@ -393,6 +395,7 @@ internal open class SnapshotWiringFixture {
     @Volatile protected var clock = SnapshotClock(3, 1000, 1000, 1000)
     protected val requests = CopyOnWriteArrayList<RecordedRequest>()
     @Volatile protected var handler: (RecordedRequest) -> MockResponse = ::defaultResponse
+    @Volatile protected var tripStatus = "onboard"
     protected val epoch = "2026-11-02T00:00:00.123456Z"
     protected fun jwt(id: Int, suffix: String = "qa") = "e30." + Base64.getUrlEncoder().withoutPadding()
         .encodeToString("""{"sub":"$id"}""".toByteArray()) + ".$suffix"
@@ -424,7 +427,7 @@ internal open class SnapshotWiringFixture {
         prefs.edit().putString("token", jwt(7)).putString("refresh_token", "qa-refresh").commit()
         field("prefs", prefs); field("refreshToken", "qa-refresh")
     }
-    protected fun detailsJson(id: Int = 11, role: String = "passenger", status: String = "onboard", marker: String = "current-pin"): JSONObject = JSONObject()
+    protected fun detailsJson(id: Int = 11, role: String = "passenger", status: String = tripStatus, marker: String = "current-pin"): JSONObject = JSONObject()
         .put("booking_id", id).put("ride_id", 33).put("role", role).put("status", status).put("contact_unlocked", status in setOf("confirmed", "onboard"))
         .put("from_city", "Уфа").put("to_city", "Сибай").put("depart_at", "2026-11-02T10:00:00Z")
         .put("seats", 1).put("price", 500).put("pay_amount", 200).put("pay_method", "cash")
@@ -432,9 +435,9 @@ internal open class SnapshotWiringFixture {
         .put("pickup", "QA public stop").put("pickup_stop", JSONObject.NULL).put("dropoff_stop", "").put("ride_has_stops", true)
         .put("meet_lat", 55.1).put("meet_lng", 55.2).put("meet_note", marker).put("meet_landmark_ru", "QA RU").put("meet_landmark_ba", "QA BA")
         .put("alight_lat", 55.3).put("alight_lng", 55.4).put("alight_note", "$marker-alight").put("meeting_version", 2)
-        .put("onboard_at", epoch)
-    protected fun roleJson(role: String = "passenger", status: String = "onboard") = JSONObject()
-        .put("role", role).put("status", status).put("driver_phase", "arriving").put("onboard_at", epoch)
+        .put("onboard_at", epoch.takeIf { status == "onboard" })
+    protected fun roleJson(role: String = "passenger", status: String = tripStatus) = JSONObject()
+        .put("role", role).put("status", status).put("driver_phase", "arriving").put("onboard_at", epoch.takeIf { status == "onboard" })
     protected fun receiptJson(id: Int = 11, marker: String = "receipt-B") = JSONObject().put("booking_id", id).put("ride_id", 33)
         .put("role", "passenger").put("from_city", "Уфа").put("to_city", "Сибай").put("depart_at", "2026-11-02T10:00:00Z")
         .put("seats", 1).put("amount", 200).put("pay_method", "cash").put("paid", false).put("driver_name", marker)
@@ -462,7 +465,7 @@ internal open class SnapshotWiringFixture {
     protected suspend fun warm() {
         val value = ApiClient.getBookingDetails(11).getOrThrow()
         assertTrue(OfflineTripSnapshots.privateDetails(value))
-        assertEquals("4821", ApiClient.getBoardingCode(11).getOrThrow())
+        if (value.status == "confirmed") assertEquals("4821", ApiClient.getBoardingCode(11).getOrThrow())
         assertTrue(TripPassStore.save(context, requireNotNull(OfflineTripSnapshots.privatePass(11))))
         assertNotNull(OfflineTripSnapshots.load(owner(), 11))
     }

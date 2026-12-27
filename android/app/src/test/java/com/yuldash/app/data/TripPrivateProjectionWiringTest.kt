@@ -34,6 +34,7 @@ internal class TripPrivateProjectionWiringTest : SnapshotWiringFixture() {
         assertEquals(before, requests.count { it.path?.endsWith("/boarding-code") == true })
     }
     @Test fun fullFingerprintChangesForSPointsConsentCodeAndRublesWithoutConvertingSavedMoney() = runBlocking {
+        tripStatus = "confirmed"
         warm()
         val old = requireNotNull(OfflineTripSnapshots.projection(11))
         handler = { request -> if (request.path?.endsWith("/details") == true) MockResponse().setBody(detailsJson(marker = "latest-pin")
@@ -53,6 +54,7 @@ internal class TripPrivateProjectionWiringTest : SnapshotWiringFixture() {
         assertFalse(TripPassStore.updateBoardingCode(context, 11, "unproven-code"))
     }
     @Test fun failedPassWriteKeepsLatestVerifiedMemoryAndCannotSubstituteOldDiskBlob() = runBlocking {
+        tripStatus = "confirmed"
         warm()
         val old = requireNotNull(OfflineTripSnapshots.privatePass(11))
         val passPlain = MemoryDiskPreferences(); val passSecure = MemoryDiskPreferences()

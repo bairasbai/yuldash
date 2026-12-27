@@ -117,7 +117,8 @@ internal object OfflineTripSnapshotHooks {
                 details(bookingId); expected = OfflineTripSnapshots.projection(bookingId)
             }
             if (!OfflineTripSnapshots.current(owner)) return ApiClient.staleSession()
-            val projection = expected?.takeIf { it.details.role in setOf("driver", "passenger") &&
+            val projection = expected?.takeIf { (it.details.role == "driver" ||
+                it.details.role == "passenger" && it.details.status == "confirmed") &&
                 !it.driverCodeBlocked && OfflineTripSnapshots.privateDetails(it.details) }
                 ?: return Result.failure(IllegalStateException("Current participant details required"))
             val read = SnapshotTransportRead(bookingId, SnapshotAuthorityKind.DETAILS, owner.generation, OfflineTripSnapshots)

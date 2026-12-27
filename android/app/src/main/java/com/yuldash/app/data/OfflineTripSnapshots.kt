@@ -220,7 +220,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     } == true
     @Synchronized fun currentBoardingCode(bookingId: Int): String? {
         val current = details[bookingId] ?: return null
-        if (current.details.role == "passenger") return privatePass(bookingId)?.boardingCode
+        if (current.details.role == "passenger") return privatePass(bookingId)?.boardingCode?.takeIf { current.details.status == "confirmed" }
         val code = driverCodes[bookingId] ?: return null
         return code.code.takeIf {
             current.details.role == "driver" && !current.driverCodeBlocked && code.projection === current &&
@@ -326,6 +326,9 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             gate.acceptRead(proof, state)?.also { live[id] = Live(it, processClock()); warmFallbacks.remove(id); changed() }
         } ?: return false
         repo(proof.owner)?.let { store -> publish(durableAck = true) { store.observe(permit.ticket, id, state, permit = permit) } }
+        if (state.role == "passenger" && state.status == "onboard") coldPassport.clearConsumedBoardingCode(proof.owner, id) {
+            gate.canObserve(permit, permit.ticket, id, state)
+        }
         return gate.canObserve(permit, permit.ticket, id, state)
     }
     suspend fun acceptDetails(proof: SnapshotNetworkProof, value: BookingDetailsDto): Boolean {
@@ -363,6 +366,9 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         if (accepted != null) repo(proof.owner)?.let { store -> publish(durableAck = true) {
             store.observe(accepted.ticket, value.bookingId, state, value.rideId, route.takeIf { it.valid }, permit = accepted)
         } }
+        if (accepted != null && state.role == "passenger" && state.status == "onboard") {
+            coldPassport.clearConsumedBoardingCode(proof.owner, value.bookingId) { freshDetails(value) }
+        }
         if (value.status == "pending") revokeColdDurably(proof.owner, value.bookingId)
         return synchronized(this) { details[value.bookingId]?.details === value && freshDetails(value) }
     }

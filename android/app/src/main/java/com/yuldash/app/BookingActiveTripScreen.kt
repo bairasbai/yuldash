@@ -1624,7 +1624,8 @@ internal fun ActiveTripContent(
     val codeDetailsCycle = tripDetails.completedLoad.takeIf {
         tripDetails.completedDetails != null && !tripDetails.loading && !tripDetails.needsReload
     }
-    val canFetchCode = bookingId?.let(OfflineTripSnapshots::allowsLive) == true && privateDetailsReady && codeDetailsCycle != null && !tripDetails.privateRecoveryPending
+    val canFetchCode = bookingId?.let(OfflineTripSnapshots::allowsLive) == true && privateDetailsReady &&
+        codeDetailsCycle != null && !tripDetails.privateRecoveryPending && (role != "passenger" || bookingStatus == "confirmed")
     LaunchedEffect(bookingId, codeLoadRetry, canFetchCode, codeDetailsCycle) {
         val id = bookingId ?: return@LaunchedEffect
         if (!isTripChatActive() || !canFetchCode || tripDetails.completedLoad != codeDetailsCycle ||

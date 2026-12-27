@@ -101,6 +101,7 @@ internal class OfflineTripSnapshotRepository(
             clock(value.getJSONObject("grant_stamp")), integer(value, "schema"))
         require(grant.valid && grant.ownerId == owner.userId && grant.origin == owner.origin && grant.scope == owner.scope &&
             grant.bookingId == saved.bookingId && saved.rideId == grant.rideId && grant.snapshotCandidate == proof(saved) &&
+            (!grant.fromBoardedDetails || saved.state.status == "onboard") &&
             saved.ticketProcess == grant.codeTicket.process && saved.payloadProcess == grant.codeTicket.process &&
             saved.payloadTicket == grant.codeTicket.sequence)
         return grant
@@ -222,7 +223,7 @@ internal class OfflineTripSnapshotRepository(
         acknowledgement: Boolean = false, permit: SnapshotAuthorityPermit? = null, coldSave: Boolean = false,
     ): SnapshotPersistence = writer.withLock {
         fun authorized(): Boolean =
-            if (coldSave) authority.canObserveColdCode(permit, ticket, bookingId, state, rideId, route)
+            if (coldSave) authority.canObserveColdPassport(permit, ticket, bookingId, state, rideId, route)
             else authority.canObserve(permit, ticket, bookingId, state, rideId, route)
 
         if (!valid(ticket) || bookingId <= 0 || !authorized() || acknowledgement != permit?.mutation) {
@@ -323,14 +324,14 @@ internal class OfflineTripSnapshotRepository(
     ): SnapshotPersistence = writer.withLock {
         val owner = permit.owner
         val bookingId = permit.bookingId
-        if (!valid(permit.ticket) || !authority.canObserveColdCode(permit, permit.ticket, bookingId, state, rideId, route) ||
+        if (!valid(permit.ticket) || !authority.canObserveColdPassport(permit, permit.ticket, bookingId, state, rideId, route) ||
             permit.kind != SnapshotAuthorityKind.DETAILS || !barrier.matches(Regex("blocked:[0-9a-f]{64}"))) {
             return@withLock SnapshotPersistence.STALE
         }
         authority.revokeColdProjection(owner, bookingId)
         val saved = runCatching { disk.setBarrier(owner.barrier("cold-booking", bookingId), barrier) }.getOrDefault(false)
         changed()
-        if (!valid(permit.ticket) || !authority.canObserveColdCode(permit, permit.ticket, bookingId, state, rideId, route)) {
+        if (!valid(permit.ticket) || !authority.canObserveColdPassport(permit, permit.ticket, bookingId, state, rideId, route)) {
             SnapshotPersistence.STALE
         } else if (saved) SnapshotPersistence.COMMITTED else SnapshotPersistence.NOT_DURABLE
     }
@@ -345,11 +346,13 @@ internal class OfflineTripSnapshotRepository(
     ): SnapshotPersistence = writer.withLock {
         val owner = permit.owner
         val bookingId = permit.bookingId
+        val boarded = state.status == "onboard"
+        val detailsMatch = if (boarded) detailsTicket == permit.ticket else detailsTicket.sequence < permit.ticket.sequence
         if (!valid(permit.ticket) || permit.kind != SnapshotAuthorityKind.DETAILS || permit.mutation ||
-            !authority.canObserveColdCode(permit, permit.ticket, bookingId, state, rideId, route) ||
+            !authority.canObserveColdPassport(permit, permit.ticket, bookingId, state, rideId, route) ||
             !authority.coldSaveCommitCurrent(permit) ||
             detailsTicket.owner != owner || detailsTicket.process != permit.ticket.process ||
-            detailsTicket.sequence >= permit.ticket.sequence || receipt.bookingId != bookingId ||
+            !detailsMatch || receipt.bookingId != bookingId ||
             receipt.sourcePrivateFingerprint != permit.fingerprint) return@withLock SnapshotPersistence.STALE
         runCatching {
             val doc = root(owner)
@@ -368,7 +371,8 @@ internal class OfflineTripSnapshotRepository(
             if (saved.remaining(now) == null) return@withLock SnapshotPersistence.DURABLY_BLOCKED
             val grant = ColdTripPassportGrant(owner.userId, owner.origin, owner.scope, bookingId, rideId,
                 proof(saved), requireNotNull(permit.fingerprint), receipt.payloadSha256,
-                detailsTicket, permit.ticket, now)
+                detailsTicket, permit.ticket, now, schema = if (boarded) OfflineTripSnapshotPolicy.BOARDED_COLD_GRANT_SCHEMA
+                else OfflineTripSnapshotPolicy.COLD_GRANT_SCHEMA)
             require(grant.valid)
             records.put(bookingId.toString(), encode(saved, grant))
             doc.put("version", Math.addExact(doc.getLong("version"), 1))
@@ -383,7 +387,7 @@ internal class OfflineTripSnapshotRepository(
                 changed()
                 return@withLock SnapshotPersistence.DURABLY_BLOCKED
             }
-            if (!valid(permit.ticket) || !authority.canObserveColdCode(permit, permit.ticket, bookingId, state, rideId, route)) {
+            if (!valid(permit.ticket) || !authority.canObserveColdPassport(permit, permit.ticket, bookingId, state, rideId, route)) {
                 return@withLock SnapshotPersistence.STALE
             }
             var clearAttempted = false
@@ -446,6 +450,7 @@ internal class OfflineTripSnapshotRepository(
         bookingId: Int,
         candidate: TripPassSecureCandidate,
         restore: SnapshotColdRestoreTicket,
+        scrubUsedCode: (TripPassSecureCandidate) -> TripPassSecureCandidate? = { null },
     ): ColdTripPassport? = writer.withLock {
         if (!current(owner) || owner.namespace in quarantined || bookingId <= 0 ||
             restore.ticket.owner != owner || restore.bookingId != bookingId ||
@@ -464,7 +469,7 @@ internal class OfflineTripSnapshotRepository(
                 disk.barrier(owner.barrier("cold-ride", ride)) != null ||
                 saved.state.role != "passenger" || saved.route == null || saved.payloadStamp == null ||
                 candidate.bookingId != bookingId || candidate.pass.bookingId != bookingId ||
-                candidate.pass.boardingCode.isBlank() || candidate.raw != candidate.pass.toJson().toString() ||
+                candidate.raw != candidate.pass.toJson().toString() ||
                 candidate.payloadSha256 != snapshotHash(candidate.raw) || grant.tripPassSha256 != candidate.payloadSha256) {
                 return@withLock null
             }
@@ -476,7 +481,19 @@ internal class OfflineTripSnapshotRepository(
                 changed()
                 return@withLock null
             }
-            if (!current(owner) || !authority.restoreCold(restore, value)) null else value
+            if (authority.coldEpoch(owner, bookingId) != restore.epoch) return@withLock null
+            val safe = restoreWithoutUsedCode(value, candidate, disk, scrubUsedCode) { rebound ->
+                val key = bookingId.toString()
+                doc.getJSONObject("records").put(key, encode(saved, rebound))
+                doc.put("version", Math.addExact(doc.getLong("version"), 1))
+                if (!disk.write(owner.namespace, doc.toString())) false else {
+                    val readBack = decodeRecord(owner, root(owner).getJSONObject("records").getJSONObject(key))
+                    readBack.snapshot == saved && readBack.grant == rebound && current(owner) &&
+                        authority.coldEpoch(owner, bookingId) == restore.epoch
+                }
+            } ?: return@withLock null
+            if (safe !== value) changed()
+            if (!current(owner) || !authority.restoreCold(restore, safe)) null else safe
         }.getOrNull()
     }
 

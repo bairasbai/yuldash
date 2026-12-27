@@ -200,9 +200,10 @@ internal suspend fun saveTripPass(
 ): Boolean {
     if (!shouldContinue() || passengerContacts(d) == null || expectedGeneration != ApiClient.queueSessionGeneration() ||
         !OfflineTripSnapshots.privateDetails(d)) return false
-    val boardingCode = (code ?: ApiClient.getBoardingCode(d.bookingId).getOrNull())
+    val boardingCode = if (d.status == "onboard") "" else (code ?: ApiClient.getBoardingCode(d.bookingId).getOrNull())
         ?.takeIf { it.isNotBlank() } ?: return false
-    val current = OfflineTripSnapshots.privatePass(d.bookingId)?.takeIf { it.boardingCode == boardingCode } ?: return false
+    val current = OfflineTripSnapshots.privatePass(d.bookingId)
+        ?.takeIf { it.boardingCode == boardingCode && OfflineTripSnapshots.privateDetails(d) } ?: return false
     return withContext(Dispatchers.IO) {
         shouldContinue() && OfflineTripSnapshots.matchesPass(current) &&
             OfflineTripSnapshots.saveColdPassport(context, current, retryMigration, expectedGeneration, shouldContinue) ==

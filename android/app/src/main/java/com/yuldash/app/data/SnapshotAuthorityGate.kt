@@ -92,10 +92,11 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
             grant.ownerId != request.ticket.owner.userId || grant.origin != request.ticket.owner.origin ||
             grant.scope != request.ticket.owner.scope || grant.bookingId != request.bookingId ||
             saved.bookingId != request.bookingId || saved.state.role != "passenger" || value.pass.bookingId != request.bookingId ||
-            value.pass.boardingCode.isBlank() || grant.tripPassSha256 != snapshotHash(value.pass.toJson().toString()) || !grant.valid ||
+            !passportBoardingCodeMatches(saved.state.status, value.pass.boardingCode) || grant.tripPassSha256 != snapshotHash(value.pass.toJson().toString()) || !grant.valid ||
             entry(request.ticket.owner, request.bookingId).coldEpoch != request.epoch) return false
         val entry = entry(request.ticket.owner, request.bookingId)
         if (entry.restoreBlocked || entry.closed || entry.cacheBlocked || grant.snapshotCandidate in entry.expiredCandidates ||
+            (entry.state?.status == "onboard" && saved.state.status != "onboard") ||
             entry.privateDetails?.fingerprint?.let { it != grant.sourcePrivateFingerprint } == true ||
             (request.ticket.owner to grant.rideId) in closedRides || saved.rideId != grant.rideId) return false
         entry.cold = SnapshotColdPermit(request.ticket.owner, request.bookingId, grant.rideId,
@@ -110,7 +111,7 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         val route = permit.inputRoute ?: return false
         val value = entries[Key(permit.owner, permit.bookingId)] ?: return false
         if (permit.kind != SnapshotAuthorityKind.DETAILS || permit.mutation || value.coldEpoch != epoch ||
-            !value.restoreBlocked || !canObserveColdCode(permit, permit.ticket, permit.bookingId, state, ride, route)) return false
+            !value.restoreBlocked || !canObserveColdPassport(permit, permit.ticket, permit.bookingId, state, ride, route)) return false
         value.coldSave = SnapshotColdSaveToken(permit, epoch)
         return true
     }
@@ -130,7 +131,8 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
             grant.rideId == rideId && grant.detailsTicket.owner == owner &&
             grant.detailsTicket.process == permit.ticket.process && permit.ticket == grant.codeTicket &&
             permit.kind == SnapshotAuthorityKind.DETAILS && !permit.mutation && permit.fingerprint == grant.sourcePrivateFingerprint &&
-            canObserveColdCode(permit, permit.ticket, permit.bookingId, state, rideId, route) &&
+            grant.fromBoardedDetails == (state.status == "onboard") &&
+            canObserveColdPassport(permit, permit.ticket, permit.bookingId, state, rideId, route) &&
             !entry.cacheBlocked && grant.snapshotCandidate !in entry.expiredCandidates
         if (!allowed || !clearBarrier()) return false
         entry.coldSave = null
@@ -209,7 +211,7 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         val ride = base.inputRide ?: return null
         val order = request.ticket.sequence
         if (request.kind != SnapshotAuthorityKind.DETAILS || value.closed || value.privateDetails !== base ||
-            input.role != "passenger" || value.state != base.state || value.rideId != ride ||
+            input.role != "passenger" || input.status != "confirmed" || value.state != base.state || value.rideId != ride ||
             (proof.owner to ride) in closedRides || !validFingerprint(fingerprint) ||
             order <= value.detailsRead || order <= value.lastSuccessfulCodeSequence) return null
         val permit = SnapshotAuthorityPermit(request.kind, proof.owner, request.bookingId, request.ticket,
@@ -323,7 +325,7 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         if (permit == null || permit.kind != SnapshotAuthorityKind.DETAILS || permit.mutation ||
             permit.inputRoute?.valid != true || !current(permit.ticket)) return false
         val value = entries[Key(permit.owner, permit.bookingId)] ?: return false
-        val writeCurrent = if (coldSave) isCurrentColdCode(value, permit) else value.write === permit
+        val writeCurrent = if (coldSave) isCurrentColdPassport(value, permit) else value.write === permit
         if (value.closed || !writeCurrent || candidate in value.expiredCandidates ||
             (value.rideId != null && (permit.owner to value.rideId!!) in closedRides)) return false
         value.cacheBlocked = false
@@ -373,24 +375,30 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         val value = entries[Key(ticket.owner, bookingId)] ?: return false
         return !value.closed && value.write === permit && (value.rideId == null || (ticket.owner to value.rideId!!) !in closedRides)
     }
-    /** Cold persistence follows the accepted passenger CODE while compatible ROLE reads stay passive. */
-    @Synchronized fun canObserveColdCode(
+    /** Confirmed needs its own CODE; onboard uses authenticated DETAILS. Compatible ROLE reads stay passive. */
+    @Synchronized fun canObserveColdPassport(
         permit: SnapshotAuthorityPermit?, ticket: SnapshotTicket, bookingId: Int, state: SnapshotState,
         rideId: Int?, route: SnapshotRoute?,
     ): Boolean {
         if (permit == null || !current(ticket) || permit.owner != ticket.owner || permit.bookingId != bookingId ||
             permit.ticket != ticket || permit.input != state || permit.inputRide != rideId || permit.inputRoute != route) return false
         val value = entries[Key(ticket.owner, bookingId)] ?: return false
-        return isCurrentColdCode(value, permit)
+        return isCurrentColdPassport(value, permit)
     }
 
-    private fun isCurrentColdCode(value: Entry, permit: SnapshotAuthorityPermit): Boolean {
+    private fun isCurrentColdPassport(value: Entry, permit: SnapshotAuthorityPermit): Boolean {
         val ride = permit.inputRide ?: return false
+        val input = permit.input ?: return false
+        val authoritySequence = when (input.status) {
+            "confirmed" -> value.lastSuccessfulCodeSequence
+            "onboard" -> value.detailsRead
+            else -> return false
+        }
         return !value.closed && permit.kind == SnapshotAuthorityKind.DETAILS && !permit.mutation &&
-            permit.input?.role == "passenger" && permit.inputRoute?.valid == true &&
+            input.role == "passenger" && permit.inputRoute?.valid == true &&
             value.privateDetails === permit && value.state == permit.state &&
             value.rideId == ride && value.route == permit.inputRoute &&
-            value.lastSuccessfulCodeSequence == permit.ticket.sequence && (permit.owner to ride) !in closedRides
+            authoritySequence == permit.ticket.sequence && (permit.owner to ride) !in closedRides
     }
 
     @Synchronized fun allowsSnapshot(
@@ -419,7 +427,9 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
             grant.origin == value.snapshot.owner.origin && grant.scope == value.snapshot.owner.scope &&
             grant.bookingId == value.snapshot.bookingId && grant.rideId == value.snapshot.rideId &&
             value.snapshot.state.role == "passenger" && value.pass.bookingId == value.snapshot.bookingId &&
-            value.pass.boardingCode.isNotBlank() && grant.tripPassSha256 == snapshotHash(value.pass.toJson().toString()) &&
+            passportBoardingCodeMatches(value.snapshot.state.status, value.pass.boardingCode) &&
+            (entry.state?.status != "onboard" || value.snapshot.state.status == "onboard") &&
+            grant.tripPassSha256 == snapshotHash(value.pass.toJson().toString()) &&
             !entry.restoreBlocked && !entry.closed && !entry.cacheBlocked && grant.snapshotCandidate !in entry.expiredCandidates &&
             permit.owner == value.snapshot.owner && permit.bookingId == value.snapshot.bookingId &&
             permit.rideId == value.snapshot.rideId && permit.candidate == grant.snapshotCandidate &&

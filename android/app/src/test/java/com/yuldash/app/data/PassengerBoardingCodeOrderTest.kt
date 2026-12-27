@@ -25,6 +25,7 @@ internal class PassengerBoardingCodeOrderTest : SnapshotWiringFixture() {
     private fun count(path: String) = requests.count { it.path == "/bookings/11/$path" }
 
     private suspend fun compatibleFirstDetails(): TripPrivateProjection = coroutineScope {
+        tripStatus = "confirmed"
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val detailCalls = AtomicInteger()
@@ -157,7 +158,7 @@ internal class PassengerBoardingCodeOrderTest : SnapshotWiringFixture() {
         heldCode { first ->
             val newer = "2026-11-02T01:00:00.123456Z"
             handler = { request -> if (request.path == "/bookings/11/role")
-                MockResponse().setBody(roleJson().put("onboard_at", newer).toString())
+                MockResponse().setBody(roleJson(status = "onboard").put("onboard_at", newer).toString())
             else MockResponse().setResponseCode(503).setBody("{}") }
             val state = ApiClient.getTripStateForNavigation(11).result.getOrThrow()
             assertEquals(newer, state.boardingUndo.onboardAt)

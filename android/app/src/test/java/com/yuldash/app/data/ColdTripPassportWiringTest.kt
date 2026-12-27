@@ -4,6 +4,7 @@ import android.app.Application
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -32,6 +33,7 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
     private var passSecure = MemoryDiskPreferences()
 
     @Before fun installColdPassStores() {
+        tripStatus = "confirmed"
         TripPassStore.initStores(passPlain, passSecure)
     }
 
@@ -188,6 +190,68 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         assertTrue(JSONObject(requireNotNull(raw)).getJSONObject("records").getJSONObject("11").has("cold_grant"))
         reopenCold()
         assertNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+    }
+
+    @Test fun boardingRoleScrubsDurableCodeAndLateResponseCannotRestoreIt() = runBlocking {
+        val unboarded = saveCold()
+        val codeRequested = CountDownLatch(1)
+        val releaseCode = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 8_000
+        handler = { request ->
+            if (request.path == "/bookings/11/boarding-code") {
+                codeRequested.countDown()
+                check(releaseCode.await(8, TimeUnit.SECONDS))
+            }
+            defaultResponse(request)
+        }
+        val late = async(Dispatchers.IO) { ApiClient.getBoardingCode(11) }
+        try {
+            assertTrue(codeRequested.await(5, TimeUnit.SECONDS))
+            tripStatus = "onboard"
+            assertEquals("onboard", ApiClient.getTripState(11).getOrThrow().status)
+            assertNull(OfflineTripSnapshots.currentBoardingCode(11))
+            assertEquals(unboarded.copy(boardingCode = ""), TripPassAuthorityFixture.durable(passSecure, 11))
+            assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        } finally {
+            releaseCode.countDown()
+        }
+        assertTrue(late.await().isFailure)
+
+        ApiClient.getBookingDetails(11).getOrThrow()
+        val current = requireNotNull(OfflineTripSnapshots.privatePass(11))
+        assertEquals(SnapshotPersistence.COMMITTED, OfflineTripSnapshots.saveColdPassport(context, current))
+        reopenCold()
+        server.shutdown()
+        val saved = requireNotNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        assertEquals("", saved.pass.boardingCode)
+        assertEquals(unboarded.fromCity to unboarded.toCity, saved.pass.fromCity to saved.pass.toCity)
+        assertEquals(unboarded.driverPlate, saved.pass.driverPlate)
+        assertEquals(unboarded.driverPhone, saved.pass.driverPhone)
+        assertTrue(OfflineTripSnapshots.canDrawCold(saved))
+    }
+
+    @Test fun failedCodeCleanupClosesColdCopyAcrossRestartUntilFreshRead() = runBlocking {
+        val old = saveCold()
+        passSecure.failWriteOf = "pass_11"
+        try {
+            tripStatus = "onboard"
+            assertEquals("onboard", ApiClient.getTripState(11).getOrThrow().status)
+            assertEquals(old, TripPassAuthorityFixture.durable(passSecure, 11))
+            assertNull(OfflineTripSnapshots.currentBoardingCode(11))
+            assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+        } finally {
+            passSecure.failWriteOf = null
+        }
+        reopenCold()
+        assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
+
+        // The saved ROLE has a phase, which the DETAILS endpoint does not provide.
+        assertEquals("arriving", ApiClient.getTripState(11).getOrThrow().driverPhase)
+        ApiClient.getBookingDetails(11).getOrThrow()
+        val current = requireNotNull(OfflineTripSnapshots.privatePass(11))
+        assertEquals(SnapshotPersistence.COMMITTED, OfflineTripSnapshots.saveColdPassport(context, current))
+        assertEquals("", TripPassAuthorityFixture.durable(passSecure, 11)?.boardingCode)
+        assertEquals("", OfflineTripSnapshots.loadColdPassport(owner(), 11)?.pass?.boardingCode)
     }
 
     @Test fun cancellationAfterAcceptedDetailsLeavesDurableDenial() = runBlocking {

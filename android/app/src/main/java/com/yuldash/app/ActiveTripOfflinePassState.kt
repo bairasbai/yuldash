@@ -34,10 +34,9 @@ import com.yuldash.app.data.*
         }
         val actual = OfflineTripSnapshots.projection(id)?.details
         val passDetails = offlinePassDetails(actual, id, status)
-        val currentCode = OfflineTripSnapshots.currentBoardingCode(id)
-        if (code.isBlank() || terminal != null || !current() || TripPassStore.isHidden(id) || role == "driver" || passDetails == null ||
-            currentCode.isNullOrBlank() || currentCode != code) {
-            // A new DETAILS is waiting for its own CODE; no disk write has failed.
+        val awaitingCode = passDetails?.status == "confirmed" &&
+            (code.isBlank() || OfflineTripSnapshots.currentBoardingCode(id) != code)
+        if (terminal != null || !current() || TripPassStore.isHidden(id) || role != "passenger" || passDetails == null || awaitingCode) {
             state.failed = false; return@LaunchedEffect
         }
         state.busy = true

@@ -554,13 +554,12 @@ class ActiveTripPassengerContactsTest {
         assertEquals(1, requests.count { it == "GET /bookings/42/details" })
     }
 
-    @Test fun delayedCodeRetryAcrossBoardingReloadsMatchingDetailsAndCreatesPassport() {
+    @Test fun delayedCodeRetryAcrossBoardingReloadsDetailsAndSavesPassportWithoutCode() {
         isolateBoardingRole = true
         startWithoutCodeOrPassport()
         codeUnavailable = false
         holdRetry = true
         oldRetryCode = "1111"
-        holdFreshCode = true
         holdOnboardDetails = true
         scrollTo("Повторить загрузку кода")
         compose.onNodeWithText("Повторить загрузку кода").performClick()
@@ -578,11 +577,11 @@ class ActiveTripPassengerContactsTest {
             onboardDetailsHeld.count == 0L && runCatching { scrollTo("Доехал") }.isSuccess
         }
         compose.onNodeWithText("Доехал").assertIsEnabled()
-        // ROLE уже сменил эпоху: старый код закрыт до новой DETAILS и своего CODE GET.
+        // ROLE уже сменил эпоху: код закрыт, новая DETAILS может вернуть остальные данные.
         compose.waitForIdle()
         assertNull(OfflineTripSnapshots.currentBoardingCode(42)?.takeIf { it.isNotBlank() })
         releaseOnboardDetails.countDown()
-        compose.waitUntil(15000) { settle(); freshCodeHeld.count == 0L }
+        awaitCompletePassport(code = "")
         val latest = requireNotNull(currentTripPrivateDetails(42))
         assertEquals("onboard", latest.status)
         assertEquals(onboardEpoch, latest.boardingUndo.onboardAt)
@@ -592,17 +591,17 @@ class ActiveTripPassengerContactsTest {
         assertTrue(retryReturned.await(5, TimeUnit.SECONDS))
         repeat(20) { settle(); Thread.sleep(10) }
         compose.waitForIdle()
-        assertEquals("Новый ответ всё ещё удерживается", 1L, releaseFreshCode.count)
-        assertEquals("Новый CODE GET ещё не вернул код", 1L, freshCodeReturned.count)
         assertNull(OfflineTripSnapshots.currentBoardingCode(42)?.takeIf { it.isNotBlank() })
         assertNull(TripPassStore.load(context, 42)?.takeIf { it.boardingCode.isNotBlank() })
         compose.onAllNodesWithText("1111").assertCountEquals(0)
-        releaseFreshCode.countDown()
-        awaitCompletePassport()
+        compose.waitUntil(15000) {
+            settle()
+            TripPassAuthorityFixture.durable(passSecure, 42)?.boardingCode == ""
+        }
         assertSame(latest, currentTripPrivateDetails(42))
         assertEquals(listOf("confirmed", "onboard"), boardingRoleStatuses.toList())
         assertEquals(listOf("confirmed", "onboard"), detailsStatuses.toList())
-        assertEquals("Первая попытка, старый повтор и новый GET для новой DETAILS", 3,
+        assertEquals("Первая попытка и начатый до посадки повтор", 2,
             requests.count { it == "GET /bookings/42/boarding-code" })
         assertEquals(1, requests.count { it == "GET /bookings/42/messages" })
     }
@@ -688,7 +687,7 @@ class ActiveTripPassengerContactsTest {
         awaitConfirmedRole()
         status = "onboard"
         pumpPollPeriod()
-        awaitCompletePassport()
+        awaitCompletePassport(code = "")
         assertEquals(listOf("onboard"), detailsStatuses.toList())
         val roleReadsAtRelease = roleCalls.get()
         val releasedAt = System.nanoTime()
@@ -740,10 +739,10 @@ class ActiveTripPassengerContactsTest {
         compose.onNodeWithText("Повторить загрузку данных").assertIsEnabled()
     }
 
-    private fun awaitCompletePassport() {
+    private fun awaitCompletePassport(code: String = "5678") {
         compose.waitUntil(15000) {
             settle()
-            TripPassStore.load(context, 42)?.boardingCode == "5678"
+            TripPassStore.load(context, 42)?.boardingCode == code
         }
         val saved = requireNotNull(TripPassStore.load(context, 42))
         assertEquals(phone, saved.driverPhone)
@@ -1002,7 +1001,7 @@ class ActiveTripPassengerContactsTest {
     @Test fun lateAcceptedInTransitCancellationKeepsMountedPassengerOnHelp() {
         status = "onboard"
         openScreen()
-        awaitCompletePassport()
+        awaitCompletePassport(code = "")
         val owner = OfflineTripSnapshots.currentOwner()
         val rolesBeforeTerminal = roleCalls.get()
         status = "cancelled"

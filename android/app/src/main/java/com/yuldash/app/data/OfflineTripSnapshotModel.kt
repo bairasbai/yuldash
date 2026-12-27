@@ -52,6 +52,13 @@ internal data class HistoricalTripSummary(
 internal object OfflineTripSnapshotPolicy {
     const val MAX_AGE_MS = 6 * 3_600_000L
     const val COLD_GRANT_SCHEMA = 1
+    const val BOARDED_COLD_GRANT_SCHEMA = 2
+}
+
+internal fun passportBoardingCodeMatches(status: String, code: String): Boolean = when (status) {
+    "confirmed" -> code.isNotBlank()
+    "onboard" -> code.isEmpty()
+    else -> false
 }
 
 internal data class ColdTripPassportGrant(
@@ -68,12 +75,21 @@ internal data class ColdTripPassportGrant(
     val grantStamp: SnapshotClock,
     val schema: Int = OfflineTripSnapshotPolicy.COLD_GRANT_SCHEMA,
 ) {
+    val fromBoardedDetails: Boolean get() = schema == OfflineTripSnapshotPolicy.BOARDED_COLD_GRANT_SCHEMA
+
+    private val validTickets: Boolean
+        get() = when (schema) {
+            OfflineTripSnapshotPolicy.COLD_GRANT_SCHEMA -> codeTicket.sequence > detailsTicket.sequence
+            OfflineTripSnapshotPolicy.BOARDED_COLD_GRANT_SCHEMA -> codeTicket == detailsTicket
+            else -> false
+        }
+
     val valid: Boolean
-        get() = schema == OfflineTripSnapshotPolicy.COLD_GRANT_SCHEMA && ownerId > 0 &&
+        get() = validTickets && ownerId > 0 &&
             snapshotOrigin(origin) == origin && runCatching { UUID.fromString(scope).toString() == scope }.getOrDefault(false) &&
             bookingId > 0 && rideId > 0 && snapshotCandidate.matches(Regex("blocked:[0-9a-f]{64}")) &&
             sourcePrivateFingerprint.matches(Regex("[0-9a-f]{64}")) && tripPassSha256.matches(Regex("[0-9a-f]{64}")) &&
-            detailsTicket.sequence > 0 && codeTicket.sequence > detailsTicket.sequence &&
+            detailsTicket.sequence > 0 &&
             detailsTicket.process == codeTicket.process && grantStamp.valid &&
             runCatching { UUID.fromString(detailsTicket.process).toString() == detailsTicket.process }.getOrDefault(false)
 }

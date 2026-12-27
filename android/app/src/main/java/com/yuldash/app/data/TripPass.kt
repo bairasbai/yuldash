@@ -138,11 +138,12 @@ object TripPassStore {
         retryMigration: Boolean,
         expectedGeneration: Long?,
     ): TripPassCommitReceipt? = runCatching {
-        if (pass.boardingCode.isBlank() ||
-            (expectedGeneration != null && expectedGeneration != ApiClient.queueSessionGeneration())) return@runCatching null
+        if (expectedGeneration != null && expectedGeneration != ApiClient.queueSessionGeneration()) return@runCatching null
         val owner = OfflineTripSnapshots.currentOwner() ?: return@runCatching null
+        val projection = OfflineTripSnapshots.projection(pass.bookingId) ?: return@runCatching null
         if (!OfflineTripSnapshots.cacheEnabled(owner) || !OfflineTripSnapshots.matchesPass(pass) ||
-            OfflineTripSnapshots.projection(pass.bookingId)?.fingerprint != sourcePrivateFingerprint) return@runCatching null
+            !passportBoardingCodeMatches(projection.details.status, pass.boardingCode) ||
+            projection.fingerprint != sourcePrivateFingerprint) return@runCatching null
         sp(context)
         val plain = plainPrefs ?: return@runCatching null
         if (OfflineMigration.resetUnconfirmed(plain) || TripPassDeletion.blocks(plain, pass.bookingId)) return@runCatching null
@@ -172,8 +173,24 @@ object TripPassStore {
             TripPassDeletion.blocks(plain, bookingId)) return@runCatching null
         val raw = readOfflineString(secure, plain, KEY_PREFIX + bookingId) ?: return@runCatching null
         val pass = TripPass.fromJson(JSONObject(raw))
-        require(raw == pass.toJson().toString() && pass.bookingId == bookingId && pass.boardingCode.isNotBlank())
+        require(raw == pass.toJson().toString() && pass.bookingId == bookingId)
         TripPassSecureCandidate(bookingId, raw, pass, snapshotHash(raw))
+    }.getOrNull()
+
+    /** The caller has verified boarding and holds the passport disk lock. Never replace a newer payload. */
+    @Synchronized internal fun scrubUsedBoardingCode(
+        context: Context, owner: SnapshotOwner, expected: TripPassSecureCandidate,
+    ): TripPassSecureCandidate? = runCatching {
+        val latest = readSecureCandidate(context, owner, expected.bookingId) ?: return@runCatching null
+        if (latest != expected || migration?.writable != true) return@runCatching null
+        val plain = plainPrefs ?: return@runCatching null
+        val secure = securePrefs ?: return@runCatching null
+        val pass = latest.pass.copy(boardingCode = "")
+        val raw = pass.toJson().toString()
+        val key = KEY_PREFIX + pass.bookingId
+        if (!commitOfflineString(secure, key, raw, plain) ||
+            readOfflineString(secure, plain, key) != raw || !OfflineTripSnapshots.cacheEnabled(owner)) return@runCatching null
+        TripPassSecureCandidate(pass.bookingId, raw, pass, snapshotHash(raw))
     }.getOrNull()
 
     /** Only a current fresh-details projection can be returned. Cold ciphertext is never authority. */
