@@ -40,16 +40,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.AdminDebtDto
+import com.yuldash.app.data.AdminPaymentCommands
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -85,11 +90,17 @@ private class AdminPaymentSection<T>(
 
     fun owns(snapshot: AdminPaymentRead.Ready<T>): Boolean = state === snapshot
 
-    fun retry(snapshot: AdminPaymentRead.Failed) {
-        if (state === snapshot) reload()
+    fun retry(snapshot: AdminPaymentRead.Failed, onForbidden: () -> Unit) {
+        if (state === snapshot) reload(onForbidden)
     }
 
-    fun reload() {
+    fun revoke() {
+        ticket++
+        job?.cancel()
+        state = AdminPaymentRead.Failed(accessDenied = true)
+    }
+
+    fun reload(onForbidden: () -> Unit) {
         ApiClient.runIfCurrentSession(generation) {
             if (!scope.isActive) return@runIfCurrentSession
             val current = ++ticket
@@ -101,10 +112,12 @@ private class AdminPaymentSection<T>(
                 ensureActive()
                 ApiClient.runIfCurrentSession(generation) {
                     if (ticket == current) {
-                        state = response.fold(
-                            onSuccess = { AdminPaymentRead.Ready(it) },
+                        response.fold(
+                            onSuccess = { state = AdminPaymentRead.Ready(it) },
                             onFailure = { error ->
-                                AdminPaymentRead.Failed(error is ApiException && (error.status == 401 || error.status == 403))
+                                val status = (error as? ApiException)?.status
+                                if (status == 403) onForbidden()
+                                else state = AdminPaymentRead.Failed(accessDenied = status == 401)
                             },
                         )
                     }
@@ -116,6 +129,9 @@ private class AdminPaymentSection<T>(
 
 private fun AdminDebtDto.samePaymentGroup(other: AdminDebtDto): Boolean =
     driverId == other.driverId && debtId == other.debtId && amountKop == other.amountKop && weeks == other.weeks
+
+private fun needsPaymentReadback(error: Throwable): Boolean =
+    error !is ApiException || error.status !in 400..499 || error.status in setOf(401, 404, 408, 409, 429)
 
 /** Админ: заявки на оплату (буст/донат) на подтверждение + счётчик подтверждённых донатов. */
 @Composable
@@ -134,15 +150,40 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
     val busy = remember { mutableStateListOf<String>() }
     var forgiveTarget by remember { mutableStateOf<AdminDebtDto?>(null) }
     var forgiveReason by remember { mutableStateOf("") }
+    var accessDenied by remember { mutableStateOf(false) }
+    var reviewDebts by remember { mutableStateOf(false) }
+    var reviewPayments by remember { mutableStateOf(false) }
     val debtNotice = rememberAdminDebtNotice()
     val confirmedMsg = appText("Оплата подтверждена", "Түләү раҫланды")
     val rejectedMsg = appText("Отклонено", "Кире ҡағылды")
-    val actionErrMsg = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
+    val actionErrMsg = appText("Не получилось выполнить команду.", "Команданы үтәп булманы.")
+
+    fun revokeAccess() {
+        accessDenied = true
+        scope.cancel()
+        forgiveTarget = null
+        forgiveReason = ""
+        debtNotice.dismiss()
+        pending.revoke()
+        debts.revoke()
+        summary.revoke()
+    }
 
     fun reload() {
-        summary.reload()
-        debts.reload()
-        pending.reload()
+        summary.reload(::revokeAccess)
+        debts.reload(::revokeAccess)
+        pending.reload(::revokeAccess)
+    }
+
+    fun recheckDebts() {
+        reviewDebts = true
+        debts.reload(::revokeAccess)
+    }
+
+    fun recheckPayments(confirm: Boolean) {
+        reviewPayments = true
+        pending.reload(::revokeAccess)
+        if (confirm) summary.reload(::revokeAccess)
     }
 
     fun <T> act(
@@ -150,10 +191,11 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
         ready: () -> Boolean,
         beforeStart: () -> Unit = {},
         request: suspend () -> Result<T>,
+        recheck: () -> Unit,
         success: (T) -> Unit,
     ) {
         ApiClient.runIfCurrentSession(generation) {
-            if (!scope.isActive || row in busy || !ready()) return@runIfCurrentSession
+            if (!scope.isActive || accessDenied || row in busy || !ready()) return@runIfCurrentSession
             busy.add(row)
             beforeStart()
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -161,17 +203,19 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                     ensureActive()
                     val result = adminPaymentResult(request)
                     ensureActive()
-                    var reloadAfterSuccess = false
                     ApiClient.runIfCurrentSession(generation) {
-                        if (!isActive) return@runIfCurrentSession
+                        if (!isActive || accessDenied) return@runIfCurrentSession
                         result.onSuccess {
                             success(it)
-                            reloadAfterSuccess = true
-                        }.onFailure {
-                            Toast.makeText(ctx, serverSaid(it, actionErrMsg), Toast.LENGTH_LONG).show()
+                            reload()
+                        }.onFailure { error ->
+                            when {
+                                error is ApiException && error.status == 403 -> revokeAccess()
+                                needsPaymentReadback(error) -> recheck()
+                                else -> Toast.makeText(ctx, serverSaid(error, actionErrMsg), Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
-                    if (reloadAfterSuccess) reload()
                 } finally {
                     busy.remove(row)
                 }
@@ -196,6 +240,34 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
     }
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Заявки на оплату", "Түләү заявкалары"), onBack) }) { padding ->
         LazyColumn(Modifier.padding(padding).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 16.dp)) {
+            if (accessDenied) {
+                item {
+                    Text(
+                        appText("Доступ к заявкам на оплату закрыт.", "Түләү заявкаларына инеү ябылған."),
+                        color = CanonText, style = CanonBody,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                return@LazyColumn
+            }
+            if (reviewDebts) {
+                item {
+                    Text(
+                        appText("Результат не подтверждён. Сверь свежий список долгов.", "Һөҙөмтә раҫланманы. Бурыстарҙың яңы исемлеген тикшер."),
+                        color = CanonText, style = CanonBody,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
+            if (reviewPayments) {
+                item {
+                    Text(
+                        appText("Результат не подтверждён. Сверь свежий список заявок.", "Һөҙөмтә раҫланманы. Заявкаларҙың яңы исемлеген тикшер."),
+                        color = CanonText, style = CanonBody,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
             item { Text(appText("Сверь свою карту по сумме и имени, потом подтверди — буст запустится. Донаты просто засчитываются.", "Картаңды сумма һәм исем буйынса тикшер, аҙаҡ раҫла — буст эшләй. Донаттар иҫәпләнә."), color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp) }
             // Оплата от партнёров: QR раскрывается по нажатию (не висит всегда над списком заявок).
             item {
@@ -227,7 +299,9 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                     Text(appText("Загружаем сводку донатов…", "Раҫланған донаттар йөкләнә…"), color = CanonMuted, style = CanonCaption)
                 }
                 is AdminPaymentRead.Failed -> item {
-                    ListedError(appText("Не удалось загрузить сводку донатов.", "Раҫланған донаттарҙы йөкләп булманы.")) { summary.retry(snapshot) }
+                    ListedError(appText("Не удалось загрузить сводку донатов.", "Раҫланған донаттарҙы йөкләп булманы.")) {
+                        summary.retry(snapshot, ::revokeAccess)
+                    }
                 }
                 is AdminPaymentRead.Ready -> {
                     val s = snapshot.value
@@ -247,7 +321,9 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                     Text(appText("Загружаем долги за такси…", "Такси бурыстары йөкләнә…"), color = CanonMuted, style = CanonCaption)
                 }
                 is AdminPaymentRead.Failed -> item {
-                    ListedError(appText("Не удалось загрузить долги за такси.", "Такси бурыстарын йөкләп булманы.")) { debts.retry(snapshot) }
+                    ListedError(appText("Не удалось загрузить долги за такси.", "Такси бурыстарын йөкләп булманы.")) {
+                        debts.retry(snapshot, ::revokeAccess)
+                    }
                 }
                 is AdminPaymentRead.Ready -> {
                     val rows = snapshot.value
@@ -278,7 +354,8 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                                                 act(
                                                     rowKey,
                                                     { debts.owns(snapshot) },
-                                                    request = { ApiClient.confirmDebt(g.debtId, g.amountKop) },
+                                                    request = { AdminPaymentCommands.decideDebt(generation, g.debtId, g.amountKop, confirm = true) },
+                                                    recheck = ::recheckDebts,
                                                 ) { debtNotice.after(ctx, it, debtNotice.msgs.alreadyConfirm, confirmedMsg) }
                                             },
                                             enabled = rowKey !in busy,
@@ -291,7 +368,8 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                                                 act(
                                                     rowKey,
                                                     { debts.owns(snapshot) },
-                                                    request = { ApiClient.rejectDebt(g.debtId, g.amountKop) },
+                                                    request = { AdminPaymentCommands.decideDebt(generation, g.debtId, g.amountKop, confirm = false) },
+                                                    recheck = ::recheckDebts,
                                                 ) { debtNotice.after(ctx, it, debtNotice.msgs.alreadyReject, rejectedMsg) }
                                             },
                                             enabled = rowKey !in busy,
@@ -305,7 +383,7 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                                     TextButton(
                                         onClick = {
                                             ApiClient.runIfCurrentSession(generation) {
-                                                if (scope.isActive && debts.owns(snapshot) && rowKey !in busy) {
+                                                if (scope.isActive && !accessDenied && debts.owns(snapshot) && rowKey !in busy) {
                                                     forgiveReason = ""
                                                     forgiveTarget = g
                                                 }
@@ -327,7 +405,9 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                     Text(appText("Загружаем заявки на оплату…", "Түләү заявкалары йөкләнә…"), color = CanonMuted, style = CanonCaption)
                 }
                 is AdminPaymentRead.Failed -> item {
-                    ListedError(appText("Не удалось загрузить заявки на оплату.", "Түләү заявкаларын йөкләп булманы.")) { pending.retry(snapshot) }
+                    ListedError(appText("Не удалось загрузить заявки на оплату.", "Түләү заявкаларын йөкләп булманы.")) {
+                        pending.retry(snapshot, ::revokeAccess)
+                    }
                 }
                 is AdminPaymentRead.Ready -> {
                     val rows = snapshot.value
@@ -359,7 +439,8 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                                             act(
                                                 rowKey,
                                                 { pending.owns(snapshot) },
-                                                request = { ApiClient.confirmPayment(p.paymentId) },
+                                                request = { AdminPaymentCommands.decidePayment(generation, p.paymentId, confirm = true) },
+                                                recheck = { recheckPayments(confirm = true) },
                                             ) { Toast.makeText(ctx, confirmedMsg, Toast.LENGTH_SHORT).show() }
                                         },
                                         enabled = rowKey !in busy,
@@ -372,7 +453,8 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                                             act(
                                                 rowKey,
                                                 { pending.owns(snapshot) },
-                                                request = { ApiClient.rejectPayment(p.paymentId) },
+                                                request = { AdminPaymentCommands.decidePayment(generation, p.paymentId, confirm = false) },
+                                                recheck = { recheckPayments(confirm = false) },
                                             ) { Toast.makeText(ctx, rejectedMsg, Toast.LENGTH_SHORT).show() }
                                         },
                                         enabled = rowKey !in busy,
@@ -425,7 +507,8 @@ private fun AdminPaymentRequestsForSession(generation: Long, onBack: () -> Unit)
                                 debts.owns(snapshot) && forgiveTarget === selectedDebt && reason.isNotBlank()
                             },
                             beforeStart = { forgiveTarget = null },
-                            request = { ApiClient.adminForgiveDebt(target.debtId, reason) },
+                            request = { AdminPaymentCommands.forgiveDebt(generation, target.debtId, reason) },
+                            recheck = ::recheckDebts,
                         ) { debtNotice.after(ctx, it, debtNotice.msgs.alreadyForgive, debtNotice.msgs.forgiven) }
                     },
                 ) { Text(appText("Списать", "Һүндереү"), color = CanonRed, fontWeight = FontWeight.Bold) }
