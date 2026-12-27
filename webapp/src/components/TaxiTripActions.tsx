@@ -18,7 +18,7 @@
 // ================================================================
 import { useEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
-import { ApiError, getSessionGeneration } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { kopExactLabel } from "../utils/format";
 import {
   changeDestination,
@@ -28,6 +28,7 @@ import {
   setPaymentMethod,
   setWaypoints,
   waitForDriver,
+  isPassengerOrderSnapshot,
   cancelPassengerOrder,
   type DestinationQuote,
   type InstantOrder,
@@ -36,6 +37,7 @@ import {
 import { roadsideHelpOrder, winterCheckOrder, winterCheckOrderOk } from "../api/safety";
 import { geocode } from "../api/discovery";
 import { serverMs } from "../utils/serverTime";
+import { taxiRequest } from "../utils/taxiRequest";
 import {
   forgetWinterCheck,
   rememberWinterCheck,
@@ -799,6 +801,15 @@ export function WinterCheckAnswer({ orderId, onDone }: { orderId: number; onDone
 }
 
 // ----------------------------- Очередь «рядом никого» -----------------------------
+/** Только полный итог текущего пассажира может заменить поиск или разрешить новый заказ. */
+export function isQueueSnapshot(result: InstantOrder, id: number) {
+  const owner = getAccountSession();
+  return !!owner && result?.id === id && result.status !== "scheduled" && isPassengerOrderSnapshot(result, owner.userId)
+    && (result.status !== "cancelled" || (result.wait_until === null
+      && Number.isSafeInteger(result.cancel_fee_kop) && result.cancel_fee_kop >= 0
+      && (result.no_show == null || typeof result.no_show === "boolean")));
+}
+
 /**
  * «Подожду машину».
  *
@@ -806,64 +817,70 @@ export function WinterCheckAnswer({ orderId, onDone }: { orderId: number; onDone
  * Раньше отказ был мгновенным и окончательным: человек получал «никого нет» за две
  * секунды и уходил к конкуренту. Теперь заказ встаёт в очередь, а поиск продолжается сам.
  */
-export function WaitForCarCard({ order, waiting, onWaiting, onCancelled, onNewOrder }: {
-  order: InstantOrder; waiting: boolean; onWaiting: (confirmedUntil?: string) => void; onCancelled: () => void; onNewOrder: () => void;
+export function WaitForCarCard({ order, waiting, onWaiting, onClosed, onCancelled, onNewOrder }: {
+  order: InstantOrder; waiting: boolean; onWaiting: (confirmedUntil?: string) => Promise<boolean>;
+  onClosed: (order: InstantOrder) => void; onCancelled: () => void; onNewOrder: () => void;
 }) {
   const { appText } = useLang();
   const [busy, setBusy] = useBusy();
   const [note, setNote] = useState("");
   const [generation] = useState(getSessionGeneration);
   const [waitAck, setWaitAck] = useState<{ orderId: number; until: string } | null>(null);
-  const inFlight = useRef(false);
+  const inFlight = useRef<AbortController | null>(null);
+  const needsRead = useRef(false);
+  const [waitFailed, setWaitFailed] = useState(false);
+  useEffect(() => () => inFlight.current?.abort(), []);
   const confirmation = waiting && waitAck?.orderId === order.id && serverMs(waitAck.until) === serverMs(order.wait_until)
     ? appText("Ожидание подтверждено.", "Көтөү раҫланды.")
     : "";
-  const status = note || confirmation;
+  const status = note || confirmation || (waitFailed && !waiting
+    ? appText("Не получилось встать в очередь. Попробуй ещё раз.", "Сиратҡа баҫып булманы. Тағы ҡабатла.")
+    : "");
 
-  async function stopWaiting(after: () => void) {
-    if (inFlight.current) return;
+  // После ошибки записи повторяем только чтение, пока сервер не подтвердит состояние.
+  async function changeQueue(afterStop?: () => void) {
+    if (inFlight.current || generation !== getSessionGeneration()) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    const current = () => !controller.signal.aborted && generation === getSessionGeneration();
+    setWaitFailed(false);
     setWaitAck(null);
-    inFlight.current = true;
     setBusy(true);
     setNote("");
     try {
-      const stopped = await cancelPassengerOrder(order.id, "changed_mind", 0, generation);
-      if (generation !== getSessionGeneration()) return;
-      if (stopped.id !== order.id || stopped.role !== "passenger" || stopped.status !== "cancelled") {
-        throw new Error("queue cancellation not confirmed");
+      if (!needsRead.current) {
+        if (afterStop) {
+          const stopped = await taxiRequest(s => cancelPassengerOrder(order.id, "changed_mind", 0, generation, s),
+            controller.signal).catch(() => null);
+          if (!current()) return;
+          if (stopped?.status === "cancelled" && isQueueSnapshot(stopped, order.id)) {
+            if (stopped.cancel_fee_kop > 0 || stopped.no_show) onClosed(stopped);
+            else afterStop();
+            return;
+          }
+          setNote(appText("Не удалось подтвердить остановку поиска. Проверь заказ и попробуй снова.",
+            "Эҙләүҙең туҡтағанын раҫлап булманы. Заказды тикшер ҙә тағы ҡабатла."));
+        } else {
+          const result = await taxiRequest(s => waitForDriver(order.id, generation, s), controller.signal).catch(() => null);
+          if (!current()) return;
+          if (result?.ok === true && serverMs(result.wait_until) > Date.now()
+            && (!result.order || (isQueueSnapshot(result.order, order.id) && result.order.status === "expired"
+              && serverMs(result.order.wait_until) === serverMs(result.wait_until)))) {
+            setWaitAck({ orderId: order.id, until: result.wait_until });
+            void onWaiting(result.wait_until);
+            return;
+          }
+          setWaitFailed(true);
+        }
+        needsRead.current = true;
       }
-      if (stopped.cancel_fee_kop > 0 || stopped.no_show) {
-        onWaiting();
-        return;
-      }
-      after();
-    } catch {
-      if (generation !== getSessionGeneration()) return;
-      onWaiting();
-      setNote(appText("Не удалось подтвердить остановку поиска. Проверь заказ и попробуй снова.",
-        "Эҙләүҙең туҡтағанын раҫлап булманы. Заказды тикшер ҙә тағы ҡабатла."));
+      const verified = await onWaiting();
+      if (!current()) return;
+      needsRead.current = !verified;
+      if (!verified) setNote(appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла."));
     } finally {
-      inFlight.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function wait() {
-    if (inFlight.current) return;
-    setWaitAck(null);
-    inFlight.current = true;
-    setBusy(true);
-    setNote("");
-    try {
-      const result = await waitForDriver(order.id);
-      if (generation !== getSessionGeneration()) return;
-      setWaitAck({ orderId: order.id, until: result.wait_until });
-      onWaiting(result.wait_until);
-    } catch {
-      setNote(appText("Не получилось встать в очередь. Попробуй ещё раз.", "Сиратҡа баҫып булманы. Тағы ҡабатла."));
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
+      inFlight.current = null;
+      if (current()) setBusy(false);
     }
   }
 
@@ -882,13 +899,14 @@ export function WaitForCarCard({ order, waiting, onWaiting, onCancelled, onNewOr
         type="button"
         className="btn-primary"
         disabled={busy}
-        onClick={waiting ? () => stopWaiting(onCancelled) : wait}
+        onClick={() => changeQueue(waiting ? onCancelled : undefined)}
       >
-        {waiting ? appText("Не ждать машину", "Машинаны көтмәҫкә") : appText("Подождать машину", "Машинаны көтөү")}
+        {needsRead.current ? appText("Проверить заказ", "Заказды тикшерергә")
+          : waiting ? appText("Не ждать машину", "Машинаны көтмәҫкә") : appText("Подождать машину", "Машинаны көтөү")}
       </button>
-      <button type="button" className="btn-ghost" disabled={busy} onClick={() => {
-        if (inFlight.current) return;
-        if (waiting) return stopWaiting(onNewOrder);
+      <button type="button" className="btn-ghost" disabled={busy || needsRead.current} onClick={() => {
+        if (inFlight.current || needsRead.current || generation !== getSessionGeneration()) return;
+        if (waiting) return changeQueue(onNewOrder);
         onNewOrder();
       }}>{appText("Попробовать снова", "Ҡабат ҡарау")}</button>
       {status && (

@@ -399,8 +399,8 @@ export function activateScheduled(id: number): Promise<InstantOrder> {
 }
 
 /** POST /instant/scheduled/{id}/cancel — отменить предзаказ (до поиска, без штрафа). */
-export function cancelScheduled(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/scheduled/${id}/cancel`, undefined);
+export function cancelScheduled(id: number, generation: string): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(`/instant/scheduled/${id}/cancel`, undefined, { _generation: generation, oneShot: true });
 }
 
 /** GET /instant/orders/mine — заказы пассажира (свежие сверху). */
@@ -426,7 +426,7 @@ export function cancelPassengerOrder(
 ): Promise<InstantOrder> {
   if (!Number.isSafeInteger(maxCancelFeeKop) || maxCancelFeeKop < 0) throw new RangeError("max_cancel_fee_kop");
   return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`,
-    { reason, max_cancel_fee_kop: maxCancelFeeKop }, { _generation: generation, signal });
+    { reason, max_cancel_fee_kop: maxCancelFeeKop }, { _generation: generation, signal, oneShot: true });
 }
 
 /** POST /instant/orders/{id}/cancel — отмена водителем. */
@@ -969,8 +969,8 @@ export interface WaitResult {
  * В райцентре ночью на линии две-три машины, и обе заняты — это норма, а не сбой.
  * Заказ встаёт в очередь, фоновый воркер продолжает искать и пушит, когда найдётся.
  */
-export function waitForDriver(orderId: number): Promise<WaitResult> {
-  return apiPost<WaitResult>(`/instant/orders/${orderId}/wait`);
+export function waitForDriver(orderId: number, generation: string, signal: AbortSignal): Promise<WaitResult> {
+  return apiPost<WaitResult>(`/instant/orders/${orderId}/wait`, undefined, { _generation: generation, signal, oneShot: true });
 }
 
 /**

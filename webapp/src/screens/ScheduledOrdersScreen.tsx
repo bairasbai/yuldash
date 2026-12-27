@@ -87,6 +87,7 @@ export default function ScheduledOrdersScreen() {
   const request = useRef<AbortController | null>(null);
   const action = useRef<symbol | null>(null);
   const owner = useRef(getSessionGeneration());
+  const confirmedScheduled = useRef(new Set<number>());
 
   const load = useCallback(async (showLoading = true) => {
     request.current?.abort();
@@ -95,6 +96,7 @@ export default function ScheduledOrdersScreen() {
     const generation = getSessionGeneration();
     if (owner.current !== generation) {
       owner.current = generation;
+      confirmedScheduled.current.clear();
       setRows([]);
       setActivated([]);
       setCancelTarget(null);
@@ -124,6 +126,8 @@ export default function ScheduledOrdersScreen() {
         recent = null; // сбой запроса активных заказов не означает пустой список
       }
       if (!current()) return;
+      confirmedScheduled.current = new Set(recent ? loaded.scheduled.map(row => row.id) : []);
+      setCancelTarget(target => target && confirmedScheduled.current.has(target.id) ? target : null);
       setRows(loaded.scheduled);
       setActionNote(note => note && loaded.scheduled.some(o => o.id === note.id) ? note : null);
       const already = recent?.filter((o) => shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until));
@@ -139,11 +143,12 @@ export default function ScheduledOrdersScreen() {
       setStatus("ready");
     } catch (e) {
       if (request.current !== ac) return;
+      confirmedScheduled.current.clear();
+      setCancelTarget(null);
       // 404: старый сервер. 401 и смена сессии: не оставляем карточки прошлого аккаунта.
       if (generation !== getSessionGeneration() || (e instanceof ApiError && (e.status === 404 || e.status === 401))) {
         setRows([]);
         setActivated([]);
-        setCancelTarget(null);
         setActionNote(null);
         setStale(false);
         setStatus("ready");
@@ -171,6 +176,7 @@ export default function ScheduledOrdersScreen() {
     restartPoll();
     return () => {
       action.current = null;
+      confirmedScheduled.current.clear();
       window.clearInterval(poll.current);
       const pending = request.current;
       request.current = null;
@@ -184,7 +190,7 @@ export default function ScheduledOrdersScreen() {
   }
 
   async function act(id: number, kind: "activate" | "cancel") {
-    if (action.current) return;
+    if (action.current || !confirmedScheduled.current.has(id)) return;
     const generation = getSessionGeneration();
     if (generation !== owner.current) {
       void load();
@@ -199,8 +205,12 @@ export default function ScheduledOrdersScreen() {
     setActionNote(null);
     try {
       if (kind === "cancel") {
-        await cancelScheduled(id);
+        const result = await cancelScheduled(id, generation);
         if (!current()) return;
+        if (result.id !== id || result.role !== "passenger" || result.status !== "cancelled") {
+          throw new Error(actionFail);
+        }
+        confirmedScheduled.current.delete(id);
         setRows((cur) => cur.filter((r) => r.id !== id));
         void load(false);
         return;

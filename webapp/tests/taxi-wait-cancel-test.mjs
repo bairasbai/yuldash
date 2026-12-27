@@ -1,23 +1,41 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {transform} from 'esbuild';
+import {load} from './fake-react.mjs';
 const actions=readFileSync(new URL('../src/components/TaxiTripActions.tsx',import.meta.url),'utf8');
 const screen=readFileSync(new URL('../src/screens/InstantOrderScreen.tsx',import.meta.url),'utf8');
-const card=actions.slice(actions.indexOf('export function WaitForCarCard('),actions.indexOf('// ----------------------------- Зимняя проверка: когда спрашивать'));
+const card=actions.slice(actions.indexOf('export function isQueueSnapshot('),actions.indexOf('// ----------------------------- Зимняя проверка: когда спрашивать'));
 const h=globalThis.__waitCard={states:[],refs:[],effects:[],si:0,ri:0,cancels:[],waits:[],closed:0,retried:0,refreshes:0};
+Object.assign(h,await load(`
+  export { waitForDriver, cancelPassengerOrder, isPassengerOrderSnapshot } from "./src/api/instant";
+  export { taxiRequest } from "./src/utils/taxiRequest";
+  export { validTaxiPoints } from "./src/utils/taxiPoints";
+`,[[/\/client$/, `
+  export const apiPost = (path,body,opts) => ({path,body,opts});
+  export const apiGet = () => null, getAccountSession = () => null, isAccountSession = () => false, apiCommand = () => null;
+`]]));
+const signal=new AbortController().signal;
+for(const call of [h.waitForDriver(19,'owner',signal),h.cancelPassengerOrder(19,'changed_mind',0,'owner',signal)]){
+  assert.deepEqual(call.opts,{_generation:'owner',signal,oneShot:true},call.path+' binds one write to its session');
+}
+h.generation='owner';
 const prelude=`const h=globalThis.__waitCard;const __jsx=(type,props,...children)=>({type,props:{...props,children}}),__fragment='fragment';
 const useState=v=>{const i=h.si++;if(!(i in h.states))h.states[i]=typeof v==='function'?v():v;return[h.states[i],x=>h.states[i]=x]};
 const useRef=v=>{const i=h.ri++;return h.refs[i]??={current:v}};const useEffect=fn=>h.effects.push(fn);const useBusy=()=>useState(false);
 const useLang=()=>({appText:(ru,ba)=>ru});const IconCar='icon';const serverMs=v=>v?new Date(v.endsWith('Z')?v:v+'Z').getTime():NaN;
-const waitForDriver=id=>{h.waits.push(id);return h.wait(id)};const getSessionGeneration=()=>"owner";const cancelPassengerOrder=(id,reason,fee,generation)=>{h.cancels.push([id,reason,fee,generation]);return h.cancel(id)};
+const {taxiRequest,isPassengerOrderSnapshot}=h;
+const getAccountSession=()=>({generation:h.generation,userId:7}),getSessionGeneration=()=>h.generation;
+const waitForDriver=(id,generation,signal)=>{h.waits.push(id);return h.wait(id,generation,signal)};
+const cancelPassengerOrder=(id,reason,fee,generation,signal)=>{h.cancels.push([id,reason,fee,generation]);return h.cancel(id,signal)};
 `;
 const compiled=await transform(prelude+card,{loader:'tsx',format:'esm',jsx:'transform',jsxFactory:'__jsx',jsxFragment:'__fragment'});
-const {WaitForCarCard}=await import('data:text/javascript;base64,'+Buffer.from(compiled.code).toString('base64'));
+const {WaitForCarCard,isQueueSnapshot}=await import('data:text/javascript;base64,'+Buffer.from(compiled.code).toString('base64'));
+h.isQueueSnapshot=isQueueSnapshot;
 const all=n=>!n||typeof n!=='object'?[]:[n,...[n.props?.children].flat(Infinity).flatMap(all)];
 const text=n=>[n.props?.children].flat(Infinity).filter(v=>typeof v==='string').join('');
 const find=(tree,label)=>all(tree).find(n=>n.type==='button'&&text(n).includes(label));
-const queued={id:18,status:'expired',wait_until:new Date(Date.now()+1200000).toISOString()};
-const props={order:queued,onWaiting:()=>h.refreshes++,onCancelled:()=>h.closed++,onNewOrder:()=>h.retried++};
+const queued={id:18,status:'expired',role:'passenger',wait_until:new Date(Date.now()+1200000).toISOString()};
+const props={order:queued,onWaiting:async()=>{h.refreshes++;return true;},onCancelled:()=>h.closed++,onNewOrder:()=>h.retried++};
 const render=()=>{h.si=h.ri=0;h.effects=[];return WaitForCarCard({...props,waiting:Date.parse(props.order.wait_until)>Date.now()})};
 let tree=render();
 assert.ok(find(tree,'Не ждать машину'),'У активной очереди есть отмена');
@@ -37,18 +55,38 @@ assert.equal(h.cancels.length,1);
 tree=render();assert.ok(find(tree,'Не ждать машину'));assert.ok(all(tree).some(n=>n.props.role==='status'));
 h.cancel=async()=>({id:18,role:'passenger',status:'cancelled',wait_until:null,cancel_fee_kop:0});
 await find(tree,'Попробовать снова').props.onClick();assert.deepEqual(h.cancels,[[18,"changed_mind",0,"owner"],[18,"changed_mind",0,"owner"]]);assert.equal(h.retried,1,'Новый заказ только после остановки старой очереди');
-h.states=[];h.refs=[];h.cancels=[];h.waits=[];props.order={id:19,status:'expired',wait_until:null};
-h.wait=async()=>({wait_until:queued.wait_until,wait_minutes:20});
+h.states=[];h.refs=[];h.cancels=[];h.retried=0;
+h.cancel=async()=>{throw Error('lost');};
+let checks=0;
+props.onWaiting=async()=>{checks++;return false;};
+await find(render(),'Попробовать снова').props.onClick();
+assert.equal(checks,1);
+assert.equal(find(render(),'Попробовать снова').props.disabled,true,'неизвестный исход не разрешает новый заказ');
+await find(render(),'Проверить заказ').props.onClick();
+assert.deepEqual([checks,h.cancels.length,h.retried],[2,1,0],'после двух ошибок проверки отправлена лишь одна отмена');
+h.states=[];h.refs=[];h.cancels=[];h.waits=[];props.order={id:19,status:'expired',wait_until:null,role:'passenger'};
+h.wait=async()=>({ok:true,wait_until:queued.wait_until,wait_minutes:20});
 // Exercise the parent's POST handler while the follow-up GET remains in flight.
 const refreshSource = screen.match(/const refreshOrder = useCallback\([\s\S]*?\}, \[order, applyRefresh, ownerGeneration\]\);/)[0];
 const refreshCode = await transform(`
+const {taxiRequest,validTaxiPoints,isQueueSnapshot}=globalThis.__waitCard;
+${screen.match(/function canRefreshOrder\([\s\S]*?\n}/)[0]}
+export function parent(initial,fetchInstantOrder) {
+  let order=initial;
+  const setOrder=fn=>{order=fn(order);};
+  const useCallback=fn=>fn,requested={current:1},applied={current:0};
+  const ownerGeneration="owner",getSessionGeneration=()=>globalThis.__waitCard.generation;
+  ${screen.match(/const applyRefresh = useCallback\([\s\S]*?\}, \[ownerGeneration\]\);/)[0]}
+  ${refreshSource}
+  return {refreshOrder,applyRefresh,current:()=>order};
+}
 export function connect(order,setOrder,fetchInstantOrder,applyRefresh) {
   const useCallback=fn=>fn, requested={current:1}, applied={current:0};
   const ownerGeneration=1, getSessionGeneration=()=>1;
   ${refreshSource}
   return refreshOrder;
 }`, {loader:'ts',format:'esm'});
-const { connect } = await import('data:text/javascript;base64,'+Buffer.from(refreshCode.code).toString('base64'));
+const { connect,parent } = await import('data:text/javascript;base64,'+Buffer.from(refreshCode.code).toString('base64'));
 let finishRead;
 props.onWaiting=connect(props.order, update=>{props.order=update(props.order)},
   ()=>new Promise(resolve=>{finishRead=resolve}), next=>{props.order=next});
@@ -59,7 +97,7 @@ assert.ok(all(render()).some(n=>n.props.role==='status'&&text(n)===successNotice
 const pendingOrder = props.order;
 assert.equal(pendingOrder.wait_until,queued.wait_until);
 finishRead({...pendingOrder,wait_until:null});
-await Promise.resolve();
+await new Promise(setImmediate);
 assert.ok(find(render(),'Подождать машину'),'Повторный null на сервере прекращает подтверждённое ожидание');
 props.order={...props.order,wait_until:queued.wait_until};
 render();h.effects.forEach(fn=>fn());
@@ -75,6 +113,68 @@ assert.ok(find(tree,'Подождать машину'),'Сервер завер�
 assert.ok(!all(tree).some(n=>n.props.role==='status'&&text(n)===successNotice),'Старое подтверждение не оставляем после окончания ожидания');
 assert.deepEqual(h.waits,[19],'Перечитывание не создаёт новое ожидание само');
 
+const cancelled={...queued,status:'cancelled',wait_until:null,cancel_fee_kop:0};
+function resetQueue(order=queued){
+  h.states=[];h.refs=[];h.waits=[];h.cancels=[];h.retried=0;h.closed=0;
+  props.order=order;
+  props.onWaiting=async()=>false;
+}
+for(const invalid of [{id:37},{passenger_id:8},{role:'driver'},{from_lat:54,from_lng:null},
+  {cancel_fee_kop:null},{cancel_fee_kop:-1},{cancel_fee_kop:0.5},{no_show:1},{wait_until:queued.wait_until}]){
+  resetQueue();
+  const broken={...cancelled,...invalid};
+  const owner=parent(queued,async()=>broken);
+  h.cancel=async()=>broken;
+  props.onWaiting=owner.refreshOrder;
+  await find(render(),'Попробовать снова').props.onClick();
+  assert.equal(find(render(),'Попробовать снова').props.disabled,true,JSON.stringify(invalid));
+  owner.applyRefresh(broken);
+  assert.equal(owner.current(),queued);
+  await find(render(),'Проверить заказ').props.onClick();
+  assert.deepEqual([h.cancels.length,h.closed,h.retried],[1,0,0]);
+  owner.applyRefresh(cancelled);
+  assert.equal(owner.current(),cancelled);
+}
+for(const outcome of [{no_show:true},{cancel_fee_kop:1259}]){
+  resetQueue();
+  const final={...cancelled,...outcome};
+  h.cancel=async()=>final;
+  let receipt;
+  props.onClosed=o=>{receipt=o;};
+  await find(render(),'Попробовать снова').props.onClick();
+  assert.equal(receipt,final);
+  assert.deepEqual([h.retried,h.closed],[0,0]);
+}
+for (const action of ['Попробовать снова','Подождать машину']){
+  const stop=action==='Попробовать снова';
+  const original=stop?queued:{...queued,wait_until:null};
+  resetQueue(original);
+  h.cancel=h.wait=async()=>{throw Error('lost');};
+  let reads=0;
+  const owner=parent(original,async(id,signal,generation)=>{
+    assert.equal(id,18);assert.equal(generation,'owner');assert.ok(signal instanceof AbortSignal);
+    if(++reads===1)throw Error('503');
+    return stop?cancelled:queued;
+  });
+  props.onWaiting=owner.refreshOrder;
+  await find(render(),action).props.onClick();
+  assert.equal(reads,1);
+  assert.equal(owner.current(),original);
+  find(render(),'Попробовать снова').props.onClick();
+  await find(render(),'Проверить заказ').props.onClick();
+  assert.equal(owner.current(),stop?cancelled:queued);
+  assert.deepEqual([reads,h.cancels.length,h.waits.length,h.retried],[2,+stop,+!stop,0]);
+}
+resetQueue();
+h.cancel=()=>new Promise(r=>resolve=r);
+const late=find(render(),'Попробовать снова').props.onClick();
+h.generation='other';
+resolve(cancelled);
+await late;
+assert.deepEqual([h.retried,h.closed],[0,0],'ответ старого сеанса не открывает форму');
+h.generation='owner';
+console.log('✓ После потери ответа только GET, повреждённый итог не снимает очередь, чужой сеанс не открывает форму');
+
 const helper=screen.match(/function passengerOrderIsActive\([\s\S]*?\n}/)?.[0];
 assert.ok(helper,'Восстановление включает живую очередь');
 const helperCode=await transform(prelude+`const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];`+helper+'\nexport {passengerOrderIsActive};',{loader:'ts',format:'esm'});
@@ -88,7 +188,7 @@ const SubHeader='header',YuMoon='moon',WaitForCarCard='wait-controls';
 const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];
 ${helper}
 export function renderExpired(order,appText){
-  const s=order.status,navigate=()=>{},onRefresh=()=>{},onCancelled=()=>{},onNewOrder=()=>{};
+  const s=order.status,navigate=()=>{},onRefresh=()=>{},onClosed=()=>{},onCancelled=()=>{},onNewOrder=()=>{};
   ${expiredView}
 }
 `,{loader:'tsx',format:'esm',jsx:'transform',jsxFactory:'__jsx',jsxFragment:'__fragment'});
@@ -224,6 +324,8 @@ await historyCheck.test("Предзаказ остаётся в списке п�
     owner: "one", gets: [], posts: [], routes: [],
     get(path) {
       this.gets.push(path);
+      if (path === "/instant/scheduled" && this.scheduleReadFailed) throw new Error("scheduled list offline");
+      if (path === "/instant/scheduled" && this.cancelled) return { scheduled: [], activated: [] };
       if (path === "/instant/scheduled") return this.active
         ? { scheduled: [], activated: [{ ...row, status: "searching" }] }
         : { scheduled: [row], activated: [] };
@@ -246,8 +348,13 @@ await historyCheck.test("Предзаказ остаётся в списке п�
           export class ApiError extends Error {}
           export const apiGet = async path => h.get(path);
           export const apiPost = async (path, body, opts) => {
-            if (!opts?.oneShot) throw new Error("Automatic retry of activation");
             h.posts.push(path);
+            if (!opts?.oneShot) throw new Error("Automatic retry of activation");
+            if (path.endsWith("/cancel")) {
+              if (opts._generation !== h.owner) throw new Error("Cancellation from an obsolete session");
+              h.cancelled = true;
+              return { id: 21, role: "passenger", status: "cancelled" };
+            }
             if (h.posts.length === 1) throw Object.assign(new ApiError("Поиск не начат"), {
               status: 409, code: "scheduled_return_unavailable"
             });
@@ -303,6 +410,34 @@ await historyCheck.test("Предзаказ остаётся в списке п�
     start().props.onClick();
     await view.settle();
     assert.deepEqual(h.routes, ["/taxi"]);
+
+    const findCancel = () => historyNodes(view.tree).find(n => n.type === "button" && historyText(n) === "Отменить");
+    const cancel = findCancel();
+    assert.ok(cancel);
+    cancel.props.onClick();
+    await view.settle();
+    const findCancelDialog = () => historyNodes(view.tree).find(n => n.props?.confirm?.label === "Отменить заказ");
+    const oldDialog = findCancelDialog();
+    assert.ok(oldDialog);
+    h.scheduleReadFailed = true;
+    advance(30_000);
+    await view.settle();
+    assert.match(historyText(view.tree), /Статус уточняется/);
+    assert.equal(findCancelDialog(), undefined);
+    const posts = h.posts.length;
+    oldDialog.props.confirm.onClick();
+    await view.settle();
+    assert.equal(h.posts.length, posts, "an old dialog cannot cancel an unconfirmed reservation");
+
+    h.scheduleReadFailed = false;
+    advance(30_000);
+    await view.settle();
+    findCancel().props.onClick();
+    await view.settle();
+    findCancelDialog().props.confirm.onClick();
+    await view.settle();
+    assert.deepEqual(h.posts.slice(posts), ["/instant/scheduled/21/cancel"]);
+    assert.equal(findCancel(), undefined);
   } finally {
     view?.unmount();
     delete globalThis.__scheduled;
