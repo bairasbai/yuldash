@@ -32,7 +32,8 @@ try {
   console.log("CONTROLS\n" + d.controls.join("\n"));
   if (consoleErrors.length) console.log("CONSOLE_ERRORS\n" + consoleErrors.slice(0, 10).join("\n"));
 } catch (e) {
-  console.log("ERROR", e.message.split("\n")[0]);
+  process.exitCode = 1;
+  console.log("ERROR", String(e?.message ?? e).split("\n")[0]);
   const d = await dump(page).catch(() => null);
   if (d) { console.log("URL", d.url); console.log("TEXT\n" + d.text.slice(0, 2500)); console.log("CONTROLS\n" + d.controls.join("\n")); }
 } finally {

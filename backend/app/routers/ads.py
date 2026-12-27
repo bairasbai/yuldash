@@ -6,11 +6,11 @@
 """
 import re
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlmodel import Session, select
 
 from ..antifraud import safe_link
@@ -293,16 +293,7 @@ def ads_mine(user: User = Depends(current_user), session: Session = Depends(get_
     rows = session.exec(
         select(Ad).where(Ad.owner_id == user.id).order_by(Ad.created_at.desc())
     ).all()
-    if not rows:
-        return []
-    ad_ids = [a.id for a in rows]
-    paid_ids = set(session.exec(
-        select(Payment.ad_id).where(
-            Payment.purpose == "ad",
-            Payment.ad_id.in_(ad_ids),
-            Payment.status == "succeeded",
-        )
-    ).all())
+    paid_ids = _paid_ad_ids(session, [a.id for a in rows])
     return [_ad_mine(a, a.id in paid_ids) for a in rows]
 
 
@@ -343,6 +334,46 @@ def _ad_stat_payload(ad: Ad, imp: int, clk: int, now: datetime) -> dict:
     }
 
 
+def _ad_stats_for_rows(session: Session, ads: Sequence[Ad]) -> list[dict]:
+    now = utcnow()
+    events = _events_by_ad(session, [ad.id for ad in ads])
+    return [
+        _ad_stat_payload(ad, events[ad.id]["impressions"], events[ad.id]["clicks"], now)
+        for ad in ads
+    ]
+
+
+@router.get("/ads/mine/page")
+def ads_mine_page(
+    before_id: int | None = Query(None, gt=0),
+    limit: int = Query(8, ge=1, le=20),
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    """Одна страница объявлений владельца со статистикой по этим же записям."""
+    query = select(Ad).where(Ad.owner_id == user.id)
+    if before_id is not None:
+        # Даже SQLite не хранит целые идентификаторы больше знакового int64.
+        cursor = None
+        if before_id <= 2**63 - 1:
+            cursor = session.exec(query.where(Ad.id == before_id)).first()
+        if cursor is None:
+            raise herr(404, "Объявление не найдено", "Иғлан табылманы")
+        query = query.where(or_(
+            Ad.created_at < cursor.created_at,
+            and_(Ad.created_at == cursor.created_at, Ad.id < cursor.id),
+        ))
+
+    rows = session.exec(query.order_by(Ad.created_at.desc(), Ad.id.desc()).limit(limit + 1)).all()
+    page = rows[:limit]
+    paid_ids = _paid_ad_ids(session, [ad.id for ad in page])
+    return {
+        "items": [_ad_mine(ad, ad.id in paid_ids) for ad in page],
+        "stats": _ad_stats_for_rows(session, page),
+        "next_before_id": page[-1].id if len(rows) > limit else None,
+    }
+
+
 @router.get("/ads/mine/stats")
 def ads_mine_stats(user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Статистика по ВСЕМ моим объявлениям (показы/клики/CTR/срок) — для кабинета рекламодателя.
@@ -350,9 +381,7 @@ def ads_mine_stats(user: User = Depends(current_user), session: Session = Depend
     rows = session.exec(
         select(Ad).where(Ad.owner_id == user.id).order_by(Ad.created_at.desc())
     ).all()
-    now = utcnow()
-    ev = _events_by_ad(session, [a.id for a in rows])
-    return [_ad_stat_payload(a, ev[a.id]["impressions"], ev[a.id]["clicks"], now) for a in rows]
+    return _ad_stats_for_rows(session, rows)
 
 
 @router.get("/ads/{ad_id}/stats")
