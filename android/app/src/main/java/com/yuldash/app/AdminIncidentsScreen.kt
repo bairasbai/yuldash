@@ -224,7 +224,7 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
             session = session,
             onDismiss = { resolveTarget = null },
             onReload = {
-                if (target.isDriverDisruption || target.type == AGREED_DETOUR_INCIDENT_TYPE) {
+                if (target.isDriverDisruption || target.type in setOf(AGREED_DETOUR_INCIDENT_TYPE, CONTROL_CALL_REVIEW_TYPE)) {
                     loading = true
                     list = emptyList()
                 }
@@ -282,6 +282,7 @@ private fun AdminIncidentCard(
 ) {
     val tone = incidentTone(inc)
     val detour = inc.type == AGREED_DETOUR_INCIDENT_TYPE
+    val controlCallReview = inc.type == CONTROL_CALL_REVIEW_TYPE
     val detourOpen = inc.status == "under_review" || inc.status == "appealed"
     AppCard {
         Column {
@@ -292,7 +293,7 @@ private fun AdminIncidentCard(
                 Icon(tone.icon, contentDescription = null, tint = tone.fg, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(12.dp))
                 Text(
-                    incidentTypeLabel(inc.type),
+                    if (controlCallReview) controlCallReviewLabel() else incidentTypeLabel(inc.type),
                     color = tone.fg, fontSize = 16.sp, fontWeight = FontWeight.Bold, lineHeight = 23.sp,
                     modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
@@ -374,6 +375,7 @@ private fun AdminIncidentCard(
                                     when {
                                         inc.isDriverDisruption -> driverDisruptionResolutionLabel(inc.resolution)
                                         detour -> detourCaseResolutionLabel(inc.resolution)
+                                        controlCallReview -> controlCallOutcomeLabel(inc.resolution)
                                         else -> incidentResolutionLabel(inc.resolution)
                                     },
                                     color = if (punished) CanonWarn else CanonGreen2,
@@ -387,8 +389,11 @@ private fun AdminIncidentCard(
                     }
                 }
 
-                val canResolve = if (detour) detourOpen
-                else inc.status != "closed" && !(inc.isDriverDisruption && inc.status == "resolved")
+                val canResolve = when {
+                    controlCallReview -> inc.status == "under_review"
+                    detour -> detourOpen
+                    else -> inc.status != "closed" && !(inc.isDriverDisruption && inc.status == "resolved")
+                }
                 if (canResolve) {
                     AppButton(
                         text = if (inc.status == "resolved") appText("Пересмотреть решение", "Ҡарарҙы ҡабат ҡарау")
@@ -396,7 +401,11 @@ private fun AdminIncidentCard(
                         onClick = onResolve,
                         style = if (inc.status == "resolved") AppButtonStyle.Secondary else AppButtonStyle.Primary,
                         icon = Icons.Default.CheckCircle,
-                        enabled = !detour || (actionsEnabled && inc.detourRevision != null),
+                        enabled = when {
+                            controlCallReview -> actionsEnabled
+                            detour -> actionsEnabled && inc.detourRevision != null
+                            else -> true
+                        },
                     )
                 }
             }

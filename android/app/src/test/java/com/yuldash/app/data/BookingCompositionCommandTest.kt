@@ -155,6 +155,139 @@ class BookingCompositionCommandTest {
         assertNull(keepPublicCompositionWire(73, JSONObject(wire).put("phone", "+12025550132").toString(), route))
     }
 
+    @Test fun ownBookingWithChildRestraintRestoresVersionAndCompositionFromPublicWire() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"child_restraint":true,"traveler_count":true}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        val failure = ApiClient.bookWithStatus(73, 2, pickupStop = route.first(), dropoffStop = route.last(),
+            expectedTermsVersion = 0, baggageSeats = 0, publishedRoute = route, childRestraintMode = BookingChildRestraintMode.NotNeeded,
+        ).exceptionOrNull() as CommandIntent.Failure
+        assertEquals(CommandIntent.Problem.Unknown, failure.problem)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/capabilities", request().path)
+        val first = request()
+        val wire = first.body.readUtf8()
+        assertEquals(BOOKING_CHILD_RESTRAINT_PATH, first.path)
+        assertEquals("not_needed", JSONObject(wire).getString("child_restraint_mode"))
+        assertEquals(0L, JSONObject(wire).getLong("expected_terms_version"))
+        assertEquals(2 to 0, bookingCompositionCounts(JSONObject(wire), 2))
+
+        startBookingCommandSession(server)
+        val saved = slots().single()
+        assertEquals("/me", request().path)
+        val state = BookingRecoveryState(generation()).apply { restore(saved) }
+        val original = checkNotNull(state.preparedRetry)
+        assertTrue(state.canSubmit)
+        assertEquals(wire, original.wireBody)
+        server.enqueue(bookingCommandResponse(73))
+        assertTrue(BookingCommandApi.repeatPrepared(73, original.wireBody, generation(), original.key).isSuccess)
+        val repeated = request()
+        assertEquals(BOOKING_CHILD_RESTRAINT_PATH, repeated.path)
+        assertEquals(first.getHeader("Idempotency-Key"), repeated.getHeader("Idempotency-Key"))
+        assertEquals(wire, repeated.body.readUtf8())
+        assertNull(slots().single().bookingTerms?.publicCompositionWire)
+    }
+
+    @Test fun driverStockCapabilityIsRequiredBeforeAnyBookingMutation() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"child_restraint":true}"""))
+        val failure = ApiClient.bookWithStatus(73, 2, expectedTermsVersion = 1,
+            childRestraintMode = BookingChildRestraintMode.Driver, childRestraintRequest = ChildRestraintCount(0, 1),
+        ).exceptionOrNull() as CommandIntent.Failure
+        assertEquals(BOOKING_CHILD_RESTRAINT_UNAVAILABLE, failure.rejectionCode)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/capabilities", request().path)
+        assertTrue(slots().isEmpty())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun driverRequestReplaysIdenticalCountsVersionAndKeyAfterRestart() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"child_restraint":true,"driver_child_restraint":true,"traveler_count":true}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        val count = ChildRestraintCount(1, 1)
+        val failure = ApiClient.bookWithStatus(73, 2, pickupStop = route.first(), dropoffStop = route.last(),
+            expectedTermsVersion = 34, baggageSeats = 0, publishedRoute = route, childRestraintMode = BookingChildRestraintMode.Driver,
+            childRestraintRequest = count,
+        ).exceptionOrNull() as CommandIntent.Failure
+        assertEquals(CommandIntent.Problem.Unknown, failure.problem)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/capabilities", request().path)
+        val first = request()
+        val wire = first.body.readUtf8()
+        assertEquals(BOOKING_CHILD_RESTRAINT_PATH, first.path)
+        assertEquals(count, readChildRestraintCount(JSONObject(wire).getJSONObject("child_restraint_request")))
+        assertEquals(34L, JSONObject(wire).getLong("expected_terms_version"))
+
+        startBookingCommandSession(server)
+        val saved = slots().single()
+        assertEquals("/me", request().path)
+        assertEquals(wire, restorePublicCompositionWire(saved))
+        val changed = JSONObject(wire).put("child_restraint_request", ChildRestraintCount(2, 0).toJson())
+        assertNull(restorePublicCompositionWire(saved.copy(bookingTerms = saved.bookingTerms?.copy(publicCompositionWire = changed.toString()))))
+        val beforeRetry = server.requestCount
+        assertTrue(BookingCommandApi.repeatPrepared(73, changed.toString(), generation(), saved.key).isFailure)
+        assertEquals(beforeRetry, server.requestCount)
+        server.enqueue(bookingCommandResponse(73))
+        assertTrue(BookingCommandApi.repeatPrepared(73, wire, generation(), saved.key).isSuccess)
+        val repeated = request()
+        assertEquals(first.path, repeated.path)
+        assertEquals(first.getHeader("Idempotency-Key"), repeated.getHeader("Idempotency-Key"))
+        assertEquals(wire, repeated.body.readUtf8())
+    }
+
+    @Test fun driverRequestCountsAreAllowedOnlyWithinTheDeclaredTravelers() {
+        val body = JSONObject("""{"ride_id":73,"seats":3,"child_restraint_mode":"driver","expected_terms_version":1}""")
+        val mode = BookingChildRestraintMode.Driver
+        assertFalse(validChildRestraintRequest(body, mode))
+        body.put("child_restraint_request", ChildRestraintCount(1, 1).toJson())
+        assertFalse(validChildRestraintRequest(body, mode))
+        body.put("traveler_count", 2).put("baggage_seats", 1)
+        assertTrue(validChildRestraintRequest(body, mode))
+        assertFalse(validChildRestraintRequest(body, BookingChildRestraintMode.Own))
+        assertFalse(validChildRestraintRequest(body.put("traveler_name", "Айгөл"), mode))
+        body.remove("traveler_count")
+        body.remove("baggage_seats")
+        body.put("child_restraint_request", ChildRestraintCount(0, 1).toJson())
+        assertTrue(validChildRestraintRequest(body, mode))
+        body.put("child_restraint_request", JSONObject("""{"seats":0,"boosters":1,"note":"personal"}"""))
+        assertFalse(validChildRestraintRequest(body, mode))
+    }
+
+    @Test fun driverEquipmentIsPrivateAndOnlyTheDriverReceivesThePendingTermsVersion() {
+        val stock = ChildRestraintCount(1, 2)
+        val published = JSONObject().put("child_restraint_stock", stock.toJson())
+        assertEquals(stock, published.toRideDto().childRestraintStock)
+        val request = ChildRestraintCount(0, 1)
+        val payload = JSONObject("""{"status":"pending","role":"passenger","child_restraint_mode":"driver",
+            "child_restraint_confirmed":false,"child_restraint_terms_version":8}""")
+            .put("child_restraint_request", request.toJson())
+        assertEquals(DriverChildRestraint(request, false, null), parseBookingDetailsDto(payload).driverChildRestraint)
+        assertEquals(DriverChildRestraint(request, false, 8), parseDriverBookingDto(payload).driverChildRestraint)
+        assertNull(parseBookingDetailsDto(payload.put("role", "viewer")).driverChildRestraint)
+        payload.put("status", "confirmed").put("child_restraint_confirmed", true).put("role", "passenger")
+        assertEquals(DriverChildRestraint(request, true, null), parseBookingDetailsDto(payload).driverChildRestraint)
+        assertNull(parseBookingDetailsDto(payload.put("status", "cancelled")).driverChildRestraint)
+    }
+
+    @Test fun childRestraintWithoutCompositionKeepsOnlyAllowlistedPublicWire() {
+        val body = JSONObject("""{"ride_id":73,"seats":2,"child_restraint_mode":"own","expected_terms_version":0}""")
+            .put("pickup_stop", route.first()).put("dropoff_stop", route.last())
+        val wire = body.toString()
+        assertEquals(wire, keepPublicCompositionWire(73, wire, route))
+        assertNull(keepPublicCompositionWire(73, JSONObject(wire).put("traveler_name", "Айгөл").toString(), route))
+        assertNull(keepPublicCompositionWire(73, JSONObject(wire).put("meeting", JSONObject()).toString(), route))
+        assertNull(keepPublicCompositionWire(73, JSONObject(wire).put("expected_terms_version", JSONObject.NULL).toString(), route))
+    }
+
+    @Test fun understandsOnlyActiveParticipantChildRestraintDeclarations() {
+        val payload = JSONObject("""{"status":"confirmed","role":"passenger","child_restraint_mode":"own"}""")
+        assertEquals(BookingChildRestraintMode.Own, parseBookingDetailsDto(payload).childRestraintMode)
+        assertEquals(BookingChildRestraintMode.Own, parseDriverBookingDto(payload).childRestraintMode)
+        assertNull(parseBookingDetailsDto(payload.put("role", "viewer")).childRestraintMode)
+        assertNull(parseBookingDetailsDto(payload.put("role", "driver").put("child_restraint_mode", "unknown")).childRestraintMode)
+        payload.put("status", "cancelled").put("child_restraint_mode", "own")
+        assertNull(parseBookingDetailsDto(payload).childRestraintMode)
+        assertNull(parseDriverBookingDto(payload).childRestraintMode)
+    }
+
     @Test fun participantReadAcceptsOnlyConsistentIntegersAndLegacyStaysUnknown() {
         val json = JSONObject("""{"seats":2}""")
         assertNull(parseBookingDetailsDto(json).travelerCount)

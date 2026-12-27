@@ -7,10 +7,10 @@ import {
 import { useLang } from "../i18n/lang";
 import {
   isCurrentBookingOwner, isPassengerBookingDecision, readDriverDecisions,
-  type BookingCommandOwner, type BookingDecision, type DriverBookingDecisionAction,
+  type BookingCommandOwner, type BookingDecision, type DriverBookingDecisionAction, type ChildRestraintAcknowledgement,
 } from "../utils/bookingCommandStore";
 
-type Notice = { result: BookingDecisionOutcome; language: string }
+type Notice = { result: BookingDecisionOutcome; language: string; childRestraint?: boolean }
   | { error: unknown; language: string }
   | { noOwner: true };
 
@@ -56,7 +56,15 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     if (useServerText && outcome.state !== "applied" && outcome.original?.message) return outcome.original.message;
     switch (outcome.state) {
       case "unseen": return appText("Решение пока неизвестно. Его можно повторить или закрыть.", "Ҡарар әлегә билдәһеҙ. Уны ҡабатларға йәки ябырға мөмкин.");
-      case "rejected": return appText("Сервер отклонил действие. Проверь статус брони.", "Сервер ғәмәлде кире ҡаҡты. Бронь торошон тикшер.");
+      case "rejected":
+        if (outcome.rejectionCode === "ride_terms_changed") {
+          return appText("Условия брони изменились. Проверь заявку перед подтверждением.", "Бронь шарттары үҙгәрҙе. Раҫлар алдынан заявканы тикшер.");
+        }
+        if (outcome.rejectionCode === "child_restraint_meeting_changed") {
+          return appText("Точка встречи изменилась. Проверь поездку и начни отказ заново.",
+            "Осрашыу урыны үҙгәрҙе. Сәфәрҙе тикшер һәм баш тартыуҙы яңынан башла.");
+        }
+        return appText("Сервер отклонил действие. Проверь статус брони.", "Сервер ғәмәлде кире ҡаҡты. Бронь торошон тикшер.");
       case "closed_no_effect": return appText("Запрос закрыт. Можно ответить заново.", "Һорау ябылды. Яңынан яуап бирергә мөмкин.");
       case "applied":
         switch (outcome.booking?.status) {
@@ -76,21 +84,28 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     if (!current) return "";
     if ("noOwner" in current) return appText("Не удалось проверить аккаунт. Открой кабинет заново.", "Аккаунтты тикшереп булманы. Кабинетты яңынан ас.");
     const useServerText = current.language === lang;
-    if ("result" in current) return resultMessage(current.result, useServerText);
+    if ("result" in current) {
+      if (current.childRestraint && current.result.state === "applied" && current.result.booking?.status === "cancelled") {
+        return appText("Посадка отменена. Разбор открыт", "Ултыртыу кире алынды. Тикшереү асылды");
+      }
+      return resultMessage(current.result, useServerText);
+    }
     const error = current.error;
     if (error instanceof BookingDecisionProblem) {
       switch (error.kind) {
         case "changed": return appText("Статус брони изменился. Проверь список.", "Бронь торошо үҙгәрҙе. Исемлекте тикшер.");
         case "unsupported": return appText("Подтверждение доплаты сейчас недоступно.", "Өҫтәмә хаҡты раҫлау әлегә мөмкин түгел.");
         case "expired": return appText("Срок повтора истёк. Проверь или закрой запрос.", "Ҡабатлау ваҡыты үтте. Һорауҙы тикшер йәки яп.");
-        case "pending": return appText("Ответ потерялся. Проверь решение.", "Яуап юғалды. Ҡарарҙы тикшер.");
+        case "pending": return error.original && [404, 405].includes(error.original.status)
+          ? appText("Это подтверждение пока недоступно. Проверь сохранённый запрос.", "Был раҫлау әлегә мөмкин түгел. Һаҡланған һорауҙы тикшер.")
+          : appText("Ответ потерялся. Проверь решение.", "Яуап юғалды. Ҡарарҙы тикшер.");
       }
     }
     return useServerText && error instanceof ApiError && error.message ? error.message
       : appText("Не удалось проверить решение. Попробуй ещё раз.", "Ҡарарҙы тикшереп булманы. Тағы ҡабатла.");
   }
 
-  async function run(action: (current: BookingCommandOwner, signal: AbortSignal) => Promise<BookingDecisionOutcome>) {
+  async function run(action: (current: BookingCommandOwner, signal: AbortSignal) => Promise<BookingDecisionOutcome>, childRestraint = false) {
     if (operation.current) return;
     if (!owner || !isCurrentBookingOwner(owner)) {
       setNotice({ noOwner: true });
@@ -107,7 +122,7 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     try {
       const result = await action(owner, controller.signal);
       if (!active()) return;
-      setNotice({ result, language: lang });
+      setNotice({ result, language: lang, childRestraint });
       if (result.state !== "unseen") onResult();
     } catch (error) {
       if (!active()) return;
@@ -129,9 +144,9 @@ export function useDriverBookingDecisions(owner: BookingCommandOwner | null, onR
     note: sameOwner ? noticeMessage(notice) : "",
     loadError: sameOwner && loadError,
     retryLoad: () => setReload(n => n + 1),
-    answer: (id: number, action: DriverBookingDecisionAction, baggageVersion?: string) =>
-      run((o, signal) => decideDriverBooking(o, id, action, signal, baggageVersion)),
-    check: (decision: BookingDecision, close = false) => run((o, signal) => checkDriverDecision(o, decision, close, signal)),
-    repeat: (decision: BookingDecision) => run((o, signal) => repeatDriverDecision(o, decision, signal)),
+    answer: (id: number, action: DriverBookingDecisionAction, details?: string | ChildRestraintAcknowledgement) =>
+      run((o, signal) => decideDriverBooking(o, id, action, signal, details), action === "child_restraint_refusal"),
+    check: (decision: BookingDecision, close = false) => run((o, signal) => checkDriverDecision(o, decision, close, signal), decision.action === "child_restraint_refusal"),
+    repeat: (decision: BookingDecision) => run((o, signal) => repeatDriverDecision(o, decision, signal), decision.action === "child_restraint_refusal"),
   };
 }

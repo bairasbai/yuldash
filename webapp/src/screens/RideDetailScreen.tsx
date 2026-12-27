@@ -109,6 +109,8 @@ export default function RideDetailScreen() {
     ...(restoredSelection.largeBaggage && { largeBaggage: true }),
     ...(restoredSelection.baggageSeats !== undefined && { baggageSeats: restoredSelection.baggageSeats }),
     ...(restoredSelection.boardingAssistance && { boardingAssistance: true }),
+    ...(restoredSelection.childRestraintMode !== undefined && { childRestraintMode: restoredSelection.childRestraintMode }),
+    ...(restoredSelection.childRestraintRequest !== undefined && { childRestraintRequest: restoredSelection.childRestraintRequest }),
     ...(restoredSelection.routeDetour && { routeDetour: true }),
   } : undefined;
   return <>

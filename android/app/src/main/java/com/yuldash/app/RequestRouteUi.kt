@@ -21,14 +21,18 @@ import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.RequestFeedDto
 import com.yuldash.app.data.ResponseDto
 
-internal fun requestOfferReady(request: RequestFeedDto, bind: Boolean?): Boolean = request.matchedRideId == null || bind != null
+internal fun requestOfferReady(request: RequestFeedDto, bind: Boolean?, restraintConfirmed: Boolean = false): Boolean =
+    if (request.childSeat || request.childRestraintRequest != null) {
+        request.childRestraintRequest != null && request.matchedRideId != null && bind == true && restraintConfirmed
+    } else request.matchedRideId == null || bind != null
 
 @Composable
 internal fun RequestRouteOfferChoice(request: RequestFeedDto, bind: Boolean?, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
     if (request.matchedRideId == null) return
     Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
         Text(appText("Как предложить поездку?", "Сәфәрҙе нисек тәҡдим итергә?"), style = CanonBodyStrong, color = CanonText)
-        listOf(true, false).forEach { inRide ->
+        val choices = if (request.childRestraintRequest != null) listOf(true) else listOf(true, false)
+        choices.forEach { inRide ->
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(
                 selected = bind == inRide, enabled = enabled, role = Role.RadioButton, onClick = { onChange(inRide) },
             ), verticalAlignment = Alignment.CenterVertically) {
@@ -43,7 +47,9 @@ internal fun RequestRouteOfferChoice(request: RequestFeedDto, bind: Boolean?, on
             Text(when (selected) {
                 true -> appText("Пассажир займёт место в этом рейсе после принятия.", "Пассажир ҡабул иткәндән һуң был сәфәрҙә урын аласаҡ.")
                 false -> appText("Предложишь отдельную поездку вне этого рейса.", "Был сәфәрҙән тыш айырым сәфәр тәҡдим итәһең.")
-                null -> appText("Выбери рейс или отдельную поездку перед отправкой.", "Ебәрер алдынан сәфәрҙе йәки айырым сәфәрҙе һайла.")
+                null -> if (request.childRestraintRequest != null) {
+                    appText("Выбери свой рейс перед проверкой устройств.", "Ҡоролмаларҙы тикшерер алдынан үҙ сәфәреңде һайла.")
+                } else appText("Выбери рейс или отдельную поездку перед отправкой.", "Ебәрер алдынан сәфәрҙе йәки айырым сәфәрҙе һайла.")
             }, style = CanonCaption, color = CanonMuted)
         }
     }

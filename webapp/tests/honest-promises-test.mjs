@@ -102,7 +102,7 @@ for (const lang of ["ru", "ba"]) {
     "/i18n/lang": langMock(lang), "/api/client": clientMock,
     "/api/driver": "export const fetchDriverRides=async()=>{const h=globalThis.__honestPromises;h.ownRideReads++;return h.ownRides??[{status:'active'}];};",
     "/auth/AuthProvider": "export const useAuth=()=>({user:{id:8,role:'driver'}});",
-    "/api/requests": "export const fetchMyResponses=async()=>[],withdrawResponse=async()=>({ok:true}),fetchRequestsFeed=async()=>({items:globalThis.__honestPromises.feedItems,partial:globalThis.__honestPromises.partial}),respondToRequest=async()=>({});",
+    "/api/requests": "export const fetchChildRestraintOffer=()=>{};export const fetchMyResponses=async()=>[],withdrawResponse=async()=>({ok:true}),fetchRequestsFeed=async()=>({items:globalThis.__honestPromises.feedItems,partial:globalThis.__honestPromises.partial}),respondToRequest=async()=>({});",
   } });
   await t.test(`${lang}: request feed distinguishes all three completed search states`, async () => {
     const Notice = await bundleComponent("src/components/PartialFeedNotice.tsx", { mocks: { "/i18n/lang": langMock(lang) } });

@@ -70,6 +70,7 @@ export interface Incident {
   evidence_urls: string[]; // фото заявителя (/secure/evidence)
   respondent_evidence_urls: string[]; // фото обвинённого
   booking_route: string | null;
+  child_restraint_revision?: number | null;
   detour_revision?: number;
   detour_context?: DetourContext;
   detour_owner_answer?: DetourOwnerCaseAnswer;
@@ -90,12 +91,14 @@ export function respondIncident(
   id: number,
   statement: string,
   evidenceUrls: string[] = [],
-  expectedDetourRevision?: number
+  expectedDetourRevision?: number,
+  expectedChildRestraintRevision?: number
 ): Promise<Incident> {
   return apiPost<Incident>(`/incidents/${id}/respond`, {
     statement,
     evidence_urls: evidenceUrls.length ? evidenceUrls : undefined,
     expected_detour_revision: expectedDetourRevision,
+    expected_child_restraint_revision: expectedChildRestraintRevision,
   });
 }
 

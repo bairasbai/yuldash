@@ -1,0 +1,1150 @@
+{
+  "requirement": "V52-05",
+  "scope": "Локальная функциональная приёмка Попутки на синтетических данных",
+  "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+  "independent_review": {
+    "model": "gpt-6.1-sol",
+    "verdict": "Принято для локального V52-05",
+    "p0_p1_p2": 0,
+    "scope": "Указанный исходник и проверенные синтетические связки"
+  },
+  "tested_base_sha": "f2ded9540a1208a1115ab260ca8acb05bfd7646e",
+  "github_main_observed_sha": "0e701e9db08fba6f4a4863a69aac344d8bcff955",
+  "accepted_v52_02_ancestor_sha": "2e63d522695d2d10820c3c15c1c5ede92fe51f1a",
+  "pair_roles": {
+    "A": {
+      "passenger": "Android",
+      "driver": "PWA"
+    },
+    "B": {
+      "passenger": "PWA",
+      "driver": "Android"
+    }
+  },
+  "evidence_root_local": ".worktrees/.v5205qa-20261226",
+  "full_index_sha256": "9ff606f19f5fbdec8a00204e1697fa16abde77815a6b487211d9a91d67fc8b56",
+  "scopes": [
+    {
+      "scenario": "Посадка и завершение",
+      "runs": [
+        {
+          "tag": "v106",
+          "pair": "A",
+          "mode": "driver-before-write",
+          "checks_passed": 35,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-04-A-v106-driver-before-write/result.json"
+        },
+        {
+          "tag": "v106",
+          "pair": "B",
+          "mode": "driver-before-write",
+          "checks_passed": 32,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-04-B-v106-driver-before-write/result.json"
+        },
+        {
+          "tag": "v113",
+          "pair": "A",
+          "mode": "driver-after-write",
+          "checks_passed": 40,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-04-A-v113-driver-after-write/result.json"
+        },
+        {
+          "tag": "v113",
+          "pair": "B",
+          "mode": "driver-after-write",
+          "checks_passed": 40,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-04-B-v113-driver-after-write/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Исправление отметки посадки",
+      "runs": [
+        {
+          "tag": "v57",
+          "pair": "A",
+          "mode": "correction-before-write",
+          "checks_passed": 33,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-A-v57-correction-before-write/result.json"
+        },
+        {
+          "tag": "v57",
+          "pair": "B",
+          "mode": "correction-before-write",
+          "checks_passed": 32,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-B-v57-correction-before-write/result.json"
+        },
+        {
+          "tag": "v28",
+          "pair": "A",
+          "mode": "correction-after-write",
+          "checks_passed": 28,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-A-v28-correction-after-write/result.json"
+        },
+        {
+          "tag": "v28",
+          "pair": "B",
+          "mode": "correction-after-write",
+          "checks_passed": 27,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-B-v28-correction-after-write/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Контрольный звонок без связи",
+      "runs": [
+        {
+          "tag": "v105",
+          "pair": "A",
+          "mode": "call-before-write",
+          "checks_passed": 30,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-A-v105-call-before-write/result.json"
+        },
+        {
+          "tag": "v105",
+          "pair": "B",
+          "mode": "call-before-write",
+          "checks_passed": 30,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-B-v105-call-before-write/result.json"
+        },
+        {
+          "tag": "v112",
+          "pair": "A",
+          "mode": "call-after-write",
+          "checks_passed": 23,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-A-v112-call-after-write/result.json"
+        },
+        {
+          "tag": "v112",
+          "pair": "B",
+          "mode": "call-after-write",
+          "checks_passed": 23,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-B-v112-call-after-write/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Неявка",
+      "runs": [
+        {
+          "tag": "v72",
+          "pair": "A",
+          "mode": "no-show-before-write",
+          "checks_passed": 30,
+          "source_sha": "a07fbe7f27f68cc85324014736826521fb177365",
+          "trees": {
+            "android": "3d3fc15ba12c548749ae4060cece09cce3972725",
+            "backend": "fdfb9a3fb76ca2a3db89d21bfad296947ebbcd3d",
+            "webapp": "e793b9f2c04ce21a45c9b77d49d7c829210cba47"
+          },
+          "android_apk_sha256": "f8d0212ee0c9ab6dd0dd692a6295e603198befced2db5cd4d591a11f4b4ff470",
+          "pwa_source_sha": "de03beeb31c71e7d11e633dd8aa624b022f7e22a",
+          "result": "runs/W1-E2E-03-A-v72-no-show-before-write/result.json"
+        },
+        {
+          "tag": "v72",
+          "pair": "B",
+          "mode": "no-show-before-write",
+          "checks_passed": 32,
+          "source_sha": "a07fbe7f27f68cc85324014736826521fb177365",
+          "trees": {
+            "android": "3d3fc15ba12c548749ae4060cece09cce3972725",
+            "backend": "fdfb9a3fb76ca2a3db89d21bfad296947ebbcd3d",
+            "webapp": "e793b9f2c04ce21a45c9b77d49d7c829210cba47"
+          },
+          "android_apk_sha256": "f8d0212ee0c9ab6dd0dd692a6295e603198befced2db5cd4d591a11f4b4ff470",
+          "pwa_source_sha": "de03beeb31c71e7d11e633dd8aa624b022f7e22a",
+          "result": "runs/W1-E2E-03-B-v72-no-show-before-write/result.json"
+        },
+        {
+          "tag": "v73",
+          "pair": "A",
+          "mode": "no-show-after-write",
+          "checks_passed": 28,
+          "source_sha": "a07fbe7f27f68cc85324014736826521fb177365",
+          "trees": {
+            "android": "3d3fc15ba12c548749ae4060cece09cce3972725",
+            "backend": "fdfb9a3fb76ca2a3db89d21bfad296947ebbcd3d",
+            "webapp": "e793b9f2c04ce21a45c9b77d49d7c829210cba47"
+          },
+          "android_apk_sha256": "f8d0212ee0c9ab6dd0dd692a6295e603198befced2db5cd4d591a11f4b4ff470",
+          "pwa_source_sha": "de03beeb31c71e7d11e633dd8aa624b022f7e22a",
+          "result": "runs/W1-E2E-03-A-v73-no-show-after-write/result.json"
+        },
+        {
+          "tag": "v73",
+          "pair": "B",
+          "mode": "no-show-after-write",
+          "checks_passed": 30,
+          "source_sha": "a07fbe7f27f68cc85324014736826521fb177365",
+          "trees": {
+            "android": "3d3fc15ba12c548749ae4060cece09cce3972725",
+            "backend": "fdfb9a3fb76ca2a3db89d21bfad296947ebbcd3d",
+            "webapp": "e793b9f2c04ce21a45c9b77d49d7c829210cba47"
+          },
+          "android_apk_sha256": "f8d0212ee0c9ab6dd0dd692a6295e603198befced2db5cd4d591a11f4b4ff470",
+          "pwa_source_sha": "de03beeb31c71e7d11e633dd8aa624b022f7e22a",
+          "result": "runs/W1-E2E-03-B-v73-no-show-after-write/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Поздняя отмена и замена",
+      "runs": [
+        {
+          "tag": "v14",
+          "pair": "A",
+          "mode": "late-replacement",
+          "checks_passed": 32,
+          "source_sha": "a016f91c0e455cd539ced695ce6bf1b36247f635",
+          "trees": {
+            "android": "209a51ec0b67874e4c5b93321121c8e31c7d4d49",
+            "backend": "108313e02248919e2de1aa524c3e53ca06d5d68d",
+            "webapp": "8be661cf0f5cd89a126b0da3da8e49e69f53262a"
+          },
+          "android_apk_sha256": "c7e05b9facbc2c24e3bf3c92aa9c29c5289a4e9855a364a7b5cf8d5f40594eb6",
+          "pwa_source_sha": "715647da51a3a728d1faaac07224a58cd58d79f7",
+          "result": "runs/W1-E2E-03-A-v14-late-replacement/result.json"
+        },
+        {
+          "tag": "v14",
+          "pair": "B",
+          "mode": "late-replacement",
+          "checks_passed": 31,
+          "source_sha": "a016f91c0e455cd539ced695ce6bf1b36247f635",
+          "trees": {
+            "android": "209a51ec0b67874e4c5b93321121c8e31c7d4d49",
+            "backend": "108313e02248919e2de1aa524c3e53ca06d5d68d",
+            "webapp": "8be661cf0f5cd89a126b0da3da8e49e69f53262a"
+          },
+          "android_apk_sha256": "c7e05b9facbc2c24e3bf3c92aa9c29c5289a4e9855a364a7b5cf8d5f40594eb6",
+          "pwa_source_sha": "715647da51a3a728d1faaac07224a58cd58d79f7",
+          "result": "runs/W1-E2E-03-B-v14-late-replacement/result.json"
+        },
+        {
+          "tag": "v58",
+          "pair": "A",
+          "mode": "late-replacement-lookup",
+          "checks_passed": 40,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-A-v58-late-replacement-lookup/result.json"
+        },
+        {
+          "tag": "v58",
+          "pair": "B",
+          "mode": "late-replacement-lookup",
+          "checks_passed": 39,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-B-v58-late-replacement-lookup/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Обращение при пустой замене",
+      "runs": [
+        {
+          "tag": "v84",
+          "pair": "A",
+          "mode": "replacement-support",
+          "checks_passed": 36,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-A-v84-replacement-support/result.json"
+        },
+        {
+          "tag": "v116",
+          "pair": "B",
+          "mode": "replacement-support",
+          "checks_passed": 39,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-B-v116-replacement-support/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Ограничение публикации и апелляция",
+      "runs": [
+        {
+          "tag": "v118",
+          "pair": "A",
+          "mode": "disruption",
+          "checks_passed": 108,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-A-v118-disruption/result.json"
+        },
+        {
+          "tag": "v118",
+          "pair": "B",
+          "mode": "disruption",
+          "checks_passed": 104,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-B-v118-disruption/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Помощь в пути",
+      "runs": [
+        {
+          "tag": "v88",
+          "pair": "A",
+          "mode": "roadside-before-write",
+          "checks_passed": 29,
+          "source_sha": "a2510405cc44c4734e23fa09266a8758c689d80a",
+          "trees": {
+            "android": "5e44db00af24af59e7a12609428ac357c6f32024",
+            "backend": "b07808d257dfa6acf6c9374d12ad6b392e4dcab9",
+            "webapp": "b5dca8e0d944caabda31c598779a441fe8066763"
+          },
+          "android_apk_sha256": "53dbb1593f91e4f2711c05b4472f43ea9a91f34c574774854f4c7ee68ca85b5b",
+          "pwa_source_sha": "1b3c1f5fc7e74ccc68ce53d1f21ada4eb6d2cb60",
+          "result": "runs/W1-E2E-03-A-v88-roadside-before-write/result.json"
+        },
+        {
+          "tag": "v92",
+          "pair": "B",
+          "mode": "roadside-before-write",
+          "checks_passed": 33,
+          "source_sha": "a2510405cc44c4734e23fa09266a8758c689d80a",
+          "trees": {
+            "android": "5e44db00af24af59e7a12609428ac357c6f32024",
+            "backend": "b07808d257dfa6acf6c9374d12ad6b392e4dcab9",
+            "webapp": "b5dca8e0d944caabda31c598779a441fe8066763"
+          },
+          "android_apk_sha256": "53dbb1593f91e4f2711c05b4472f43ea9a91f34c574774854f4c7ee68ca85b5b",
+          "pwa_source_sha": "1b3c1f5fc7e74ccc68ce53d1f21ada4eb6d2cb60",
+          "result": "runs/W1-E2E-03-B-v92-roadside-before-write/result.json"
+        },
+        {
+          "tag": "v89",
+          "pair": "A",
+          "mode": "roadside-after-write",
+          "checks_passed": 30,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-A-v89-roadside-after-write/result.json"
+        },
+        {
+          "tag": "v89",
+          "pair": "B",
+          "mode": "roadside-after-write",
+          "checks_passed": 39,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-B-v89-roadside-after-write/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Безопасная точка на трассе",
+      "runs": [
+        {
+          "tag": "v96",
+          "pair": "A",
+          "mode": "roadway-pin-android",
+          "checks_passed": 42,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-A-v96-roadway-pin-android/result.json"
+        },
+        {
+          "tag": "v96",
+          "pair": "B",
+          "mode": "roadway-pin-pwa",
+          "checks_passed": 38,
+          "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "trees": {
+            "android": "ca5e1466897b63ba9216807fc2f5a76c803e7922",
+            "backend": "2cb87c24b6d7a06130b0285d98890bb0dda3edde",
+            "webapp": "7e66965aaeb942c6e1647a6b0c7c6856e8818265"
+          },
+          "android_apk_sha256": "acaf04ea6a895723bbe86d4848eb8f283ea0a6e776feee1100016d66331e275f",
+          "pwa_source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+          "result": "runs/W1-E2E-03-B-v96-roadway-pin-pwa/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Детское кресло и отказ без штрафа",
+      "runs": [
+        {
+          "tag": "v94",
+          "pair": "A",
+          "mode": "child-driver-refusal",
+          "checks_passed": 63,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-A-v94-child-driver-refusal/result.json"
+        },
+        {
+          "tag": "v101",
+          "pair": "B",
+          "mode": "child-driver-refusal",
+          "checks_passed": 70,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-B-v101-child-driver-refusal/result.json"
+        },
+        {
+          "tag": "v99",
+          "pair": "A",
+          "mode": "child-restraint",
+          "checks_passed": 74,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-A-v99-child-restraint/result.json"
+        },
+        {
+          "tag": "v102",
+          "pair": "B",
+          "mode": "child-restraint",
+          "checks_passed": 66,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-B-v102-child-restraint/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Обещанное кресло при принятии отклика",
+      "runs": [
+        {
+          "tag": "v51",
+          "pair": "A",
+          "mode": "child-offer",
+          "checks_passed": 43,
+          "source_sha": "a07fbe7f27f68cc85324014736826521fb177365",
+          "trees": {
+            "android": "3d3fc15ba12c548749ae4060cece09cce3972725",
+            "backend": "fdfb9a3fb76ca2a3db89d21bfad296947ebbcd3d",
+            "webapp": "e793b9f2c04ce21a45c9b77d49d7c829210cba47"
+          },
+          "android_apk_sha256": "f8d0212ee0c9ab6dd0dd692a6295e603198befced2db5cd4d591a11f4b4ff470",
+          "pwa_source_sha": "de03beeb31c71e7d11e633dd8aa624b022f7e22a",
+          "result": "runs/W1-E2E-02-A-v51-child-offer/result.json"
+        },
+        {
+          "tag": "v87",
+          "pair": "B",
+          "mode": "child-offer",
+          "checks_passed": 54,
+          "source_sha": "a07fbe7f27f68cc85324014736826521fb177365",
+          "trees": {
+            "android": "3d3fc15ba12c548749ae4060cece09cce3972725",
+            "backend": "fdfb9a3fb76ca2a3db89d21bfad296947ebbcd3d",
+            "webapp": "e793b9f2c04ce21a45c9b77d49d7c829210cba47"
+          },
+          "android_apk_sha256": "f8d0212ee0c9ab6dd0dd692a6295e603198befced2db5cd4d591a11f4b4ff470",
+          "pwa_source_sha": "de03beeb31c71e7d11e633dd8aa624b022f7e22a",
+          "result": "runs/W1-E2E-02-B-v87-child-offer/result.json"
+        }
+      ]
+    },
+    {
+      "scenario": "Бесплатная помощь при посадке",
+      "runs": [
+        {
+          "tag": "v119",
+          "pair": "A",
+          "mode": "boarding-assistance",
+          "checks_passed": 21,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-A-v119-boarding-assistance/result.json"
+        },
+        {
+          "tag": "v119",
+          "pair": "B",
+          "mode": "boarding-assistance",
+          "checks_passed": 21,
+          "source_sha": "4ed8caf42fdbab0a9be36429f1f339714f8d7b3d",
+          "trees": {
+            "android": "a26f3220cd7788b1ef5a3c587f5abd15a3d304d8",
+            "backend": "4f7d855cca21ddf7553ae35e4623990c3c227a78",
+            "webapp": "a017bc27ad75081af29b0f90dc738d992c905cd3"
+          },
+          "android_apk_sha256": "365d24792ecb3d008c930b795cf0716248527c9b41025dedbad0f64555449693",
+          "pwa_source_sha": "b38dc003665671efd32890035025d67d47331bce",
+          "result": "runs/W1-E2E-03-B-v119-boarding-assistance/result.json"
+        }
+      ]
+    }
+  ],
+  "scoped_mixed_child_group_profiles": [
+    {
+      "client": "Android",
+      "run": "runs/W1-E2E-03-A-v104-child-restraint/result.json",
+      "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+      "proved_profiles": [
+        {
+          "language": "ru",
+          "theme": "light"
+        },
+        {
+          "language": "ru",
+          "theme": "dark"
+        }
+      ],
+      "run_result": "failed"
+    },
+    {
+      "client": "Android",
+      "run": "runs/W1-E2E-03-A-v111-child-restraint/result.json",
+      "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+      "proved_profiles": [
+        {
+          "language": "ba",
+          "theme": "dark"
+        }
+      ],
+      "run_result": "failed"
+    },
+    {
+      "client": "Android",
+      "run": "runs/W1-E2E-03-A-v117-child-restraint/result.json",
+      "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+      "proved_profiles": [
+        {
+          "language": "ba",
+          "theme": "light"
+        }
+      ],
+      "run_result": "passed"
+    },
+    {
+      "client": "PWA",
+      "run": "runs/W1-E2E-03-B-v103-child-restraint/result.json",
+      "source_sha": "94c3cdfbd5df36d8f7a5544c8fa05d3d2841b497",
+      "proved_profiles": [
+        {
+          "language": "ru",
+          "theme": "light"
+        },
+        {
+          "language": "ru",
+          "theme": "dark"
+        },
+        {
+          "language": "ba",
+          "theme": "light"
+        },
+        {
+          "language": "ba",
+          "theme": "dark"
+        }
+      ],
+      "run_result": "passed"
+    }
+  ],
+  "build_and_server_artifacts": {
+    "android-build-child-appeal.json": "c36ce40c0894d230d9db509ec575228c96ac8c667f0a5bf5394f0a1c0e312664",
+    "pwa-build-replacement-layout.json": "bc59c42c9f6c1f33b799c0cb13059547397b259fb912800176409bd8126fc99c",
+    "replacement-final-backend.log": "692e06e2ff6edb3dd3d7c2765a73341a4af3ef14eef280ace0fecde387750e94",
+    "pg-replacement-final-tests.log": "f4e5db63e375e53ba171b3587e235cfc12096cea2ace49e4a694a707985be441",
+    "remaining-contract-receipt.json": "fde32a2c67d40a0fc18dc4b8ca5521ea97ea7d7896bfda1ba9a5db60408fddfe",
+    "android-RideshareReplacementHttpDeviceTest-v109.log": "c0a9523efe344a94bbc58e3fe1a8101067235b770431571be5ce86aee2f70daf",
+    "android-RideshareReplacementHttpDeviceTest-v110.log": "2974eb2da19f9e20c23faba3967a64a22a10860de2822ac74b5dfa41a843b2a6",
+    "traceability-rideshare-4ed8.json": "eb6c492e2e3c40f59ee3f5644ee3908349920b3c31e928e02c2099efdb6f6c36",
+    "alembic-heads-4ed8.txt": "ba9a2670d10b6b6f3f9d2cd77aa4ea0873a23d8d79898c6e47a5d9e34a77e0be",
+    "code-growth-aggregate-4ed8.json": "daf774ac0f09b60536b024413125e8f94520b25d0f8bc26ebf630d6ed5867d12",
+    "code-growth-since-integrated-4ed8.json": "e70f630652eec31350c77d84b2ee0f1bbb1f08398690e8a04f2134040a404664",
+    "code-growth-review-4ed8.md": "fd859ae831f47b9dd7aaf20a0fcdf709212582fd8926491b2522a6860a89bc0e",
+    "secrets-review-aggregate-4ed8.json": "c995eaad26fef08d91fe13ea99b95b42091c9cadf4ae1ebb810f113e55e86a01"
+  },
+  "run_artifacts": {
+    "mixed-v106.json": "13982499d740074e865b14893e9c6e49ca471815c405ea25dd577a4c47276a44",
+    "stand-v106-preflight.json": "4acd3c66be68dfc0664426207ba3830c585b7b8d4d361e781d2b51aaad4f6a9f",
+    "ui/wire-v106.jsonl": "003b802bc7789af1046d221fb26247836034b59c7a98727382b9afc7a45d62bb",
+    "ui/stand-v106.db": "15c23ac1efd1594a91f9891436d3ccec6da0d2b86657fd6604fda6827daabc7a",
+    "runs/W1-E2E-04-A-v106-driver-before-write/result.json": "a54d772b6ae9ee7884e1103a19b268eb8c181d94e605d4c0ea000acaf2cf1b96",
+    "runs/W1-E2E-04-A-v106-driver-before-write/steps.jsonl": "8034816180942b3a951bc477385254daba1d9d94565cc2bd948c7f1529bbfe07",
+    "runs/W1-E2E-04-B-v106-driver-before-write/result.json": "9af31ceb648b3e43e091db40c47037899862878e62217234fcdd7f4cced67b8c",
+    "runs/W1-E2E-04-B-v106-driver-before-write/steps.jsonl": "fc80c90daf318c32c5fc1129d2e349d26c604927e73ed1a872b7a4686eafd22e",
+    "mixed-v113.json": "ac90c691173ad8ed083f9a20c0e130e1889d535226437051ecc9c9773008a969",
+    "stand-v113-preflight.json": "d83dd78e0a511a3037729a23b8dd6b431e5c490cdbdf1d6bc0aa755c2f631b40",
+    "ui/wire-v113.jsonl": "a117fbfb8dd698040db7c7a001fa982829b10c868dce6aec2441f3718eeb95e3",
+    "ui/stand-v113.db": "b129e0597ffaf9d284e735be486ccbfe82f4a10da02f576699d9c452d96c5ebe",
+    "runs/W1-E2E-04-A-v113-driver-after-write/result.json": "fab7e10d1cfb3928af2b02e37cb0bb173b641a4c8aa77d213e22c9674ee29dcd",
+    "runs/W1-E2E-04-A-v113-driver-after-write/steps.jsonl": "62f7dac8cc78e4f1b76a82102beed6915c0b936e1a4baf1223087f0e5e96f0c7",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/android-after-restart.png": "daa4ae089064b2c958342eef7824b28f9b9db8e3d85d3600e90c041bc3d93ae6",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/android-booking-choice.png": "7647ca7382a756fec867e3cc748fdaf5629bf7e88ce5e360d71f6ef57b61fae3",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/android-passenger-confirmed-trip.png": "5f337cfd4dca1775508fe024770031109a76005b1bead713d198eacaf82c9c0f",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/android-passenger-history.png": "1946d485f8c33d101ca73e9e6f287dd1b444a9621c54ce848cbb92aeab83a318",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/android-passenger-rated.png": "482edb7e9360e6ea3e6bc2053404b5dc60cf07bbd754c1a496061bdf8f25e5bd",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/android-passenger-receipt.png": "e46701595685cbc8083961752e3f99c93639c9a4e26f48f07b09422541576224",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/android-search-result.png": "593c50bafeacc2743e7bfa0961e7e8c2076f9b09ae8c8f3a2fd16446036399da",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/pwa-d1-driver-archive.png": "03f91f2c2ffe6bfb046435fa65fd506a0eeaf0c74b60ecbe3203b01eae7c6cb8",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/pwa-d1-driver-receipt.png": "809f01ebfc9b032a51280f58594a28e2b05a329b780c0ebc5159bf0fc43059d8",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/pwa-d1-driver-waiting.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/pwa-d1-publish-form.png": "d3794763f87f2c61c80e6ddad991c0be7087f4b86a783528b380d9b4e93e1cf6",
+    "runs/W1-E2E-04-A-v113-driver-after-write/shots/pwa-d1-pwa-driver-pending.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-04-B-v113-driver-after-write/result.json": "0cc789a3d3f329c82d550f7335d36ef3b87a813d12ce1ccfca0f836d72c16ba1",
+    "runs/W1-E2E-04-B-v113-driver-after-write/steps.jsonl": "b4c1828a56f838e40e289c408636be73c4ce0a8d8d8131ffbdda497b00e3c1a6",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-after-restart.png": "57e7ca6fb4cf6e32a267bd1271d6da68db333fe549bd5535ceef61f210fea433",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-driver-archive.png": "ee8befc29c01599f5773a6c1017be473257fe63757b9da87b5847c10e12dbc7f",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-driver-complete-confirm.png": "e88c121bb477bdf8cec2ccffe6f7b59fd1e2dd5bcff2854990080215e2e62e45",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-driver-rated.png": "cd8a85a98a6f4a0a3f84226a9f50b768662a6c19057047cff4ee0ab69eb02508",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-driver-receipt.png": "c3797edeac309fe551a50db82ed2b37f5b42b003af6787119a755bd6be73ce68",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-logout-confirm.png": "5d280360acb656beddc59104997dedec5a94e54d5df50a8c9dacc37974f4680c",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-publish-form.png": "bf7369a3b21c5798e67df2e62490e6b5ea8cb02c2546da39e3e09e5b9b0bdcb2",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-publish-time.png": "cc6b541b8083620dc301e592842e6a14536b64b6d819139f9d0b171a1f03c2fb",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/android-published.png": "037af02bb247623ba527fa542028a8c1f5f1a07cd893b84c0cdbae303a9fbf85",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/pwa-p1-book-sheet.png": "ab66d9d9552c60117c22a35f96ee370fdbb6a25e530602f98787d75aefb96c9a",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/pwa-p1-passenger-history.png": "073aaaf59287394e2a9f6eb216c00831030015afb4f6f4222910843fc0fac0e8",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/pwa-p1-passenger-rated.png": "9f97f723a19bf97efd75d027c888cb6ce633d3cb5d017e45fb609ce7875597f0",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/pwa-p1-passenger-receipt.png": "e598311ba9342cfed076c6f5f2d764371d853d15475e0fd4a2a5f673afc703e1",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/pwa-p1-pwa-passenger-after-reload.png": "d6ceeb529bfcb9f7ea90b7ccbb007acab478cf6e5ba6c45f3543441a4674f89e",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/pwa-p1-pwa-passenger-confirmed.png": "61c0501ebf50373728425a7d69bd85dc7e566aa450422afd7803ad4983254277",
+    "runs/W1-E2E-04-B-v113-driver-after-write/shots/pwa-p1-search.png": "f3e8aa0f02c1a95752d97800ad8f42dbeb513903340824f28cadc12bfd895ff3",
+    "mixed-v57.json": "c13ee8587d42666066008694730d41e1e51f3fcd4cf9b388ab2a76a18a584c30",
+    "stand-v57-preflight.json": "c7b29d570a558867ff7b15035ac0398c1be51df0e5cae0b7707ac580bfa571a3",
+    "ui/wire-v57.jsonl": "b98403c113db387770485163bbbbe142e0209bbb80fc470701e29a7bda7e230a",
+    "ui/stand-v57.db": "9a5797ca2ff027cbb8563fe3c29bb3cf305d3cb63dbd4d56cdc581082b6dd726",
+    "runs/W1-E2E-03-A-v57-correction-before-write/result.json": "4a6b1432c1049f4b0a231cce5b6fd8ca2a7b5f442dcb20b7ddc3d3f3750d9486",
+    "runs/W1-E2E-03-A-v57-correction-before-write/steps.jsonl": "067a0994c9447716ea744a62738f96c5ff2afd6f69f206c2754cc23b1edfbdb6",
+    "runs/W1-E2E-03-B-v57-correction-before-write/result.json": "8a52e2e7c69ef32779811aff57c743a07a41177287cca99878ebd5681109deef",
+    "runs/W1-E2E-03-B-v57-correction-before-write/steps.jsonl": "f100abfcbde182a24843f3f08ced25970568bae757295981474e2a6d08c2c7c4",
+    "mixed-v28.json": "41583e0934208e28ecc5aaf522223a958da444c4c2f1e0ad5b3ba55ab6bcf745",
+    "stand-v28-preflight.json": "0be36b9cc2ded1ec29b63c5aa0d2b68f16c3220f455a9e627cdada976ec525d8",
+    "ui/wire-v28.jsonl": "28c0b8543159f31092ce8a085481173126b460494dfe78fc0b95c77f2791507f",
+    "ui/stand-v28.db": "db17ef787f29ac043eba0991b8a1363e36e8ca276b3cc78ef4e9ae71d724a40b",
+    "runs/W1-E2E-03-A-v28-correction-after-write/result.json": "6c3c78ddc9d1ef8f96a57a49d4f74696c8648ff8d049371d622f3d4ba56e680f",
+    "runs/W1-E2E-03-A-v28-correction-after-write/steps.jsonl": "f7870e6422f840a4d6d398b7d1d0b46d3e2442797c9e02536e7499bd0135517c",
+    "runs/W1-E2E-03-B-v28-correction-after-write/result.json": "43257e5e008a17b100a5d49e568a9cd31273771a22b16738967cb06479eac564",
+    "runs/W1-E2E-03-B-v28-correction-after-write/steps.jsonl": "9d20299ba5fa9993272ea17a5f27b06537468e29ae779b989c1ce13d9fcb0a5d",
+    "mixed-v105.json": "3be2f0a89f2ee937ab0c14d98f9aed5cfe3ce417024633e00af7583164494590",
+    "stand-v105-preflight.json": "6916dff3b5db288ae5d12f7950680d17642221566aaacc4b2b79cdcbad367def",
+    "ui/wire-v105.jsonl": "95bb3b0cda5b25703d1684eca8de1c14d5c4deafbc0c19ac0d34c3a053dc99db",
+    "ui/stand-v105.db": "3cc6e5fcfca9a413dd6e6e10d5778cf029c97f5aecc091e0dd0f709c2ecdc2b3",
+    "runs/W1-E2E-03-A-v105-call-before-write/result.json": "fc804977359ff49c8c54f3f159eca51587f7c663fa7d128097dfa618449074ab",
+    "runs/W1-E2E-03-A-v105-call-before-write/steps.jsonl": "53a528ce6a11406c5473d84d0d99c28a5f7818b650b0ab6bc49496f58417c580",
+    "runs/W1-E2E-03-B-v105-call-before-write/result.json": "9191fb1bffee3ea4c9872eeb07a7792fea0d5e9ee83e45a1d5324be65b5e8c7b",
+    "runs/W1-E2E-03-B-v105-call-before-write/steps.jsonl": "8b8d52cdbf5e386ddf1cea76b8740f0d30ea01e92ecd5486b57b0b3bb796daba",
+    "mixed-v112.json": "79f6e183497ecd0e47c26d984d991137ae48f5a283d2192fe678c13b36fd1f1a",
+    "stand-v112-preflight.json": "42d049259f86b6afbbf7184074373fbcffb837e7703bd94a2f7669791b069cf1",
+    "ui/wire-v112.jsonl": "cba00afd4ced7b967ef283d9fc922bafbbbbdf8568b412722e87056a5bfde89d",
+    "ui/stand-v112.db": "2866f9cb34f869448db75fc0c0474e7b7606a1e94d7b1a356ad2ffd5ce6cbc10",
+    "runs/W1-E2E-03-A-v112-call-after-write/result.json": "ed51c67fb5ad48255ec280a42dacb11b548d3d733aeef0d1268691f88f2120ed",
+    "runs/W1-E2E-03-A-v112-call-after-write/steps.jsonl": "0c8c4e24b1bf3b940301c21210aa3bde1d45ca4d239a2821d44412e5f29fad6f",
+    "runs/W1-E2E-03-B-v112-call-after-write/result.json": "67a65f6d65fb83bbfcd6085b64022b02db1c14a4d4f84af8238e6f4e28c00ef3",
+    "runs/W1-E2E-03-B-v112-call-after-write/steps.jsonl": "eb0cd6b8f251b3eb7c52dbe3ab7f3a4535e1ff22b2899c00cdcfc9f9d23f1ed5",
+    "mixed-v72.json": "364227cb93a38974be41ea2ce68e9ab55ad6918fb3b70b655fa5bea8b505eaa4",
+    "stand-v72-preflight.json": "ea5d66b917b2afa933c0585d565380e2bc9e33c04888042c8da2035439c1ae5e",
+    "ui/wire-v72.jsonl": "0b828b791d26050b53dd33caa87edfbbe13e6a9c9071b3b85cb7dd625683253a",
+    "ui/stand-v72.db": "a8691086f66a47bc2c90fb097dee527983a56e4bbc0c3dfa9dcab7e55783a4c4",
+    "runs/W1-E2E-03-A-v72-no-show-before-write/result.json": "4c1dc6e3352ffe47552d8ea10cc0196319ef28e559787d8a88ff721c5c59ffe4",
+    "runs/W1-E2E-03-A-v72-no-show-before-write/steps.jsonl": "ba4389dd70b3507f44b07115cf5d4ab0f69d5232221aecb3d37f50d981dccec0",
+    "runs/W1-E2E-03-B-v72-no-show-before-write/result.json": "6df6efc46fac97c586a677888008cb7ef5c68a92de696969f4c37af24f6c8038",
+    "runs/W1-E2E-03-B-v72-no-show-before-write/steps.jsonl": "c0367988195760d8be8333ad7eeabefb83f825512e03c684f4015dd85a06d6ad",
+    "mixed-v73.json": "e3f8c89aa365691689522a76948848b7050e498e20398d48df12e89a7924098d",
+    "stand-v73-preflight.json": "6e30bd79115ff37bcd2d3f1f594b893c6f8e1262b10e2e9e558a7c9439fb4a30",
+    "ui/wire-v73.jsonl": "804a216242f20cf1cc184ab5e51af13c60b6dc1303fc1aa35d0a2103479838a1",
+    "ui/stand-v73.db": "85bebaf0e8712deba214cecc706d86b7df5d890c16157f7621f2ba51da313b8e",
+    "runs/W1-E2E-03-A-v73-no-show-after-write/result.json": "912ef5c2508582eb202b92c73bfa066296ed026bba229521156bad604786b3ee",
+    "runs/W1-E2E-03-A-v73-no-show-after-write/steps.jsonl": "cc46c0dccc965eafe4177373202d8ab9212fbec9011c90b412a9d3802cd3ffb2",
+    "runs/W1-E2E-03-B-v73-no-show-after-write/result.json": "78ff6f3125f0fb1392db5f277865f5edfb4a553902f4fb491b0631fe32c7767d",
+    "runs/W1-E2E-03-B-v73-no-show-after-write/steps.jsonl": "281d678e8e354ef26361b8f0a47ab2a05db322b32984cef5e95b178542cdb358",
+    "mixed-v14.json": "e10eef31d40a873901a611216ff6f69f2ba185667c89760fa679cdf8083746f4",
+    "stand-v14-preflight.json": "1682f2c3fe70183c9d5bb26f803e81cbee4ac82d656d4df792a2fb8e402065cf",
+    "ui/wire-v14.jsonl": "b81d4917039a9343e474a54c47aab5bd0c852d3dd6b2d6168ace67d5a3f18e2d",
+    "ui/stand-v14.db": "7d97b2ce296e8aaa0eb31e1ef5af9d04d4acede3f3a8d14389ff5a7e9d7ffd0f",
+    "runs/W1-E2E-03-A-v14-late-replacement/result.json": "c13af6e0fd9612fc950be87996978a163af8f787ef94781c94c67f3b59cad81c",
+    "runs/W1-E2E-03-A-v14-late-replacement/steps.jsonl": "58c063bdd7e1b45aaae80ebd66d94c9c47e202889b22d6c8a94a4aa8a79de324",
+    "runs/W1-E2E-03-B-v14-late-replacement/result.json": "036c8f7577dd5bda6ef167b018e81ad7439aaa3514dff146ad44b11dd94823d4",
+    "runs/W1-E2E-03-B-v14-late-replacement/steps.jsonl": "05b7396a22a92d16cd67279cd5933bfb1598531f8ff27d42b51ef7b4c09da34d",
+    "mixed-v58.json": "77102d6e17a3547686d7ef7de8634af95595e9791fb7b4c73992908a40ceb14b",
+    "stand-v58-preflight.json": "57d481ca95802f8765f3a267823576b0f3eba567618f238a6aacade57c3a66a6",
+    "ui/wire-v58.jsonl": "a512c11787a88137bd9ade753acd8b25ae8a1eeebf96e1256774b197bfc4498d",
+    "ui/stand-v58.db": "3700424df5658f695c068208573d33ab845f234921a0e7cfc169cc8f1e8096ba",
+    "runs/W1-E2E-03-A-v58-late-replacement-lookup/result.json": "c426e5d105e930cdfa1e1ed41f6986329d59076e087f4a0b98ab92a8d0652ccf",
+    "runs/W1-E2E-03-A-v58-late-replacement-lookup/steps.jsonl": "cac3220df304dc11973c30526ce19b94f73a278b578571254b43896e9b7da43e",
+    "runs/W1-E2E-03-B-v58-late-replacement-lookup/result.json": "f8be1bd51752b9b71134e334641e5ca6a7a032e2303f86a531df837d080f94fb",
+    "runs/W1-E2E-03-B-v58-late-replacement-lookup/steps.jsonl": "5c9bf4a93301749427d420cc598e8f5a5f48e3e5940193e84ac27aacc0568c24",
+    "mixed-v84.json": "000a2468a7c61b495df4fa101ff20b15f56ff929a71e16e2d2658ced47590ae0",
+    "stand-v84-preflight.json": "18b77b3f047ce4fffa6fc724d59e530ace4b25f3cffe9f4078029c6e5bdda276",
+    "ui/wire-v84.jsonl": "a4bd1731094b783b21d79c7a24e6e05d698b5ebbb73eef4aff6d9dc877930252",
+    "ui/stand-v84.db": "550aa13f95ee4be3bd3449c4476c438891b4ea49d5abbddeadf484b22678e512",
+    "runs/W1-E2E-03-A-v84-replacement-support/result.json": "6a1ad462c2011f734f7d8a22fbe1a68a60c7d8ad77de3d15e5756982760744cf",
+    "runs/W1-E2E-03-A-v84-replacement-support/steps.jsonl": "cbbea99cb8a82bed00c3f40fec55d85ea6f76722c06bee215bb58c006bdff34a",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/android-booking-choice.png": "e6d8ae985eb8ba2589b89a1ef52800e66d8f76f32f7b420129c60e18e7e98eb8",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/android-replacement-support-linked-ba-dark.png": "1ac34b3d561c26dd252001b3f4593f77f9d1beda6eb9b2c7a60604aa9aac2e7e",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/android-replacement-support-linked-ba-light.png": "b5e49d568bcb304fdba83678288ed155997577cf7ea03661090a98c1faf8e5c3",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/android-replacement-support-linked-ru-dark.png": "47ac37c46279df8ff599a440c10f280c415adfbb63f8d98bfa0a234d51575927",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/android-replacement-support-linked-ru-light.png": "092e7abc80119facc2053ee9ed9657a76f6f5e9d862a75463922811118b7bdbd",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/android-replacement-support.png": "9f9b9c2b6043065d4e12bd4b01ebbe3e9ec84c629c8f085be3b684303216604f",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/android-search-result.png": "df484072e9c4c2a4350112df5ca8e9b732d498c43bd071f57bacd610b1efccd8",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/pwa-d1-driver-waiting.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/pwa-d1-publish-form.png": "95e6c1bdb27578764017d7121fde3a69055f2b4254200154c793541602179c5a",
+    "runs/W1-E2E-03-A-v84-replacement-support/shots/pwa-d1-pwa-driver-pending.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "mixed-v116.json": "960cb87d7cdf396acd6e5c9d0b1040aa8c8400511a94ec5fea67b6d365bc7c8e",
+    "stand-v116-preflight.json": "1234b0758285b3d54c5c384f813543844b43e340e2de112f3ece1aefb0d3973d",
+    "ui/wire-v116.jsonl": "316fc1175477f5fd3728be2a1729ec7864c158238e9a700ca39670b8240c4b7f",
+    "ui/stand-v116.db": "edd4ff328fbf42a602232e51d9058e504b2ddeb91883fc061bc0e423f3440334",
+    "runs/W1-E2E-03-B-v116-replacement-support/result.json": "ae7b1f7f8b1aa293ee2e3e7740cf20ff7c9ec78fafeb6eb01f0b24632f92af52",
+    "runs/W1-E2E-03-B-v116-replacement-support/steps.jsonl": "b6edfc509660e1e4c7283be6708e97dd42880c3c5a558d34a4462e8659cd9aa2",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-fixture-driver-pwa-fixture-driver-publish-form.png": "cea10da621486e779af449196cb133b37bc0a942d19e31ea717cdeff2e999022",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-book-sheet.png": "5f0ae8859195debf8963a51e87086b9143247eef83fa995301c38d3e314022ae",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-booking-route-ba-dark.png": "74d0bef29d60bad5408b2ffd3099dabb8d02f7f9a8b9a598104b41c436939891",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-booking-route-ba-light.png": "e2dee6018278727265ed8f40201d65d78c7faff84fa35efc006f75286bf0c523",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-booking-route-ru-dark.png": "a4d571fdcdce63c6659244c0e307e3c200a3705a5c3df88dc5612b1f7b1e680e",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-booking-route-ru-light.png": "2b66b3caa7688a0b261532e7ec88b538d2a810b0b37ed129680d704e400ef30e",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-support-linked-ba-dark.png": "2f6ef1e7fe301a0531db6b46e01ebc9f04f6f94fd0e9871f158ce62ed681ebb4",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-support-linked-ba-light.png": "3d939e3984bec1a84ccac7bb54d2550140dfb6f440904cfaeae36b0a7cb587f4",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-support-linked-ru-dark.png": "ae7551a9371f78e4dbf5cf8a7285b74bc61956a064bb4abbe59962086f351d4b",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-support-linked-ru-light.png": "b59a1ff0e4d5705b6d49a229ab8570838af725abcc265b66a60b2d1ebe492e6d",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-pwa-replacement-support.png": "cca17221e38c6a4159cc8e0af3f74286b2dedc14576a50e5329dbf274d0fa49b",
+    "runs/W1-E2E-03-B-v116-replacement-support/shots/pwa-p1-search.png": "cc313a50eddb2308b1f540e2c11a05db49c29ed37a0672b39871aba8bee5c08a",
+    "mixed-v118.json": "36083d00d7d3e6450f5f1abf7d1198482480fd29a0d5194e2ada4dce681f50e5",
+    "stand-v118-preflight.json": "01079a223184fb5550384413a225d6ca370776e7c824da316ad70b220e049126",
+    "ui/wire-v118.jsonl": "11a1940b9c295bd1c85f4399df7e956f009177e7d24322bfd785975e45f91058",
+    "ui/stand-v118.db": "685af523ea958252fd5d1cee056c3d95712fe2ac9c28c3264fda82db0978acbe",
+    "runs/W1-E2E-03-A-v118-disruption/result.json": "9b9a466af1546343922dad5c4bf5d57c41174998b70e2645948c6497be840499",
+    "runs/W1-E2E-03-A-v118-disruption/steps.jsonl": "1cbcf4cbcc294769d464763f803c31f6029e29a08db212966bb4be1883e32709",
+    "runs/W1-E2E-03-A-v118-disruption/shots/android-booking-choice.png": "d78ca34119a8ad2ee3ac4c713ec735482212753c2ee772bd45ebbedb43147b28",
+    "runs/W1-E2E-03-A-v118-disruption/shots/android-search-result.png": "508e80f4cef5d5dd8d6ef4c18b2382bc8771b309188f614f3c80fded6681f15e",
+    "runs/W1-E2E-03-A-v118-disruption/shots/pwa-d1-driver-waiting.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-03-A-v118-disruption/shots/pwa-d1-publish-form.png": "8a64f599f06cb6ab0fd7ece1f2dd46fef3a0196de5f41ebb3fb0c6b5f8684b37",
+    "runs/W1-E2E-03-A-v118-disruption/shots/pwa-d1-pwa-disruption-cold-publication-replay.png": "672b542407446bb34d88ea90f55455b3827d3290b452e91970265f4d0a010e4f",
+    "runs/W1-E2E-03-A-v118-disruption/shots/pwa-d1-pwa-driver-pending.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-03-B-v118-disruption/result.json": "908cdfbfef9898fb1668c1917b39a6aecaba58066d12cf9e40e8e575374b4e73",
+    "runs/W1-E2E-03-B-v118-disruption/steps.jsonl": "b0ce2211e92b195c305f72427adfdde43fdef17009a183bab33090eebbe30dd8",
+    "runs/W1-E2E-03-B-v118-disruption/shots/android-disruption-cold-publication-replay.png": "cf3aab39d55ccef7133e44bc167a96d44fff9a0942dde0117e3a2843f366f637",
+    "runs/W1-E2E-03-B-v118-disruption/shots/android-disruption-cold-route-draft.png": "6c77940c66eedca5f1afb3c1bcd0a21ca956cfbdf72f57eadc4d578c91e614b4",
+    "runs/W1-E2E-03-B-v118-disruption/shots/android-logout-confirm.png": "521d7a22ca14bf580512f4c67c15bc16c19836933aea8d4f68f36ece356e9e23",
+    "runs/W1-E2E-03-B-v118-disruption/shots/android-publish-form.png": "802de6c1e4370f1707889acf5f60e431996d3daaca4212fde190834ffaf19c02",
+    "runs/W1-E2E-03-B-v118-disruption/shots/android-publish-time.png": "4bb5eb3a3161cbe2348c52f83870d9bba9304f8a0259495a06d543b3868bf0a5",
+    "runs/W1-E2E-03-B-v118-disruption/shots/pwa-fixture-driver-pwa-fixture-driver-publish-form.png": "3228d2dbdfc8f1fedd8363d395b2e717c53566131664c39a5a3c6264174017ac",
+    "runs/W1-E2E-03-B-v118-disruption/shots/pwa-p1-book-sheet.png": "825686559c3544264112b44ad4362e5aa39d9fa1b1e15f43d966a2b554d9670c",
+    "runs/W1-E2E-03-B-v118-disruption/shots/pwa-p1-search.png": "0454a6bbb1559b3d782cd58920ec4d0218913c8a202b6e35fdd8549818268121",
+    "mixed-v88.json": "6977d322f8014f03be29055df9d81485854b54d8d2a730f77dd1e4e3017b34cf",
+    "stand-v88-preflight.json": "a7cef429a8f66a7870cd423d33eab2db82994f949fe40ce2560eddf36b6c9da6",
+    "ui/wire-v88.jsonl": "3133c11ee23f37dc4185c69af138dcd0ff3139752826b7cfbbb49f9282b8066f",
+    "ui/stand-v88.db": "ca4d1f2292bf2807365d9c8df7b03f5f0f3aee1b48acb578d3fc0ef68e932401",
+    "runs/W1-E2E-03-A-v88-roadside-before-write/result.json": "e0578da79b469faee00aa368a45f2d0cc52be0015d45e88fa8d355cfe1b5d516",
+    "runs/W1-E2E-03-A-v88-roadside-before-write/steps.jsonl": "14a2d028f1747d838a489ef8d224be91fb4a82c3ffa1d3d08e808fcdd55042b1",
+    "mixed-v92.json": "f6e316653034ab758d36eb32cff44f5399c080aa4ec72e6e848c3c13f73df660",
+    "stand-v92-preflight.json": "cdcaf58aa94a0d1158d5478a1f73b52887f38c9f90c9aebdb32e862cdd3ccd94",
+    "ui/wire-v92.jsonl": "67672284feb8eccc0ea0243d4fb7ed6fcebbfdb48b8e7879345fe81363688e87",
+    "ui/stand-v92.db": "e4c1ea84ee2359350f9ac2ba66bb55e55c3a4650e8bb7eb3ab3f567ae1591d41",
+    "runs/W1-E2E-03-B-v92-roadside-before-write/result.json": "e6eb5b48cb556ea23086c6a87b50937907267824a8e7d37bd56aaedbf2b92b79",
+    "runs/W1-E2E-03-B-v92-roadside-before-write/steps.jsonl": "5dc5072a9b4c8b724e682e545f39094b7b6031bae54a9b612636708efbcc0d51",
+    "mixed-v89.json": "1d939228b533389dde590cde8f660058510f780ceb53ab490b4f6a155be269cd",
+    "stand-v89-preflight.json": "f6b8f4b356b1305bf073c751eda6b778893350745ceea63a7445f4b9f8915479",
+    "ui/wire-v89.jsonl": "8883138b15b8ca67eea9f481121e6d77009c42cf266ef91595378042c708254f",
+    "ui/stand-v89.db": "50492b9bde04f521b8b12b002eb73f353c4373a462f327e89a9a63a8c641aba1",
+    "runs/W1-E2E-03-A-v89-roadside-after-write/result.json": "d89429b69bdc7af8a88fb1359eacb1610d70cc5dfee418451a1c0d0861d9ea3f",
+    "runs/W1-E2E-03-A-v89-roadside-after-write/steps.jsonl": "d2ba4ed28a19a3604ed18e33e0061e8f06dbf5b1fb26ff07b9f912feac6da7cd",
+    "runs/W1-E2E-03-A-v89-roadside-after-write/shots/android-booking-choice.png": "10dbcf91285360d7802f9d649fdb010910a1f551fbf14cb415dd48e3f4d83eb3",
+    "runs/W1-E2E-03-A-v89-roadside-after-write/shots/android-search-result.png": "e0719c0d8add89a7316cc611bf3923ff8bdfa2c095a4b6a3ff3ce32db44cfb44",
+    "runs/W1-E2E-03-A-v89-roadside-after-write/shots/pwa-d1-publish-form.png": "d3794763f87f2c61c80e6ddad991c0be7087f4b86a783528b380d9b4e93e1cf6",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/result.json": "b2f2d09005dc55f7e7bfe6c688c48a84710bd648c9376de78e29bf0fa52e3658",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/steps.jsonl": "dd288fd92834bbcf76e564d5d2e438c9c76c23595d87a53e63663c1863f7aa1d",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-logout-confirm.png": "9e418a758f99589d68ad48565060a47fb9ea49797f9d2b068fd8be391d4ee2ef",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-roadside-confirmed-notice.png": "7aad4b045d5d5124f97e5e0bc32055076bbbbcbbfd777c8b0dccf1a87a405702",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-roadside-dialog-ba-dark.png": "54223a9cdedfa44a2429abf0a8d1563d1ca24483aef608546e1e1623fe8c06dc",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-roadside-dialog-ba-light.png": "25d57ac8914c43673448c09267ebb0e3461abab93ff65a5563dad03341640989",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-roadside-dialog-ru-dark.png": "ca4b88aabb34893eebead1b1e79b77095b47299283c87f69ba68fd9a68699c7b",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-roadside-dialog-ru-light.png": "502598095c94b76b02f1707e23ab86d5d4a731ef41c2d9c696513fcf467de949",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-roadside-immediately-after-server-reply.png": "7aad4b045d5d5124f97e5e0bc32055076bbbbcbbfd777c8b0dccf1a87a405702",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-roadside-notice-after-scroll-return.png": "758dfb1e8afd2cf5f8fe30bdb823444b2d5855c100f5de75aeb6fea2770638e6",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/android-roadside-notice-after-two-refreshes.png": "5d3cd20cf3e6fd15a06e8b3542a66b81852516d3fffbb570fd4d9ebaff889619",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/pwa-fixture-driver-pwa-fixture-driver-publish-form.png": "7a5f2d3a40af402833fd3af8cfd67e123980f98b0e6f2c8bbda5ba0aad65c889",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/pwa-p1-book-sheet.png": "20b0e77ceba87a58e2909e81f97096da728ed0796fc2245ddeef78671d36c117",
+    "runs/W1-E2E-03-B-v89-roadside-after-write/shots/pwa-p1-search.png": "00e9dbbdfc46a766d0ed9f2eb17bb07041376712697f755c5b7e9ea0103bb7d2",
+    "mixed-v96.json": "d0154735847bd5d122dc5532b254857485d8b55e7401a794deddbe4924a2a634",
+    "stand-v96-preflight.json": "039b58851c2390c06f8c1d7605513f0c65b89a0ba6aa82a0839bed4d4aa071e1",
+    "ui/wire-v96.jsonl": "36746860f51f9d5367e5d471f290952de500c249241b3173a93f88865233b238",
+    "ui/stand-v96.db": "d7028586e2a2a33bcbcdff170381e8348f5b297b5489b7ec3bf1278bce3207e8",
+    "runs/W1-E2E-03-A-v96-roadway-pin-android/result.json": "323b8a5c1ae8e1e3a8f3111548b26287246a091dd8f6c774ad2ed6aa5ea2d4d2",
+    "runs/W1-E2E-03-A-v96-roadway-pin-android/steps.jsonl": "e8d4c90bb68fe55ef7401a07ac56db325ce7f1c6ccd0e79dc776d7aa4fab5c75",
+    "runs/W1-E2E-03-B-v96-roadway-pin-pwa/result.json": "ea61e29cf6c40d3441584ebe731ace9faa6a610d5c51d065c6346c03c53441c0",
+    "runs/W1-E2E-03-B-v96-roadway-pin-pwa/steps.jsonl": "c49df05d6d7368c2290aac1e682367aad9762c797c2e2ebc6667e7a49fbfa266",
+    "mixed-v94.json": "4c566797544793dc7d2675cd5afdec98235d131366c6e9d3f0885e94a352cbb6",
+    "stand-v94-preflight.json": "214f498491a42451b8040880655ad51ac9b30663b5824311d8e582ca0ad25415",
+    "ui/wire-v94.jsonl": "5509d76cd6444e48fb83d082ea9c00c9997da449e28efcd8650f83d0aa633314",
+    "ui/stand-v94.db": "75a270b0d23d27dc42b44fdc14d082423b054a14d50464bd075cd65f441bcd0c",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/result.json": "a8dbb1d30bb8b1708616cae2814422d8944b584e50810a2ba41e7578385d64e8",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/steps.jsonl": "2fd476a91039769ecaec3d5b7261e5eb8e63ae408c2f13e09ae98537a0f0e38e",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/android-booking-choice.png": "c9f42a2c488b340a3ac96e1341288e8483112f5179c17987d256d64ff1a11ba8",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/android-child-appeal-final.png": "aa00df5c80e9660f2f4830082c4e7414c9bcf7a945255ece29f18ce906e2b40c",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/android-child-refusal-history.png": "7d639d77e69a8819ce8068f34ecd515ed3eea49f9d4765ea5095569e896e62c1",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/android-search-result.png": "a8bb67fc15c353c68b905b2e78694e5397c65cb991c166713b457188b1b0736b",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/pwa-d1-driver-waiting.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/pwa-d1-publish-form.png": "1f10cb6910021f2910dcfc79e9f2736df53033d686c36731bb90ec18bf2292e7",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/pwa-d1-pwa-child-appeal-final.png": "59f5d157681dbed3a9311146fde019b726b832136a93119f49289d9c394afd62",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/pwa-d1-pwa-driver-child-refusal-case.png": "3013b13ba5ac8a44145b33fed395e75dd21ec2a756499710f6f19336c1fd5eaf",
+    "runs/W1-E2E-03-A-v94-child-driver-refusal/shots/pwa-d1-pwa-driver-pending.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "mixed-v101.json": "72414efc98be416b2e32e1b88c3f9acc2f4f4b9b09a6d56de90e4d2ef0374cd8",
+    "stand-v101-preflight.json": "465130db7361a2e1fab2d731f4d67f42217ab04ad071755c9a7aeac7374f1cc7",
+    "ui/wire-v101.jsonl": "bb8463c8c1bb20da7f928d2d67b715d54e524087ee30405f8138af152e1e4fc5",
+    "ui/stand-v101.db": "1f68e722951e0446e381d040118375f794be861331a36924980cadbc6601dbae",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/result.json": "d363534d0527426f54814e7bc9ac3198f5ec2b66bb43ba9fcf373bcbf9c65143",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/steps.jsonl": "b46017ede3017aedab5aa35370cc715ab59ccc0241b914ac07cf0b95d8d8eb9b",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-final.png": "6739b94a1a2c13b2d4050cda8bdc4b1315174b39a3706e23c94f905aaeacfa46",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-text-ba-dark.png": "3b84285566cbf90dfa16f8b3b1b0cafd9f2791b0d4b0d365f87de80bf4f57105",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-text-ba-light.png": "b9410c4c88d93bd8e3109e4d601ce50fb8e00706e85d9c0eb33804fc29da354a",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-text-ru-dark.png": "ce2f1f3a061c1e295386777dd770fc73557bb48629161a22a6f5c86e93b2b69b",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-text-ru-light.png": "33b068004e627a87d38d9cd66ad66780cf01135617364647c124972c9f43d57f",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-verdict-ba-dark.png": "9cf1173c2e94e54c7cfd19f660d18526c063691b6d710d9c66e571d9f7a82ecf",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-verdict-ba-light.png": "79ece517a13282d0aacdf0d09ae01fb29b891072a92081d4f76730710f954e6b",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-verdict-ru-dark.png": "3ecbf34779f5a28c0fec141d707aaffe6777268b33f7f3d2d8d2833b87fbbb87",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-child-appeal-verdict-ru-light.png": "33b068004e627a87d38d9cd66ad66780cf01135617364647c124972c9f43d57f",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/android-driver-child-refusal-case.png": "1212d715a1b9154f45904e109c623c17252b6715aa22a8d0c7a6932338a0660b",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/pwa-fixture-driver-pwa-fixture-driver-publish-form.png": "66ffd085367548232cbc434795aa09cc2339f6ade1fed5a70a6a1f6db8ce8a0e",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/pwa-p1-book-sheet.png": "32bb24751edd7fe376af24d171869469229917534aea4de00f26f4d6325baffa",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/pwa-p1-pwa-child-appeal-final.png": "83ac27dd9ac8682904ab2d09c6218156204c5042304e63fbb8f41a730c49e2d6",
+    "runs/W1-E2E-03-B-v101-child-driver-refusal/shots/pwa-p1-search.png": "7196c0a7f2f0cdf4858ab0e65398271288da9100eb0e408cef0e14aa88f93007",
+    "mixed-v99.json": "e3778cb6821891f8cb099d78fa4bb6d9f59629527844d4b0980acac44afe5669",
+    "stand-v99-preflight.json": "bce81bc6cf9dea702a9d273dd63abe067584aabca1d6cacc547ae34978add637",
+    "ui/wire-v99.jsonl": "25235993bcde5ed9aaf8c651407068fe0136a97bd9bf7493eb6cc7c70e371a13",
+    "ui/stand-v99.db": "308bf3b15dbd5e743538a14d6ad13fe19e52dc009bdec5c653e95a5ef897e2cc",
+    "runs/W1-E2E-03-A-v99-child-restraint/result.json": "600e7ce2fd38caa2a4c0748c9269aa851aef44f6defc0a816419f20677e720eb",
+    "runs/W1-E2E-03-A-v99-child-restraint/steps.jsonl": "e2a2d83dc04670b521754a0c7ad4b6d41c08a3b1091564e7a6c68bd181cf1ee8",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/android-booking-choice.png": "360214b3213c809f435387edf4318f25bef3ae920cb82fb045c059042178fe29",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/android-child-appeal-final.png": "0c815f5d10f2268e02fab76208363cea4796f1d0030dafc31d86b90a71847009",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/android-child-refusal-history.png": "d45a06109ec467a6a6779edf97843a0270c12c915428835811c34e4ad73b206a",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/android-search-result.png": "9fc8b56087939cf593c1560b3f444be785622b0cd76344c5a97e5d4f9b588cdf",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-driver-waiting.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-publish-form.png": "ae701c3c3b39ea529f2bf40307173b7bfa5ea83e7968985fa7cb3d84e9ce78fa",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-pwa-child-appeal-final.png": "9fd9e430ec15e304259da45d22b641a45af5205720c6df2c970541e97f69e0e6",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-pwa-child-clarification-ba-dark.png": "2884b958e9c484901e2df42e726c47a8e7c1b01288aa94f5c2ce15b592a26ace",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-pwa-child-clarification-ba-light.png": "dfc2641181a8e9dc1eec7bc695660d8acf62f219f8901f6e4bba563a09bd6e12",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-pwa-child-clarification-ru-dark.png": "d1a17ccb59921797e6ac7155bd6520d984444dfb714b7a9bfaf126a1c8b5ceee",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-pwa-child-clarification-ru-light.png": "9ef563bdd9c5cfce9e39ee5175fc58fcd46510a35a7543d064f900eb6ae8e241",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-pwa-driver-child-refusal-case.png": "30e7ed6bc9807219250b0de6a54affe1256264b68e7d84abead3d64da0c28e27",
+    "runs/W1-E2E-03-A-v99-child-restraint/shots/pwa-d1-pwa-driver-pending.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "mixed-v102.json": "e434eaaee5c0c00a8143c81fb20d360cf09b9f2faed19da358d9915a0c535281",
+    "stand-v102-preflight.json": "eb6612389c8ddf3245934309cb0adca9f21cfe8a311c08e7dd5d6e006409b087",
+    "ui/wire-v102.jsonl": "c9dbd1e09c567cd77e3c04d592e033aec403e0761297c4cc3875e1333c33ebf8",
+    "ui/stand-v102.db": "d696ccb5ba95cfc85a3ec79551c7462d48b38ae79c5d15e518038124d42a228d",
+    "runs/W1-E2E-03-B-v102-child-restraint/result.json": "7c88251706ffab379ae4a8b66ebe3ef96312e870667b8ac6a6bd1993053cb501",
+    "runs/W1-E2E-03-B-v102-child-restraint/steps.jsonl": "35d79bab927b9949acfc95dffc719bbe5c3404615aee13497fc707be7e6e802a",
+    "runs/W1-E2E-03-B-v102-child-restraint/shots/android-child-appeal-final.png": "ca55cb5a23516e15af1684627e173ad1a79287356c7fee577dbbcdbcc8bc8d9c",
+    "runs/W1-E2E-03-B-v102-child-restraint/shots/android-driver-child-refusal-case.png": "10a38831f418affbcd6a7556a68129fd816f5bdaa9775146fd2fe7465407568b",
+    "runs/W1-E2E-03-B-v102-child-restraint/shots/pwa-fixture-driver-pwa-fixture-driver-publish-form.png": "c28266570b895d122890bbd49cb951a1f9e56d9ea89bb5691134e2371ff989ad",
+    "runs/W1-E2E-03-B-v102-child-restraint/shots/pwa-p1-book-sheet.png": "f231572df21be575d792c9a25558098b7466e290fd83bdfc0bbf28e38144185b",
+    "runs/W1-E2E-03-B-v102-child-restraint/shots/pwa-p1-pwa-child-appeal-final.png": "b2bc04594ca2161ad13f2cdceb875b0746bb1fbb476aed63366e0bd00bcbdca2",
+    "runs/W1-E2E-03-B-v102-child-restraint/shots/pwa-p1-search.png": "d1874fed59ce6bc356899b5c08e94d0d60c61915c3258bbe38a7f796aaa1b144",
+    "mixed-v51.json": "4e3df898beff56116e142d5e262804a994e915fa3ec6f9241115a9cd50642ccb",
+    "stand-v51-preflight.json": "94688b706ccc8576cee310a27ae242c2d66c9d7ea277846576ad582ae2f39c3e",
+    "ui/wire-v51.jsonl": "5b5eb36aea949962a7dd5da1403cedd1e798b12c8c91454d0f24176fcdee5624",
+    "ui/stand-v51.db": "4fd62adf80a38f53dbef4843245d163feaff3d151253ebca53dd3e747f24e9df",
+    "runs/W1-E2E-02-A-v51-child-offer/result.json": "22660b208e830637628ae1d6f1a46fdf3e564188c96222294e36d175951621dd",
+    "runs/W1-E2E-02-A-v51-child-offer/steps.jsonl": "0875975b18f25405a1338d993cc6cc3c03c889952b80c0b159dfb9f68eb9d9fa",
+    "mixed-v87.json": "8bf85f1b096b239a9dc63c4a2d1f5f04e0e01871a2acb2bfbe9a3dd86d0ae3db",
+    "stand-v87-preflight.json": "2a49993e43e26b5968641584eddd093aa0a4fb1520f44a250b68c9d5816822f7",
+    "ui/wire-v87.jsonl": "02fd3cea7ec76326ad335e5c94245958f283b794a92bd5333e2961a891c67e64",
+    "ui/stand-v87.db": "31ce6f5eaeb4ca21ba05cc5c9b6fa759a6cf74e0c4bd5377eb2efb72eda15389",
+    "runs/W1-E2E-02-B-v87-child-offer/result.json": "8f3b9dd73c7c384426bff79b3a29aad7bad4964f5a96fd159a9c86d4d17b2f9e",
+    "runs/W1-E2E-02-B-v87-child-offer/steps.jsonl": "c54d592f1cb8b718df544ac3caa4805b200e160d374fd5c41a46c4f6a0ffdd4b",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/android-child-offer-before-send.png": "5fd5bff13d3f180a70709fd22e35f1318d0b82785a53c3ff105f7de8b3c04f0e",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/android-child-offer-cold-booking.png": "1f763c0cc845c35a35e051ee6afce5083f7710a5fb5e0f63c67c97394df1c589",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-fixture-driver-pwa-fixture-driver-publish-form.png": "74ca43f88cb376b2dc6b906af11639e244004c02c77083b610680a1d89531e04",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-action-ba-dark.png": "3b9fa3f159218a41bf76fe68bbb98302fe7f71fdd5c1cc860cf6c994a2037fae",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-action-ba-light.png": "01c9a9ec2746854ef1ace7c3098bb33b606333a7b867af04913aac6e156b4007",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-action-ru-dark.png": "7b1c4deaf1ef55d129447187e0b0e33059aae392935398cc55b2df34ea48b6d6",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-action-ru-light.png": "6978e0537531b1a2e35878016bc547ef4057c0bbcc766d9904b67a60b3df6744",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-cold-booking.png": "286d9d5571723949f3322a89dc71cac1818cc49f13229be6f5c10d9190dadade",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-price-ba-dark.png": "85ae0c7c1fb692f14c59ae2a7c87f227293a83051f31880fd3d40e43aacaa43d",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-price-ba-light.png": "1e50c2980bed3748ffa22b5f7ee2cacdbd668bafeec29ee4c0eb6ee46eece4de",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-price-ru-dark.png": "471e6b2b15d0b6211e45182c9a12535226a117ee5d398d479258ee6d22453d46",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-child-offer-price-ru-light.png": "e61d70a1686aef7e2b178680405c402f274f427d4ea0e25061cea00605557290",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-passenger-child-offer-before-accept.png": "cb8a9bfb9023f0e7d4b5809894dc4e075193831bbbcd0133e6f542ef5a467f7f",
+    "runs/W1-E2E-02-B-v87-child-offer/shots/pwa-p1-pwa-passenger-confirmed.png": "f0beb7eeb19760babd2b6b108970fa09ce4ec85917cea2c3a95d408afbf5780d",
+    "mixed-v119.json": "677225f125630af3c408fd12aab50bf975272d37e92038654d968a05fcad50c5",
+    "stand-v119-preflight.json": "7be274c06bde664f726d3c1fd344071715f3ed32af1068c46bcaadb8fa3cc232",
+    "ui/wire-v119.jsonl": "c26000377e98372f6e2146fe3146134584b8e1b6419a27b85b85e59d02c28311",
+    "ui/stand-v119.db": "a5d8aa328b20adef6a99288f869005191e7f288c389ee15e96c3e16396a0c4ba",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/result.json": "801d8f1c6524f20e522f1a3fd838397007dc55f4c56489f3c7510f11a197a899",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/steps.jsonl": "62e0841b8fd4d9e960df126bf85f852c7ba54c60f84e8e789a9883ef3204d509",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/shots/android-booking-choice.png": "0730b88c88658b2d5e050ff8c0467f2e8145fa4a35aee7d95bb8234f6f5e68e7",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/shots/android-passenger-boarding-assistance.png": "0730b88c88658b2d5e050ff8c0467f2e8145fa4a35aee7d95bb8234f6f5e68e7",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/shots/android-search-result.png": "73ce9d3e90e412bbf38cf7a11ae5f555d3759ee1be15eb01b8d6eb8f564d0788",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/shots/pwa-d1-driver-waiting.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/shots/pwa-d1-publish-form.png": "df8fac5958be460829feac3c2ece028199f0215b4b799e72317e95715de93882",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/shots/pwa-d1-pwa-driver-assistance-before-consent.png": "e43a00c6dd3a1ee74c46051f3e23fcfa18e06da658301a514f202fd488044fce",
+    "runs/W1-E2E-03-A-v119-boarding-assistance/shots/pwa-d1-pwa-driver-pending.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-03-B-v119-boarding-assistance/result.json": "ae007ca9e9a1f099d1a807bddc79e7363132e710252e56a9dfcde603d06fa5f9",
+    "runs/W1-E2E-03-B-v119-boarding-assistance/steps.jsonl": "5d671a5d3fb84f7bb7d444f036db79123d6488f1c51747930d67ee64105a1991",
+    "runs/W1-E2E-03-B-v119-boarding-assistance/shots/android-driver-assistance-before-consent.png": "a8e33c41cfbde0aeb9635d18fe604c57448d9cd058cfcdfa2b3e64b904987d10",
+    "runs/W1-E2E-03-B-v119-boarding-assistance/shots/android-logout-confirm.png": "4cd22b7e89c7889953b93463921a3dc57d1fdde83a2102f2938caa6256ae64f2",
+    "runs/W1-E2E-03-B-v119-boarding-assistance/shots/pwa-fixture-driver-pwa-fixture-driver-publish-form.png": "b002317652e3a75379fdb39b4f5e3d159db269b668259b7dbef6a74a15135f6c",
+    "runs/W1-E2E-03-B-v119-boarding-assistance/shots/pwa-p1-book-sheet.png": "1817a317421890f3216c5ef45fed1938686a5f1dd7ad1e70ea917401bf92024d",
+    "runs/W1-E2E-03-B-v119-boarding-assistance/shots/pwa-p1-pwa-passenger-boarding-assistance.png": "1817a317421890f3216c5ef45fed1938686a5f1dd7ad1e70ea917401bf92024d",
+    "runs/W1-E2E-03-B-v119-boarding-assistance/shots/pwa-p1-search.png": "2c5dac2c0abcbf16b245b8dd3b340848dd7ff20db35ee58acff55532ebd8dfac",
+    "mixed-v104.json": "2899ba9d8880795fce56753cb4303567287aa4480581b887e02e7f2f1e0a86f4",
+    "stand-v104-preflight.json": "a1bfb503f62522b0f3404b0561869fa857908b24c75d3947cd95800b7998ce67",
+    "ui/wire-v104.jsonl": "35065cd643e8e6489bcbb7489e9f09cd28c068028c7eb15d65bc11a832a2e982",
+    "ui/stand-v104.db": "90486e9ad4879b209c1c3ca87c4efe2eba69503da70503461df4f555b07b25c3",
+    "runs/W1-E2E-03-A-v104-child-restraint/result.json": "b66595cd27222f414e7b07c4904484bca1cdf1c02bb5be42c5d8fb4752c40625",
+    "runs/W1-E2E-03-A-v104-child-restraint/steps.jsonl": "c63ddac42fe10040aefd0877fa3b6a01af79746be0e11eb08676dd2382400c45",
+    "runs/W1-E2E-03-A-v104-child-restraint/shots/android-child-mixed-ru-dark.png": "92c4e05efd52b5ae5ec8c1e609d0b30f15e83e5039f28ba484a1f17a072cbd7f",
+    "runs/W1-E2E-03-A-v104-child-restraint/shots/android-child-mixed-ru-light.png": "7ed2d364931e206ae41ba6c9a2477abb99b58396f8716a9d9bbed1ed1e3d32ab",
+    "runs/W1-E2E-03-A-v104-child-restraint/shots/android-layout-before-restoration.png": "41e6dd0c527edaaede641d3e3e84fc9ea068a7a532f0f6af3f192c28f0bb1f63",
+    "runs/W1-E2E-03-A-v104-child-restraint/shots/pwa-d1-publish-form.png": "b47d0526260615475f430f0f656f3a134c991a04866634ab0d7e46b23c0fc238",
+    "mixed-v111.json": "2899ba9d8880795fce56753cb4303567287aa4480581b887e02e7f2f1e0a86f4",
+    "stand-v111-preflight.json": "55dcee1d0507ac19d194d4d90be6f736856277b657b16b1dd08b4c9eed501700",
+    "ui/wire-v111.jsonl": "9bbbe2ba6a31a5a22ab01d4520684b4081780fc77d81c58a5d5969581b7bf9ca",
+    "ui/stand-v111.db": "07d9c8fda83dc250df10efc19e8735fd116f0262b76f0bc327a19fe3e1f935d9",
+    "runs/W1-E2E-03-A-v111-child-restraint/result.json": "c47fb505214056cf7d0e32a1f4af80c95f0a19ab99d1c2554477942d7fbeb730",
+    "runs/W1-E2E-03-A-v111-child-restraint/steps.jsonl": "15fcce99ea4fc2896f50d0bf72100e91153abcc16bcd91b7275cb1de9ccf4610",
+    "runs/W1-E2E-03-A-v111-child-restraint/shots/android-child-mixed-ba-dark.png": "e175aa38ca4e83cea1bee1cc533c8992b1cd3a153b583f7410c3a9baad8e512f",
+    "runs/W1-E2E-03-A-v111-child-restraint/shots/android-layout-before-restoration.png": "fbf2f92bb2d8ebdcdbb8dbfdffc1ebc69522d12b4b7b126a759b87f50a02d994",
+    "runs/W1-E2E-03-A-v111-child-restraint/shots/pwa-d1-publish-form.png": "c65b43f2420902e6848ece25dd331405d8f6a14bdc02de65f6dbcf4d702f4b3f",
+    "mixed-v117.json": "62170575fc7022d2567bb14ab23717c1e9486c2fe9c0e4487de93f2df2d3eaa6",
+    "stand-v117-preflight.json": "1b9bc3df9c738ade6122f8cbae6506b720a162479dac6e718844a0e161b19ba0",
+    "ui/wire-v117.jsonl": "ec06b72644bb3216477e7ebcf42a370a2fff2deddfaa4802dd03e8c12269d3b2",
+    "ui/stand-v117.db": "cb5308cf9099523566cea287a0bb35ba8f8dbf4097df08b3d373a626150963b9",
+    "runs/W1-E2E-03-A-v117-child-restraint/result.json": "ee12137f96b1b23297caf293f66b12d3c104b1967808f35150b330818a965018",
+    "runs/W1-E2E-03-A-v117-child-restraint/steps.jsonl": "ae4db5719af31e23c9faab8402d27048247a7726bd9a14d5b3da5328fb778e7e",
+    "runs/W1-E2E-03-A-v117-child-restraint/shots/android-booking-choice.png": "f052bfae40d7d013b578c68af1bb65b3447bbaea1056db4d01b7b33a680249f0",
+    "runs/W1-E2E-03-A-v117-child-restraint/shots/android-child-mixed-ba-light.png": "ded092603e0b6b2ba666b188718bf4ec00823ddfd68b037b93f495d4ea24a031",
+    "runs/W1-E2E-03-A-v117-child-restraint/shots/android-child-refusal-history.png": "b67b3fb684a554371515ca1facf6a5ec3ecd6bee979333f054c0fc1364ce7968",
+    "runs/W1-E2E-03-A-v117-child-restraint/shots/android-search-result.png": "a3bcb11d1ed326c706ef2239e3574e5cc3429900fddfd2e328a4bc3b5cd69543",
+    "runs/W1-E2E-03-A-v117-child-restraint/shots/pwa-d1-driver-waiting.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "runs/W1-E2E-03-A-v117-child-restraint/shots/pwa-d1-publish-form.png": "31f0c3d2f1d68aaf01648692b47065387d8cdc068e3ab6e59b0eb2b98f1dfbc2",
+    "runs/W1-E2E-03-A-v117-child-restraint/shots/pwa-d1-pwa-driver-child-refusal-case.png": "777a67652129dd2b6059871ac8b2ffdc956c96d0404b08d7f7b99f071476b6ca",
+    "runs/W1-E2E-03-A-v117-child-restraint/shots/pwa-d1-pwa-driver-pending.png": "e6c71c4dd61494c2b855c0997609c9f18b85ce22fa5ec18715147b064151d262",
+    "mixed-v103.json": "028daf24f486bd9ce3f20d92b14fcedc4e6b42129560648ff518ecbdfdf65a71",
+    "stand-v103-preflight.json": "64af8161c1915537d3dbc5c2c08acf60008082829ccaafea48a50d757bfab3ec",
+    "ui/wire-v103.jsonl": "6dee6e2a3b2895f056c5bdc612d49d13c95b3a56475aeeb5e4d478a843bd376c",
+    "ui/stand-v103.db": "3c65c5e669deaf29f6993768c9c5dbabfbfc4625cc890993c5c472851ba0c15a",
+    "runs/W1-E2E-03-B-v103-child-restraint/result.json": "1c0f9c490ba469ef94628eac3b7d400bd5aff52aa879948a47340de4f89fe55a",
+    "runs/W1-E2E-03-B-v103-child-restraint/steps.jsonl": "87af96c0ce5243c5ed440d10387a57d43f70b4e10766cc88c87668596e45893d",
+    "runs/W1-E2E-03-B-v103-child-restraint/shots/android-driver-child-refusal-case.png": "9505f768b8b34c6ec32a18f0f89bf5dc6d9f1a6834e14ecc2907935bcea72e97",
+    "runs/W1-E2E-03-B-v103-child-restraint/shots/pwa-fixture-driver-pwa-fixture-driver-publish-form.png": "aaa8e46744b6a55179502f1a3e406e2b3e469e687bff61a07130a66800af5dd3",
+    "runs/W1-E2E-03-B-v103-child-restraint/shots/pwa-p1-book-sheet.png": "c831580a58fa031afbd23626098fc07cb8f04eed3353eead9ea496a175f0b0d2",
+    "runs/W1-E2E-03-B-v103-child-restraint/shots/pwa-p1-pwa-child-group-ba-dark.png": "ebc42645cae82609b2c5e939393773a783ec07ac724408ea25565b07c4fde980",
+    "runs/W1-E2E-03-B-v103-child-restraint/shots/pwa-p1-pwa-child-group-ba-light.png": "6a4eeecba2a4229a06122331d421bc533d7683147de8cfa99bcbc53e1d1f5e87",
+    "runs/W1-E2E-03-B-v103-child-restraint/shots/pwa-p1-pwa-child-group-ru-dark.png": "0247c379bf00539386f1a743645ad78f44bf5e9ea5508f868960571e7d93585c",
+    "runs/W1-E2E-03-B-v103-child-restraint/shots/pwa-p1-pwa-child-group-ru-light.png": "998465e356f13ab6c20c89f737f7b9c493d7bc58c5e515b164a3f9b206d948d2",
+    "runs/W1-E2E-03-B-v103-child-restraint/shots/pwa-p1-search.png": "1362787c7ea7e932d0ec84981c610407edc115151ebffc6436e43eb73c71b655"
+  },
+  "final_pair_checks": {
+    "v118": {
+      "A": {
+        "checks": 108,
+        "publication_blocked": 430,
+        "same_publication_accepted": 509
+      },
+      "B": {
+        "checks": 104,
+        "publication_blocked": 998,
+        "same_publication_accepted": 1110
+      }
+    },
+    "v119": {
+      "A": {
+        "checks": 21,
+        "assistance_requested": 146,
+        "consent_saved_reply_lost": 225,
+        "original_price_rub": 510
+      },
+      "B": {
+        "checks": 21,
+        "assistance_requested": 469,
+        "consent_saved_reply_lost": 521,
+        "original_price_rub": 520
+      }
+    }
+  },
+  "field_follow_up": [
+    "Доступность безопасной точки и оборудование на реальном рейсе",
+    "Фактический вызов, восстановление связи и доставка уведомлений на физических устройствах",
+    "Работа дежурной поддержки с реальным обращением",
+    "Подтверждение новых башкирских формулировок носителем"
+  ],
+  "whole_mode_traceability": {
+    "profile": "rideshare",
+    "report": "traceability-rideshare-4ed8.json",
+    "report_sha256": "eb6c492e2e3c40f59ee3f5644ee3908349920b3c31e928e02c2099efdb6f6c36",
+    "accepted": false,
+    "open_checks": 22
+  },
+  "backup_snapshot": "2026-12-27_19-38-06_766077"
+}

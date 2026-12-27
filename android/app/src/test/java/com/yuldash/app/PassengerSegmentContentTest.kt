@@ -12,6 +12,8 @@ import java.io.File
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import com.yuldash.app.data.ChildRestraintCount
+import com.yuldash.app.data.RequestChildRestraintOffer
 import com.yuldash.app.data.RequestFeedDto
 import com.yuldash.app.data.parseResponseDto
 import org.json.JSONObject
@@ -97,6 +99,41 @@ class PassengerSegmentContentTest {
         compose.runOnIdle { assertEquals(true,bind.value);assertEquals(0,sends) }
         compose.onNodeWithText("Отправить предложение").performScrollTo().assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(1,sends) }
+    }
+
+    @Test fun childRestraintOfferRequiresAcknowledgementOfReviewedRide() {
+        val count = ChildRestraintCount(1, 0)
+        val request = request().copy(childSeat = true, childRestraintRequest = count)
+        val review = RequestChildRestraintOffer("version", 7, count, "Ургаза", "Бурибай", "Lada Vesta", 500)
+        val confirmed = mutableStateOf(false)
+        assertFalse(requestOfferReady(request.copy(childRestraintRequest = null), true, true))
+        assertFalse(requestOfferReady(request.copy(matchedRideId = null), true, true))
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                RequestOfferSheet(
+                    request, "500", "", "", false, {}, {}, {}, {},
+                    bindToRide = true, restraintOffer = review, restraintConfirmed = confirmed.value,
+                    onRestraintConfirmed = { confirmed.value = it },
+                )
+            }
+        }
+        compose.onNodeWithText("Lada Vesta").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Отправить предложение").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Подтверждаю подходящие кресла и бустеры в этой машине").performScrollTo().performClick()
+        compose.onNodeWithText("Отправить предложение").performScrollTo().assertIsEnabled()
+    }
+
+    @Test fun passengerCannotAcceptChildRestraintWithoutCurrentDriverPromise() {
+        val response = parseResponseDto(JSONObject("""
+            {"id":9,"ride_id":7,"request_seats":2,"child_seat":true,
+             "child_restraint_request":{"seats":1,"boosters":1},"child_restraint_confirmed":true,
+             "offer_version":"current","last_offer_by":"driver"}
+        """.trimIndent()))
+        assertEquals(ChildRestraintCount(1, 1), response.childRestraintRequest)
+        assertTrue(response.canAcceptChildRestraint)
+        assertFalse(response.copy(offerVersion = null).canAcceptChildRestraint)
+        assertFalse(response.copy(lastOfferBy = "passenger").canAcceptChildRestraint)
+        assertFalse(response.copy(childRestraintRequest = null).canAcceptChildRestraint)
     }
 
     @Test fun passengerSeesSegmentAndParentRideBeforeAcceptAndUnknownLegacyIsNotEnd() {

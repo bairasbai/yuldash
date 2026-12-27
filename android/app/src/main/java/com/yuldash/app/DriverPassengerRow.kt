@@ -58,6 +58,7 @@ internal fun PassengerRow(b: DriverBookingDto) {
                 BookingSegmentNote(b.pickupStop, b.dropoffStop, b.rideHasStops, b.fromCity, b.toCity,
                     pausedMeetingPoints = b.pausedMeetingPoints)
                 b.composition?.let { (travelers, baggageSeats) -> BookingCompositionSummary(travelers, baggageSeats) }
+                b.driverChildRestraint?.let { DriverRestraintNotice(it) }
             }
         }
         b.passengerRating?.let { rating ->
@@ -128,6 +129,16 @@ internal fun DriverMeetingProposal(
             ) { Text(appText("Оставить прежнее", "Иҫкене ҡалдырыу"), color = CanonMuted) }
         }
     }
+}
+
+@Composable
+internal fun PendingDriverBookingDetails(booking: DriverBookingDto) {
+    BookingSegmentNote(
+        booking.pickupStop, booking.dropoffStop, booking.rideHasStops, booking.fromCity, booking.toCity,
+        pausedMeetingPoints = booking.pausedMeetingPoints,
+    )
+    ManualBookingDriverDetails(booking)
+    PassengerMeetingPoint(booking)
 }
 
 /** RS-03 А: точное место встречи/высадки пассажира для водителя.

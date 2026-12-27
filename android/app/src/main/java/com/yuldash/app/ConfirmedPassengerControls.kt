@@ -69,7 +69,9 @@ internal fun ConfirmedPassengerControls(
     val opensAt = remember(terms) { terms.opensAtMs() }
     val legacyOpen by rememberNoShowOpen(opensAt)
     val call = terms.controlCall
-    val open = if (call == null) legacyOpen else call.started && rememberControlCallOpen(call.eligibleAtElapsedMs)
+    var holdNoShow by remember(bookingId, boardingOwner, call?.epoch) { mutableStateOf(true) }
+    val callOpen = rememberControlCallOpen(call?.eligibleAtElapsedMs)
+    val open = if (call == null) legacyOpen else call.started && !call.reviewPending && !holdNoShow && callOpen
     // «Подъезжаю» — не раньше чем за 30 минут до выезда (приёмка PR184); часы тикают, только пока ждём её.
     val arrivingAt = remember(terms) { if (terms.needsArriving) terms.arrivingOpensAtMs() else null }
     val arrivingOpen by rememberNoShowOpen(arrivingAt)
@@ -107,7 +109,7 @@ internal fun ConfirmedPassengerControls(
                         onChanged = onArrivalChanged,
                     )
                 } else {
-                    if (call?.started == false) return@AnimatedContent
+                    if (call != null && (!call.started || call.reviewPending || holdNoShow)) return@AnimatedContent
                     NoShowButton(
                         bookingId = bookingId,
                         send = onNoShow,
@@ -120,11 +122,13 @@ internal fun ConfirmedPassengerControls(
                 }
             }
         }
-        if (!terms.needsArriving && call?.started == false) {
-            ControlCallAction(bookingId, terms, blocked || marking, { terms = it })
+        if (!terms.needsArriving && call != null) {
+            ControlCallAction(bookingId, terms, blocked || marking, { terms = it },
+                expectedOwner = boardingOwner, onHoldNoShow = { holdNoShow = it })
         }
         AnimatedVisibility(
-            visible = slot != NoShowSlot.Ready && (terms.needsArriving || call?.started != false),
+            visible = slot != NoShowSlot.Ready && (terms.needsArriving ||
+                (call == null || (call.started && !call.reviewPending && !holdNoShow))),
             enter = fadeIn(tween(CanonMotion.NORMAL)) + expandVertically(tween(CanonMotion.NORMAL)),
             exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(tween(CanonMotion.NORMAL)),
         ) {

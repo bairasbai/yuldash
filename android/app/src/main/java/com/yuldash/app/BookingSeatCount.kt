@@ -58,7 +58,7 @@ internal fun LazyListScope.bookingSeatCountItem(ride: Ride, bookingId: Int?, sel
 
 @Composable
 internal fun BookingSeatCount(available: Int, selected: Int, price: Int, enabled: Boolean,
-                              onFindAnother: (() -> Unit)? = null, onChange: (Int) -> Unit) {
+                              onFindAnother: (() -> Unit)? = null, showPrice: Boolean = true, onChange: (Int) -> Unit) {
     AppCard {
         Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
             Text(appText("Количество мест", "Урындар һаны"), style = CanonBodyStrong, color = CanonText)
@@ -94,7 +94,7 @@ internal fun BookingSeatCount(available: Int, selected: Int, price: Int, enabled
                         )
                     }
                 }
-                AnimatedContent(targetState = price * selected, label = "bookingTotal") { total ->
+                if (showPrice) AnimatedContent(targetState = price * selected, label = "bookingTotal") { total ->
                     Text(
                         if (price == 0) appText("Цена по договорённости с водителем", "Хаҡты йөрөтөүсе менән килешеп билдәлә")
                         else appText("Итого: ", "Бөтәһе: ") + kopToRub(rideshareRubToKop(total)),

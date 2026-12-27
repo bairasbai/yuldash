@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.RequestFeedDto
+import com.yuldash.app.data.RequestChildRestraintOffer
+import com.yuldash.app.data.requestChildRestraintOffer
 import com.yuldash.app.data.ScannedFeed
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -121,29 +123,65 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
         )
     }
     target?.takeUnless { rideCategoryClosed(it.category, features) }?.let { request ->
+        val rideId = request.matchedRideId?.takeIf { bindToRide == true }
+        val offerPrice = price.toIntOrNull() ?: 0
+        val restraintCapability = if (request.childSeat || request.childRestraintRequest != null)
+            rememberRequestRestraintCapability(session) else null
+        val restraintEnabled = restraintCapability?.state == RequestRestraintState.Enabled
+        var restraintOffer by remember(session, ownerRole, request, rideId, price) { mutableStateOf<RequestChildRestraintOffer?>(null) }
+        var restraintLoading by remember(session, ownerRole, request, rideId, price) { mutableStateOf(false) }
+        var restraintFailure by remember(session, ownerRole, request, rideId, price) { mutableStateOf<Throwable?>(null) }
+        var restraintConfirmed by remember(session, ownerRole, request, rideId, price) { mutableStateOf(false) }
         AppModalBottomSheet(onDismissRequest = { if (!responding) target = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CanonSurface) {
             RequestOfferSheet(request, price, departureNote, comment, responding,
                 onPriceChange = { price = it.filter(Char::isDigit).take(6) },
                 onDepartureNoteChange = { departureNote = it.take(120) }, onCommentChange = { comment = it.take(300) },
                 bindToRide = bindToRide, onBindToRideChange = { if (!responding) bindToRide = it },
+                restraintOffer = restraintOffer, restraintLoading = restraintLoading, restraintFailure = restraintFailure,
+                restraintConfirmed = restraintConfirmed, restraintCapability = restraintCapability,
+                onRestraintConfirmed = { if (!responding && restraintOffer != null) restraintConfirmed = it },
+                onReviewRestraint = review@{
+                    if (rideId == null || !current() || responding || restraintLoading || !restraintEnabled ||
+                        request.childRestraintRequest == null) return@review
+                    restraintOffer = null
+                    restraintConfirmed = false
+                    restraintFailure = null
+                    restraintLoading = true
+                    scope.launch {
+                        val result = ApiClient.requestChildRestraintOffer(request.id, rideId, offerPrice, session)
+                        if (!current() || target != request) return@launch
+                        restraintLoading = false
+                        result.onSuccess { restraintOffer = it }.onFailure { restraintFailure = it }
+                    }
+                },
                 onSubmit = {
                     if (!current() || responding || target?.id != request.id || rideCategoryClosed(request.category) ||
-                        !requestOfferReady(request, bindToRide)) return@RequestOfferSheet
-                    val rideId = if (bindToRide == true) request.matchedRideId else null
+                        !requestOfferReady(request, bindToRide, restraintConfirmed && restraintOffer != null)) return@RequestOfferSheet
+                    val submittedRideId = request.matchedRideId?.takeIf { bindToRide == true }
+                    val submittedPrice = price.toIntOrNull() ?: 0
+                    val acknowledged = restraintOffer?.takeIf { restraintConfirmed && it.rideId == submittedRideId && it.price == submittedPrice }
+                    if (request.childRestraintRequest != null && (!restraintEnabled || acknowledged == null)) return@RequestOfferSheet
                     val capturedSession = session
                     responding = true
                     scope.launch {
                         if (!current() || session != capturedSession || target?.id != request.id) return@launch
                         if (rideCategoryClosed(request.category)) { responding = false; return@launch }
                         val details = listOf(departureNote.trim(), comment.trim()).filter(String::isNotBlank).joinToString(" · ")
-                        val result = ApiClient.respondToRequest(request.id, price.toIntOrNull() ?: 0, details, rideId)
+                        val result = ApiClient.respondToRequest(request.id, submittedPrice, details, submittedRideId, acknowledged, capturedSession)
                         if (!current() || session != capturedSession || target?.id != request.id) return@launch
                         responding = false
                         result.onSuccess { target = null; price = ""; departureNote = ""; comment = ""; tick++; Toast.makeText(ctx, sent, Toast.LENGTH_SHORT).show() }
                             .onFailure { e ->
-                                Toast.makeText(ctx, serverSaid(e, fail), Toast.LENGTH_LONG).show()
-                                if ((e as? com.yuldash.app.data.ApiException)?.status == 409) { target = null; tick++ }
+                                if (acknowledged != null) {
+                                    restraintOffer = null
+                                    restraintConfirmed = false
+                                    restraintFailure = e
+                                    tick++
+                                } else {
+                                    Toast.makeText(ctx, serverSaid(e, fail), Toast.LENGTH_LONG).show()
+                                    if ((e as? ApiException)?.status == 409) { target = null; tick++ }
+                                }
                             }
                     }
                 })

@@ -2,10 +2,13 @@ import { ApiError, apiCommand } from "./client";
 import { readBaggageSurchargeCapability } from "./baggageFareAgreement";
 import { CANCEL_REASONS, type BookingDetails, type BookingRow, type CancelReason } from "./bookings";
 import type { DetourKind } from "./bookingDetour";
+import { PROMISED_CHILD_RESTRAINT_MISSING, validChildRestraintVersion } from "../utils/childRestraint";
+import { driverStep, emitDriverAction } from "../utils/driverActions";
 import { commandFingerprint } from "../utils/commandFingerprint";
 import { finishTripPass, holdTripPassCancellation, releaseTripPassCancellation } from "../utils/offlineTripPass";
 import {
-  isCurrentBookingOwner, isPassengerBookingDecision, readDriverDecisions, reserveDriverDecision, resolveDriverDecision,
+  isCurrentBookingOwner, isPassengerBookingDecision, readDriverDecisions, readDriverStageCommands, relatedCommandBlocks,
+  reserveDriverDecision, resolveDriverDecision, type ChildRestraintAcknowledgement,
   type BookingCommandOwner, type BookingDecision, type BookingDecisionAction, type DriverBookingDecisionAction,
 } from "../utils/bookingCommandStore";
 
@@ -13,12 +16,13 @@ const RETRY_WINDOW = 24 * 60 * 60 * 1000;
 const statuses = ["pending", "confirmed", "onboard", "done", "cancelled"];
 const passengerCancellation = (action: BookingDecisionAction) => action === "passenger_cancel" || action === "passenger_cancel_shortfall";
 const scopeOf = (action: BookingDecisionAction) => action === "confirm" || action === "confirm_assisted" ||
-  action === "confirm_baggage_surcharge" ? "booking.confirm"
+  action === "confirm_baggage_surcharge" || action === "confirm_child_restraint" ? "booking.confirm"
   : action === "passenger_cancel_shortfall" ? "booking.detour_shortfall_cancel"
   : action === "passenger_shortfall_junction" ? "booking.detour_shortfall_junction" : "booking.cancel";
 const termsPattern = /^[a-f0-9]{64}$/;
 type DecisionBookingRow = BookingRow & { declined?: boolean; cancel_reason?: string; meeting_version?: number };
 type BookingState = Pick<DecisionBookingRow, "id" | "status" | "declined" | "contact_then_cancel" | "meeting_version">;
+export type PassengerCancellationReason = CancelReason | typeof PROMISED_CHILD_RESTRAINT_MISSING;
 export type PassengerCancellationStatus = "pending" | "confirmed";
 export interface PassengerCancellationTerms {
   owner: BookingCommandOwner;
@@ -26,6 +30,7 @@ export interface PassengerCancellationTerms {
   status: PassengerCancellationStatus;
   consequence: "early" | "late" | "driver_departed" | "no_penalty";
   termsKey: string;
+  promisedChildRestraintMeetingVersion?: number;
 }
 
 export interface ShortfallJunctionTerms {
@@ -39,7 +44,7 @@ export interface ShortfallJunctionTerms {
 }
 
 export type BookingDecisionOutcome = (
-  | { state: "applied"; booking: BookingState | null }
+  | { state: "applied"; booking: BookingState | null; promisedChildRestraintRefusal?: true }
   | { state: "unseen" | "rejected" | "closed_no_effect"; original?: ApiError; rejectionCode?: string }
 ) & { junctionDetails?: BookingDetails | null };
 
@@ -64,9 +69,23 @@ function bookingState(row: DecisionBookingRow, decision: BookingDecision, owner:
     ...(passenger ? { contact_then_cancel: decision.action === "passenger_cancel_shortfall" ? false : row.contact_then_cancel === true } : {}) };
 }
 
-function requestBody(decision: Pick<BookingDecision, "action" | "termsKey" | "reason" | "side">) {
+function requestBody(decision: Pick<BookingDecision,
+  "action" | "termsKey" | "reason" | "side" | "meetingVersion" | "childRestraintAcknowledgement">) {
   if (decision.action === "confirm") return undefined;
   if (decision.action === "confirm_assisted") return { boarding_assistance_seen: true };
+  if (decision.action === "confirm_child_restraint") {
+    const acknowledgement = decision.childRestraintAcknowledgement;
+    if (!validChildRestraintVersion(acknowledgement?.termsVersion) ||
+        typeof acknowledgement?.boardingAssistance !== "boolean") throw new BookingDecisionProblem("storage");
+    return {
+      child_restraint_confirmed: true, expected_terms_version: acknowledgement.termsVersion,
+      ...(acknowledgement.boardingAssistance && { boarding_assistance_seen: true }),
+    };
+  }
+  if (decision.action === "child_restraint_refusal") {
+    if (!validChildRestraintVersion(decision.meetingVersion)) throw new BookingDecisionProblem("storage");
+    return { reason: PROMISED_CHILD_RESTRAINT_MISSING, expected_meet_version: decision.meetingVersion };
+  }
   if (!decision.termsKey || !termsPattern.test(decision.termsKey)) throw new BookingDecisionProblem("storage");
   if (decision.action === "confirm_baggage_surcharge") return { version: decision.termsKey, capacity_confirmed: true };
   if (decision.action === "passenger_shortfall_junction") {
@@ -78,6 +97,10 @@ function requestBody(decision: Pick<BookingDecision, "action" | "termsKey" | "re
     return { terms_key: decision.termsKey };
   }
   const reason = decision.action === "passenger_cancel" ? decision.reason : "";
+  if (reason === PROMISED_CHILD_RESTRAINT_MISSING) {
+    if (!validChildRestraintVersion(decision.meetingVersion)) throw new BookingDecisionProblem("storage");
+    return { reason, expected_terms_key: decision.termsKey, expected_meet_version: decision.meetingVersion };
+  }
   if (reason !== "" && !CANCEL_REASONS.some(option => option.code === reason)) throw new BookingDecisionProblem("storage");
   return { reason, expected_terms_key: decision.termsKey };
 }
@@ -106,7 +129,7 @@ async function readJunctionDetails(
 
 async function settleDecision(
   owner: BookingCommandOwner, decision: BookingDecision, result: BookingDecisionOutcome, signal: AbortSignal,
-) {
+): Promise<BookingDecisionOutcome> {
   if (!isCurrentBookingOwner(owner)) throw new BookingDecisionProblem("stale");
   try {
     if (decision.action === "passenger_shortfall_junction" && result.state !== "unseen") {
@@ -118,7 +141,8 @@ async function settleDecision(
     } else if (result.state === "applied" && (result.booking?.status === "done" || result.booking?.status === "cancelled" ||
         (passengerCancellation(decision.action) && result.booking === null))) {
       if (!await finishTripPass(owner, decision.bookingId)) throw new BookingDecisionProblem("storage");
-    } else if (passengerCancellation(decision.action) && (result.state === "rejected" || result.state === "closed_no_effect")) {
+    } else if ((passengerCancellation(decision.action) || decision.action === "child_restraint_refusal") &&
+        (result.state === "rejected" || result.state === "closed_no_effect")) {
       if (!await releaseTripPassCancellation(owner, decision.bookingId, decision.key)) throw new BookingDecisionProblem("storage");
     }
   } catch (error) {
@@ -129,6 +153,8 @@ async function settleDecision(
   if (!await resolveDriverDecision(owner, decision, result.state === "unseen" ? "unknown" : result.state)) {
     throw new BookingDecisionProblem("stale");
   }
+  if (result.state === "applied" && decision.action === "passenger_cancel" &&
+      decision.reason === PROMISED_CHILD_RESTRAINT_MISSING) return { ...result, promisedChildRestraintRefusal: true };
   return result;
 }
 
@@ -166,33 +192,43 @@ export async function checkDriverDecision(
         ? { state: view.state, rejectionCode: view.result_code } : { state: view.state };
     } else throw new Error("Unexpected driver decision receipt");
   }
-  return settleDecision(owner, existing, result, signal);
+  const settled = await settleDecision(owner, existing, result, signal);
+  if (existing.action === "child_restraint_refusal" && settled.state === "applied" && settled.booking?.status === "cancelled") {
+    emitDriverAction(existing.bookingId, true);
+  }
+  return settled;
 }
 
 async function sendDecision(
   owner: BookingCommandOwner, decision: BookingDecision, signal: AbortSignal,
 ): Promise<BookingDecisionOutcome> {
+  const driverRefusal = decision.action === "child_restraint_refusal";
+  if (driverRefusal && relatedCommandBlocks(await readDriverStageCommands(owner), decision.bookingId, "stages")) {
+    throw new BookingDecisionProblem("pending");
+  }
   const snap = await commandFingerprint(scopeOf(decision.action), decision.bookingId, requestBody(decision));
   if (snap.payloadHash !== decision.hash) throw new BookingDecisionProblem("storage");
-  if (isPassengerBookingDecision(decision.action)) {
+  if (driverRefusal || isPassengerBookingDecision(decision.action)) {
     signal.throwIfAborted();
     const hold = await holdTripPassCancellation(owner, decision.bookingId, decision.key).catch(() => "blocked");
     if (hold === "closed" || !isCurrentBookingOwner(owner)) throw new BookingDecisionProblem("stale");
     if (hold !== "held") throw new BookingDecisionProblem("storage");
     signal.throwIfAborted();
   }
-  const endpoint = decision.action === "confirm_baggage_surcharge" ? "confirm-baggage-surcharge"
+  const endpoint = decision.action === "confirm_child_restraint" ? "confirm-child-restraint"
+    : decision.action === "confirm_baggage_surcharge" ? "confirm-baggage-surcharge"
     : decision.action === "confirm_assisted" ? "confirm-boarding-assistance"
     : decision.action === "confirm" ? "confirm" : decision.action === "passenger_cancel_shortfall" ? "cancel-detour-shortfall"
     : decision.action === "passenger_shortfall_junction" ? "choose-detour-shortfall-junction" : "cancel";
   const path = "/bookings/" + decision.bookingId + "/commands/v1/" + endpoint;
   let booking: BookingState;
   try {
-    booking = bookingState(await apiCommand<DecisionBookingRow>(path, owner, {
+    const send = async () => bookingState(await apiCommand<DecisionBookingRow>(path, owner, {
       method: "POST", signal, body: snap.wireBody, key: decision.key,
       oneShot: decision.action === "confirm_baggage_surcharge" || decision.action === "passenger_cancel_shortfall" ||
         decision.action === "passenger_shortfall_junction",
     }), decision, owner);
+    booking = driverRefusal ? await driverStep(decision.bookingId, true, send) : await send();
   } catch (error) {
     if (signal.aborted) throw error;
     const refusal = error instanceof ApiError ? error : undefined;
@@ -218,31 +254,51 @@ export async function repeatDriverDecision(
 }
 
 export async function decideDriverBooking(
-  owner: BookingCommandOwner, bookingId: number, action: DriverBookingDecisionAction, signal: AbortSignal, baggageVersion?: string,
+  owner: BookingCommandOwner, bookingId: number, action: DriverBookingDecisionAction, signal: AbortSignal,
+  details?: string | ChildRestraintAcknowledgement,
 ): Promise<BookingDecisionOutcome> {
   if (!Number.isSafeInteger(bookingId) || bookingId <= 0) throw new BookingDecisionProblem("storage");
   const saved = (await readDriverDecisions(owner)).find(row => row.bookingId === bookingId);
   if (saved && isPassengerBookingDecision(saved.action)) throw new BookingDecisionProblem("changed");
-  if (saved?.state === "unknown" || saved?.state === "applied") return checkDriverDecision(owner, saved, false, signal);
+  if (saved?.state === "unknown" || (saved?.state === "applied" &&
+      (action !== "child_restraint_refusal" || saved.action === action))) {
+    return checkDriverDecision(owner, saved, false, signal);
+  }
 
   let termsKey: string | undefined;
-  if (action === "confirm_baggage_surcharge") {
+  let meetingVersion: number | undefined;
+  let childRestraintAcknowledgement: ChildRestraintAcknowledgement | undefined;
+  if (action === "confirm_child_restraint") {
+    if (!details || typeof details === "string") throw new BookingDecisionProblem("changed");
+    childRestraintAcknowledgement = details;
+  } else if (action === "confirm_baggage_surcharge") {
+    const baggageVersion = typeof details === "string" ? details : undefined;
     if (baggageVersion === undefined || !termsPattern.test(baggageVersion)) throw new BookingDecisionProblem("changed");
     if (!await readBaggageSurchargeCapability(owner, signal)) throw new BookingDecisionProblem("unsupported");
     termsKey = baggageVersion;
-  } else if (action === "decline") {
+  } else if (action === "decline" || action === "child_restraint_refusal") {
     const actor = await apiCommand<{ role: string }>(
       "/bookings/" + bookingId + "/role", owner, { method: "GET", signal },
     );
     if (actor.role !== "driver") throw new BookingDecisionProblem("changed");
-    const preview = await apiCommand<{ booking_status: string; terms_key: string }>(
+    const preview = await apiCommand<{
+      booking_status: string; terms_key: string; child_restraint_refusal_available?: boolean; meeting_version?: number;
+    }>(
       "/bookings/" + bookingId + "/cancel-preview", owner, { method: "GET", signal },
     );
-    if (preview.booking_status !== "pending") throw new BookingDecisionProblem("changed");
-    termsKey = preview.terms_key;
+    if (action === "child_restraint_refusal") {
+      if (preview.booking_status !== "confirmed" || preview.child_restraint_refusal_available !== true ||
+          !validChildRestraintVersion(preview.meeting_version)) throw new BookingDecisionProblem("changed");
+      meetingVersion = preview.meeting_version;
+    } else {
+      if (preview.booking_status !== "pending") throw new BookingDecisionProblem("changed");
+      termsKey = preview.terms_key;
+    }
   }
-  const snap = await commandFingerprint(scopeOf(action), bookingId, requestBody({ action, termsKey }));
-  const decision = await reserveDriverDecision(owner, bookingId, action, snap.payloadHash, saved?.key, termsKey);
+  const restraint = { meetingVersion, childRestraintAcknowledgement };
+  const snap = await commandFingerprint(scopeOf(action), bookingId, requestBody({ action, termsKey, ...restraint }));
+  const decision = await reserveDriverDecision(owner, bookingId, action, snap.payloadHash, saved?.key, termsKey,
+    undefined, undefined, restraint);
   if (!decision) throw new BookingDecisionProblem("stale");
   return sendDecision(owner, decision, signal);
 }
@@ -306,7 +362,10 @@ export async function preparePassengerCancellation(
     if (typeof preview.terms_key !== "string" || !termsPattern.test(preview.terms_key)) throw new BookingDecisionProblem("storage");
     return { owner, bookingId, status, consequence: "no_penalty", termsKey: preview.terms_key };
   }
-  const preview = await apiCommand<{ booking_status: string; consequence: string; terms_key: string }>(
+  const preview = await apiCommand<{
+    booking_status: string; consequence: string; terms_key: string;
+    promised_child_restraint_refusal_available?: boolean; meeting_version?: number;
+  }>(
     path + "/cancel-preview", owner, { method: "GET", signal },
   );
   const { consequence } = preview;
@@ -314,11 +373,15 @@ export async function preparePassengerCancellation(
     throw new BookingDecisionProblem("changed");
   }
   if (!termsPattern.test(preview.terms_key)) throw new BookingDecisionProblem("storage");
-  return { owner, bookingId, status, consequence, termsKey: preview.terms_key };
+  const meetingVersion = preview.meeting_version;
+  const promisedChildRestraintMeetingVersion = status === "confirmed" &&
+    preview.promised_child_restraint_refusal_available === true && validChildRestraintVersion(meetingVersion)
+    ? meetingVersion : undefined;
+  return { owner, bookingId, status, consequence, termsKey: preview.terms_key, promisedChildRestraintMeetingVersion };
 }
 
 export async function cancelPassengerBooking(
-  owner: BookingCommandOwner, terms: PassengerCancellationTerms, reason: CancelReason, signal: AbortSignal,
+  owner: BookingCommandOwner, terms: PassengerCancellationTerms, reason: PassengerCancellationReason, signal: AbortSignal,
 ): Promise<BookingDecisionOutcome> {
   if (terms.owner.namespace !== owner.namespace || terms.owner.generation !== owner.generation || terms.owner.userId !== owner.userId) {
     throw new BookingDecisionProblem("stale");
@@ -331,8 +394,14 @@ export async function cancelPassengerBooking(
   }
   if (saved?.state === "unknown") throw new BookingDecisionProblem("changed");
   const action = terms.consequence === "no_penalty" ? "passenger_cancel_shortfall" : "passenger_cancel";
-  const snapshot = await commandFingerprint(scopeOf(action), bookingId, requestBody({ action, termsKey, reason }));
-  const decision = await reserveDriverDecision(owner, bookingId, action, snapshot.payloadHash, saved?.key, termsKey, reason);
+  const promisedRefusal = reason === PROMISED_CHILD_RESTRAINT_MISSING;
+  const meetingVersion = promisedRefusal ? terms.promisedChildRestraintMeetingVersion : undefined;
+  if (promisedRefusal && (action !== "passenger_cancel" || terms.status !== "confirmed" || !validChildRestraintVersion(meetingVersion))) {
+    throw new BookingDecisionProblem("changed");
+  }
+  const snapshot = await commandFingerprint(scopeOf(action), bookingId, requestBody({ action, termsKey, reason, meetingVersion }));
+  const decision = await reserveDriverDecision(owner, bookingId, action, snapshot.payloadHash, saved?.key, termsKey,
+    reason, undefined, promisedRefusal ? { meetingVersion } : undefined);
   if (!decision) throw new BookingDecisionProblem("stale");
   return sendDecision(owner, decision, signal);
 }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.BOOKING_CHILD_RESTRAINT_UNAVAILABLE
 import com.yuldash.app.data.BOOKING_COMPOSITION_UNAVAILABLE
 import com.yuldash.app.data.BOOKING_BAGGAGE_UNAVAILABLE
 import com.yuldash.app.data.BookingCommandApi
@@ -28,6 +29,7 @@ import com.yuldash.app.data.BookingCreatedDto
 import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.bookingCompositionCounts
 import com.yuldash.app.data.restorePublicCompositionWire
+import com.yuldash.app.data.restoreRoadwayBookingWire
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -49,7 +51,8 @@ internal class BookingRecoveryState(val generation: Long) {
     val preparedRetry: PreparedBookingRequest? get() =
         preparedRequest?.takeIf { retry && slot?.key == it.key && slot?.rideId == it.rideId }
     val needsOriginalBody: Boolean get() = retry &&
-        (slot?.bookingTerms?.let { it.forAnother || it.hasComposition } == true) && preparedRetry == null
+        (slot?.bookingTerms?.let { it.forAnother || it.hasComposition || it.childRestraintMode != null || it.roadwayPin } == true) &&
+        preparedRetry == null
     val canSubmit: Boolean get() = !loading && !needsFreshTerms && !needsOriginalBody &&
         knownBooking?.status.let { it == null || it == "cancelled" }
     val guardianPhoneRejected: Boolean get() = !loading && when (problem) {
@@ -62,7 +65,8 @@ internal class BookingRecoveryState(val generation: Long) {
         slot = saved
         if (preparedRetry == null) {
             preparedRequest = saved?.let { command ->
-                restorePublicCompositionWire(command)?.let { PreparedBookingRequest(command.rideId, command.key, it) }
+                (restorePublicCompositionWire(command) ?: restoreRoadwayBookingWire(command))
+                    ?.let { PreparedBookingRequest(command.rideId, command.key, it) }
             }
         }
     }
@@ -103,7 +107,8 @@ internal class BookingRecoveryState(val generation: Long) {
     private fun requireFreshTerms(code: String?) {
         if (code in setOf("price_changed", "ride_terms_changed", "booking_mode_changed", "codriver_confirmation_required",
             "codriver_booking_unavailable", "seats_not_enough", "booking_traveler_women_only",
-            "booking_traveler_no_minors", "pay_method_not_accepted", "ride_boarding_closed", BOOKING_COMPOSITION_UNAVAILABLE)) requireFreshTerms()
+            "booking_traveler_no_minors", "pay_method_not_accepted", "ride_boarding_closed", "child_restraint_stock_unavailable",
+            "child_restraint_capacity_taken", BOOKING_COMPOSITION_UNAVAILABLE)) requireFreshTerms()
     }
 
     fun requireFreshTerms() {
@@ -207,6 +212,14 @@ internal fun BookingRecoveryActions(
                 composition?.let { (travelers, baggage) -> BookingCompositionSummary(travelers, baggage) }
             }
             baggageFare?.let { BaggageFareAmounts(it.sectionRubles, it.baggageRubles, it.detourRubles, it.totalRubles) }
+            if (state.retry) slot?.bookingTerms?.childRestraintMode?.let { mode ->
+                ChildRestraintNotice(mode)
+                prepared?.let { request ->
+                    val body = JSONObject(request.wireBody)
+                    com.yuldash.app.data.readChildRestraintCount(body.optJSONObject("child_restraint_request"))
+                        ?.let { ChildRestraintCountsText(it) }
+                }
+            }
             state.knownBooking?.let { booking ->
                 TextButton(onClick = { ApiClient.runIfCurrentSession(state.generation) { if (active()) onOpen(booking) } },
                     modifier = Modifier.heightIn(min = 48.dp), enabled = !busy && !state.loading) {
@@ -286,8 +299,12 @@ internal fun guardianPhoneBookingError(): String =
 
 @Composable
 private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? = null): String = if (
+    code?.startsWith("roadway_pin_") == true
+) roadwayPinMessage(code) else if (
     code == BOOKING_BAGGAGE_UNAVAILABLE
 ) appText("Согласование доплаты за багаж пока недоступно.", "Багаж өсөн өҫтәмә хаҡты килешеү әлегә мөмкин түгел.") else if (
+    code == BOOKING_CHILD_RESTRAINT_UNAVAILABLE
+) childRestraintUnavailableText() else if (
     code == BOOKING_COMPOSITION_UNAVAILABLE
 ) bookingCompositionUnavailableText() else if (
     code == "booking_boarding_assistance_unavailable"
@@ -319,6 +336,9 @@ private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? 
         "ride_boarding_closed" -> appText("Водитель закрыл посадку на этот рейс.", "Йөрөтөүсе был рейсҡа ултыртыуҙы япты.")
         "seats_not_enough" -> appText("На этом участке не хватило мест.", "Был участкала урындар етмәне.")
         "front_seat_taken" -> appText("Переднее место уже занято.", "Алғы урын инде алынған.")
+        "child_restraint_driver_confirmation_unavailable", "child_restraint_stock_unavailable",
+        "child_restraint_capacity_taken", "child_restraint_request_count" ->
+            checkNotNull(childRestraintRejectionText(code))
         "guardian_phone_invalid" -> guardianPhoneBookingError()
         "booking_traveler_conflict" -> appText("У тебя уже есть бронь с другими данными пассажира.",
             "Һинең юлсы мәғлүмәттәре икенсе булған бронең бар.")

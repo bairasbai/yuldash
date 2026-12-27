@@ -21,6 +21,9 @@ import { IconCheck, IconClock } from "../components/Icons";
 import { track } from "../analytics";
 import { serverDate } from "../utils/serverTime";
 import { minDateTimeNow } from "../utils/dateInput";
+import type { ChildRestraintCount } from "../api/bookings";
+import { validChildRestraintCount } from "../utils/childRestraint";
+import { RequestRestraintEditor, RestraintOfferStatus, useRestraintOfferCapability } from "../components/RequestChildRestraint";
 
 /** ISO → значение для <input type="datetime-local"> (локальное время). */
 function isoToLocal(iso?: string | null): string {
@@ -48,6 +51,9 @@ export default function EditRequestScreen() {
   const [seats, setSeats] = useState(1);
   const [maxPrice, setMaxPrice] = useState("");
   const [comment, setComment] = useState("");
+  const restraintCapability = useRestraintOfferCapability();
+  const [restraint, setRestraint] = useState<ChildRestraintCount | null>(null);
+  const [restraintChanged, setRestraintChanged] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -77,6 +83,8 @@ export default function EditRequestScreen() {
           setSeats(req.seats || 1);
           setMaxPrice(req.max_price != null && req.max_price > 0 ? String(req.max_price) : "");
           setComment(req.comment || "");
+          setRestraint(req.child_restraint_request ?? null);
+          setRestraintChanged(false);
           setStatus("ready");
         })
         .catch((e) => {
@@ -93,7 +101,10 @@ export default function EditRequestScreen() {
     return () => ac.abort();
   }, [load]);
 
-  const canSubmit = from.trim().length > 0 && to.trim().length > 0 && !busy;
+  const restraintReady = !restraintChanged || restraintCapability.state === "on" &&
+    (restraint === null || validChildRestraintCount(restraint) && restraint.seats + restraint.boosters > 0 && restraint.seats + restraint.boosters <= seats);
+  const countFits = !restraint || restraint.seats + restraint.boosters <= seats;
+  const canSubmit = from.trim().length > 0 && to.trim().length > 0 && !busy && restraintReady && countFits;
 
   async function submit() {
     if (!canSubmit || !row) return;
@@ -101,6 +112,7 @@ export default function EditRequestScreen() {
     setError(null);
     // Шлём только изменившееся — RequestEditIn меняет ровно присланное.
     const body: RequestEditInput = {};
+    if (restraintChanged && row.can_request_child_restraint === true) body.child_restraint_request = restraint;
     if (from.trim() !== row.from_city) body.from_city = from.trim();
     if (to.trim() !== row.to_city) body.to_city = to.trim();
     const newWhen = when ? new Date(when).toISOString() : null;
@@ -257,6 +269,13 @@ export default function EditRequestScreen() {
           </label>
         </div>
 
+        {row?.can_request_child_restraint === true && <>
+          <RestraintOfferStatus capability={restraintCapability} />
+          <RequestRestraintEditor value={restraint} seats={seats}
+            legacy={row.child_seat && !row.child_restraint_request && !restraintChanged}
+            disabled={busy || restraintCapability.state !== "on"}
+            onChange={value => { setRestraint(value); setRestraintChanged(true); }} />
+        </>}
         <label className="field">
           <span className="field__label">{appText("Комментарий", "Аңлатма")}</span>
           <textarea

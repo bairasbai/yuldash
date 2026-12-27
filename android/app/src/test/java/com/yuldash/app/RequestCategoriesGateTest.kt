@@ -57,9 +57,7 @@ class RequestCategoriesGateTest {
 
     @Test
     fun `форма заявки берёт список через requestCategories и сбрасывает закрытую категорию`() {
-        val form = File("src/main/java/com/yuldash/app/AccessibilityScreens.kt").readText()
-            .substringAfter("internal fun CreatePassengerRequestScreen(")
-            .substringBefore("internal fun passengerRequestValid")
+        val form = File("src/main/java/com/yuldash/app/CreatePassengerRequestScreen.kt").readText()
         assertTrue("список категорий формы не проходит через гейт посылок", form.contains("val categories = requestCategories(features)"))
         assertTrue("флаги должны быть живыми, а не снимком", form.contains("val features = rememberFeatures()"))
         assertTrue(

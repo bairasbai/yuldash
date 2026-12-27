@@ -29,6 +29,7 @@ import { SubHeader } from "./ConsentsScreen";
 import { IconBolt, IconCheck, IconRequest, IconTrash } from "../components/Icons";
 import { priceLabel } from "../utils/format";
 import BargainTrail from "../components/BargainTrail";
+import { ResponseRestraintPromise } from "../components/RequestChildRestraint";
 import ResponseRouteNote from "../components/ResponseRouteNote";
 import { track } from "../analytics";
 
@@ -98,6 +99,7 @@ export default function DriverResponsesScreen() {
   const myTurn = rows.filter((r) => r.can_accept || r.can_counter).length;
 
   async function accept(r: ResponseItem) {
+    if (r.child_seat || r.child_restraint_request != null) return;
     if (busyId || inFlight.current || !current()) return;
     inFlight.current = true;
     const ac = new AbortController(); acting.current = ac;
@@ -303,6 +305,10 @@ export default function DriverResponsesScreen() {
                   )}
 
                   <ResponseRouteNote response={r} />
+                  <ResponseRestraintPromise response={r} />
+                  {(r.child_seat || r.child_restraint_request != null) && <p role="status">{appText(
+                    "Устройства и цену подтверждает владелец заявки. Дождись его решения.",
+                    "Ҡулайламаларҙы һәм хаҡты ғариза хужаһы раҫлай. Уның ҡарарын көт.")}</p>}
                   <BargainTrail
                     history={parseBargainHistory(r.bargain_history)}
                     mine="driver"
@@ -383,7 +389,7 @@ export default function DriverResponsesScreen() {
                             type="button"
                             className="btn-primary"
                             onClick={() => accept(r)}
-                            disabled={busyId !== null}
+                            disabled={busyId !== null || r.child_seat || r.child_restraint_request != null}
                           >
                             <IconCheck size={16} />{" "}
                             {travelerOffer?.responseId === r.id

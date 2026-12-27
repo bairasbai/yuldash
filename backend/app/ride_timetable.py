@@ -51,6 +51,16 @@ def boarding_minutes(ride, entry=None) -> list[int]:
     return minutes if isinstance(minutes, list) and _valid(ride, minutes, entry) else []
 
 
+def roadway_pickup_at(booking) -> datetime | None:
+    terms = getattr(booking, "roadway_pin", None)
+    return datetime.fromisoformat(terms["pickup"]["scheduled_at"]).replace(tzinfo=None) if terms is not None else None
+
+
+def roadway_has_pin(booking, role: str) -> bool:
+    terms = getattr(booking, "roadway_pin", None)
+    return terms is not None and terms[role]["kind"] == "roadway_stop"
+
+
 def confirmed_pickup_time(ride, departure: datetime | None, stop: str | None, offsets: list[int], entry=None) -> datetime | None:
     """Use the confirmed timetable. Older bookings on routes with stops may have no chosen stop."""
     if departure is None:

@@ -28,8 +28,10 @@ def close_overdue_batch(
     # SQLite ignores FOR UPDATE. Take the writer lock before reading candidates.
     if connection.dialect.name == "sqlite":
         connection.exec_driver_sql("BEGIN IMMEDIATE")
+    # A dispute can outlive the ride. Recheck it in both writes after acquiring the locks.
+    outside_review = Booking.control_call_review_pending.is_(False)
     unclosed = select(Booking.id).where(
-        Booking.ride_id == Ride.id,
+        Booking.ride_id == Ride.id, outside_review,
         or_(Booking.status.in_(_CANCELLABLE_BOOKINGS), and_(Ride.status == RideStatus.done, Booking.status == BookingStatus.onboard)),
     ).exists()
     ride_ids = connection.execute(select(Ride.id).where(
@@ -57,10 +59,10 @@ def close_overdue_batch(
     closed_rides = select(Ride.id).where(*overdue, Ride.status.in_((RideStatus.done, RideStatus.expired)))
     completed_rides = select(Ride.id).where(*overdue, Ride.status == RideStatus.done)
     connection.execute(update(Booking).where(
-        Booking.ride_id.in_(completed_rides), Booking.status.in_(_COMPLETABLE_BOOKINGS),
+        Booking.ride_id.in_(completed_rides), Booking.status.in_(_COMPLETABLE_BOOKINGS), outside_review,
     ).values(status=BookingStatus.done))
     cancelled = connection.execute(update(Booking).where(
-        Booking.ride_id.in_(closed_rides), Booking.status.in_(_CANCELLABLE_BOOKINGS),
+        Booking.ride_id.in_(closed_rides), Booking.status.in_(_CANCELLABLE_BOOKINGS), outside_review,
     ).values(
         status=BookingStatus.cancelled,
         cancelled_at=func.coalesce(Booking.cancelled_at, now),

@@ -1844,9 +1844,12 @@ internal fun RequestPreviewCard(
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    var respondOpen by remember { mutableStateOf(false) }
-    var price by remember { mutableStateOf("") }
-    var comment by remember { mutableStateOf("") }
+    val session by ApiClient.sessionChanges.collectAsState()
+    var respondOpen by remember(req.id, session) { mutableStateOf(false) }
+    var responding by remember(req.id, session) { mutableStateOf(false) }
+    var respondError by remember(req.id, session) { mutableStateOf<Throwable?>(null) }
+    var price by remember(req.id, session) { mutableStateOf("") }
+    var comment by remember(req.id, session) { mutableStateOf("") }
     // Тексты тостов считаем заранее — appText @Composable, внутри scope.launch его звать нельзя.
     val sentMsg = appText("Отклик отправлен", "Яуап ебәрелде")
     val failMsg = appText("Не удалось отправить. Повтори.", "Ебәреп булманы. Ҡабатла.")
@@ -1877,7 +1880,11 @@ internal fun RequestPreviewCard(
             if (meta.isNotBlank()) Text(meta, color = CanonMuted, fontSize = 12.sp)
             if (req.comment.isNotBlank()) Text(req.comment, color = CanonMutedStrong, fontSize = 12.sp, lineHeight = 17.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Button(
+                if (req.childSeat) Text(
+                    appText("Для заявки с креслом откликнись из списка заявок пассажиров.",
+                        "Ултырғыс кәрәккән заявкаға юлсылар заявкалары исемлегенән яуап бир."),
+                    modifier = Modifier.weight(1f), style = CanonCaption, color = CanonMuted,
+                ) else Button(
                     onClick = { respondOpen = true },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
@@ -1888,9 +1895,9 @@ internal fun RequestPreviewCard(
         }
     }
 
-    if (respondOpen) {
+    if (respondOpen && !req.childSeat) {
         AlertDialog(
-            onDismissRequest = { respondOpen = false },
+            onDismissRequest = { if (!responding) respondOpen = false },
             title = { Text(appText("Отклик на заявку", "Заявкаға яуап")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1898,6 +1905,7 @@ internal fun RequestPreviewCard(
                     OutlinedTextField(
                         value = price,
                         onValueChange = { v -> price = v.filter { it.isDigit() }.take(7) },
+                        enabled = !responding,
                         label = { Text(appText("Цена, ₽", "Хаҡ, ₽")) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number)
@@ -1905,23 +1913,33 @@ internal fun RequestPreviewCard(
                     OutlinedTextField(
                         value = comment,
                         onValueChange = { comment = it.take(RIDE_COMMENT_MAX) },   // сервер принимает 2000
+                        enabled = !responding,
                         label = { Text(appText("Комментарий (необяз.)", "Аңлатма (мәжбүри түгел)")) },
                         minLines = 2
                     )
+                    respondError?.let { Text(serverSaid(it, failMsg), style = CanonCaption, color = CanonMuted) }
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val rid = req.id; val p = price.toIntOrNull() ?: 0; val c = comment.trim()
+                TextButton(enabled = !responding, onClick = {
+                    if (responding || req.childSeat || !ApiClient.isCurrentSession(session)) return@TextButton
+                    val offeredPrice = price.toIntOrNull() ?: 0
+                    val message = comment.trim()
+                    responding = true
+                    respondError = null
                     scope.launch {
-                        ApiClient.respondToRequest(rid, p, c)
-                            .onSuccess { Toast.makeText(ctx, sentMsg, Toast.LENGTH_SHORT).show() }
-                            .onFailure { Toast.makeText(ctx, serverSaid(it, failMsg), Toast.LENGTH_LONG).show() }
+                        val result = ApiClient.respondToRequest(req.id, offeredPrice, message, owner = session)
+                        if (!ApiClient.isCurrentSession(session)) return@launch
+                        responding = false
+                        result.onSuccess {
+                            Toast.makeText(ctx, sentMsg, Toast.LENGTH_SHORT).show()
+                            respondOpen = false
+                            onClose()
+                        }.onFailure { respondError = it }
                     }
-                    respondOpen = false; onClose()
                 }) { Text(appText("Отправить", "Ебәреү"), color = CanonGreen2, fontWeight = FontWeight.Bold) }
             },
-            dismissButton = { TextButton(onClick = { respondOpen = false }) { Text(appText("Отмена", "Баш тартыу"), color = CanonMuted) } }
+            dismissButton = { TextButton(enabled = !responding, onClick = { respondOpen = false }) { Text(appText("Отмена", "Баш тартыу"), color = CanonMuted) } }
         )
     }
 }

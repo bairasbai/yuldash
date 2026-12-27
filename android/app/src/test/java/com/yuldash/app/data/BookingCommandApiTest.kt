@@ -118,6 +118,98 @@ class BookingCommandApiTest {
         assertEquals(bytes, repeat.body.readUtf8())
     }
 
+    @Test fun childRestraintCapabilityIsPublicAndAbsentOnLegacyServers() = runBlocking {
+        BookingCommandApi.savedBookingCommands(generation()).getOrThrow()
+        assertEquals("/me", request().path)
+        for ((response, available) in listOf(
+            MockResponse().setBody("""{"child_restraint":true}""") to true,
+            MockResponse().setBody("""{"child_restraint":"true"}""") to false,
+            MockResponse().setResponseCode(404) to false,
+        )) {
+            server.enqueue(response)
+            assertEquals(available, ApiClient.bookingChildRestraintCapabilities(generation()).getOrThrow().choice)
+            val probe = request()
+            assertEquals("/bookings/capabilities", probe.path)
+            assertNull(probe.getHeader("Authorization"))
+        }
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(ApiClient.bookingChildRestraintCapabilities(generation()).isFailure)
+        assertEquals("/bookings/capabilities", request().path)
+    }
+
+    @Test fun selectedChildRestraintCannotFallBackWhenCapabilityDisappears() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"traveler_name":true}"""))
+        val failure = ApiClient.bookWithStatus(73, 1, expectedTermsVersion = 0,
+            childRestraintMode = BookingChildRestraintMode.Own).exceptionOrNull() as CommandIntent.Failure
+        assertEquals(BOOKING_CHILD_RESTRAINT_UNAVAILABLE, failure.rejectionCode)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/capabilities", request().path)
+        assertEquals(2, server.requestCount)
+        assertTrue(BookingCommandApi.savedBookingCommands(generation()).getOrThrow().isEmpty())
+
+        assertTrue(ApiClient.bookWithStatus(73, 1,
+            childRestraintMode = BookingChildRestraintMode.Own).isFailure)
+        assertTrue(ApiClient.bookWithStatus(73, 1, expectedTermsVersion = -1,
+            childRestraintMode = BookingChildRestraintMode.Own).isFailure)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun childRestraintForAnotherRepeatsItsPrivateBodyOnlyFromTheOriginalForm() = runBlocking {
+        var prepared: PreparedBookingRequest? = null
+        server.enqueue(MockResponse().setBody("""{"child_restraint":true,"traveler_name":true,"boarding_assistance":true}"""))
+        server.enqueue(MockResponse().setResponseCode(405))
+        val failure = ApiClient.bookWithStatus(73, 1, expectedTermsVersion = 4, travelerName = "Айгөл",
+            boardingAssistance = true, childRestraintMode = BookingChildRestraintMode.Own,
+            onPrepared = { key, wire -> prepared = PreparedBookingRequest(73, key, wire) },
+        ).exceptionOrNull() as CommandIntent.Failure
+        assertEquals(CommandIntent.Problem.Unknown, failure.problem)
+        assertEquals(BOOKING_CHILD_RESTRAINT_UNAVAILABLE, failure.rejectionCode)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/capabilities", request().path)
+        val first = request()
+        val wire = first.body.readUtf8()
+        assertEquals(BOOKING_CHILD_RESTRAINT_PATH, first.path)
+        val json = JSONObject(wire)
+        assertEquals("own", json.getString("child_restraint_mode"))
+        assertEquals("Айгөл", json.getString("traveler_name"))
+        assertTrue(json.getBoolean("boarding_assistance"))
+        assertEquals(4L, json.getLong("expected_terms_version"))
+        val saved = slot()
+        assertNull(saved.bookingTerms?.publicCompositionWire)
+        assertEquals(BookingChildRestraintMode.Own, saved.bookingTerms?.childRestraintMode)
+        val raw = RuntimeEnvironment.getApplication().getSharedPreferences("yuldash_booking_commands", 0)
+            .all.values.filterIsInstance<String>().single { it.contains(saved.key) }
+        assertTrue(raw.contains("child_restraint_mode"))
+        assertFalse(raw.contains("traveler_name"))
+        assertFalse(raw.contains("Айгөл"))
+        assertFalse(raw.contains("public_composition_wire"))
+
+        val originalForm = BookingRecoveryState(generation()).apply { failed(failure, prepared) }
+        val original = checkNotNull(originalForm.preparedRetry)
+        assertEquals(wire, original.wireBody)
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        assertTrue(BookingCommandApi.repeatPrepared(73, original.wireBody, generation(), original.key).isFailure)
+        val repeated = request()
+        assertEquals(BOOKING_CHILD_RESTRAINT_PATH, repeated.path)
+        assertEquals(first.getHeader("Idempotency-Key"), repeated.getHeader("Idempotency-Key"))
+        assertEquals(wire, repeated.body.readUtf8())
+
+        startBookingCommandSession(server)
+        val restored = slot()
+        assertEquals("/me", request().path)
+        val afterRestart = BookingRecoveryState(generation()).apply { restore(restored) }
+        assertTrue(afterRestart.needsOriginalBody)
+        assertFalse(afterRestart.canSubmit)
+        assertNull(afterRestart.preparedRetry)
+        assertTrue(ApiClient.bookWithStatus(73, 1, previousKey = restored.key, retry = true, expectedTermsVersion = 4,
+            travelerName = "Айгөл", boardingAssistance = true, childRestraintMode = BookingChildRestraintMode.NotNeeded).isFailure)
+        assertTrue(ApiClient.bookWithStatus(73, 1, previousKey = restored.key, retry = true, expectedTermsVersion = 4,
+            travelerName = "Айгөл", boardingAssistance = true).isFailure)
+        assertTrue(ApiClient.bookWithStatus(73, 1, previousKey = restored.key, retry = true, expectedTermsVersion = 5,
+            travelerName = "Айгөл", boardingAssistance = true, childRestraintMode = BookingChildRestraintMode.Own).isFailure)
+        assertEquals(5, server.requestCount)
+    }
+
     @Test fun lostReplyAndRestartKeepExactKeyAndReturnActualCancellation() = runBlocking {
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         val failure = ApiClient.bookWithStatus(73, 2, pickupStop = "Өфө").exceptionOrNull() as CommandIntent.Failure

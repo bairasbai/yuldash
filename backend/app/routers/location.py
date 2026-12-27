@@ -13,6 +13,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy.orm import load_only
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
 
@@ -22,6 +23,7 @@ from ..antifraud import TrackGuard
 from ..db import engine
 from ..livepos import livepos_set, ride_driver_set
 from ..models import Block, Booking, BookingStatus, InstantOrder, InstantOrderStatus, ParcelDelivery, Ride
+from ..ride_control_call import review_hides_trip
 from ..security import authenticate_ws
 from ..ws_guard import watch_ws_access
 from ..logs import log
@@ -373,6 +375,11 @@ class _Пора:
                     self.кончилась = True
                     self.причина = "Boarding corrected"
                     return False
+            if review_hides_trip(b, r):
+                self._да = False
+                self._закрыть_в = None
+                self._не_раньше = _monotonic() + PRE_TRIP_RECHECK_SEC
+                return False
             if b is not None and r is not None and _заблокированы(s, b.passenger_id, r.driver_id):
                 if _пишем_без_пересылки(s, b, r, self._я):
                     # Заблокировали «в пути»: точку машины пишем дальше для ссылки близким и SOS,
@@ -412,6 +419,22 @@ class _Пора:
         return self._да
 
 
+def _trip_frame_allowed(booking_id: int) -> bool:
+    """Положительный кэш окна не даёт права пересылать после сверки.
+
+    Другой воркер может потерять толчок Redis. Читаем только поля допуска
+    перед прямой передачей, как резервная подача машины читает свежую бронь.
+    """
+    with Session(engine) as session:
+        row = session.exec(select(Booking, Ride).join(Ride, Ride.id == Booking.ride_id).where(
+            Booking.id == booking_id, Booking.status.in_((BookingStatus.confirmed, BookingStatus.onboard)),
+        ).options(
+            load_only(Booking.control_call_review_pending, Booking.control_call_review_continued, Booking.status),
+            load_only(Ride.status),
+        )).first()
+        return row is not None and not review_hides_trip(*row)
+
+
 def _trip_location_has_valid_accuracy(payload: dict) -> bool:
     if "accuracy" not in payload:
         return True
@@ -429,6 +452,18 @@ def _trip_location_frame(пора: _Пора, role: str, lat, lng, bearing, ts) 
         frame["visible_for_ms"] = remaining_ms
         frame["visible_until_ms"] = int(пора._закрыть_в * 1000)
     return frame
+
+
+class _TripLocationSubscription:
+    """Redis и резервная подача могут доставить точку уже после смены допуска."""
+
+    def __init__(self, websocket: WebSocket, booking_id: int):
+        self.websocket = websocket
+        self.booking_id = booking_id
+
+    async def send_json(self, data: dict) -> None:
+        if await run_in_threadpool(_trip_frame_allowed, self.booking_id):
+            await self.websocket.send_json(data)
 
 
 @router.websocket("/ws/trip/{booking_id}/location")
@@ -487,6 +522,8 @@ async def trip_location(websocket: WebSocket, booking_id: int):
     send_key = (-booking_id * 2 - 1) if role == "driver" else (-booking_id * 2)
     пора = _Пора(booking_id, user_id, initial_onboard_at=initial_onboard_at, initial_undo_id=initial_undo_id)
 
+    subscription = _TripLocationSubscription(websocket, booking_id)
+
     def _ещё_можно(s2: Session) -> bool:
         b = s2.get(Booking, booking_id)
         r = s2.get(Ride, b.ride_id) if b else None
@@ -498,17 +535,17 @@ async def trip_location(websocket: WebSocket, booking_id: int):
             # Толчок блокировки мог не дойти (чужой воркер без Redis) — сторож сам переводит канал
             # водителя в «только запись»: не закрывает, а снимает с приёма и пересылки.
             пора.только_запись = True
-            manager.disconnect(recv_key, websocket)
+            manager.disconnect(recv_key, subscription)
             return True
         return False
 
-    manager.register(recv_key, websocket)
+    manager.register(recv_key, subscription)
     # Сторож открытого канала (волна 141): право читать проверяется по часам, а не по тому,
     # шлёт ли этот человек кадры. Тот, кто только СЛУШАЕТ чужие координаты, раньше
     # не перепроверялся никогда — вышел из аккаунта, а поток координат шёл дальше.
     страж = await watch_ws_access(
         websocket, token, _ещё_можно,
-        on_close=lambda: manager.disconnect(recv_key, websocket),
+        on_close=lambda: manager.disconnect(recv_key, subscription),
     )
     guard = TrackGuard(user_id)   # анти-телепорт (B8-3): фейковые скачки не ретранслируем
     msgs = 0
@@ -517,7 +554,7 @@ async def trip_location(websocket: WebSocket, booking_id: int):
     # Решение «слать или нет» — по правилам ЭТОЙ брони и этого пассажира (`пора` — его собственный
     # `_Пора`, с толчками): отмена или блокировка — точка перестаёт идти сразу. Водителю ничего
     # нового не уходит: это его же точка, а точку пассажирки этот поток не трогает.
-    подача = asyncio.create_task(_машина_пассажиру(websocket, booking_id, пора)) if role == "passenger" else None
+    подача = asyncio.create_task(_машина_пассажиру(subscription, booking_id, пора)) if role == "passenger" else None
     try:
         while True:
             data = await websocket.receive_text()
@@ -551,7 +588,7 @@ async def trip_location(websocket: WebSocket, booking_id: int):
                     await websocket.close(code=1008, reason=пора.причина)
                     break
                 if пора.только_запись:
-                    manager.disconnect(recv_key, websocket)
+                    manager.disconnect(recv_key, subscription)
 
                 write_ride = role == "driver" and _рейс_идёт(depart_at)
                 # Качество измерения не зависит от окна. Счётчик антифрода по-прежнему
@@ -563,6 +600,8 @@ async def trip_location(websocket: WebSocket, booking_id: int):
                     count_teleports=is_live or write_ride,
                 )
                 if accepted:
+                    if is_live:
+                        is_live = await run_in_threadpool(_trip_frame_allowed, booking_id)
                     bearing = _bearing(payload.get("bearing"))
                     if role == "driver":
                         if is_live:
@@ -584,7 +623,7 @@ async def trip_location(websocket: WebSocket, booking_id: int):
         if подача is not None:
             подача.cancel()     # поток машины живёт ровно столько, сколько канал
         страж.cancel()          # сторож живёт ровно столько, сколько канал
-        manager.disconnect(recv_key, websocket)   # снятие регистрации при любом выходе
+        manager.disconnect(recv_key, subscription)   # снятие регистрации при любом выходе
 
 
 def _машина_для(booking_id: int, пора: "_Пора"):
@@ -608,7 +647,7 @@ def _машина_для(booking_id: int, пора: "_Пора"):
         return driver_point_for_booking(s, b, r)
 
 
-async def _машина_пассажиру(websocket: WebSocket, booking_id: int, пора: "_Пора") -> None:
+async def _машина_пассажиру(subscription: _TripLocationSubscription, booking_id: int, пора: "_Пора") -> None:
     """Поток машины в канал пассажира, пока канал открыт (см. `_машина_для`)."""
     последняя = None
     try:
@@ -616,7 +655,7 @@ async def _машина_пассажиру(websocket: WebSocket, booking_id: int
             await asyncio.sleep(CAR_FEED_SEC)
             поз = _машина_для(booking_id, пора)
             if пора.кончилась:
-                await websocket.close(code=1008, reason=пора.причина)
+                await subscription.websocket.close(code=1008, reason=пора.причина)
                 return
             if not поз:
                 continue
@@ -628,7 +667,7 @@ async def _машина_пассажиру(websocket: WebSocket, booking_id: int
             )
             if frame is not None:
                 последняя = метка
-                await websocket.send_text(json.dumps(frame))
+                await subscription.send_json(frame)
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001 — поток машины вторичен: канал и его сторож живут дальше

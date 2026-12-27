@@ -121,6 +121,7 @@ internal fun rememberDriverActivePassengerBookings(
                                 boardingActions = boardingActions,
                                 bookingDecisionBlocked = { bookingDecisionBlocked(b.bookingId) },
                                 stageDecisions = driverStageDecisions,
+                                childRestraintRefusalAvailable = b.childRestraintRefusalAvailable,
                                 boardingUndoDeadlineElapsedMs = b.boardingUndoDeadlineElapsedMs,
                                 meetingVersion = b.meetingVersion,
                                 onArrivalChanged = onRefusalChanged,

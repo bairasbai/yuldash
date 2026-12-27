@@ -23,6 +23,7 @@ import {
 import type { Ride } from "../api/rides";
 import RideCard from "../components/RideCard";
 import RideSheet from "../components/RideSheet";
+import { canAcceptRestraintOffer, ResponseRestraintPromise, RestraintOfferStatus, useRestraintOfferCapability } from "../components/RequestChildRestraint";
 import BargainTrail from "../components/BargainTrail";
 import ResponseRouteNote from "../components/ResponseRouteNote";
 import { LoadingList, ErrorState } from "../components/States";
@@ -35,6 +36,7 @@ import RequestTravelerForm from "../components/RequestTravelerForm";
 
 export default function RequestResponsesScreen() {
   const { appText, lang } = useLang();
+  const restraintCapability = useRestraintOfferCapability();
   const ru = lang !== "ba";
   const navigate = useNavigate();
   const { id } = useParams();
@@ -124,6 +126,8 @@ export default function RequestResponsesScreen() {
   }, [requestId, generation]);
 
   async function accept(response: ResponseItem) {
+    if ((response.child_seat || response.child_restraint_request != null) &&
+        (restraintCapability.state !== "on" || !canAcceptRestraintOffer(response))) return;
     const responseId = response.id;
     if (!current() || actionBusy.current) return;
     actionBusy.current = true;
@@ -266,6 +270,8 @@ export default function RequestResponsesScreen() {
 
                   {/* Торг: дорожка ходов + чей сейчас ход. Один ход — дорожка не рисуется. */}
                   <ResponseRouteNote response={r} />
+                  <ResponseRestraintPromise response={r} />
+                  {(r.child_seat || r.child_restraint_request != null) && <RestraintOfferStatus capability={restraintCapability} />}
                   <BargainTrail
                     history={parseBargainHistory(r.bargain_history)}
                     mine="passenger"
@@ -352,7 +358,9 @@ export default function RequestResponsesScreen() {
                         type="button"
                         className="btn-primary"
                         onClick={() => r.can_confirm_traveler ? setTravelerFor(r.id) : accept(r)}
-                        disabled={busy || (!r.can_accept && !r.can_confirm_traveler)}
+                        disabled={busy || (!r.can_accept && !r.can_confirm_traveler) ||
+                          ((r.child_seat || r.child_restraint_request != null) &&
+                            (restraintCapability.state !== "on" || !canAcceptRestraintOffer(r)))}
                       >
                         {accepting === r.id
                           ? appText("Принимаем…", "Ҡабул итәбеҙ…")

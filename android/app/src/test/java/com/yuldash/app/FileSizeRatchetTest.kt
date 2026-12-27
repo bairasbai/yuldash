@@ -30,13 +30,13 @@ class FileSizeRatchetTest {
         "ProfileScreen.kt" to 4679,   // 03.12.2026 (V5.2): редактор поездки перенесён в RideEditDialog.kt; 01.11.2026 (RS-03 А/Б): +21 — пометка точки встречи в карточке заявки, карточка предложения смены места у водителя и колбэк ответа (отрисовка — DriverPassengerRow.kt); 24.10.2026: −13 — текст окна «Снять поездку?» уехал в RideCancelWarning.kt, потолок опущен; 23.10.2026: −81 — оценка пассажира водителем уехала в DriverPassengerRow.kt (PassengerStarsRating), потолок опущен; 16.10.2026: +9 — флаг такси в кабинетах (волна 1) и «Открыть поездку» в «Едут с тобой»; 14.10.2026: +4 — опции мест (UI — SeatOptions.kt)
         // 13.10.2026: чат поездки уехал в TripChatState.kt / TripChatScreen.kt — потолок опущен до нового размера.
         "BookingActiveTripScreen.kt" to 3400,   // 13.11.2026: окно ссылки перенесено в BookingShareSheet.kt. 01.11.2026 (RS-03 А/Б): +42 — блок точек встречи при создании (UI — MeetingPointPicker.kt), команды смены места с CAS, роль пассажира у saveTripPass (код посадки — только пассажиру); 24.10: −31 — удаление паспорта и окно его повтора уехали в CancelledInTransit.kt (ActiveTripTerminalCleanup), потолок опущен; 23.10: код посадки (#192) и выбор числа мест (#189) вынесены; 17.10: нижняя панель — в ActiveTripDecisionBar.kt, посадка — в RideshareBoarding.kt; 16.10: маршрутная карточка вынесена
-        "RidesRequestsChatScreens.kt" to 3252,   // 23.10.2026: −110 — экран откликов на заявку (обёртка с границей входа) уехал в RequestResponsesScreen.kt, потолок опущен; 13.10.2026: +2 — запись после «Разрешить» (withResumed)
+        "RidesRequestsChatScreens.kt" to 3195,   // 23.10.2026: −110 — экран откликов на заявку (обёртка с границей входа) уехал в RequestResponsesScreen.kt, потолок опущен; 13.10.2026: +2 — запись после «Разрешить» (withResumed)
         "ParcelsScreen.kt" to 3044,
         "YuldashApp.kt" to 2718,   // 13.11.2026: нижнее меню и оболочка вкладок перенесены в HomeShell.kt. 01.11.2026 (RS-03 А): +9 — состояние точек встречи брони (сейвер — data/MeetingPointDto.kt, UI — MeetingPointPicker.kt) и их передача в bookWithStatus
         "CourierScreen.kt" to 2553,
         "SecondaryScreens.kt" to 1961,   // 27.12.2026 — модерация водителей вынесена в AdminDriversScreen.kt
         "MapScreen.kt" to 2224,   // 16.10.2026: ряд из 12 чипов → 4 вопроса, условия — в NearbyFiltersPanel.kt; −9 мёртвых импортов
-        "AccessibilityScreens.kt" to 2150,   // 13.10.2026: +1 — импорт withResumed для того же фикса микрофона
+        "AccessibilityScreens.kt" to 2020,   // 13.10.2026: +1 — импорт withResumed для того же фикса микрофона
         "TaxiTripScreen.kt" to 1629,
         "FairnessScreens.kt" to 1612,   // 14.10.2026: +1 — initialType у FileIncidentDialog (разбор «Пассажир не вышел» сразу с типом)
         "LoginScreen.kt" to 1330,

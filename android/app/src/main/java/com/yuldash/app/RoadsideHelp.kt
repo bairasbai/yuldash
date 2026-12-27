@@ -13,7 +13,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,24 +21,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import com.yuldash.app.data.ApiClient
-import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * «Застрял на трассе» — ОДИН блок на все три сценария: попутка, такси, доставка.
- *
- * Уровень мягче красного SOS: не «спасите», а «машина встала, минус двадцать, приезжайте».
- * Доверенным контактам уходит SMS с координатами, поддержка Юлдаша видит сигнал в ленте.
- *
- * Почему общий файл. Кнопка жила двумя независимыми копиями (попутка и такси) с разными
- * текстами и разным поведением после отправки, а у курьера её не было вовсе — при том что
- * сервер её принимал с 2026-08-06, то есть нажать было негде. Аудит 2026-08-06: третья копия
- * не появится, потому что копий больше нет.
- *
- * @param key       объект, к которому привязан сигнал (id брони/заказа/посылки) — сброс состояния
- *                  при смене объекта, иначе «помощь позвана» переезжает на следующую поездку.
- * @param send      как отправить сигнал: даём координаты, получаем результат.
+ * «Застрял на трассе» — мягкий сигнал помощи для попутки, такси и доставки.
+ * Обёртка хранит форму у своего блока. Попутка держит её выше прокручиваемой строки,
+ * чтобы обновление списка не закрыло диалог и не потеряло подтверждение.
  */
 @Composable
 fun RoadsideHelpAction(
@@ -50,153 +40,170 @@ fun RoadsideHelpAction(
     send: suspend (Double?, Double?, Long) -> Result<ApiClient.RoadsideResult>,
 ) {
     val generation = remember { ownerGeneration ?: ApiClient.queueSessionGeneration() }
-    val session by ApiClient.sessionChanges.collectAsState()
-    if (session != generation || !ApiClient.isCurrentSession(generation) ||
-        (ownerGeneration != null && ownerGeneration != generation)) return
-    key(key, generation) { RoadsideHelpContent(modifier, generation, isCurrentParent, send) }
+    if (ownerGeneration != null && ownerGeneration != generation) return
+    val action = rememberRoadsideHelpState(key, generation, isCurrentParent) ?: return
+    RoadsideHelpControl(action, modifier)
+    RoadsideHelpDialog(action, send)
 }
 
 @Composable
-private fun RoadsideHelpContent(
-    modifier: Modifier, generation: Long, isCurrentParent: () -> Boolean,
+internal fun rememberRoadsideHelpState(
+    target: Any?,
+    generation: Long,
+    isCurrentParent: () -> Boolean,
+): RoadsideHelpState? {
+    val session by ApiClient.sessionChanges.collectAsState()
+    if (session != generation || !ApiClient.isCurrentSession(generation)) return null
+    return key(target, generation) {
+        val scope = rememberCoroutineScope()
+        val currentParent by rememberUpdatedState(isCurrentParent)
+        remember { RoadsideHelpState(generation, scope) { currentParent() } }
+    }
+}
+
+internal class RoadsideHelpState(
+    private val generation: Long,
+    private val scope: CoroutineScope,
+    private val isCurrentParent: () -> Boolean,
+) {
+    private var openingVersion = 0
+    var confirmation by mutableStateOf<Int?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var result by mutableStateOf<ApiClient.RoadsideResult?>(null)
+        private set
+
+    private fun isCurrent() = scope.isActive && ApiClient.isCurrentSession(generation) && isCurrentParent()
+
+    private fun commit(action: () -> Unit) {
+        ApiClient.runIfCurrentSession(generation) { if (isCurrent()) action() }
+    }
+
+    fun open() = commit {
+        if (!busy && result == null && confirmation == null) confirmation = ++openingVersion
+    }
+
+    fun dismiss(opening: Int) = commit {
+        if (!busy && confirmation == opening) confirmation = null
+    }
+
+    fun submit(
+        opening: Int,
+        send: suspend (Double?, Double?, Long) -> Result<ApiClient.RoadsideResult>,
+        onFailure: (Throwable) -> Unit,
+    ) {
+        var point: Pair<Double?, Double?>? = null
+        commit {
+            if (!busy && result == null && confirmation == opening) {
+                busy = true
+                point = LocationPrefs.lastLat to LocationPrefs.lastLng
+            }
+        }
+        val (lat, lng) = point ?: return
+        scope.launch(Dispatchers.Main.immediate) {
+            try {
+                if (!isCurrent()) return@launch
+                send(lat, lng, generation)
+                    .onSuccess { receipt ->
+                        commit {
+                            result = receipt
+                            confirmation = null
+                        }
+                    }
+                    .onFailure { commit { onFailure(it) } }
+            } finally {
+                busy = false
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RoadsideHelpControl(action: RoadsideHelpState, modifier: Modifier = Modifier) {
+    val result = action.result
+    if (result == null) {
+        RoadsideHelpButton(sending = action.busy, sent = false, onClick = action::open, modifier = modifier)
+        return
+    }
+    Surface(color = CanonWarnBg, shape = CanonItemShape, modifier = modifier) {
+        Text(
+            when {
+                result.deliveryUnconfirmed -> appText(
+                    "Сигнал уже сохранён в Юлдаш. Доставка сообщений не подтверждена. Позвони 112 и близким, если можешь.",
+                    "Сигнал Юлдашта һаҡланған. Хәбәрҙәрҙең барып етеүе раҫланмаған. Мөмкин булһа, 112-гә һәм яҡындарыңа шылтырат.",
+                )
+                result.notified > 0 -> appText(
+                    "Сигнал сохранён в Юлдаш. Попробуем отправить сообщение близким. Если можешь, позвони им и 112 сам.",
+                    "Сигнал Юлдашта һаҡланды. Яҡындарыңа хәбәр ебәреп ҡарайбыҙ. Мөмкин булһа, уларға һәм 112-гә үҙең шылтырат.",
+                )
+                result.contactsTotal == 0 -> appText(
+                    "Сигнал сохранён в Юлдаш. Близких в списке нет — добавь их " +
+                        "в «Доверенных», чтобы в следующий раз им тоже ушло SMS.",
+                    "Сигнал Юлдашта һаҡланды. Яҡындар исемлектә юҡ — уларҙы " +
+                        "«Ышаныслы кешеләр»гә өҫтә, киләһе юлы SMS уларға ла китһен.",
+                )
+                else -> appText(
+                    "Сигнал сохранён в Юлдаш. Сообщение близким сейчас не " +
+                        "уходит — позвони им сам, если можешь.",
+                    "Сигнал Юлдашта һаҡланды. Яҡындарға хәбәр хәҙер китмәй — " +
+                        "мөмкин булһа, үҙең шылтырат.",
+                )
+            },
+            color = CanonWarn,
+            style = CanonCaption,
+            modifier = Modifier.fillMaxWidth().padding(CanonSpace.md),
+        )
+    }
+}
+
+@Composable
+internal fun RoadsideHelpDialog(
+    action: RoadsideHelpState,
     send: suspend (Double?, Double?, Long) -> Result<ApiClient.RoadsideResult>,
 ) {
-    val scope = rememberCoroutineScope()
-    val currentParent by rememberUpdatedState(isCurrentParent)
-    fun isCurrent() = scope.isActive && ApiClient.isCurrentSession(generation) && currentParent()
-    fun commit(action: () -> Unit) { ApiClient.runIfCurrentSession(generation) { if (isCurrent()) action() } }
-    val ctx = LocalContext.current
-    var confirm by remember { mutableStateOf(false) }
-    var openingVersion by remember { mutableIntStateOf(0) }
-    var busy by remember { mutableStateOf(false) }
-    var sent by remember { mutableStateOf(false) }
-    // Скольким близким реально уйдёт SMS. -1 = ещё не отправляли.
-    var notified by remember { mutableIntStateOf(-1) }
-    // Сколько доверенных заведено всего. Нужен, чтобы отличить «звать некого» от
-    // «есть кого, но сообщение не уйдёт»: человеку на трассе это разные новости (волна 184).
-    var contactsTotal by remember { mutableIntStateOf(0) }
-    var deliveryUnconfirmed by remember { mutableStateOf(false) }
+    val opening = action.confirmation ?: return
+    val context = LocalContext.current
     val failMsg = appText(
         "Не удалось подтвердить отправку. Проверь связь, повтори сигнал или позвони 112 и близким, если можешь.",
         "Ебәрелеүҙе раҫлап булманы. Бәйләнеште тикшер, сигналды ҡабатла йәки, мөмкин булһа, 112-гә һәм яҡындарыңа шылтырат.",
     )
-
-    // Отправлено → спокойное подтверждение, которое НЕ исчезает (в отличие от всплывашки):
-    // человек в стрессе на трассе должен видеть, что помощь действительно вызвана.
-    if (sent) {
-        Surface(color = CanonWarnBg, shape = CanonItemShape, modifier = modifier) {
+    AlertDialog(
+        onDismissRequest = { action.dismiss(opening) },
+        containerColor = CanonSurface,
+        title = {
             Text(
-                // Текст по факту, а не по замыслу (волна 122). Раньше здесь всегда стояло
-                // «близкие получили твои координаты» — даже когда доверенных контактов человек
-                // не заводил и SMS не ушло НИКОМУ. Курьер на трассе в минус двадцать читал это
-                // и переставал звонить сам.
-                when {
-                    deliveryUnconfirmed -> appText(
-                        "Сигнал уже сохранён в Юлдаш. Доставка сообщений не подтверждена. Позвони 112 и близким, если можешь.",
-                        "Сигнал Юлдашта һаҡланған. Хәбәрҙәрҙең барып етеүе раҫланмаған. Мөмкин булһа, 112-гә һәм яҡындарыңа шылтырат.",
-                    )
-                    notified > 0 -> appText(
-                        "Сигнал сохранён в Юлдаш. Попробуем отправить сообщение близким. Если можешь, позвони им и 112 сам.",
-                        "Сигнал Юлдашта һаҡланды. Яҡындарыңа хәбәр ебәреп ҡарайбыҙ. Мөмкин булһа, уларға һәм 112-гә үҙең шылтырат.",
-                    )
-                    // Доверенных нет вовсе — звать было некого, и это поправимо на будущее.
-                    contactsTotal == 0 -> appText(
-                        "Сигнал сохранён в Юлдаш. Близких в списке нет — добавь их " +
-                            "в «Доверенных», чтобы в следующий раз им тоже ушло SMS.",
-                        "Сигнал Юлдашта һаҡланды. Яҡындар исемлектә юҡ — уларҙы " +
-                            "«Ышаныслы кешеләр»гә өҫтә, киләһе юлы SMS уларға ла китһен.",
-                    )
-                    // Доверенные есть, а сообщение им не уйдёт (волна 184). Раньше человек
-                    // видел здесь «близкие получили твои координаты» и переставал звонить сам.
-                    else -> appText(
-                        "Сигнал сохранён в Юлдаш. Сообщение близким сейчас не " +
-                            "уходит — позвони им сам, если можешь.",
-                        "Сигнал Юлдашта һаҡланды. Яҡындарға хәбәр хәҙер китмәй — " +
-                            "мөмкин булһа, үҙең шылтырат.",
-                    )
-                },
-                color = CanonWarn,
-                style = CanonCaption,
-                modifier = Modifier.fillMaxWidth().padding(CanonSpace.md),
+                appText("Позвать помощь?", "Ярҙам саҡырырғамы?"),
+                color = CanonText, fontWeight = FontWeight.Bold,
             )
-        }
-        return
-    }
-
-    RoadsideHelpButton(
-        sending = busy,
-        sent = false,
-        onClick = { commit { if (!busy && !sent && !confirm) { openingVersion++; confirm = true } } },
-        modifier = modifier,
+        },
+        text = {
+            Text(
+                appText(
+                    "Отправим сигнал в Юлдаш. Если место доступно, приложим его. Если угрожает опасность — звони 112.",
+                    "Юлдашҡа сигнал ебәрәбеҙ. Урын билдәле булһа, уны ла өҫтәйбеҙ. Хәүеф янаһа — 112-гә шылтырат.",
+                ),
+                color = CanonMuted, style = CanonCaption,
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = !action.busy, onClick = {
+                action.submit(opening, send) {
+                    android.widget.Toast.makeText(context, serverSaid(it, failMsg), android.widget.Toast.LENGTH_LONG).show()
+                }
+            }) {
+                Text(
+                    appText("Позвать помощь", "Ярҙам саҡырыу"),
+                    color = CanonWarn, fontWeight = FontWeight.Bold,
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !action.busy, onClick = { action.dismiss(opening) }) {
+                Text(appText("Отмена", "Кире алыу"), color = CanonMuted)
+            }
+        },
     )
-
-    if (confirm) {
-        val opening = openingVersion
-        AlertDialog(
-            onDismissRequest = { commit { if (!busy && openingVersion == opening) confirm = false } },
-            containerColor = CanonSurface,
-            title = {
-                Text(
-                    appText("Позвать помощь?", "Ярҙам саҡырырғамы?"),
-                    color = CanonText, fontWeight = FontWeight.Bold,
-                )
-            },
-            text = {
-                Text(
-                    appText(
-                        "Отправим сигнал в Юлдаш. Если место доступно, приложим его. Если угрожает опасность — звони 112.",
-                        "Юлдашҡа сигнал ебәрәбеҙ. Урын билдәле булһа, уны ла өҫтәйбеҙ. Хәүеф янаһа — 112-гә шылтырат.",
-                    ),
-                    color = CanonMuted, style = CanonCaption,
-                )
-            },
-            confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    var accepted = false
-                    var lat: Double? = null
-                    var lng: Double? = null
-                    commit {
-                        if (confirm && openingVersion == opening && !busy && !sent) {
-                            busy = true; accepted = true
-                            lat = LocationPrefs.lastLat; lng = LocationPrefs.lastLng
-                        }
-                    }
-                    if (accepted) scope.launch(Dispatchers.Main.immediate) {
-                        if (!isCurrent()) return@launch
-                        try {
-                            send(lat, lng, generation)
-                            .onSuccess { r ->
-                                commit {
-                                    notified = r.notified
-                                    contactsTotal = r.contactsTotal
-                                    deliveryUnconfirmed = r.deliveryUnconfirmed
-                                    sent = true
-                                    confirm = false
-                                }
-                            }
-                            .onFailure {
-                                commit {
-                                    android.widget.Toast
-                                    .makeText(ctx, serverSaid(it, failMsg), android.widget.Toast.LENGTH_LONG)
-                                    .show()
-                                }
-                            }
-                        } finally { commit { busy = false } }
-                    }
-                }) {
-                    Text(
-                        appText("Позвать помощь", "Ярҙам саҡырыу"),
-                        color = CanonWarn, fontWeight = FontWeight.Bold,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { commit { if (!busy && openingVersion == opening) confirm = false } }) {
-                    Text(appText("Отмена", "Кире алыу"), color = CanonMuted)
-                }
-            },
-        )
-    }
 }
 
 /**
