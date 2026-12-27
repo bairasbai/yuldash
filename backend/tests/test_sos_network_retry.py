@@ -307,8 +307,10 @@ def test_keyed_sos_keeps_rate_budget_and_can_replay_after_window(client, emergen
     monkeypatch.setattr(RateLimitMiddleware, "_get_redis", lambda self: None)
     original = RateLimitMiddleware._over_mem
     advance = [0]
-    monkeypatch.setattr(RateLimitMiddleware, "_over_mem", lambda self, store, key, limit, now:
-                        original(self, store, key, limit, now + advance[0]))
+    def advance_window(self, store, key, limit, now, *, overflow=None):
+        return original(self, store, key, limit, now + advance[0], overflow=overflow)
+
+    monkeypatch.setattr(RateLimitMiddleware, "_over_mem", advance_window)
     local = FastAPI()
     local.include_router(safety.router)
     local.add_middleware(RateLimitMiddleware)

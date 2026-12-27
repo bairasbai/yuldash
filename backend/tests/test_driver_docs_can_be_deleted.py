@@ -9,10 +9,21 @@
 по которому проверяли, уже нет.
 """
 
+import pytest
 from sqlmodel import Session, select
 
+from app import account, storage
 from app.db import engine
 from app.models import DriverProfile, User, UserRole
+
+
+@pytest.fixture(autouse=True)
+def local_docs_storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(storage, "MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setattr(storage, "PRIVATE_DIR", str(tmp_path / "private"))
+    local = storage.LocalStorage()
+    monkeypatch.setattr(account, "get_storage", lambda: local)
+    return local
 
 
 def _driver_with_docs(user_factory, name: str, **overrides):
@@ -31,12 +42,24 @@ def _driver_with_docs(user_factory, name: str, **overrides):
     return u
 
 
-def test_documents_are_removed_together_with_the_badge(client, user_factory):
+def test_documents_are_removed_together_with_the_badge(client, user_factory, local_docs_storage):
     """Удалили документы — сняли и всё, что на них держалось."""
-    u = _driver_with_docs(user_factory, "DocsOwner")
+    license_key = "docs/test-415-license.jpg"
+    car_key = "docs/test-415-car.jpg"
+    local_docs_storage.save(license_key, b"synthetic license")
+    local_docs_storage.save(car_key, b"synthetic car photo")
+    assert local_docs_storage.exists(license_key)
+    assert local_docs_storage.exists(car_key)
+    u = _driver_with_docs(
+        user_factory, "DocsOwner",
+        license_url=local_docs_storage.url(license_key),
+        car_photo_url=local_docs_storage.url(car_key),
+    )
 
     r = client.post("/me/driver-docs/delete", headers=u["auth"])
     assert r.status_code == 200, r.text
+    assert not local_docs_storage.exists(license_key)
+    assert not local_docs_storage.exists(car_key)
 
     with Session(engine) as s:
         dp = s.exec(select(DriverProfile).where(DriverProfile.user_id == u["id"])).first()

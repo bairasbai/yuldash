@@ -113,11 +113,14 @@ def _statement(client, user_factory):
 
 def test_collected_counts_only_money_that_actually_arrived(client, user_factory, _statement):
     """«Собрано» = комиссия, которую курьер РЕАЛЬНО оплатил. Не начисления."""
-    before = _statement()["collected_fee_kop"]
+    before = _statement()
     sender = user_factory(name="Отпр-собрано")
     courier = user_factory(name="Курьер-собрано", role=UserRole.driver)
     _delivered_parcel(sender["id"], courier["id"], "courier", commission_kop=5000, paid=True)
-    assert _statement()["collected_fee_kop"] == before + 5000
+    after = _statement()
+    assert after["collected_fee_kop"] == before["collected_fee_kop"] + 5000
+    assert after["owed_commission_kop"] == before["owed_commission_kop"]
+    assert after["unbilled_fee_kop"] == before["unbilled_fee_kop"]
 
 
 def test_unpaid_commission_is_a_debt_not_income(client, user_factory, _statement):
@@ -129,6 +132,7 @@ def test_unpaid_commission_is_a_debt_not_income(client, user_factory, _statement
     after = _statement()
     assert after["owed_commission_kop"] == before["owed_commission_kop"] + 7000
     assert after["collected_fee_kop"] == before["collected_fee_kop"]
+    assert after["unbilled_fee_kop"] == before["unbilled_fee_kop"]
 
 
 def test_poputka_fee_never_counts_as_income(client, user_factory, _statement):

@@ -26,6 +26,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -45,6 +47,7 @@ class TaxiOrderActionBoundaryTest {
     private val started=CountDownLatch(1);private val release=CountDownLatch(1);private val returned=CountDownLatch(1)
     @Volatile private var active=false
     @Volatile private var status="searching"
+    @Volatile private var estimateLockSec: Int? = null
     private var holdCreate=false;private var holdCancel=false;private var rejectFirst=false;private var wrongCancelId=false
     @Before fun setup() {
         ApiClient.resetForTest();ApiClient.init(ApplicationProvider.getApplicationContext<Context>());ApiClient.saveToken(tokenA)
@@ -59,7 +62,10 @@ class TaxiOrderActionBoundaryTest {
                         path=="/instant/availability" -> json("""{"enabled":true}""")
                         path=="/instant/orders/mine" -> json(if(active) """{"items":[${order()}]}""" else """{"items":[]}""")
                         path=="/places/saved" -> json("""{"items":[{"id":10,"kind":"home","label":"Дом","address":"Адрес А","lat":54.751,"lng":56.001}]}""")
-                        path=="/instant/estimate" -> json("""{"price":250,"distance_km":4.0,"eta_min":12.0,"zone":"city","category":"standard","options":[{"category":"standard","price":250,"open":true}]}""")
+                        path=="/instant/estimate" -> {
+                            val lock = estimateLockSec?.let { ""","price_locked_sec":$it""" }.orEmpty()
+                            json("""{"price":250,"distance_km":4.0,"eta_min":12.0,"zone":"city","category":"standard","options":[{"category":"standard","price":250,"open":true}]$lock}""")
+                        }
                         path=="/instant/scheduled/v2" -> json(order(91,"scheduled"),201)
                         path=="/instant/orders/attempt/v2" && request.method=="POST" -> {
                             if(holdCreate) hold()
@@ -131,9 +137,44 @@ class TaxiOrderActionBoundaryTest {
         assertTrue(records.filter {it.first=="POST" && it.second in setOf("/instant/orders/attempt/v2","/places/recent")}.all {it.third=="Bearer $tokenA"})
         await {compose.onAllNodesWithText("Ищем машину").fetchSemanticsNodes().isNotEmpty()}
     }
+    @Test fun expiredQuoteHidesPriceAndRequiresManualRecalculationAndAnotherOrderClick() {
+        estimateLockSec = 10
+        val oldOrder = createAction()
+        val estimatesBeforeExpiry = posts("/instant/estimate")
+        compose.onNodeWithText("К оплате", substring = true).assertExists()
+
+        compose.runOnIdle {
+            ShadowSystemClock.simulateDeepSleep(Duration.ofSeconds(10))
+            oldOrder()
+        }
+        await { compose.onAllNodesWithText("Повторить расчёт").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("К оплате", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Заказать").assertIsNotEnabled()
+        assertEquals(estimatesBeforeExpiry, posts("/instant/estimate"))
+        assertEquals(0, posts("/instant/orders/attempt/v2"))
+
+        estimateLockSec = 0
+        compose.onNodeWithText("Повторить расчёт").performClick()
+        await { compose.onAllNodesWithText("К оплате", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(estimatesBeforeExpiry + 1, posts("/instant/estimate"))
+        assertEquals(0, posts("/instant/orders/attempt/v2"))
+        compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
+        await { posts("/instant/orders/attempt/v2") == 1 }
+    }
     @Test fun retainedCreateCannotSendOldAddressesUnderNextAccount() {
         val create=createAction();compose.runOnIdle {ApiClient.saveToken(tokenB);dispatchBeforeFrame(create)};pump(1500)
         assertEquals(0,posts("/instant/orders/attempt/v2"));assertEquals(0,posts("/places/recent"))
+    }
+    @Test fun changingClassAndInvokingOldOrderInTheSameFrameDoesNotPost() {
+        val oldOrder = createAction()
+        val selectComfort = retained("Комфорт")
+        val estimates = posts("/instant/estimate")
+        compose.runOnIdle {
+            selectComfort()
+            oldOrder()
+        }
+        await { posts("/instant/estimate") > estimates }
+        assertEquals(0, posts("/instant/orders/attempt/v2"))
     }
     @Test fun retainedCreateCannotRunAfterLogout() {
         val create=createAction();compose.runOnIdle {ApiClient.logout();dispatchBeforeFrame(create)};pump(1500)
@@ -181,6 +222,7 @@ class TaxiOrderActionBoundaryTest {
         compose.runOnIdle {dispatchBeforeFrame(cancel)};pump();assertEquals(0,posts("/instant/orders/91/cancel"))
     }
     @Test fun currentScheduledPickerCreatesOneScheduledOrderForItsOwner() {
+        estimateLockSec = 0
         val schedule=scheduledAction();compose.runOnIdle {dispatchBeforeFrame(schedule)}
         await {posts("/instant/scheduled/v2")==1 && posts("/places/recent")==1}
         assertEquals("Bearer $tokenA",records.single {it.second=="/instant/scheduled/v2"}.third)
@@ -189,6 +231,18 @@ class TaxiOrderActionBoundaryTest {
     @Test fun retainedScheduledPickerCannotCreateUnderNextAccount() {
         val schedule=scheduledAction();compose.runOnIdle {ApiClient.saveToken(tokenB);dispatchBeforeFrame(schedule)};pump(1500)
         assertEquals(0,posts("/instant/scheduled/v2"));assertEquals(0,posts("/instant/orders/attempt/v2"));assertEquals(0,posts("/places/recent"))
+    }
+    @Test fun switchingToNowAndInvokingOldScheduledOrderInTheSameFrameDoesNotPost() {
+        val oldOrder = scheduledAction()
+        val selectNow = retained("Сейчас")
+        val estimates = posts("/instant/estimate")
+        compose.runOnIdle {
+            selectNow()
+            oldOrder()
+        }
+        await { posts("/instant/estimate") > estimates }
+        assertEquals(0, posts("/instant/scheduled/v2"))
+        assertEquals(0, posts("/instant/orders/attempt/v2"))
     }
     @Test fun retainedScheduledPickerCannotCreateAfterLogout() {
         val schedule=scheduledAction();compose.runOnIdle {ApiClient.logout();dispatchBeforeFrame(schedule)};pump(1500)
