@@ -46,11 +46,11 @@ router = APIRouter(tags=["family"])
 MAX_TRUSTED_CONTACTS = 10          # разумный потолок «своих» → анти-SMS-бомбинг (каждый SOS/статус шлёт SMS всем)
 
 
-def _ensure_share_token(session: Session, share: TripShare) -> str:
+def _ensure_share_token(session: Session, share: TripShare, *, require_deadline: bool = False) -> str:
     """Токен live-ссылки (B7c): ≥16 случайных байт. Строки до миграции w2_livelink живут
     с token=NULL — догенерируем при первом обращении (лениво, без бэкфилла)."""
-    if not share.token:
-        share.token = secrets.token_urlsafe(16)
+    if not share.token or (require_deadline and share.expires_at is None):
+        share.token = share.token or secrets.token_urlsafe(16)
         if share.expires_at is None:
             share.expires_at = utcnow() + _SHARE_TTL   # P3: легаси-строки без TTL иначе жили бы вечно
         session.add(share)
@@ -280,7 +280,7 @@ def share_instant_trip(order_id: int, body: ShareIn, user: User = Depends(curren
         select(TripShare).where(TripShare.order_id == order_id, TripShare.contact_id == body.contact_id)
     ).first()
     if existing:
-        _ensure_share_token(session, existing)   # строка до w2_livelink → догенерировать токен
+        _ensure_share_token(session, existing, require_deadline=True)
         return existing   # дедуп: повторный share тем же контактом не плодит дубли SMS
     token = secrets.token_urlsafe(16)
     share = TripShare(order_id=order_id, contact_id=body.contact_id,
