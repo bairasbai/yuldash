@@ -43,8 +43,11 @@ type ShareTripTarget = {
   orderId?: number;
 };
 
+type TaxiShareChange = { contactId: number } | { shareId: number };
+
 function orderShareDeadline(share: TripShare, orderId: number): number {
-  return share.order_id === orderId && tripLiveLink(share) ? serverMs(share.expires_at) : NaN;
+  return share?.order_id === orderId && Number.isSafeInteger(share.id) && share.id > 0 &&
+    typeof share.token === "string" && tripLiveLink(share) ? serverMs(share.expires_at) : NaN;
 }
 
 export default function ShareTripCard(target: ShareTripTarget) {
@@ -71,6 +74,7 @@ function OwnedShareTripCard({
   const linkScope = useRef({ shareKey: "", epoch: 0, mounted: false });
   const listVersion = useRef(0);
   const mutation = useRef<symbol | null>(null);
+  const [pending, setPending] = useState<{ operation: symbol; change: TaxiShareChange } | null>(null);
   const previousShareKey = linkScope.current.shareKey;
   linkScope.current.shareKey = "";
 
@@ -155,6 +159,43 @@ function OwnedShareTripCard({
     setBusy(false);
   }
 
+  // Запись могла состояться. До подтверждённого списка разрешено повторить только чтение.
+  async function recheck(operation: symbol, change: TaxiShareChange) {
+    if (!orderId || !ownsMutation(operation)) return;
+    const attempt = Symbol();
+    mutation.current = attempt;
+    const version = ++listVersion.current;
+    invalidateLinkOperation();
+    setPending({ operation: attempt, change });
+    setBusy(true);
+    setOpen(false);
+    setShares([]);
+    setFocusId(null);
+    try {
+      const rows = await fetchOrderShares(orderId);
+      if (!ownsMutation(attempt) || version !== listVersion.current) return;
+      if (!Array.isArray(rows) || !rows.every(row => Number.isFinite(orderShareDeadline(row, orderId)) &&
+        Number.isSafeInteger(row.contact_id) && (row.contact_id ?? 0) > 0)) {
+        throw new Error("Invalid taxi shares");
+      }
+      const active = rows.filter(row => orderShareDeadline(row, orderId) > Date.now());
+      setShares(active);
+      if ("contactId" in change) {
+        const stored = active.find(row => row.contact_id === change.contactId);
+        if (stored) setFocusId(stored.id);
+        else setNote(appText("Не получилось поделиться.", "Уртаҡлашып булманы."));
+      } else if (active.some(row => row.id === change.shareId)) {
+        setNote(appText("Не получилось отозвать доступ.", "Рөхсәтте кире алып булманы."));
+      } else {
+        setNote(appText("Ссылка отозвана", "Һылтанма кире алынды"));
+      }
+      setPending(null);
+      finishMutation(attempt);
+    } catch {
+      if (ownsMutation(attempt) && version === listVersion.current) setBusy(false);
+    }
+  }
+
   async function share(contactId: number) {
     const operation = beginMutation();
     if (!operation) return;
@@ -164,10 +205,8 @@ function OwnedShareTripCard({
         : orderId ? await shareOrder(orderId, contactId) : null;
       if (!ownsMutation(operation)) return;
       setOpen(false);
-      if (orderId && (!created || !(orderShareDeadline(created, orderId) > Date.now()))) {
-        load();
-        setNote(appText("Не получилось поделиться.", "Уртаҡлашып булманы."));
-        return;
+      if (orderId && (created?.contact_id !== contactId || !(orderShareDeadline(created, orderId) > Date.now()))) {
+        return recheck(operation, { contactId });
       }
       if (created) {
         invalidateLinkOperation();
@@ -179,6 +218,7 @@ function OwnedShareTripCard({
       setNote(appText("Ссылка готова — отправь её близкому сам", "Һылтанма әҙер — яҡын кешегә үҙең ебәр"));
     } catch (error) {
       if (!ownsMutation(operation)) return;
+      if (orderId) return recheck(operation, { contactId });
       setNote(error instanceof ApiError && error.message
         ? error.message
         : appText("Не получилось поделиться.", "Уртаҡлашып булманы."));
@@ -195,10 +235,13 @@ function OwnedShareTripCard({
     if (focusId === shareId) setFocusId(null);
     try {
       if (bookingId) await revokeBookingShare(bookingId, shareId);
-      else if (orderId) await revokeOrderShare(orderId, shareId);
+      else if (orderId && (await revokeOrderShare(orderId, shareId))?.ok !== true) {
+        return recheck(operation, { shareId });
+      }
       if (ownsMutation(operation)) track("revoke_share");
     } catch {
       if (!ownsMutation(operation)) return;
+      if (orderId) return recheck(operation, { shareId });
       setShares(activeShares);
       setNote(appText("Не получилось отозвать доступ.", "Рөхсәтте кире алып булманы."));
     } finally {
@@ -260,6 +303,17 @@ function OwnedShareTripCard({
       await copyLink(link, owner);
     }
   }
+
+  if (pending) return (
+    <div className="act-card" aria-busy={busy}>
+      <p role="status">{busy
+        ? appText("Проверяем ссылку…", "Һылтанманы тикшерәбеҙ…")
+        : appText("Не удалось проверить ссылку", "Һылтанманы тикшереп булманы")}</p>
+      {!busy && <button type="button" className="btn-soft" onClick={() => recheck(pending.operation, pending.change)}>
+        {appText("Повторить", "Ҡабатлау")}
+      </button>}
+    </div>
+  );
 
   return (
     <div className="act-card">

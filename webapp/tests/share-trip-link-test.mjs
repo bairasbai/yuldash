@@ -30,7 +30,7 @@ const mocks = {
   session: `export const subscribeSessionChanges=()=>()=>{};`,
   auth: `export const useAuth=()=>({status:globalThis.__shareLink.authStatus,retrySession:()=>{}});`,
   client: `export const API_BASE='https://yulbash.ru'; export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}} globalThis.__shareLink.ApiError=ApiError; export const getAccountSession=()=>null,isAccountSession=()=>false;export const getSessionGeneration=()=>globalThis.__shareLink.generation;
- export const apiCommand=()=>{throw new Error("Unexpected owner-scoped contact command");}; export const apiGet=(p)=>globalThis.__shareLink.api('GET',p); export const apiPost=(p,b)=>globalThis.__shareLink.api('POST',p,b); export const apiDelete=(p)=>globalThis.__shareLink.api('DELETE',p);`,
+ export const apiCommand=()=>{throw new Error("Unexpected owner-scoped contact command");}; export const apiGet=(p,opts)=>globalThis.__shareLink.api('GET',p,undefined,opts); export const apiPost=(p,b)=>globalThis.__shareLink.api('POST',p,b); export const apiDelete=(p)=>globalThis.__shareLink.api('DELETE',p);`,
   outbox: `export const enqueue=async()=>{};`,
   refusal: `export const useBookingRefusal=(id,fn)=>{globalThis.__shareLink.refusal={id,fn};};`,
   icons: `export const IconCheck='i',IconCopy='i',IconShare='i',IconTrash='i',IconUsers='i';`,
@@ -430,6 +430,108 @@ for (const ba of [false, true]) {
   });
 }
 
+
+const taxiTarget = { orderId: 5 };
+const taxiList = "/instant/orders/5/shares";
+const revokeTaxi = tree => all(tree).find(n => n.type === "button" && n.props["aria-label"]?.match(/Отозвать|кире алыу/));
+async function lostReply(method, ba, read) {
+  let tree = await open({ props: taxiTarget, ba, shares: method === "DELETE" ? [taxiShare] : [] });
+  const api = h.api, calls = [];
+  h.api = async (verb, path, body, opts) => {
+    calls.push([verb, path, opts?.cache]);
+    const result = await api(verb, path, body);
+    if (verb === method) throw new h.ApiError(0, "Ответ потерян после записи");
+    if (verb === "GET" && path === taxiList) return read(result);
+    throw new Error("Лишний запрос");
+  };
+  if (method === "POST") {
+    byText(tree, ba ? "Яҡын кешегә ебәреү" : "Поделиться поездкой с близким").props.onClick();
+    tree = render(taxiTarget);
+  }
+  const action = method === "DELETE" ? revokeTaxi(tree)
+    : all(tree).find(n => n.type === "button" && n.props.className?.includes("list-row--link"));
+  return { action, calls, pending: action.props.onClick() };
+}
+
+for (const method of ["POST", "DELETE"]) {
+  await test(`такси ${method}: ответ потерян после записи, результат показывает только свежий GET`, async () => {
+    const { calls, pending } = await lostReply(method, false, rows => rows);
+    await pending; await tick();
+    const tree = render(taxiTarget);
+    assert.equal(text(tree).includes(LINK), method === "POST");
+    assert.equal(!!revokeTaxi(tree), method === "POST");
+    assert.deepEqual(calls.map(c => c[0]), [method, "GET"]);
+    assert.deepEqual(calls[1], ["GET", taxiList, "no-store"]);
+  });
+
+  for (const ba of [false, true]) await test(`такси ${method} ${ba ? "BA" : "RU"}: отказ сверки блокирует действия, повторяет только GET`, async () => {
+    let reads = 0;
+    const { action, calls, pending } = await lostReply(method, ba, rows => {
+      if (++reads === 1) throw new h.ApiError(404, "Список пока недоступен");
+      return rows;
+    });
+    await pending; await tick();
+    const tree = render(taxiTarget);
+    assert.ok(text(tree).includes(ba ? "Һылтанманы тикшереп булманы" : "Не удалось проверить ссылку"));
+    assert.ok(!text(tree).includes(LINK));
+    assert.equal(all(tree).filter(n => n.type === "button").length, 1);
+    await action.props.onClick();
+    const retry = byText(tree, ba ? "Ҡабатлау" : "Повторить");
+    await Promise.all([retry.props.onClick(), retry.props.onClick()]);
+    await tick();
+    assert.deepEqual(calls.map(c => c[0]), [method, "GET", "GET"]);
+    assert.equal(text(render(taxiTarget)).includes(LINK), method === "POST");
+    assert.equal(!!revokeTaxi(render(taxiTarget)), method === "POST");
+  });
+}
+
+await test("такси: сверка прежнего входа не публикует ссылку в новом аккаунте", async () => {
+  const held = deferred();
+  const { pending, calls } = await lostReply("POST", false, () => held.promise);
+  await tick();
+  assert.deepEqual(calls.map(c => c[0]), ["POST", "GET"]);
+  h.generation = "B";
+  h.api = async () => [];
+  render(taxiTarget); await flushEffects();
+  held.resolve([taxiShare]); await pending; await tick();
+  assert.ok(!text(render(taxiTarget)).includes(LINK));
+  assert.deepEqual(h.ignoredUpdates, []);
+});
+
+await test("такси: чужая строка и неверная схема сверки не разрешают действия", async () => {
+  for (const badRows of [[{ ...taxiShare, order_id: 6 }], { items: [] }, [{ ...taxiShare, expires_at: null }]]) {
+    const { pending } = await lostReply("POST", false, () => badRows);
+    await pending; await tick();
+    assert.ok(byText(render(taxiTarget), "Повторить"));
+    assert.ok(!text(render(taxiTarget)).includes(LINK));
+    unmount();
+  }
+});
+
+await test("такси: поздний GET и отказ системной отправки не возвращают отозванную ссылку после утери ответа", async () => {
+  const stale = deferred(), system = deferred();
+  let tree = await open({ props: taxiTarget });
+  const api = h.api;
+  let reads = 0;
+  h.api = async (method, path, body) => {
+    const result = await api(method, path, body);
+    if (method === "GET" && path === taxiList && ++reads === 1) return stale.promise;
+    if (method === "DELETE") throw new h.ApiError(404, "Нет подтверждения");
+    return result;
+  };
+  byText(tree, "Поделиться поездкой с близким").props.onClick();
+  await all(render(taxiTarget)).find(n => n.props.className?.includes("list-row--link")).props.onClick();
+  tree = render(taxiTarget);
+  navigator.share = () => system.promise;
+  const sending = byText(tree, "Отправить").props.onClick();
+  const copy = byText(tree, "Скопировать");
+  await revokeTaxi(tree).props.onClick(); await tick();
+  stale.resolve([taxiShare]); system.reject(new Error("Нет системного доступа"));
+  await sending; await tick(); await copy.props.onClick();
+  assert.equal(reads, 2);
+  assert.deepEqual(h.clip, []);
+  assert.ok(!text(render(taxiTarget)).includes(LINK));
+});
 
 await test("такси: поздний список после успешного отзыва не возвращает ссылку", async () => {
   const props = { orderId: 5 };
