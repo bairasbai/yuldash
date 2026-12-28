@@ -1,0 +1,157 @@
+// From webapp: VITE_API_BASE=/__taxi_wait_phase npm run build
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { preview } from "vite";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const server = await preview({
+  configFile: false,
+  logLevel: "error",
+  preview: { host: "127.0.0.1", port: 0 },
+});
+const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+const api = "/__taxi_wait_phase";
+const pickup = { address: "Тестовый адрес А", lat: 52.61, lng: 58.31 };
+const token = "e30." + Buffer.from('{"sub":"19"}').toString("base64url") + ".fixture";
+
+async function run(browser, { lang, theme, width }, permission) {
+  const ru = lang === "ru";
+  const context = await browser.newContext({
+    serviceWorkers: "block",
+    colorScheme: theme,
+    viewport: { width, height: width === 320 ? 568 : 900 },
+  });
+  const unexpectedWrites = [];
+  const savedPickups = [];
+  try {
+    await context.addInitScript(({ lang, theme, permission, token }) => {
+      localStorage.setItem("yuldash.lang", lang);
+      localStorage.setItem("yuldash.theme", theme);
+      localStorage.setItem("yuldash.fontScale", "xlarge");
+      localStorage.setItem("yuldash.session", "synthetic-taxi-geolocation");
+      localStorage.setItem("yuldash.token", token);
+      localStorage.setItem("yuldash.refresh", "synthetic-refresh");
+      if (permission === "denied") return;
+      Object.defineProperty(navigator, "geolocation", {
+        configurable: true,
+        value: permission === "missing" ? undefined : {
+          getCurrentPosition(_success, reject) {
+            const deny = () => reject({ code: 1, message: "Synthetic permission denial" });
+            if (window.holdNextLocation) {
+              window.holdNextLocation = false;
+              window.denyLocation = deny;
+            } else {
+              queueMicrotask(deny);
+            }
+          },
+          watchPosition() { return 1; },
+          clearWatch() {},
+        },
+      });
+    }, { lang, theme, permission, token });
+    await context.routeWebSocket("**/*", socket => socket.close());
+    await context.route("**/*", route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== origin) return route.abort();
+      const path = url.pathname.startsWith(api + "/") ? url.pathname.slice(api.length) : null;
+      if (path === "/me/update" && request.method() === "POST") {
+        return route.fulfill({ json: { ok: true, language: lang } });
+      }
+      if (path === "/places/recent" && request.method() === "POST") {
+        savedPickups.push(request.postDataJSON());
+        return route.fulfill({ json: { id: 1, ...pickup } });
+      }
+      if (request.method() !== "GET") {
+        unexpectedWrites.push(url.pathname);
+        return route.abort();
+      }
+      if (!path) return route.continue();
+      if (path === "/config/features") return route.fulfill({ json: { taxi: true } });
+      if (path === "/me") return route.fulfill({ json: { id: 19, role: "passenger", language: lang } });
+      if (path === "/instant/availability") return route.fulfill({ json: { enabled: true } });
+      if (path === "/instant/nearby-drivers") return route.fulfill({ json: { drivers: [] } });
+      if (path === "/places/recent") {
+        return route.fulfill({ json: [pickup] });
+      }
+      return route.fulfill({ json: [] });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    if (permission === "denied") {
+      const session = await context.newCDPSession(page);
+      const { targetInfo } = await session.send("Target.getTargetInfo");
+      await session.send("Browser.setPermission", {
+        browserContextId: targetInfo.browserContextId,
+        origin,
+        permission: { name: "geolocation" },
+        setting: "denied",
+      });
+    }
+    await page.goto(origin + "/taxi");
+    if (permission === "denied") {
+      const actual = await page.evaluate(async () =>
+        (await navigator.permissions.query({ name: "geolocation" })).state,
+      );
+      assert.equal(actual, "denied");
+    }
+    const address = page.getByRole("textbox", { name: ru ? "Откуда едем" : "Ҡайҙан барабыҙ", exact: true });
+    const locate = page.getByRole("button", {
+      name: ru ? "Определить моё место" : "Урынымды билдәләү",
+      exact: true,
+    });
+    const notice = page.getByRole("status").filter({
+      hasText: ru ? "Не видим твоё место." : "Урыныңды күрмәйбеҙ.",
+    });
+    await address.focus();
+    if (permission === "late-denial") {
+      await page.evaluate(() => { window.holdNextLocation = true; });
+    }
+    await locate.click();
+
+    if (permission !== "late-denial") await notice.waitFor();
+
+    await address.focus();
+    await Promise.all([
+      page.waitForResponse(response =>
+        response.url() === origin + api + "/places/recent" && response.request().method() === "POST",
+      ),
+      page.getByRole("button", { name: pickup.address, exact: true }).click(),
+    ]);
+    await page.locator(".taxi-route__chosen").filter({ hasText: pickup.address }).waitFor();
+    if (permission === "late-denial") {
+      await page.evaluate(async () => {
+        window.denyLocation();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+    }
+    assert.equal(await notice.count(), 0, "a resolved pickup must not show the geolocation prompt");
+    assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).zoom), "1.3");
+    assert.deepEqual(savedPickups, [pickup]);
+    assert.deepEqual(unexpectedWrites, []);
+    console.log(lang, theme, width, permission, "pickup remains usable");
+  } finally {
+    await context.close();
+  }
+}
+
+let browser;
+try {
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+  });
+  const profiles = ["ru", "ba"].flatMap(lang =>
+    ["light", "dark"].flatMap(theme => [320, 1280].map(width => ({ lang, theme, width }))),
+  );
+  for (const profile of profiles) {
+    for (const permission of ["missing", "denied", "late-denial"]) {
+      await run(browser, profile, permission);
+    }
+  }
+} finally {
+  await browser?.close();
+  await new Promise(resolve => server.httpServer.close(resolve));
+}

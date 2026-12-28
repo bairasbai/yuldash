@@ -792,9 +792,22 @@ export function ComposeView({
             from
               ? undefined
               : () => {
-                  if (!navigator.geolocation) return;
                   const request = ++pickupEdit.current;
-                  navigator.geolocation.getCurrentPosition(
+                  const reportFailure = () => {
+                    if (request !== pickupEdit.current) return;
+                    setGeoNote(
+                      appText(
+                        "Не видим твоё место. Введи адрес подачи в поле «Откуда».",
+                        "Урыныңды күрмәйбеҙ. «Ҡайҙан» яланына килеү адресын яҙ."
+                      )
+                    );
+                  };
+                  const geolocation = navigator.geolocation;
+                  if (!geolocation) {
+                    reportFailure();
+                    return;
+                  }
+                  geolocation.getCurrentPosition(
                     (p) => {
                       if (request !== pickupEdit.current) return;
                       setGeoNote("");
@@ -805,16 +818,7 @@ export function ComposeView({
                         text: appText("Моё место", "Урыным"),
                       }, false);
                     },
-                    // Раньше отказ проходил молча: человек жал «моё место»,
-                    // ничего не менялось, а кнопка «Вызвать» оставалась серой —
-                    // и было непонятно, что вообще не так.
-                    () =>
-                      setGeoNote(
-                        appText(
-                          "Не видим твоё место. Введи адрес подачи в поле «Откуда».",
-                          "Урыныңды күрмәйбеҙ. «Ҡайҙан» яланына килеү адресын яҙ."
-                        )
-                      ),
+                    reportFailure,
                     { timeout: 8000, maximumAge: 60000 }
                   );
                 }
