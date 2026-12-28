@@ -1334,11 +1334,6 @@ object ApiClient {
             .map { parseTripShare(it) }
             .onSuccess { Analytics.log("instant_share_trip") }
 
-    /** Live-ссылка близкого (B7c) из ответа share: {token} → "$BASE/t/{token}".
-     *  База — тот же хост, что API (прод: https://yulbash.ru). Токена нет (старый сервер) → null. */
-    private fun liveLinkOrNull(j: JSONObject): String? =
-        j.optString("token", "").takeIf { it.isNotBlank() }?.let { "$BASE/t/$it" }
-
     /** Ответ на «позвать помощь»: скольким близким сообщение реально уйдёт и сколько
      *  доверенных заведено всего (разбор — [parseRoadsideResult]). */
     data class RoadsideResult(val notified: Int, val contactsTotal: Int, val deliveryUnconfirmed: Boolean = false)
@@ -1780,15 +1775,20 @@ object ApiClient {
 
     // ---------- Чат такси-заказа (B7b-1): та же механика, привязка к order_id ----------
     /** История чата заказа. После done/отмены сервер отдаёт read-only историю. */
-    suspend fun getOrderMessages(orderId: Int): Result<List<MessageDto>> =
-        call("GET", "/instant/orders/$orderId/messages", null, auth = true).map { obj ->
+    suspend fun getOrderMessages(orderId: Int, expectedGeneration: Long = queueSessionGeneration()): Result<List<MessageDto>> =
+        call("GET", "/instant/orders/$orderId/messages", null, auth = true, expectedGeneration = expectedGeneration).mapCatching { obj ->
             val arr = obj.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { i -> parseMessageDto(arr.getJSONObject(i)) }
         }
 
     /** Отправить текст в чат заказа (REST-фолбэк, когда WS лежит). */
-    suspend fun sendOrderMessage(orderId: Int, text: String): Result<Unit> =
-        call("POST", "/instant/orders/$orderId/messages", JSONObject().put("text", text), auth = true).map { }
+    suspend fun sendOrderMessage(
+        orderId: Int, text: String, expectedGeneration: Long = queueSessionGeneration(),
+        canSend: () -> Boolean = { true },
+    ): Result<Unit> =
+        call("POST", "/instant/orders/$orderId/messages", JSONObject().put("text", text), auth = true,
+            expectedGeneration = expectedGeneration, singleAttemptMutation = true, retryOnNetwork = false,
+            admitWire = { isCurrentSession(expectedGeneration) && canSend() }).map { }
 
     // ---------- Чат доставки: отправитель ↔ курьер (привязка к parcel_id) ----------
     // До этого по посылке можно было только позвонить. «Оставь у соседей», «я на работе до шести»,
@@ -2362,17 +2362,6 @@ object ApiClient {
             require(!it.has("ok") || it.get("ok") == true)
         }
             .onSuccess { Analytics.log("revoke_share") }
-
-    /** Разбор TripShare с сервера → id/contact_id/token + готовый live-URL (или null, старый сервер). */
-    private fun parseTripShare(j: JSONObject): TripShareDto? {
-        val id = j.optInt("id", 0)
-        if (id == 0) return null
-        return TripShareDto(
-            id = id,
-            contactId = j.optInt("contact_id", 0),
-            link = liveLinkOrNull(j),
-        )
-    }
 
     /** Оценить вторую сторону поездки (1..5 звёзд) + опц. текстовый отзыв (≤500, идёт на модерацию)
      *  и быстрые метки («вежливый», «вовремя») — коды из закрытого списка, сервер их фильтрует. */
@@ -6669,13 +6658,6 @@ data class RestrictionsDto(
     val items: List<RestrictionDto> = emptyList(),
     val supportRu: String = "", val supportBa: String = "",
 )
-/** Активный шаринг поездки близкому (B7c): id для отзыва, к какому контакту, готовая live-ссылка. */
-data class TripShareDto(
-    val id: Int,
-    val contactId: Int,
-    val link: String? = null,
-)
-
 /** Диалог в инбоксе: бронь, с кем и последнее сообщение. */
 
 
