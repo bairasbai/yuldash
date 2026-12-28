@@ -295,8 +295,9 @@ def test_wait_queue_resets_offer_counter(client, user_factory, fake_redis):
         s.add(o)
         s.commit()
 
+    _let_worker_retry(oid)
     with Session(engine) as s:
-        isv.start_matching(s, s.get(InstantOrder, oid), notify=False)
+        assert oid in taxi_worker.retry_waiting_orders(s)
 
     with Session(engine) as s:
         assert s.get(InstantOrder, oid).search_round < isv.settings.instant_max_offers, (

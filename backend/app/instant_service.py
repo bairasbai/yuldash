@@ -3476,11 +3476,6 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
     return start_matching(session, order, scheduled_only=True, on_started=on_started)
 
 
-# Из каких статусов поиск можно (пере)запустить: свежесозданный заказ, предзаказ в момент
-# активации, очередь «рядом никого» (expired + wait_until) и уже идущий круг подбора.
-_MATCHABLE = (S.created, S.scheduled, S.searching, S.expired)
-
-
 def start_matching(session: Session, order: InstantOrder, notify: bool = True, *,
                    scheduled_only: bool = False,
                    waiting_cutoff: datetime | None = None,
@@ -3515,8 +3510,9 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True, *
             InstantOrder.searching_at.is_(None) | (InstantOrder.searching_at <= waiting_cutoff),
         ).values(retry_count=func.coalesce(InstantOrder.retry_count, 0) + 1)
     else:
-        allowed = (S.scheduled,) if scheduled_only else _MATCHABLE
-        matching = matching.where(InstantOrder.status.in_(allowed))
+        # Поздний ответ на создание не возобновляет уже истёкший заказ.
+        expected_status = S.scheduled if scheduled_only else S.created
+        matching = matching.where(InstantOrder.status == expected_status)
     result = session.execute(matching.values(status=S.searching, searching_at=now, search_round=0))
     session.commit()
     order = session.get(InstantOrder, order.id)

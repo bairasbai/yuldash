@@ -16,7 +16,7 @@ from datetime import timedelta
 from sqlmodel import Session
 
 from app.db import engine
-from app import instant_service as isv
+from app import taxi_worker
 from app.models import InstantOrder, InstantOrderStatus as S
 from app.timeutil import utcnow
 
@@ -56,18 +56,20 @@ def test_created_at_survives_search_restart(client, user_factory):
     поэтому created_at обязан остаться прежним, а searching_at — сдвинуться."""
     pax = user_factory("ClockRetry")
     o = _create(client, pax)
+    now = utcnow()
+    first_round = now - timedelta(minutes=taxi_worker.settings.order_retry_every_min + 1)
     with Session(engine) as s:
         order = s.get(InstantOrder, o["id"])
-        # Отматываем метки назад — как будто заказ висит уже пять минут.
-        order.created_at = utcnow() - timedelta(minutes=5)
-        order.searching_at = order.created_at
+        order.created_at = first_round
+        order.searching_at = first_round
         order.status = S.searching
+        order.wait_until = now + timedelta(minutes=10)
         s.add(order)
         s.commit()
-        isv.start_matching(s, s.get(InstantOrder, o["id"]), notify=False)
+        assert o["id"] in taxi_worker.retry_waiting_orders(s)
 
     again = client.get(f"/instant/orders/{o['id']}", headers=pax["auth"]).json()
-    assert again["created_at"] == o["created_at"] or again["created_at"] < again["searching_at"], (
+    assert again["created_at"] == first_round.isoformat(), (
         "created_at сдвинулся при перезапуске поиска — счётчик ожидания обнулится и совравет"
     )
     assert again["searching_at"] > again["created_at"], "новый круг подбора не отметился"
