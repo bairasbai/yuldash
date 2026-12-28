@@ -66,16 +66,19 @@ def _guard_taxi_available(session: Session, lat: float | None = None, lng: float
         raise herr(403, av["message"]["ru"], av["message"].get("ba", av["message"]["ru"]))
 
 
-def _guard_taxi_driver(session: Session, driver_id: int, lat: float | None = None, lng: float | None = None) -> None:
+def _guard_taxi_driver(
+    session: Session, driver_id: int, lat: float | None = None, lng: float | None = None,
+    *, refresh_standing: bool = True,
+) -> None:
     """Водительские ручки такси: (a) флаг/город + (b) одобренная заявка таксиста (580-ФЗ) +
     долг + отдых (волна 2 §8) + пауза качества (§9: жалобы). Всё блокирует ТОЛЬКО такси
     (presence/offer/accept), попутка работает; активный заказ НЕ рубится —
     arrived/onboard/done через этот гейт не ходят."""
     _guard_taxi_available(session, lat, lng)
-    guard_driver_ready(session, driver_id)
+    guard_driver_ready(session, driver_id, refresh_standing=refresh_standing)
 
 
-def guard_driver_ready(session: Session, driver_id: int) -> None:
+def guard_driver_ready(session: Session, driver_id: int, *, refresh_standing: bool = True) -> None:
     """Готов ли ВОДИТЕЛЬ работать в такси прямо сейчас — всё, кроме доступности такси в точке.
 
     Вынесено из `_guard_taxi_driver`, чтобы этим же правилом отвечал тумблер «Я на линии»
@@ -91,7 +94,7 @@ def guard_driver_ready(session: Session, driver_id: int) -> None:
     # по отдельности: отстранённый разбором жалобы водитель не выходит на линию и не берёт
     # заказ. Раньше проверки не было — пауза рубила публикацию попутки, но такси продолжало
     # возить (аудит 2026-08-06). Активный заказ не рвётся: arrived/onboard/done сюда не ходят.
-    ensure_active(session, driver_id)
+    ensure_active(session, driver_id, refresh=refresh_standing)
     if not taxi_mod.is_approved_taxi_driver(session, driver_id):
         # Документы просрочены — это не «ты не прошёл проверку», а «продли и возвращайся».
         # Разный текст важен: первый обвиняет человека, второй объясняет, что делать.
@@ -942,7 +945,8 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
                           .execution_options(populate_existing=True)).one()
     session.exec(select(TaxiApplication).where(TaxiApplication.user_id == user.id)
                  .with_for_update().execution_options(populate_existing=True)).first()
-    _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng)
+    # Пересчёт истёкшей паузы делает commit. Внутри назначения достаточно прочитать её срок.
+    _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng, refresh_standing=False)
     other_active = session.exec(
         select(InstantOrder.id).where(
             InstantOrder.driver_id == user.id,

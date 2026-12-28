@@ -283,20 +283,29 @@ def test_wait_retry_does_not_announce_driver_before_accept(client, user_factory,
 
 
 # ============== 3. Очередь не должна умирать молча ==============
-def test_wait_queue_resets_offer_counter(client, user_factory, fake_redis):
+def test_wait_queue_resets_offer_counter(client, user_factory, fake_redis, request):
     """`instant_max_offers` — потолок «сколько раз предлагаем заказ ЗА КРУГ». Он копился за всю
     жизнь заказа, и очередь ожидания после 8 отказов замолкала: полоска «ищем машину» живая,
     а сервер уже никому не предлагает."""
     pax = user_factory("ОчередьСчётчик")
     oid = _order_in_queue(client, pax)
+
+    def clear_wait():
+        with Session(engine) as session:
+            order = session.get(InstantOrder, oid)
+            order.wait_until = None
+            session.commit()
+
+    request.addfinalizer(clear_wait)
     with Session(engine) as s:                       # доводим счётчик до потолка
         o = s.get(InstantOrder, oid)
         o.search_round = isv.settings.instant_max_offers
         s.add(o)
         s.commit()
 
+    _let_worker_retry(oid)
     with Session(engine) as s:
-        isv.start_matching(s, s.get(InstantOrder, oid), notify=False)
+        assert oid in taxi_worker.retry_waiting_orders(s)
 
     with Session(engine) as s:
         assert s.get(InstantOrder, oid).search_round < isv.settings.instant_max_offers, (
