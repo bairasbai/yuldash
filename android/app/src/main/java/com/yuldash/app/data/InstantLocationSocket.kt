@@ -98,22 +98,27 @@ class InstantLocationSocket private constructor(
                     if (current == null) webSocket.cancel()
                 }
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    synchronized(this@InstantLocationSocket) {
-                        if (closed || generation != connection) return
-                        runCatching {
-                            val o = JSONObject(text)
-                            if (o.optString("type") == "loc") {
-                                softAttempt = 0
-                                onPeer(
-                                    LocationSocket.Peer(
-                                        role = o.optString("role"),
-                                        lat = o.optDouble("lat"),
-                                        lng = o.optDouble("lng"),
-                                        bearing = if (o.isNull("bearing")) null else o.optDouble("bearing"),
-                                        ts = o.optLong("ts"),
-                                    )
+                    forCurrentOwner {
+                        synchronized(this@InstantLocationSocket) {
+                            if (closed || generation != connection) return@synchronized
+                            receivePeer(text)
+                        }
+                    }
+                }
+                private fun receivePeer(text: String) {
+                    runCatching {
+                        val o = JSONObject(text)
+                        if (o.optString("type") == "loc") {
+                            softAttempt = 0
+                            onPeer(
+                                LocationSocket.Peer(
+                                    role = o.optString("role"),
+                                    lat = o.optDouble("lat"),
+                                    lng = o.optDouble("lng"),
+                                    bearing = if (o.isNull("bearing")) null else o.optDouble("bearing"),
+                                    ts = o.optLong("ts"),
                                 )
-                            }
+                            )
                         }
                     }
                 }

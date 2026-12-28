@@ -170,7 +170,7 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
           className="btn-primary"
           disabled={busy}
           onClick={() =>
-            void run(() => ackDestination(order.id), {
+            void run(() => ackDestination(order.id, order.destination_changes ?? 0), {
               ru: "Не отметилось. Попробуй ещё раз.",
               ba: "Билдәләнмәне. Тағы ҡабатла.",
             })

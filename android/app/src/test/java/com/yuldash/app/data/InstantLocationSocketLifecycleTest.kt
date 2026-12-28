@@ -167,6 +167,31 @@ class InstantLocationSocketLifecycleTest(private val channel: String) {
     }
 
     @Test
+    fun passengerReceivesDriverOnlyFromCurrentConnectionAndSession() {
+        assumeTrue(channel == "taxi")
+        val seen = mutableListOf<Long>()
+        socket = InstantLocationSocket(
+            orderId = 42, ownerGeneration = ApiClient.queueSessionGeneration(),
+            onPeer = { seen.add(it.ts) }, socketFactory = factory,
+        )
+        fun ControlledSocket.emitLocation(ts: Long) {
+            listener.onMessage(this, """{"type":"loc","role":"driver","lat":54.0,"lng":56.0,"ts":$ts}""")
+        }
+        socket.connect()
+        val old = factory.latest
+        old.open()
+        old.emitLocation(1)
+        networkReturned()
+        val current = factory.latest
+        current.open()
+        old.emitLocation(2)
+        current.emitLocation(3)
+        ApiClient.saveToken("local-replacement-passenger")
+        current.emitLocation(4)
+        assertEquals(listOf(1L, 3L), seen)
+    }
+
+    @Test
     fun authorizedTaxiSocketStopsSendingWhenItsSessionChanges() {
         assumeTrue(channel == "taxi")
         socket = newBoundTaxiSocket()

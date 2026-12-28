@@ -4276,7 +4276,11 @@ internal fun InstantDriverEnRouteCard(
                 }
 
                 // Безопасность (B7b-2): SOS + «Поделиться поездкой с близким» — всю активную поездку.
-                InstantSafetyRow(orderId = order.id, onShare = { showShare = true })
+                InstantSafetyRow(orderId = order.id, onShare = { showShare = true }, onSos = {
+                    ApiClient.runIfCurrentSession(stopsSession) {
+                        NavSignals.openSosForOrder.value = NavSignals.TaxiSos(order.id, stopsSession)
+                    }
+                })
                 if (order.status != "onboard") {
                     OutlinedButton(
                         // Поздняя отмена платная (подача) — честно предупреждаем ДО тапа.
@@ -4536,10 +4540,14 @@ private fun InstantCancelReasonDialog(
 // ------------------------------ Безопасность в поездке (B7b-2) ------------------------------
 /** SOS + «Поделиться поездкой»: доверие = продукт (§8). Обе кнопки ≥48dp, спокойные цвета. */
 @Composable
-private fun InstantSafetyRow(orderId: Int, onShare: (() -> Unit)? = null) {
+private fun InstantSafetyRow(
+    orderId: Int,
+    onShare: (() -> Unit)? = null,
+    onSos: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
-            onClick = { NavSignals.openSosForOrder.value = orderId },
+            onClick = onSos,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             shape = InstantControlShape,
             border = BorderStroke(1.dp, CanonRed.copy(alpha = 0.5f)),
@@ -4581,309 +4589,6 @@ private fun InstantSafetyRow(orderId: Int, onShare: (() -> Unit)? = null) {
     RoadsideHelpAction(key = orderId) { lat, lng, generation ->
         ApiClient.instantRoadsideHelp(orderId, lat, lng, expectedGeneration = generation)
     }
-}
-
-/** Выбор близкого для шаринга такси-заказа: сервер заводит ссылку live-поездки (B7c), а пассажиру
- *  тут же показываем её — скопировать или отправить самому (share-sheet). SMS не обещаем: на проде они выключены.
- *  Состояния честные: загрузка / пусто (подсказка добавить контакт) / список / ошибка / ссылка. */
-@Composable
-internal fun InstantShareDialog(
-    orderId: Int, onDismiss: () -> Unit,
-    ownerGeneration: Long? = null,
-    isCurrentParent: () -> Boolean = { true },
-    readShares: suspend (Int, Long) -> Result<List<com.yuldash.app.data.TripShareDto>> = { id, generation ->
-        ApiClient.getInstantShares(id, expectedGeneration = generation)
-    },
-    operations: InstantShareOperations = DefaultInstantShareOperations,
-) {
-    val generation = remember { ownerGeneration ?: ApiClient.queueSessionGeneration() }
-    val session by ApiClient.sessionChanges.collectAsState()
-    if (session != generation || !ApiClient.isCurrentSession(generation) ||
-        (ownerGeneration != null && ownerGeneration != generation)) return
-    key(orderId, generation) { InstantShareContent(orderId, onDismiss, generation, isCurrentParent, readShares, operations) }
-}
-
-internal class InstantShareOperations(
-    val contacts: suspend (Long) -> Result<List<com.yuldash.app.data.ContactDto>> = { generation ->
-        com.yuldash.app.data.ContactsRepository.shared.read(generation)
-    },
-    val create: suspend (Int, Int, Long) -> Result<com.yuldash.app.data.TripShareDto?> = { id, contact, generation ->
-        ApiClient.shareInstantTrip(id, contact, expectedGeneration = generation)
-    },
-    val revoke: suspend (Int, Int, Long) -> Result<Unit> = { id, share, generation ->
-        ApiClient.revokeInstantShare(id, share, expectedGeneration = generation)
-    },
-)
-
-internal val DefaultInstantShareOperations = InstantShareOperations()
-
-private data class PendingInstantShareMutation(
-    val contactId: Int? = null,
-    val share: com.yuldash.app.data.TripShareDto? = null,
-    val error: Throwable,
-)
-
-@Composable
-private fun InstantShareContent(
-    orderId: Int,
-    onDismiss: () -> Unit,
-    generation: Long,
-    isCurrentParent: () -> Boolean,
-    readShares: suspend (Int, Long) -> Result<List<com.yuldash.app.data.TripShareDto>>,
-    operations: InstantShareOperations,
-) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val parentState = remember { mutableStateOf(isCurrentParent, referentialEqualityPolicy()) }
-    parentState.value = isCurrentParent
-    val currentParent by parentState
-    // Observe parent state in composition, including while the pending branch hides the link.
-    val parentIsCurrent = currentParent()
-    val parentContext = remember { object { var wasCurrent = true; var revision = 0L } }
-    SideEffect {
-        if (parentContext.wasCurrent && !parentIsCurrent) parentContext.revision++
-        parentContext.wasCurrent = parentIsCurrent
-    }
-    val readerState = remember { mutableStateOf(readShares, referentialEqualityPolicy()) }
-    readerState.value = readShares
-    val currentReadShares by readerState
-    val currentOperations by rememberUpdatedState(operations)
-    val dismiss by rememberUpdatedState(onDismiss)
-    var closed by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    fun isCurrent() = scope.isActive && !closed && ApiClient.isCurrentSession(generation) && currentParent()
-    fun commit(action: () -> Unit) { ApiClient.runIfCurrentSession(generation) { if (isCurrent()) action() } }
-    fun commitContext(revision: Long, action: () -> Unit) {
-        commit { if (parentContext.revision == revision) action() }
-    }
-    fun close() { commit { closed = true; dismiss() } }
-    var contacts by remember { mutableStateOf<List<com.yuldash.app.data.ContactDto>?>(null) }
-    var loadError by remember { mutableStateOf(false) }
-    var loadErrorText by remember { mutableStateOf<String?>(null) }   // объяснение сервера; null — обрыв сети
-    // Это единственный путь дать близкому live-ссылку во время поездки: ошибка без «Повторить»
-    // была тупиком прямо посреди дороги (аудит P1-7).
-    var contactsTick by remember { mutableIntStateOf(0) }
-    var liveLink by remember { mutableStateOf<String?>(null) }   // ссылка после share (B7c)
-    // Приватность: активные ссылки этого заказа (сервер отдаёт GET shares) + отозвать.
-    var activeShares by remember { mutableStateOf<List<com.yuldash.app.data.TripShareDto>>(emptyList()) }
-    var pending by remember { mutableStateOf<PendingInstantShareMutation?>(null) }
-    // SMS на проде выключены, поэтому не обещаем их: ссылка готова, а отправляет её сам пассажир (как в попутке).
-    val sharedMsg = appText("Ссылка готова", "Һылтанма әҙер")
-    val shareFailMsg = appText("Не получилось. Повтори.", "Булманы. Ҡабатла.")
-    val revokedMsg = appText("Ссылка отозвана", "Һылтанма кире алынды")
-    // A failed mutation may already be committed. Read the full list before allowing another action.
-    suspend fun recheck(attempt: PendingInstantShareMutation) {
-        if (!isCurrent() || pending !== attempt) return
-        val parentRevision = parentContext.revision
-        val fresh = currentReadShares(orderId, generation)
-        commit {
-            if (pending !== attempt || parentContext.revision != parentRevision) return@commit
-            fresh.onSuccess { shares ->
-                activeShares = shares
-                if (liveLink != null && shares.none { it.link == liveLink }) liveLink = null
-                pending = null
-                if (attempt.contactId != null) {
-                    val stored = shares.firstOrNull { it.contactId == attempt.contactId }
-                    if (stored != null) {
-                        // Existence does not prove SMS delivery; do not show the normal SMS toast.
-                        liveLink = stored.link
-                    } else {
-                        Toast.makeText(ctx, serverSaid(attempt.error, shareFailMsg), Toast.LENGTH_LONG).show()
-                        close()
-                    }
-                } else if (shares.none { it.id == attempt.share?.id }) {
-                    Toast.makeText(ctx, revokedMsg, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(ctx, serverSaid(attempt.error, shareFailMsg), Toast.LENGTH_LONG).show()
-                }
-            }
-            // Failed/schema-invalid GET keeps the pending state and retires all stale actions.
-        }
-    }
-    fun clearBusy() { ApiClient.runIfCurrentSession(generation) { if (scope.isActive) busy = false } }
-    fun retireUnsent(attempt: PendingInstantShareMutation) {
-        // Only call before entering the operation: no server result is unknown yet.
-        ApiClient.runIfCurrentSession(generation) {
-            if (scope.isActive && pending === attempt) pending = null
-        }
-    }
-    fun retryPending() {
-        var attempt: PendingInstantShareMutation? = null
-        commit { if (!busy && !loading && pending != null) { busy = true; attempt = pending } }
-        attempt?.let { current -> scope.launch { try { recheck(current) } finally { clearBusy() } } }
-    }
-    fun retireLoad() {
-        // Clearing private data is safe even while the mounted parent's lease is absent.
-        ApiClient.runIfCurrentSession(generation) {
-            if (scope.isActive && !closed) { contacts = emptyList(); loadError = true; loading = false }
-        }
-    }
-    LaunchedEffect(contactsTick) {
-        if (!isCurrent()) { retireLoad(); return@LaunchedEffect }
-        val parentRevision = parentContext.revision
-        commit { loading = true; contacts = null; loadError = false; loadErrorText = null }
-        val loaded = currentOperations.contacts(generation)
-        if (!isCurrent() || parentContext.revision != parentRevision) { retireLoad(); return@LaunchedEffect }
-        if (loaded.isFailure) {
-            commit { loadError = true; loadErrorText = serverText(loaded.exceptionOrNull()); contacts = emptyList(); loading = false }
-            return@LaunchedEffect
-        }
-        val shares = currentReadShares(orderId, generation)
-        if (!isCurrent() || parentContext.revision != parentRevision) { retireLoad(); return@LaunchedEffect }
-        commitContext(parentRevision) {
-            contacts = loaded.getOrThrow()
-            shares.onSuccess { activeShares = it }.onFailure { loadError = true; loadErrorText = serverText(it) }
-            loading = false
-        }
-    }
-    val shownLink = liveLink
-    AlertDialog(
-        onDismissRequest = ::close,
-        containerColor = CanonSurface,
-        title = {
-            Text(
-                if (liveLink != null) appText("Ссылка для близкого", "Яҡын кеше өсөн һылтанма")
-                else appText("Поделиться поездкой", "Сәфәр менән бүлешеү"),
-                color = CanonText, fontWeight = FontWeight.Bold,
-            )
-        },
-        text = {
-            val list = contacts
-            val link = liveLink
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                when {
-                    pending != null -> {
-                        if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = CanonGreen2)
-                        else AppErrorState(
-                            onRetry = ::retryPending,
-                            title = appText("Не удалось проверить ссылку", "Һылтанманы тикшереп булманы"),
-                            text = appText("Доступ мог измениться. Повтори проверку перед новым действием.", "Инеү мөмкинлеге үҙгәргән булыуы мөмкин. Яңы ғәмәл алдынан ҡабат тикшер."),
-                        )
-                    }
-                    link != null -> LiveLinkCard(link, ownerGeneration = generation,
-                        isCurrentParent = { isCurrent() && !busy && !loading && !loadError && pending == null && liveLink == link && activeShares.any { it.link == link } })
-                    list == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = CanonGreen2)
-                        Spacer(Modifier.width(8.dp))
-                        Text(appText("Загружаем близких…", "Яҡындарҙы йөкләйбеҙ…"), color = CanonMuted, fontSize = 14.sp)
-                    }
-                    loadError -> AppErrorState(
-                        onRetry = { commit { if (!loading && !busy && loadError) { loading = true; contactsTick++ } } },
-                        title = appText("Не удалось загрузить близких", "Яҡындарҙы йөкләп булманы"),
-                        text = loadErrorText ?: appText(
-                            "Проверь интернет и повтори — список никуда не пропал.",
-                            "Интернетты тикшереп ҡабатла — исемлек юғалманы.",
-                        ),
-                    )
-                    list.isEmpty() -> Text(appText("Добавь близкого в «Доверенные контакты» в профиле — и делись поездкой в одно касание.",
-                        "Профилдә «Ышаныслы кешеләр»гә яҡыныңды өҫтә — сәфәр менән бер баҫыуҙа бүлеш."), color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp)
-                    else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        list.forEach { c ->
-                            Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                    .clickable(enabled = !busy && !loading && !loadError && pending == null) {
-                                        var attempt: PendingInstantShareMutation? = null
-                                        var parentRevision = 0L
-                                        commit { if (!busy && !loading && !loadError && pending == null && liveLink == null && contacts?.contains(c) == true) {
-                                            busy = true; parentRevision = parentContext.revision
-                                            attempt = PendingInstantShareMutation(contactId = c.id, error = java.io.IOException())
-                                            pending = attempt
-                                        } }
-                                        attempt?.let { current -> scope.launch {
-                                            try {
-                                            if (!isCurrent() || parentContext.revision != parentRevision || pending !== current) { retireUnsent(current); return@launch }
-                                            currentOperations.create(orderId, c.id, generation)
-                                                .onSuccess { share ->
-                                                    commitContext(parentRevision) {
-                                                        if (pending !== current) return@commitContext
-                                                        if (share == null || share.contactId == c.id) {
-                                                            pending = null
-                                                            Toast.makeText(ctx, "$sharedMsg: ${c.name}", Toast.LENGTH_SHORT).show()
-                                                            if (share != null) {
-                                                                activeShares = activeShares.filterNot { it.id == share.id } + share
-                                                                if (!share.link.isNullOrBlank()) liveLink = share.link
-                                                            } else close()
-                                                        }
-                                                    }
-                                                }
-                                                .onFailure {
-                                                    val failed = current.copy(error = it)
-                                                    commitContext(parentRevision) { if (pending === current) pending = failed }
-                                                    recheck(failed)
-                                                }
-                                            } finally { clearBusy() }
-                                        } }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Default.Person, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Column {
-                                    Text(c.name, color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                    if (c.relation.isNotBlank()) Text(c.relation, color = CanonMuted, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-                // Приватность (B7c): активные ссылки заказа + «Отозвать» (сгорит /t/{token}, SMS-статусы стоп).
-                if (!loadError && pending == null && activeShares.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(appText("Активные ссылки", "Әүҙем һылтанмалар"), color = CanonMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    activeShares.forEach { share ->
-                        val name = contacts?.firstOrNull { it.id == share.contactId }?.name
-                            ?: appText("Близкий", "Яҡын кеше")
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(name, color = CanonText, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                            TextButton(enabled = !busy && !loading && !loadError && pending == null, onClick = {
-                                var attempt: PendingInstantShareMutation? = null
-                                var parentRevision = 0L
-                                commit { if (!busy && !loading && !loadError && pending == null && activeShares.contains(share)) {
-                                    busy = true; parentRevision = parentContext.revision
-                                    attempt = PendingInstantShareMutation(share = share, error = java.io.IOException())
-                                    pending = attempt
-                                } }
-                                attempt?.let { current -> scope.launch {
-                                    try {
-                                        if (!isCurrent() || parentContext.revision != parentRevision || pending !== current) { retireUnsent(current); return@launch }
-                                        currentOperations.revoke(orderId, share.id, generation)
-                                        .onSuccess {
-                                            commitContext(parentRevision) {
-                                                if (pending !== current) return@commitContext
-                                                pending = null
-                                                activeShares = activeShares.filterNot { it.id == share.id }
-                                                if (liveLink == share.link) liveLink = null
-                                                Toast.makeText(ctx, revokedMsg, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                        .onFailure {
-                                            val failed = current.copy(error = it)
-                                            commitContext(parentRevision) { if (pending === current) pending = failed }
-                                            recheck(failed)
-                                        }
-                                    } finally { clearBusy() }
-                                } }
-                            }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                Text(appText("Отозвать", "Кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (shownLink != null && pending == null && !loadError) TextButton(enabled = !busy, onClick = { commit { if (!busy && !loading && pending == null && !loadError && liveLink == shownLink) liveLink = null } }) {
-                Text(appText("Поделиться ещё", "Йәнә бүлешеү"), color = CanonGreen2, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = ::close) { Text(appText("Закрыть", "Ябыу"), color = CanonMuted) }
-        },
-    )
 }
 
 // ------------------------------ «Рядом никого» (expired) ------------------------------
@@ -6951,11 +6656,38 @@ internal fun InstantDriverTripScreen(
 
     // Одни и те же действия нужны до посадки и в новом onboard-навигаторе.
     // API-вызовы определены один раз, чтобы ветки экрана не расходились снова.
-    val acknowledgeDestination: (InstantOrderDto) -> Unit = { ord ->
+    fun currentTripAction(shown: InstantOrderDto) = scope.isActive && currentOrderId == shown.id &&
+        latestOrder?.id == shown.id && canAct(shown)
+
+    fun withCurrentTrip(shown: InstantOrderDto, action: (InstantOrderDto) -> Unit) {
+        ApiClient.runIfCurrentSession(driverSession) {
+            if (currentTripAction(shown)) order?.let(action)
+        }
+    }
+    fun callPassenger(shown: InstantOrderDto) = withCurrentTrip(shown) { trip ->
+        if (trip.passengerPhone.isNotBlank()) runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${trip.passengerPhone}")))
+        }
+    }
+    fun acknowledgeDestination(shown: InstantOrderDto) {
+        fun sameDestination(trip: InstantOrderDto) = trip.destinationChanges == shown.destinationChanges &&
+            trip.toLat == shown.toLat && trip.toLng == shown.toLng && trip.toText == shown.toText &&
+            !trip.hasPendingDestination
         scope.launch {
-            if (!canAct(ord)) return@launch
-            ApiClient.ackDestination(orderId)
-            openNavigator(ctx, ord.toLat, ord.toLng)
+            if (!currentTripAction(shown) || order?.let { sameDestination(it) && !it.destinationAck } != true) return@launch
+            val reply = ApiClient.ackDestination(orderId, driverSession, shown.destinationChanges).getOrNull()
+            if (!isActive) return@launch
+            withCurrentTrip(shown) { current ->
+                if (!sameDestination(current)) return@withCurrentTrip
+                if (reply == null || !ownsTrip(reply) || reply.status != current.status ||
+                    !reply.destinationAck || !sameDestination(reply)
+                ) {
+                    actionError = actionFailMsg
+                    return@withCurrentTrip
+                }
+                actionError = null
+                openNavigator(ctx, reply.toLat, reply.toLng)
+            }
         }
     }
     fun decideDestination(shown: InstantOrderDto, declineReason: String? = null) {
@@ -7080,14 +6812,12 @@ internal fun InstantDriverTripScreen(
                     busy = busy,
                     actionError = actionError,
                     onBack = onBack,
-                    onChat = { NavSignals.openInstantChat.value = current.id },
-                    onCall = {
-                        if (current.passengerPhone.isNotBlank()) runCatching {
-                            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${current.passengerPhone}")))
-                        }
-                    },
-                    onSafety = { NavSignals.openSosForOrder.value = current.id },
-                    onOpenExternalNavigator = { openNavigator(ctx, current.toLat, current.toLng) },
+                    onChat = { withCurrentTrip(current) { NavSignals.openInstantChat.value = it.id } },
+                    onCall = { callPassenger(current) },
+                    onSafety = { withCurrentTrip(current) {
+                        NavSignals.openSosForOrder.value = NavSignals.TaxiSos(it.id, driverSession)
+                    } },
+                    onOpenExternalNavigator = { withCurrentTrip(current) { openNavigator(ctx, it.toLat, it.toLng) } },
                     onFinish = { advanceTrip(current) },
                     tripControls = {
                         DriverMutableTripControls(
@@ -7166,12 +6896,14 @@ internal fun InstantDriverTripScreen(
                                     Text("${current.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${current.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}", color = CanonMuted, fontSize = 14.sp, maxLines = 1)
                                 }
                                 // «Написать» (B7b-1): чат заказа — водителю удобнее коротким текстом на месте.
-                                Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { NavSignals.openInstantChat.value = current.id }, shape = CircleShape, color = CanonMint) {
+                                Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = {
+                                    withCurrentTrip(current) { NavSignals.openInstantChat.value = it.id }
+                                }, shape = CircleShape, color = CanonMint) {
                                     Icon(Icons.Default.ChatBubble, contentDescription = appText("Написать пассажиру", "Пассажирға яҙырға"), tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(20.dp))
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 if (current.passengerPhone.isNotBlank()) {
-                                    Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${current.passengerPhone}"))) } }, shape = CircleShape, color = CanonGreen2) {
+                                    Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { callPassenger(current) }, shape = CircleShape, color = CanonGreen2) {
                                         Icon(Icons.Default.Phone, contentDescription = appText("Позвонить пассажиру", "Пассажирға шылтыратыу"), tint = CanonBg, modifier = Modifier.padding(12.dp).size(20.dp))
                                     }
                                 }
@@ -7223,7 +6955,7 @@ internal fun InstantDriverTripScreen(
                             // «Навигатор» (B7a-3): до посадки ведём к подаче (А), после — к назначению (Б).
                             // Яндекс Навигатор → Яндекс Карты → любое geo:-приложение.
                             OutlinedButton(
-                                onClick = { navigatorPoint?.let { openNavigator(ctx, it.latitude, it.longitude) } },
+                                onClick = { withCurrentTrip(current) { openNavigator(ctx, it.fromLat, it.fromLng) } },
                                 enabled = navigatorPoint != null,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(14.dp),
@@ -7262,7 +6994,11 @@ internal fun InstantDriverTripScreen(
                                 Text(actionError!!, color = CanonRed, fontSize = 14.sp)
                             }
                             // SOS (B7b-2): безопасность водителя — тоже продукт (обе стороны заказа).
-                            InstantSafetyRow(orderId = current.id)
+                            InstantSafetyRow(orderId = current.id, onSos = {
+                                withCurrentTrip(current) {
+                                    NavSignals.openSosForOrder.value = NavSignals.TaxiSos(it.id, driverSession)
+                                }
+                            })
                             TextButton(
                                 onClick = { if (!busy && !checkingCancel) confirmCancel = true },
                                 enabled = !busy && !checkingCancel,

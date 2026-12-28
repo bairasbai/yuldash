@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -53,6 +54,7 @@ class TaxiDriverJourneyTest {
     private val writes = CopyOnWriteArrayList<String>()
     private val reads = CopyOnWriteArrayList<String>()
     @Volatile private var detailReply: (() -> MockResponse)? = null
+    @Volatile private var destinationReply: (() -> MockResponse)? = null
     @Volatile private var cancelReply: (() -> MockResponse)? = null
     @Volatile private var returnedToLine = 0
     private var rejectFirst = false
@@ -87,6 +89,12 @@ class TaxiDriverJourneyTest {
                         path == "/instant/presence" -> presenceReply?.invoke() ?: json("""{"ok":true}""", presenceCode)
                         path == "/instant/demand" -> json("""{"zones":[]}""")
                         path == "/instant/orders/71" -> detailReply?.invoke() ?: json(order())
+                        request.method == "POST" && path == "/instant/orders/71/destination/ack" -> {
+                            assertEquals("Bearer $driverToken", request.getHeader("Authorization"))
+                            assertEquals(1, JSONObject(request.body.readUtf8()).getInt("destination_changes"))
+                            writes.add("destination/ack")
+                            checkNotNull(destinationReply).invoke()
+                        }
                         request.method == "POST" && path in listOf("/instant/orders/71/decline", "/instant/orders/71/decline-reason") -> {
                             declines.add(JSONObject(request.body.readUtf8()))
                             writes.add(path.substringAfterLast('/'))
@@ -427,6 +435,84 @@ class TaxiDriverJourneyTest {
         compose.onNodeWithText("Я на месте").assertDoesNotExist()
         compose.runOnIdle { assertEquals(0, returnedToLine) }
         assertFalse("/instant/driver/assignment" in reads)
+    }
+
+    private fun mountChangedDestination(reply: (JSONObject) -> MockResponse) {
+        status = "accepted"
+        openedOrder.value = 71
+        val shown = JSONObject(order()).put("destination_changes", 1).toString()
+        detailReply = { json(shown) }
+        destinationReply = { reply(JSONObject(shown).put("destination_ack", true)) }
+        mount()
+        waitForText("Понял")
+    }
+
+    @Test fun confirmedDestinationOpensNavigatorAtAcknowledgedPoint() {
+        mountChangedDestination { json("""{"ok":true,"order":$it}""") }
+        compose.onNodeWithText("Понял").assertIsEnabled().performClick()
+        val app = Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>())
+        advanceUntil { app.peekNextStartedActivity() != null }
+        val intent = checkNotNull(app.nextStartedActivity)
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+        assertEquals("54.751", intent.data?.getQueryParameter("lat_to"))
+        assertEquals("56.001", intent.data?.getQueryParameter("lon_to"))
+        assertEquals(listOf("destination/ack"), writes.toList())
+    }
+
+    @Test fun delayedAckForAnotherRevisionDoesNotOpenOldPoint() {
+        val release = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        mountChangedDestination {
+            release.await(15, TimeUnit.SECONDS)
+            it.put("destination_changes", 2)
+            json("""{"ok":true,"order":$it}""")
+        }
+        try {
+            compose.onNodeWithText("Понял").performClick()
+            advanceUntil { writes.isNotEmpty() }
+        } finally {
+            release.countDown()
+        }
+        waitForText("Не получилось обновить поездку. Проверь сеть и повтори.")
+        assertNull(Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity)
+    }
+
+    @Test fun failedDestinationAckKeepsRetryWithoutLaunchingNavigator() {
+        mountChangedDestination { json("{}", 409) }
+        compose.onNodeWithText("Понял").performClick()
+        waitForText("Не получилось обновить поездку. Проверь сеть и повтори.")
+        compose.onNodeWithText("Понял").assertIsEnabled()
+        assertEquals(listOf("destination/ack"), writes.toList())
+        assertNull(Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity)
+    }
+
+    @Test fun retainedDriverNavigationAndChatCannotFollowRelogin() {
+        mountChangedDestination { json("{}", 409) }
+        fun retain(matcher: SemanticsMatcher) = compose.onNode(matcher and hasClickAction())
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val navigate = retain(hasText("Навигатор · к пассажиру"))
+        val chat = retain(hasContentDescription("Написать пассажиру"))
+        val sos = retain(hasText("SOS"))
+        val ack = retain(hasText("Понял"))
+        NavSignals.openInstantChat.value = 0
+        NavSignals.openSosForOrder.value = null
+        try {
+            compose.runOnIdle {
+                ApiClient.saveToken(driverToken)
+                navigate()
+                chat()
+                sos()
+                ack()
+            }
+            waitForText("Заказ не найден")
+            assertTrue(writes.isEmpty())
+            assertEquals(0, NavSignals.openInstantChat.value)
+            assertNull(NavSignals.openSosForOrder.value)
+            assertNull(Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity)
+        } finally {
+            NavSignals.openInstantChat.value = 0
+            NavSignals.openSosForOrder.value = null
+        }
     }
 
     @Test fun delayedDetailCannotUndoArrival() {

@@ -4,7 +4,7 @@
 //  + WS /ws/instant/{id}/chat).
 //
 //  Писать можно в активном заказе (accepted..onboard); после
-//  завершения/отмены — только чтение истории.
+//  завершения — только чтение, кроме окна связи по забытой вещи.
 // ================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -21,6 +21,7 @@ import {
   type ChatMessage,
 } from "../api/chat";
 import { fetchInstantOrder, isUnlocked, type InstantOrder } from "../api/instant";
+import { serverDate } from "../utils/serverTime";
 import { uploadVoice } from "../api/voice";
 import { SubHeader } from "./ConsentsScreen";
 import { ChatPhotoButton, ChatMessageBody } from "../components/ChatPhoto";
@@ -37,10 +38,18 @@ type ChatRoom = {
   socket: ReturnType<typeof openOrderChat> | null;
   read: Map<number, ChatMessage> | null;
   seenIds: Set<number>;
-  writable: boolean;
+  order: InstantOrder | null;
+  request: AbortController | null;
+  revision: number;
   waiting: boolean;
   denied: boolean;
 };
+
+function writable(order: InstantOrder, owner: ChatOwner): boolean {
+  if (!order.driver_id || (order.role === "driver" && order.driver_id !== owner.userId)) return false;
+  return isUnlocked(order.status) || (order.status === "done" &&
+    (serverDate(order.lost_item_until)?.getTime() ?? 0) > Date.now());
+}
 
 function isMessageShape(value: ChatMessage): boolean {
   return !!value && Number.isSafeInteger(value.id) && value.id > 0
@@ -85,6 +94,7 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
   const { appText } = useLang();
   const navigate = useNavigate();
   const [order, setOrder] = useState<InstantOrder | null>(null);
+  const [revision, setRevision] = useState(0);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
   const [live, setLive] = useState(false);
@@ -101,13 +111,16 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
       socket: null,
       read: null,
       seenIds: new Set(),
-      writable: false,
+      order: null,
+      request: null,
+      revision: 0,
       waiting: false,
       denied: false,
     };
     roomRef.current = room;
     return () => {
       roomRef.current = null;
+      room.request?.abort();
       room.controller.abort();
       room.socket?.close();
     };
@@ -116,10 +129,12 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
   const owns = useCallback((room: ChatRoom): boolean =>
     roomRef.current === room && !room.controller.signal.aborted && isAccountSession(owner), [owner]);
 
-  const mayWrite = (room: ChatRoom) => owns(room) && room.writable && !room.denied && !room.waiting;
+  const mayWrite = (room: ChatRoom) => owns(room) && room.revision === revision &&
+    !room.denied && !room.waiting && !!room.order && writable(room.order, owner);
 
   const deny = useCallback((room: ChatRoom) => {
     room.denied = true;
+    room.request?.abort();
     room.socket?.close();
     room.socket = null;
     setLive(false);
@@ -143,7 +158,7 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
     room.read = arrived;
     try {
       const list = await fetchOrderMessages(id, room.controller.signal, owner);
-      if (!owns(room) || room.denied) return;
+      if (!owns(room) || room.denied || room.read !== arrived) return;
       if (!Array.isArray(list) || !list.every((m) => isRestOrderMessage(m, id))) {
         throw new Error("Invalid taxi chat history");
       }
@@ -158,7 +173,7 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
       setMessages([...rows.values()].sort(byMessageId));
       setHistory("ready");
     } catch (error) {
-      if (!owns(room) || room.denied) return;
+      if (!owns(room) || room.denied || room.read !== arrived) return;
       if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
         deny(room);
       } else if (error instanceof ApiError && error.status === 409) {
@@ -173,36 +188,70 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
     }
   }, [deny, id, owner, owns]);
 
+  const refreshOrder = useCallback(async (room: ChatRoom) => {
+    if (!owns(room) || room.denied) return;
+    room.request?.abort();
+    const request = new AbortController();
+    room.request = request;
+    const current = () => owns(room) && !room.denied && request === room.request;
+    try {
+      const data = await fetchInstantOrder(id, request.signal, owner.generation);
+      if (!current()) return;
+      if (data?.id !== id || (data.role !== "driver" && data.role !== "passenger")) {
+        setOrderError(true);
+        return;
+      }
+      const prev = room.order;
+      if (data.role === "driver" && data.driver_id !== owner.userId) return deny(room);
+      if (prev && (data.reassigns ?? 0) < (prev.reassigns ?? 0)) return;
+      const reassigned = prev && (prev.driver_id !== data.driver_id ||
+        prev.role !== data.role || (prev.reassigns ?? 0) !== (data.reassigns ?? 0));
+      if (prev && (reassigned || isUnlocked(prev.status) !== isUnlocked(data.status) ||
+          (prev.lost_item_until ?? null) !== (data.lost_item_until ?? null))) {
+        // Same order id can have a different recipient. Retire captured callbacks too.
+        setRevision(++room.revision);
+        draft.current = { text: "", revision: draft.current.revision + 1, sending: false };
+        setText("");
+        setAttachNote("");
+        room.socket?.close();
+        room.socket = null;
+        setLive(false);
+      }
+      room.order = data;
+      setOrder(data);
+      setOrderError(false);
+      if (reassigned || (room.waiting && isUnlocked(data.status))) {
+        room.waiting = false;
+        room.read = null;
+        setMessages([]);
+        setHistory("loading");
+        void readHistory(room, true);
+      }
+      return true;
+    } catch (error) {
+      if (!current()) return;
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) deny(room);
+      else setOrderError(true);
+    } finally {
+      if (room.request === request) room.request = null;
+    }
+  }, [deny, id, owner, owns, readHistory]);
+
   useEffect(() => {
     const room = roomRef.current;
     if (!room || !owns(room)) return;
-
-    // This is the same metadata read as before. Never enable sending from a
-    // mismatched response, or from the metadata of a previous order.
-    void fetchInstantOrder(id, room.controller.signal, owner.generation)
-      .then((data) => {
-        if (!owns(room) || room.denied) return;
-        if (data?.id !== id || (data.role !== "driver" && data.role !== "passenger")) {
-          setOrderError(true);
-          return;
-        }
-        room.writable = isUnlocked(data.status)
-          && (data.role !== "driver" || data.driver_id === owner.userId);
-        setOrder(data);
-      })
-      .catch((error) => {
-        if (!owns(room) || room.denied) return;
-        if (error instanceof ApiError && (error.status === 403 || error.status === 404)) deny(room);
-        else setOrderError(true);
-      });
+    void refreshOrder(room);
 
     void readHistory(room, true);
     try {
+      const connectedRevision = room.revision;
       const setConnection = (connected: boolean) => {
-        if (owns(room) && !room.denied && !room.waiting) setLive(connected);
+        if (!owns(room) || room.denied || room.revision !== connectedRevision) return;
+        setLive(connected);
+        if (!connected) void refreshOrder(room);
       };
       room.socket = openOrderChat(id, {
-        onMessage: (m) => publishLive(room, m),
+        onMessage: (m) => { if (room.revision === connectedRevision) publishLive(room, m); },
         onOpen: () => setConnection(true),
         onClose: () => setConnection(false),
         onError: () => setConnection(false),
@@ -210,21 +259,24 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
     } catch {
       // The usual read-only history refresh also works without WebSocket.
     }
-  }, [deny, id, owner, owns, publishLive, readHistory]);
+  }, [id, owner, owns, publishLive, readHistory, refreshOrder]);
 
   useEffect(() => {
     const room = roomRef.current;
-    if (!room || live || (history !== "ready" && history !== "error")) return;
-    const timer = window.setInterval(() => void readHistory(room), 7000);
+    if (!room || history === "denied") return;
+    const timer = window.setInterval(() => {
+      if (!room.request) void refreshOrder(room);
+      if (!live && (history === "ready" || history === "error")) void readHistory(room);
+    }, 7000);
     return () => window.clearInterval(timer);
-  }, [live, history, readHistory]);
+  }, [live, history, readHistory, refreshOrder]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages]);
 
-  const readOnly = order ? !isUnlocked(order.status) : false;
-  const canSend = !!order && !readOnly && (order.role !== "driver" || order.driver_id === owner.userId);
+  const readOnly = !!order && !writable(order, owner);
+  const canSend = !!order && !readOnly;
   const peer =
     order?.role === "driver"
       ? order.passenger_name || appText("Пассажир", "Юлаусы")
@@ -232,6 +284,9 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
 
   async function deliver(room: ChatRoom, body: string, voiceUrl?: string): Promise<boolean> {
     if (!mayWrite(room) || (!body && !voiceUrl)) return false;
+    // The assignment can change between ticks, including during a media upload.
+    if (!await refreshOrder(room)) throw new Error("Taxi chat order not confirmed");
+    if (!mayWrite(room)) return false;
     // A native send only queues a frame. Never replay it after close/error.
     if (!voiceUrl && room.socket?.send(body)) return true;
     const message = await sendOrderMessageRest(id, body, voiceUrl, {
@@ -240,6 +295,12 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
       beforePost: () => {
         if (!mayWrite(room)) throw new Error("Taxi chat scope changed");
       },
+    }).catch(error => {
+      if (mayWrite(room) && error instanceof ApiError) {
+        if (error.status === 403 || error.status === 404) deny(room);
+        else if (error.status === 409) void refreshOrder(room);
+      }
+      throw error;
     });
     if (!mayWrite(room)) return false;
     if (!isRestOrderMessage(message, id) || message.sender_id !== owner.userId
@@ -268,11 +329,11 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
     const room = roomRef.current;
     const current = draft.current;
     if (!room || !mayWrite(room) || current.revision !== renderedRevision || current.sending || !text.trim()) return;
-    const revision = current.revision;
+    const draftRevision = current.revision;
     current.sending = true;
     setAttachNote("");
     try {
-      if (await deliver(room, text.trim()) && mayWrite(room) && current.revision === revision) setCurrentDraft("");
+      if (await deliver(room, text.trim()) && mayWrite(room) && current.revision === draftRevision) setCurrentDraft("");
     } catch {
       reportSendFailure(room);
     } finally {
@@ -390,7 +451,7 @@ function OrderChat({ id, owner }: { id: number; owner: ChatOwner }) {
                 </div>
               )}
               <QuickReplies onPick={(body) => void pickQuickReply(body)} />
-              <div className="chat__input">
+              <div key={revision} className="chat__input">
                 <input
                   value={text}
                   onChange={(e) => setCurrentDraft(e.target.value)}

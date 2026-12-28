@@ -278,14 +278,24 @@ def share_instant_trip(order_id: int, body: ShareIn, user: User = Depends(curren
         raise herr(404, "Контакт не найден", "Контакт табылманы")
     existing = session.exec(
         select(TripShare).where(TripShare.order_id == order_id, TripShare.contact_id == body.contact_id)
+        .order_by(TripShare.id.desc())
     ).first()
-    if existing:
-        _ensure_share_token(session, existing)   # строка до w2_livelink → догенерировать токен
+    now = utcnow()
+    if existing and existing.expires_at is not None and existing.expires_at > now:
+        _ensure_share_token(session, existing)
         return existing   # дедуп: повторный share тем же контактом не плодит дубли SMS
     token = secrets.token_urlsafe(16)
     share = TripShare(order_id=order_id, contact_id=body.contact_id,
-                      token=token, expires_at=utcnow() + _SHARE_TTL)
+                      token=token, expires_at=now + _SHARE_TTL)
     session.add(share)
+    if existing:
+        # A delayed revoke for the expired link must keep addressing its old id.
+        # Allocate the replacement while the old row still holds that id.
+        share.last_status = existing.last_status
+        session.flush()
+        session.delete(existing)
+        session.commit()
+        return _lock_issued_taxi_share(session, order_id, body.contact_id, token)
     phone = contact.phone
     if not phone:
         session.commit()
@@ -316,7 +326,10 @@ def list_instant_shares(order_id: int, user: User = Depends(current_user),
     if not contact_ids:
         return []
     return session.exec(
-        select(TripShare).where(TripShare.order_id == order_id, TripShare.contact_id.in_(contact_ids))
+        select(TripShare).where(
+            TripShare.order_id == order_id, TripShare.contact_id.in_(contact_ids),
+            TripShare.token.is_not(None), TripShare.expires_at > utcnow(),
+        )
     ).all()
 
 
@@ -425,7 +438,7 @@ def _revoke_share(session: Session, share_id: int, user: User, *, booking_id: in
 @router.delete("/instant/orders/{order_id}/share/{share_id}")
 def revoke_instant_share(order_id: int, share_id: int, user: User = Depends(current_user),
                          session: Session = Depends(get_session)):
-    order = session.get(InstantOrder, order_id)
+    order = session.get(InstantOrder, order_id, with_for_update=True, populate_existing=True)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.passenger_id != user.id:

@@ -539,15 +539,22 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         }
     }
     val wantSosForOrder by NavSignals.openSosForOrder
-    LaunchedEffect(wantSosForOrder, screen) {
-        if (wantSosForOrder <= 0) return@LaunchedEffect
-        // P3: тот же guard — тап по пушу SOS на холодном старте не должен теряться под сплэшем.
-        if (screen == Screen.Splash || screen == Screen.Intro || screen == Screen.Onboarding) return@LaunchedEffect
-        sosOrderId = wantSosForOrder
-        sosBookingId = 0
-        sosContextNote = ""
-        NavSignals.openSosForOrder.value = 0
-        screen = Screen.Sos
+    LaunchedEffect(wantSosForOrder, screen, navigationSession) {
+        val request = wantSosForOrder ?: return@LaunchedEffect
+        if (NavSignals.openSosForOrder.value !== request) return@LaunchedEffect
+        if (!ApiClient.isCurrentSession(request.generation) || request.orderId <= 0) {
+            NavSignals.openSosForOrder.value = null
+            return@LaunchedEffect
+        }
+        if (navigationSession != request.generation || screen == Screen.Splash ||
+            screen == Screen.Intro || screen == Screen.Onboarding) return@LaunchedEffect
+        NavSignals.openSosForOrder.value = null
+        ApiClient.runIfCurrentSession(request.generation) {
+            sosOrderId = request.orderId
+            sosBookingId = 0
+            sosContextNote = ""
+            screen = Screen.Sos
+        }
     }
     // Красная кнопка курьера: он глубоко внутри вкладки «Доставка», колбэк тянуть незачем.
     // Подпись с маршрутом уходит дежурному в заметке сигнала — поля под доставку у события нет.

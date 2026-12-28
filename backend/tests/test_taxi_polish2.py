@@ -227,7 +227,8 @@ def test_order_share_forbidden_for_driver_and_foreign_contact(client, user_facto
                        json={"contact_id": driver_contact}).status_code == 404   # не его контакт
 
 
-def test_order_share_sms_on_transitions(client, user_factory, fake_redis, monkeypatch):
+@pytest.mark.parametrize("expire_before_done", [False, True])
+def test_order_share_sms_on_transitions(client, user_factory, fake_redis, monkeypatch, expire_before_done):
     """Близкий получает SMS: сразу при шаринге, на посадке (sat) и на завершении (done);
     повторный идемпотентный переход дублей не шлёт."""
     from app import instant_service as isv
@@ -237,15 +238,29 @@ def test_order_share_sms_on_transitions(client, user_factory, fake_redis, monkey
     monkeypatch.setattr(family_router, "send_text", lambda phone, text: sent.append((phone, text)))
     d, pax, order = _accepted_order(client, user_factory, fake_redis, "ShSmsD", "ShSmsP")
     cid = _contact(client, pax, phone="+79990000003")
-    client.post(f"/instant/orders/{order['id']}/share", headers=pax["auth"], json={"contact_id": cid})
+    share = client.post(f"/instant/orders/{order['id']}/share", headers=pax["auth"], json={"contact_id": cid})
+    assert share.status_code == 200
     assert len(sent) == 1 and "едет на такси" in sent[0][1]
     client.post(f"/instant/orders/{order['id']}/arrived", headers=d["auth"])
     client.post(f"/instant/orders/{order['id']}/onboard", headers=d["auth"])
     assert len(sent) == 2 and "сел(а) в такси" in sent[1][1]
     client.post(f"/instant/orders/{order['id']}/onboard", headers=d["auth"])   # идемпотентный повтор
     assert len(sent) == 2                                                      # дубля нет
-    client.post(f"/instant/orders/{order['id']}/done", headers=d["auth"])
-    assert len(sent) == 3 and "доехал" in sent[2][1]
+    if expire_before_done:
+        from sqlmodel import Session
+        from app.db import engine
+        from app.models import TripShare
+        from app.timeutil import utcnow
+        with Session(engine) as session:
+            row = session.get(TripShare, share.json()["id"])
+            row.expires_at = utcnow()
+            session.commit()
+    done = client.post(f"/instant/orders/{order['id']}/done", headers=d["auth"])
+    assert done.status_code == 200
+    if expire_before_done:
+        assert len(sent) == 2
+    else:
+        assert len(sent) == 3 and "доехал" in sent[2][1]
 
 
 def test_booking_share_intact(client, user_factory, fake_redis):

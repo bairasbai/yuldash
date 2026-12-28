@@ -1902,7 +1902,7 @@ export function TrackingView({
         extra={
           <>
       {/* Поделиться поездкой с близким: живая карта у него в браузере, без приложения */}
-      {enRoute && <ShareTripCard orderId={order.id} />}
+      {unlocked && <ShareTripCard orderId={order.id} />}
 
       {/* Сервер хранит время начала и после посадки, когда ожидание уже закончено. */}
       {s === "arriving" && <WaitCounter order={order} />}

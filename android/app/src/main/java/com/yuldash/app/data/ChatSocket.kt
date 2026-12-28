@@ -79,9 +79,10 @@ class ChatSocket(
             orderId: Int,
             onMessage: (Incoming) -> Unit,
             onConnected: (Boolean) -> Unit = {},
+            expectedGeneration: Long = ApiClient.queueSessionGeneration(),
             onRejected: (tempId: Int, reason: String) -> Unit = { _, _ -> },
         ) = ChatSocket(orderId, onMessage, onConnected,
-                       path = "/ws/instant/$orderId/chat", onRejected = onRejected)
+                       path = "/ws/instant/$orderId/chat", onRejected = onRejected, expectedGeneration = expectedGeneration)
 
         /**
          * Чат доставки: отправитель ↔ курьер. Тот же протокол, путь /ws/parcel/{parcelId}/chat.
@@ -251,13 +252,13 @@ class ChatSocket(
      * Отправить сообщение. `tempId` — номер «оптимистичного» сообщения на экране: сервер вернёт
      * его обратно, если откажется принять (см. onRejected). Сервер поле игнорирует, если не знает.
      */
-    @Synchronized fun send(text: String, tempId: Int = 0, requestId: String? = null): Boolean {
+    @Synchronized fun send(text: String, tempId: Int = 0, requestId: String? = null, canSend: () -> Boolean = { true }): Boolean {
         if (closed) return false
         var sent = false
         ApiClient.runIfCurrentSession(ownerSession) {
             val frame = JSONObject().put("type", "message").put("text", text).put("temp_id", tempId)
             if (requestId != null) frame.put("request_id", requestId)
-            sent = ws?.send(frame.toString()) ?: false
+            sent = canSend() && (ws?.send(frame.toString()) ?: false)
         }
         return sent
     }

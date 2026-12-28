@@ -27,11 +27,13 @@ import pytest
 from sqlmodel import Session
 
 from app.db import engine
+from app.instant_service import dump_waypoints, order_payload
 from app.models import DriverProfile, InstantOrder, InstantOrderStatus as S, User, UserRole
 
 
 ORIG = (52.5900, 58.3100)      # Баймак
 DEST = (52.7200, 58.6600)      # Сибай
+STOP = {"lat": 52.61973, "lng": 58.46728, "text": "Контрольная остановка", "done": False}
 
 
 @pytest.fixture
@@ -48,6 +50,7 @@ def accepted_order(user_factory):
             passenger_id=pax["id"], driver_id=drv["id"], status=S.accepted,
             from_lat=ORIG[0], from_lng=ORIG[1], to_lat=DEST[0], to_lng=DEST[1],
             from_text="Баймак, Ленина 12", to_text="Сибай",
+            waypoints_json=dump_waypoints([STOP]),
             price_estimate=300, distance_km=42.0, eta_min=40,
         )
         s.add(order)
@@ -97,6 +100,7 @@ def test_passenger_still_sees_own_order(client, accepted_order):
     r = client.get(f"/instant/orders/{accepted_order['id']}", headers=accepted_order["pax"]["auth"])
     assert r.status_code == 200, r.text
     assert r.json()["driver_phone"] == accepted_order["phone"], "пассажир обязан видеть телефон водителя"
+    assert r.json()["stops"] == [STOP]
 
 
 def test_assigned_driver_still_sees_own_order(client, accepted_order):
@@ -104,6 +108,7 @@ def test_assigned_driver_still_sees_own_order(client, accepted_order):
     r = client.get(f"/instant/orders/{accepted_order['id']}", headers=accepted_order["drv"]["auth"])
     assert r.status_code == 200, r.text
     assert r.json()["role"] == "driver"
+    assert r.json()["stops"] == [STOP]
 
 
 def test_offered_driver_sees_the_offer(client, user_factory):
@@ -118,6 +123,7 @@ def test_offered_driver_sees_the_offer(client, user_factory):
             passenger_id=pax["id"], status=S.offered, current_offer_driver_id=drv["id"],
             from_lat=ORIG[0], from_lng=ORIG[1], to_lat=DEST[0], to_lng=DEST[1],
             from_text="Баймак", to_text="Сибай",
+            waypoints_json=dump_waypoints([STOP]),
             price_estimate=300, distance_km=42.0, eta_min=40,
         )
         s.add(order)
@@ -130,6 +136,7 @@ def test_offered_driver_sees_the_offer(client, user_factory):
     assert r.json()["role"] == "driver"
     # Приватность до accept сохраняется: точка подачи округлена.
     assert r.json()["from_lat"] == round(ORIG[0], 2)
+    assert r.json()["stops"] == []
 
     # А отказаться от предложенного — по-прежнему можно.
     released = client.post(f"/instant/orders/{oid}/decline", headers=drv["auth"])
@@ -141,6 +148,34 @@ def test_offered_driver_sees_the_offer(client, user_factory):
     assert client.get(f"/instant/orders/{oid}", headers=drv["auth"]).status_code == 403
     assert client.post(f"/instant/orders/{oid}/decline", headers=drv["auth"]).status_code == 403
     assert client.get(f"/instant/orders/{oid}", headers=pax["auth"]).json()["status"] == "expired"
+
+
+def test_released_driver_receipt_omits_the_new_assignment_details(client, user_factory, accepted_order):
+    """Авторизованный ответ на переход не открывает детали заказа бывшему участнику."""
+    previous = user_factory("Предыдущий водитель", role=UserRole.driver)
+    assert client.get(f"/instant/orders/{accepted_order['id']}", headers=previous["auth"]).status_code == 403
+    with Session(engine) as session:
+        order = session.get(InstantOrder, accepted_order["id"])
+        order.from_lat = 52.59176
+        order.to_lng = 58.66983
+        order.to_text = "Улица Мира, 14"
+        order.comment = "Контрольная подсказка подачи"
+        order.entrance = "3"
+        order.pending_to_lat = 52.54138
+        order.pending_to_text = "Контрольное новое назначение"
+        payload = order_payload(session, order, session.get(User, previous["id"]), actor_authorized=True)
+
+    assert payload["id"] == accepted_order["id"]
+    assert payload["status"] == S.accepted.value
+    assert payload["role"] == "driver"
+    assert payload["stops"] == []
+    assert payload["driver_id"] is None
+    assert payload["driver_phone"] == payload["passenger_phone"] == payload["passenger_name"] == ""
+    assert payload["passenger_id"] is None
+    assert payload["from_text"] == payload["comment"] == payload["entrance"] == ""
+    assert payload["to_text"] == ""
+    assert (payload["from_lat"], payload["to_lng"]) == (52.59, 58.67)
+    assert payload["pending_destination"] is None
 
 
 def test_admin_also_goes_through_admin_handles(client, user_factory, accepted_order):

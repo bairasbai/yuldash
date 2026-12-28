@@ -122,7 +122,7 @@ export function fetchOrderShares(
   orderId: number,
   signal?: AbortSignal
 ): Promise<TripShare[]> {
-  return apiGet<TripShare[]>(`/instant/orders/${orderId}/shares`, { signal });
+  return apiGet<TripShare[]>(`/instant/orders/${orderId}/shares`, { signal, cache: "no-store" });
 }
 
 export function revokeOrderShare(
