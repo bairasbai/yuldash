@@ -3813,7 +3813,8 @@ object ApiClient {
                     navigation?.release(navigationCall)
                     val refreshed = tryRefresh(usedToken, generation, admitWire.takeIf { mutationTimeoutMs > 0 }, navigation)
                     snapshotRead?.refresh()
-                    if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true, expectedGeneration = generation,
+                    if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true,
+                        retryOnNetwork = retryOnNetwork, expectedGeneration = generation, singleRead = singleRead,
                         idempotencyKey = idempotencyKey, singleAttemptMutation = singleAttemptMutation, snapshotRead = snapshotRead,
                         wireBody = wireBody, expectedBase = expectedBase, onDeletionConfirmed = onDeletionConfirmed,
                         admitWire = admitWire, freshRead = freshRead, mutationTimeoutMs = mutationTimeoutMs, claimBody = claimBody,

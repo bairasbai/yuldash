@@ -18,15 +18,16 @@ internal val LocalTaxiCompletionActive = compositionLocalOf<(Int) -> Boolean> { 
 internal class TaxiCompletionActions(
     private val scope: CoroutineScope,
     private val generation: Long,
+    private val currentHomeTab: () -> HomeTabActionGate,
     private val ownsOrder: () -> Boolean,
 ) {
     private var navigationRevision = 0L
 
-    private fun active() = scope.isActive &&
-        ApiClient.queueSessionGeneration() == generation && ownsOrder()
+    private fun active(homeTab: HomeTabActionGate) = scope.isActive &&
+        ApiClient.queueSessionGeneration() == generation && homeTab.isCurrent() && ownsOrder()
 
     fun leave(navigate: () -> Unit) {
-        if (!active()) return
+        if (!active(currentHomeTab())) return
         navigationRevision++
         navigate()
     }
@@ -37,11 +38,12 @@ internal class TaxiCompletionActions(
         publish: (Result<Unit>) -> Unit,
     ) {
         val revision = navigationRevision
+        val homeTab = currentHomeTab()
         scope.launch {
             try {
-                if (!active() || revision != navigationRevision) return@launch
+                if (!active(homeTab) || revision != navigationRevision) return@launch
                 val result = send()
-                if (active() && revision == navigationRevision) publish(result)
+                if (active(homeTab) && revision == navigationRevision) publish(result)
             } finally {
                 onFinished()
             }
@@ -62,8 +64,8 @@ internal fun TaxiCompletionContent(
         val homeTab = rememberUpdatedState(LocalHomeTabActionGate.current)
         val scope = rememberCoroutineScope()
         content(remember {
-            TaxiCompletionActions(scope, generation) {
-                current.value() && currentScreen.value(order.id) && homeTab.value.isCurrent()
+            TaxiCompletionActions(scope, generation, { homeTab.value }) {
+                current.value() && currentScreen.value(order.id)
             }
         })
     }

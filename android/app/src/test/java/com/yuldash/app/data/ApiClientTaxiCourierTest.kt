@@ -153,6 +153,31 @@ class ApiClientTaxiCourierTest {
         assertEquals(5, server.requestCount)
     }
 
+    @Test fun taxiRatingReceiptKeepsItsNetworkRetryLimitAfterLoginRefresh() = runBlocking {
+        val oldAccess = "header.eyJzdWIiOiIxMSJ9.old"
+        val newAccess = "header.eyJzdWIiOiIxMSJ9.new"
+        server.enqueue(json("""{"access_token":"$oldAccess","refresh_token":"fixture-old"}"""))
+        assertTrue(ApiClient.verifyCode("+79990000001", "1234", "Пассажир стенда").isSuccess)
+        assertEquals("/auth/verify", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        val owner = ApiClient.queueSessionGeneration()
+
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(json("""{"access_token":"$newAccess","refresh_token":"fixture-new"}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(json("""{"order_id":71,"role":"passenger","amount_kop":35050,"my_stars":5}"""))
+
+        assertTrue(ApiClient.rateInstantOrder(71, 5, expectedGeneration = owner, expectedRole = "passenger").isFailure)
+        val requests = List(4) { checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+        assertEquals(
+            listOf("/instant/orders/71/rate", "/instant/orders/71/receipt", "/auth/refresh", "/instant/orders/71/receipt"),
+            requests.map { it.path },
+        )
+        assertEquals("Bearer $oldAccess", requests[1].getHeader("Authorization"))
+        assertEquals("Bearer $newAccess", requests[3].getHeader("Authorization"))
+        assertEquals(5, server.requestCount)
+    }
+
     @Test
     fun taxiRestoreDistinguishesEmptyListFromUnreadableOrder() = runBlocking {
         val generation = ApiClient.queueSessionGeneration()

@@ -1,6 +1,7 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.StateRestorationTester
@@ -195,6 +196,39 @@ class AuditDelta02RestorationTest {
         onNodeWithText("Чек и детали").performClick()
 
         assertEquals(2, openings.get())
+    }
+
+    @Test
+    fun `returning to a new Home tab selection does not publish a previous lost item response`() = runComposeUiTest {
+        val selection = mutableIntStateOf(0)
+        val requests = AtomicInteger(0)
+        val opened = AtomicInteger(0)
+        val reply = CompletableDeferred<Unit>()
+        setContent {
+            val shown = selection.intValue
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalHomeTabActionGate provides HomeTabActionGate(accepts = { selection.intValue == shown }),
+            ) {
+                TaxiPassengerCompletedScreen(
+                    order = order("passenger"),
+                    onClose = {}, onNewOrder = {}, onOpenReceipt = {},
+                    onOpenChat = { opened.incrementAndGet() },
+                    openLostItem = {
+                        requests.incrementAndGet()
+                        reply.await()
+                        Result.success(Unit)
+                    },
+                )
+            }
+        }
+        onNodeWithText("Забыл вещь?").performScrollTo().performClick()
+        waitForStart(requests)
+        runOnIdle { selection.intValue++ }
+        awaitIdle()
+        runOnIdle { reply.complete(Unit) }
+        awaitIdle()
+        assertEquals(0, opened.get())
     }
 
     @Test
