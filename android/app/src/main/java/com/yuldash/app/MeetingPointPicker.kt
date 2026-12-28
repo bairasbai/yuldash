@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.MeetingPointInput
+import com.yuldash.app.data.OfflineTripSnapshots
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 
@@ -161,8 +162,9 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
                     }
                 }.onFailure { e ->
                     val refusal = e as? ApiException
+                    val authoritative = OfflineTripSnapshots.projection(d.bookingId)?.details
                     val recoveringOwnEditor = refusal?.status == 409 && refusal.detailCode == "meeting_point_stale" &&
-                        ownerMounted() && latest == d && currentOwnBookingDetails(latest) != null && onStale()
+                        ownerMounted() && authoritative == d && currentOwnBookingDetails(authoritative) != null && onStale()
                     if (!mounted() && !recoveringOwnEditor) return@onFailure
                     error = refusal?.message ?: failed
                     if (refusal?.detailCode in setOf("meeting_point_stale", "detour_branch_paused")) onChanged()

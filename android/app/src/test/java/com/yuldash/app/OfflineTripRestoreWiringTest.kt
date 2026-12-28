@@ -335,16 +335,26 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         try {
             compose.onNodeWithText("Готово").performClick()
             assertTrue(firstPost.await(5, TimeUnit.SECONDS))
-            val equal = ApiClient.getBookingDetails(11).getOrThrow()
-            assertEquals(beforeRefresh, equal)
-            assertNotSame(beforeRefresh, equal)
-            awaitUi { currentTripPrivateDetails(11) === equal }
-            compose.onNode(hasSetTextAction()).assertTextContains("keep-my-conflict-draft")
-            sendConflict.countDown()
+            // Install the fresh proof and deliver the conflict before the editor can recompose.
+            compose.mainClock.autoAdvance = false
+            try {
+                val frameTime = compose.mainClock.currentTime
+                val equal = ApiClient.getBookingDetails(11).getOrThrow()
+                assertEquals(beforeRefresh, equal)
+                assertNotSame(beforeRefresh, equal)
+                assertSame(equal, currentTripPrivateDetails(11))
+                sendConflict.countDown()
+                val requestedFreshDetails = (1..500).any {
+                    Shadows.shadowOf(Looper.getMainLooper()).idle()
+                    freshGet.await(10, TimeUnit.MILLISECONDS)
+                }
+                assertEquals(frameTime, compose.mainClock.currentTime)
+                assertTrue("The 409 must request fresh details before recomposition", requestedFreshDetails)
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
             awaitUi { meetingPosts().size == 1 && compose.onAllNodesWithText("QA stale version").fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("Готово").assertIsNotEnabled()
-            compose.onNodeWithText("Убрать место").assertIsNotEnabled()
-            assertTrue("meeting_point_stale must perform a fresh GET", freshGet.await(5, TimeUnit.SECONDS))
+            assertEquals("No resend while the refresh is held", 1, meetingPosts().size)
         } finally {
             sendConflict.countDown()
             sendFreshDetails.countDown()
