@@ -141,22 +141,35 @@ internal class OfflineTripSnapshotRepository(
         val grant = if (value.has("cold_grant")) decodeGrant(owner, saved, value.getJSONObject("cold_grant")) else null
         return SavedRecord(saved, grant)
     }
-    private fun decode(owner: SnapshotOwner, value: JSONObject): OfflineTripSnapshot = decodeRecord(owner, value).snapshot
+    private fun expireLocked(record: SavedRecord, candidate: String): SnapshotPersistence {
+        val owner = record.snapshot.owner
+        val bookingId = record.snapshot.bookingId
+        val firstObservation = authority.expireCandidate(owner, bookingId, candidate)
+        if (record.grant != null) {
+            val ticket = authority.ticket()?.takeIf { it.owner == owner }
+            val epoch = authority.coldEpoch(owner, bookingId)
+            if (ticket != null && epoch != null) {
+                return revokeColdLocked(SnapshotColdRevocation(ticket, bookingId, epoch))
+            }
+        }
+        if (firstObservation) changed()
+        return if (record.grant == null) SnapshotPersistence.UNCHANGED else SnapshotPersistence.STALE
+    }
 
     suspend fun load(owner: SnapshotOwner, bookingId: Int): OfflineTripSnapshot? = writer.withLock {
         if (!current(owner) || owner.namespace in quarantined || bookingId <= 0) return@withLock null
         runCatching {
             val doc = root(owner)
             if (deny(owner, bookingId, null, doc)) return@withLock null
-            val saved = doc.getJSONObject("records").optJSONObject(bookingId.toString())?.let { decode(owner, it) } ?: return@withLock null
+            val record = doc.getJSONObject("records").optJSONObject(bookingId.toString())
+                ?.let { decodeRecord(owner, it) } ?: return@withLock null
+            val saved = record.snapshot
             if (saved.bookingId != bookingId || deny(owner, bookingId, saved.rideId, doc) ||
                 disk.barrier(owner.barrier("booking", bookingId)) != null) return@withLock null
             val candidate = offlineSnapshotProof(saved)
-            if (authority.candidateDenied(owner, bookingId, candidate)) return@withLock null
             if (saved.route == null || saved.rideId == null || saved.payloadStamp == null) return@withLock null
-            val now = clock()
-            if (now == null || saved.remaining(now) == null) {
-                if (authority.expireCandidate(owner, bookingId, candidate)) changed()
+            if (authority.candidateDenied(owner, bookingId, candidate) || clock()?.let(saved::remaining) == null) {
+                expireLocked(record, candidate)
                 return@withLock null
             }
             if (!current(owner) ||
@@ -177,22 +190,37 @@ internal class OfflineTripSnapshotRepository(
             val records = doc.getJSONObject("records")
             val result = records.keys().asSequence().mapNotNull { key ->
                 val id = key.toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
-                val saved = runCatching { decode(owner, records.getJSONObject(key)) }.getOrNull() ?: return@mapNotNull null
+                val record = runCatching { decodeRecord(owner, records.getJSONObject(key)) }.getOrNull()
+                    ?: return@mapNotNull null
+                val saved = record.snapshot
                 if (saved.bookingId != id || deny(owner, id, saved.rideId, doc) ||
                     disk.barrier(owner.barrier("booking", id)) != null) return@mapNotNull null
                 val ride = saved.rideId ?: return@mapNotNull null
                 val route = saved.route ?: return@mapNotNull null
                 val stamp = saved.payloadStamp ?: return@mapNotNull null
                 val candidate = offlineSnapshotProof(saved)
-                if (saved.remaining(now) == null) {
-                    if (authority.expireCandidate(owner, id, candidate)) changed()
+                if (authority.candidateDenied(owner, id, candidate) || saved.remaining(now) == null) {
+                    expireLocked(record, candidate)
                     return@mapNotNull null
                 }
                 if (!authority.allowsHistorical(owner, id, ride, candidate)) return@mapNotNull null
                 HistoricalTripSummary(owner, id, ride, route, saved.state, stamp, saved.stateStamp, candidate)
             }.sortedByDescending { it.stateStamp.wall }.take(20).toList()
-            if (current(owner)) result else emptyList()
+            if (current(owner) && owner.namespace !in quarantined) result else emptyList()
         }.getOrDefault(emptyList())
+    }
+
+    suspend fun persistObservedExpiry(value: HistoricalTripSummary): SnapshotPersistence = writer.withLock {
+        val owner = value.owner
+        val bookingId = value.bookingId
+        if (!current(owner) || owner.namespace in quarantined ||
+            !authority.candidateDenied(owner, bookingId, value.candidate)) return@withLock SnapshotPersistence.STALE
+        val doc = root(owner)
+        val saved = doc.getJSONObject("records").optJSONObject(bookingId.toString())
+            ?.let { decodeRecord(owner, it) } ?: return@withLock SnapshotPersistence.STALE
+        if (offlineSnapshotProof(saved.snapshot) != value.candidate ||
+            deny(owner, bookingId, saved.snapshot.rideId, doc)) return@withLock SnapshotPersistence.STALE
+        expireLocked(saved, value.candidate)
     }
 
     /** A cached DTO or a bare ticket is insufficient: permit is issued only by the shared gate. */

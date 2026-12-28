@@ -147,7 +147,15 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         if (!cacheEnabled(value.owner) || !gate.allowsHistorical(value.owner, value.bookingId, value.rideId, value.candidate)) return false
         val now = clock() ?: return false
         if (value.remaining(now) != null) return true
-        if (gate.expireCandidate(value.owner, value.bookingId, value.candidate)) changed()
+        if (gate.expireCandidate(value.owner, value.bookingId, value.candidate)) {
+            val epoch = storageEpoch
+            changed()
+            jobs.launch {
+                publish(epoch, durableAck = true) {
+                    repo(value.owner)?.persistObservedExpiry(value) ?: SnapshotPersistence.STALE
+                }
+            }
+        }
         return false
     }
     fun canDrawSnapshot(value: OfflineTripSnapshot): Boolean = cacheEnabled(value.owner) &&

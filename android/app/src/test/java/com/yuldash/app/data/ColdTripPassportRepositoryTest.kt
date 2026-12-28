@@ -489,6 +489,78 @@ class ColdTripPassportRepositoryTest {
         assertNull(load(otherBoot, prepared.pass))
     }
 
+    @Test fun warmLoadExpirySurvivesWallRollbackAndAllowsFreshOnlinePassport() = runBlocking {
+        assertExpirySurvivesWallRollback { expired ->
+            assertNull(expired.repo.load(expired.owner, 11))
+        }
+    }
+
+    @Test fun historicalExpirySurvivesWallRollbackAndAllowsFreshOnlinePassport() = runBlocking {
+        assertExpirySurvivesWallRollback { expired ->
+            assertTrue(expired.repo.historical(expired.owner).isEmpty())
+        }
+    }
+
+    private suspend fun assertExpirySurvivesWallRollback(
+        readAtExpiry: suspend (SnapshotCoreFixture) -> Unit,
+    ) {
+        val original = fixture()
+        val saved = save(original, "before-expiry")
+        val snapshotCandidate = original.repo.historical(original.owner).single().candidate
+        val captured = original.now
+        val oneHour = 3_600_000L
+        val atExpiry = SnapshotCoreFixture(original.disk, original.owner)
+        atExpiry.now = captured.copy(wall = captured.wall + OfflineTripSnapshotPolicy.MAX_AGE_MS,
+            before = captured.before + oneHour, after = captured.after + oneHour)
+        readAtExpiry(atExpiry)
+        assertTrue("The read must observe expiry for this stored candidate",
+            atExpiry.gate.candidateDenied(atExpiry.owner, 11, snapshotCandidate))
+
+        val rolledBack = SnapshotCoreFixture(original.disk, original.owner)
+        rolledBack.now = captured.copy(wall = captured.wall + oneHour,
+            before = atExpiry.now.before + 1, after = atExpiry.now.after + 1)
+        assertNull("Restart and wall rollback must not restore the expired payload", load(rolledBack, saved.pass))
+        assertNotNull(rolledBack.disk.barrier(rolledBack.owner.barrier("cold-booking", 11)))
+
+        val fresh = save(rolledBack, "fresh-online-details")
+        val afterRefresh = SnapshotCoreFixture(original.disk, original.owner).apply { now = rolledBack.now }
+        assertNull(load(afterRefresh, saved.pass))
+        assertEquals(fresh.pass, requireNotNull(load(afterRefresh, fresh.pass)).pass)
+    }
+
+    @Test fun warmLoadPersistsExpiryAlreadyMarkedInMemory() = runBlocking {
+        val f = fixture()
+        val passport = save(f)
+        val observed = f.repo.historical(f.owner).single()
+        val savedAt = f.now
+        f.now = savedAt.copy(wall = savedAt.wall + OfflineTripSnapshotPolicy.MAX_AGE_MS)
+        assertTrue(f.gate.expireCandidate(f.owner, observed.bookingId, observed.candidate))
+        f.now = savedAt.copy(wall = savedAt.wall + 1, before = savedAt.before + 1, after = savedAt.after + 1)
+
+        assertNull(f.repo.load(f.owner, observed.bookingId))
+        assertNotNull(f.disk.barrier(f.owner.barrier("cold-booking", observed.bookingId)))
+        val restarted = SnapshotCoreFixture(f.disk, f.owner).apply { now = f.now }
+        assertNull(load(restarted, passport.pass))
+    }
+
+    @Test fun delayedHistoricalExpiryCannotRevokeReplacedGrant() = runBlocking {
+        val f = fixture()
+        val oldPassport = save(f, "old")
+        val observed = f.repo.historical(f.owner).single()
+        val savedAt = f.now
+        f.now = savedAt.copy(wall = savedAt.wall + OfflineTripSnapshotPolicy.MAX_AGE_MS)
+        assertTrue(f.gate.expireCandidate(f.owner, observed.bookingId, observed.candidate))
+        assertEquals(SnapshotPersistence.COMMITTED, f.repo.persistObservedExpiry(observed))
+        f.now = savedAt.copy(wall = savedAt.wall + 1, before = savedAt.before + 1, after = savedAt.after + 1)
+        assertNull(load(SnapshotCoreFixture(f.disk, f.owner).apply { now = f.now }, oldPassport.pass))
+
+        val freshPassport = save(f, "fresh")
+        assertTrue(f.gate.candidateDenied(f.owner, observed.bookingId, observed.candidate))
+        assertEquals(SnapshotPersistence.STALE, f.repo.persistObservedExpiry(observed))
+        val restarted = SnapshotCoreFixture(f.disk, f.owner).apply { now = f.now }
+        assertEquals(freshPassport.pass, requireNotNull(load(restarted, freshPassport.pass)).pass)
+    }
+
     @Test fun payloadBarrierGrantAndClearFailuresNeverExposePartialPair() = runBlocking {
         val begin = fixture()
         val beginPrepared = prepare(begin, "begin")
