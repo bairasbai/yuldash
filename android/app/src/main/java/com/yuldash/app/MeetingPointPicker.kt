@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
@@ -138,14 +139,15 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val session = remember(d.bookingId) { com.yuldash.app.data.ApiClient.queueSessionGeneration() }
     val latest by rememberMeetingReference(d)
-    fun mounted() = scope.isActive && latest === d && com.yuldash.app.data.ApiClient.isCurrentSession(session) && (isCurrentParent?.invoke() != false)
+    fun ownerMounted() = scope.isActive && ApiClient.isCurrentSession(session) && isCurrentParent?.invoke() != false
+    fun mounted() = ownerMounted() && latest === d
     fun current() = (if (completionScope == null) mounted() else completionScope.isActive &&
         com.yuldash.app.data.ApiClient.isCurrentSession(session) && isCurrentParent?.invoke() != false) &&
         currentOwnBookingDetails(d) != null
     var busy by remember(d.bookingId) { mutableStateOf(false) }
     var error by remember(d.bookingId) { mutableStateOf<String?>(null) }
     val failed = appText("Не получилось изменить место. Повторить?", "Урынды үҙгәртеп булманы. Ҡабатлайынмы?")
-    fun submit(onSaved: () -> Unit = {}, onStale: () -> Unit = {}, request: suspend () -> Result<*>) {
+    fun submit(onSaved: () -> Unit = {}, onStale: () -> Boolean = { false }, request: suspend () -> Result<*>) {
         if (busy || !current()) return
         busy = true; error = null
         (completionScope ?: scope).launch {
@@ -158,10 +160,11 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
                         onSaved(); onChanged()
                     }
                 }.onFailure { e ->
-                    if (!mounted()) return@onFailure
                     val refusal = e as? ApiException
+                    val recoveringOwnEditor = refusal?.status == 409 && refusal.detailCode == "meeting_point_stale" &&
+                        ownerMounted() && latest == d && currentOwnBookingDetails(latest) != null && onStale()
+                    if (!mounted() && !recoveringOwnEditor) return@onFailure
                     error = refusal?.message ?: failed
-                    if (refusal?.status == 409 && refusal.detailCode == "meeting_point_stale") onStale()
                     if (refusal?.detailCode in setOf("meeting_point_stale", "detour_branch_paused")) onChanged()
                 }
             } finally { busy = false }
@@ -218,7 +221,7 @@ internal fun BookingMeetingActions(
     busy: Boolean = false,
     error: String? = null,
     isCurrent: () -> Boolean = { currentOwnBookingDetails(details) != null },
-    onPropose: (kind: String, point: MeetingPointInput, onSaved: () -> Unit, onStale: () -> Unit) -> Unit,
+    onPropose: (kind: String, point: MeetingPointInput, onSaved: () -> Unit, onStale: () -> Boolean) -> Unit,
     onWithdraw: () -> Unit,
 ) {
     if (details.role != "passenger") return
@@ -276,7 +279,9 @@ internal fun BookingMeetingActions(
                         text = if (kind == "pickup") appText("Изменить место посадки", "Ултырыу урынын үҙгәртеү")
                                else appText("Изменить место высадки", "Төшөү урынын үҙгәртеү"),
                         onClick = {
-                            if (current()) editing = OpenMeetingEditor(kind, cityFor(kind), details.meetingVersion)
+                            if (editing == null && !busy && current()) {
+                                editing = OpenMeetingEditor(kind, cityFor(kind), details.meetingVersion)
+                            }
                         },
                         enabled = !busy,
                         style = AppButtonStyle.Secondary, icon = Icons.Default.Edit,
@@ -291,24 +296,30 @@ internal fun BookingMeetingActions(
                 if (activeEditor != null) {
                     fun canSubmit() = editing === activeEditor && !activeEditor.awaitingConflictRefresh &&
                         activeEditor.version == details.meetingVersion && current()
-                    MeetingPointSheet(
-                        city = activeEditor.city,
-                        title = if (activeEditor.kind == "pickup") appText("Где тебя забрать?", "Һине ҡайҙан алырға?")
-                            else appText("Где тебя высадить?", "Һине ҡайҙа төшөрөргә?"),
-                        initial = meetingPointDraft(details, activeEditor.kind, LocalAppLanguageSafe()),
-                        onDone = { point ->
-                            if (canSubmit()) onPropose(
-                                activeEditor.kind, point,
-                                { if (editing === activeEditor) editing = null },
-                                { if (editing === activeEditor) activeEditor.awaitingConflictRefresh = true },
-                            )
-                        },
-                        onDismiss = { if (editing === activeEditor) editing = null },
-                        busy = busy,
-                        error = error,
-                        isCurrent = ::current,
-                        allowSubmit = canSubmit(),
-                    )
+                    key(activeEditor) {
+                        MeetingPointSheet(
+                            city = activeEditor.city,
+                            title = if (activeEditor.kind == "pickup") appText("Где тебя забрать?", "Һине ҡайҙан алырға?")
+                                else appText("Где тебя высадить?", "Һине ҡайҙа төшөрөргә?"),
+                            initial = meetingPointDraft(details, activeEditor.kind, LocalAppLanguageSafe()),
+                            onDone = { point ->
+                                if (canSubmit()) onPropose(
+                                    activeEditor.kind, point,
+                                    { if (editing === activeEditor) editing = null },
+                                    {
+                                        val sameEditor = editing === activeEditor && activeEditor.version == details.meetingVersion
+                                        if (sameEditor) activeEditor.awaitingConflictRefresh = true
+                                        sameEditor
+                                    },
+                                )
+                            },
+                            onDismiss = { if (editing === activeEditor) editing = null },
+                            busy = busy,
+                            error = error,
+                            isCurrent = ::current,
+                            allowSubmit = canSubmit(),
+                        )
+                    }
                 }
             }
         }

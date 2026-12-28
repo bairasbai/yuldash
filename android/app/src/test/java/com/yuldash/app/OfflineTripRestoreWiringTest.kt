@@ -302,16 +302,22 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         compose.mainClock.autoAdvance = true
         val conflict = AtomicBoolean(false)
         val posts = AtomicInteger()
+        val firstPost = CountDownLatch(1)
+        val sendConflict = CountDownLatch(1)
         val freshGet = CountDownLatch(1)
+        val sendFreshDetails = CountDownLatch(1)
         handler = { request -> when {
             request.method == "POST" && request.path == "/bookings/11/meeting-point" -> {
                 if (posts.incrementAndGet() == 1) {
+                    firstPost.countDown()
+                    check(sendConflict.await(20, TimeUnit.SECONDS)) { "The test did not release the held 409" }
                     conflict.set(true)
                     MockResponse().setResponseCode(409).setBody("{\"detail\":{\"code\":\"meeting_point_stale\",\"ru\":\"QA stale version\",\"ba\":\"QA stale version\"}}")
                 } else MockResponse().setBody("{}")
             }
             request.path == "/bookings/11/details" && conflict.get() -> {
                 freshGet.countDown()
+                check(sendFreshDetails.await(20, TimeUnit.SECONDS)) { "The test did not release fresh details" }
                 MockResponse().setBody(detailsJson(status = "confirmed", marker = "server-version-B").apply {
                     remove("onboard_at"); put("meeting_version", 3)
                 }.toString())
@@ -325,11 +331,26 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         compose.runOnIdle { edit() }
         awaitUi { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction()).performTextReplacement("keep-my-conflict-draft")
-        compose.onNodeWithText("Готово").performClick()
-        awaitUi { meetingPosts().size == 1 && compose.onAllNodesWithText("QA stale version").fetchSemanticsNodes().isNotEmpty() }
+        val beforeRefresh = requireNotNull(currentTripPrivateDetails(11))
+        try {
+            compose.onNodeWithText("Готово").performClick()
+            assertTrue(firstPost.await(5, TimeUnit.SECONDS))
+            val equal = ApiClient.getBookingDetails(11).getOrThrow()
+            assertEquals(beforeRefresh, equal)
+            assertNotSame(beforeRefresh, equal)
+            awaitUi { currentTripPrivateDetails(11) === equal }
+            compose.onNode(hasSetTextAction()).assertTextContains("keep-my-conflict-draft")
+            sendConflict.countDown()
+            awaitUi { meetingPosts().size == 1 && compose.onAllNodesWithText("QA stale version").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Готово").assertIsNotEnabled()
+            compose.onNodeWithText("Убрать место").assertIsNotEnabled()
+            assertTrue("meeting_point_stale must perform a fresh GET", freshGet.await(5, TimeUnit.SECONDS))
+        } finally {
+            sendConflict.countDown()
+            sendFreshDetails.countDown()
+        }
         assertEquals(2, JSONObject(meetingPosts().single().body.clone().readUtf8()).getInt("base_version"))
         drainActions()
-        assertTrue("meeting_point_stale must perform a fresh GET instead of reusing initialProjection", freshGet.await(2, TimeUnit.SECONDS))
         awaitUi { OfflineTripSnapshots.projection(11)?.details?.meetingVersion == 3 }
         assertEquals("server-version-B", OfflineTripSnapshots.projection(11)?.details?.meetNote)
         compose.onNode(hasSetTextAction()).assertTextContains("keep-my-conflict-draft")

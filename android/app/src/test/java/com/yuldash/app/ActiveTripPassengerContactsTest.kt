@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -394,6 +395,30 @@ class ActiveTripPassengerContactsTest {
         compose.onNode(hasSetTextAction()).assertTextContains("новые ворота")
         compose.runOnIdle { saved?.invoke() }
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
+    @Test fun retainedEditActionCannotResetAnOpenMeetingConflict() {
+        val details = observed(JSONObject("""{"booking_id":42,"role":"passenger","status":"onboard"}"""))
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                BookingMeetingActions(details,
+                    onPropose = { _, _, _, onStale -> assertTrue(onStale()) },
+                    onWithdraw = {},
+                )
+            }
+        }
+        val edit = compose.onNodeWithText("Изменить место высадки")
+        val retainedEdit = requireNotNull(edit.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        edit.performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("У новых ворот")
+        compose.onNodeWithText("Готово").performClick()
+        compose.onNodeWithText("Готово").assertIsNotEnabled()
+
+        compose.runOnIdle { retainedEdit() }
+
+        compose.onNode(hasSetTextAction()).assertTextContains("У новых ворот")
+        compose.onNodeWithText("Готово").assertIsNotEnabled()
+        compose.onNodeWithText("Убрать место").assertIsNotEnabled()
     }
 
     @Test fun landmarkChipsResetCityImmediatelyAndOfferRetryOrMapWhenEmpty() {
