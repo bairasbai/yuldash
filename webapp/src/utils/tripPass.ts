@@ -35,11 +35,10 @@ export interface TripPass {
   seats: number;
   payMethod?: "cash" | "sbp" | "negotiate";
   savedAt: number;
-  clockCheckedAt: number;
 }
 
 export type TripPassSnapshot = Omit<TripPass,
-  "ownerId" | "sessionGeneration" | "apiBase" | "copyId" | "boardingCode" | "savedAt" | "clockCheckedAt" | "pausedMeetingPoints">;
+  "ownerId" | "sessionGeneration" | "apiBase" | "copyId" | "boardingCode" | "savedAt" | "pausedMeetingPoints">;
 export type TripPassState = BoardingUndoTerms & {
   status: "pending" | "confirmed" | "onboard" | "done" | "cancelled";
   role?: "driver" | "passenger";
@@ -60,6 +59,7 @@ export type TripPassRecord =
       closedCancellationKeys?: Set<string>;
       hidden?: true;
       pass?: TripPass;
+      clockCheckedAt?: number;
       pausedMeetingPoints?: TripPass["pausedMeetingPoints"];
       pauseRevision?: string;
     };
@@ -80,7 +80,6 @@ export function validTripPass(pass: TripPass, owner: TripPassOwner, bookingId: n
   return pass?.bookingId === bookingId && pass.ownerId === owner.userId && pass.sessionGeneration === owner.generation &&
     pass.apiBase === apiBase && typeof pass.copyId === "string" && !!pass.copyId &&
     Number.isFinite(pass.savedAt) && pass.savedAt > 0 && pass.savedAt <= now && now < tripPassExpiresAt(pass) &&
-    Number.isFinite(pass.clockCheckedAt) && pass.clockCheckedAt >= pass.savedAt && now >= pass.clockCheckedAt &&
     Number.isFinite(pass.price) && pass.price >= 0 && positiveTripId(pass.seats) && positiveTripId(pass.rideId) &&
     [pass.fromCity, pass.toCity, pass.departAt, pass.driverName, pass.driverCar, pass.driverPlate,
       pass.driverPhone, pass.boardingCode, pass.pickup].every(value => typeof value === "string") &&
@@ -128,6 +127,7 @@ export function acceptTripPassState(
       closedCancellationKeys: current.closedCancellationKeys,
       pausedMeetingPoints: current.pausedMeetingPoints,
       pauseRevision: current.pauseRevision,
+      clockCheckedAt: current.clockCheckedAt,
       pass: current.pass ? { ...current.pass, boardingCode: "" } : undefined };
   }
   if (confirmedRevision === undefined || confirmedRevision !== current.revision) return previous;
@@ -140,6 +140,7 @@ export function acceptTripPassState(
       closedCancellationKeys: current.closedCancellationKeys,
       pausedMeetingPoints: current.pausedMeetingPoints,
       pauseRevision: current.pauseRevision,
+      clockCheckedAt: current.clockCheckedAt,
       pass: current.pass ? { ...current.pass, boardingCode: "" } : undefined };
   }
   if (isNewBoardingUndo(observed, incoming)) {

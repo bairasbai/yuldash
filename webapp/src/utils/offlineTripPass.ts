@@ -1,4 +1,5 @@
-import { API_BASE, getAccountSession, isAccountSession } from "../api/client";
+import { API_BASE } from "../api/base";
+import { getAccountSession, isAccountSession } from "../api/client";
 import { reconcileSession } from "./sessionCredentials";
 import { offlineStorageTrusted, reportStorageFailure } from "./storageHealth";
 import { serverDate } from "./serverTime";
@@ -11,7 +12,8 @@ import {
 import { editTripRecords, readTripRecords } from "./tripPassStore";
 
 const deniedCopies = new Set<string>();
-const deniedCopyKey = (copyId: string) => "yuldash.tripPassDenied." + copyId;
+const tripPassStoragePrefix = "yuldash.tripPass.";
+const deniedCopyKey = (copyId: string) => tripPassStoragePrefix + "denied." + copyId;
 
 function currentOwner(owner: TripPassOwner): boolean {
   try { return offlineStorageTrusted() && isAccountSession(owner); } catch { return false; }
@@ -19,7 +21,7 @@ function currentOwner(owner: TripPassOwner): boolean {
 
 function closeCopy(record: Exclude<TripPassRecord, { status: "terminal" }>): TripPassRecord {
   // An already-started server read cannot replace this invalidated copy.
-  return { ...record, revision: crypto.randomUUID(), pass: undefined };
+  return { ...record, revision: crypto.randomUUID(), pass: undefined, clockCheckedAt: undefined };
 }
 
 function copyWasDenied(copyId: string): boolean {
@@ -28,8 +30,12 @@ function copyWasDenied(copyId: string): boolean {
   catch { return true; }
 }
 
-function copyAllowed(pass: TripPass, owner: TripPassOwner, bookingId: number, now = Date.now()): boolean {
-  return validTripPass(pass, owner, bookingId, API_BASE, now) && !copyWasDenied(pass.copyId);
+function copyAllowed(
+  pass: TripPass, clockCheckedAt: number | undefined, owner: TripPassOwner, bookingId: number, now = Date.now(),
+): boolean {
+  return validTripPass(pass, owner, bookingId, API_BASE, now) &&
+    typeof clockCheckedAt === "number" && Number.isFinite(clockCheckedAt) &&
+    clockCheckedAt >= pass.savedAt && now >= clockCheckedAt && !copyWasDenied(pass.copyId);
 }
 
 async function editSavedCopies<Result>(
@@ -62,14 +68,14 @@ async function editSavedCopies<Result>(
 
 function checkCopy(
   record: TripPassRecord | undefined, owner: TripPassOwner, bookingId: number, now: number, closedCopyIds: Set<string>,
+  rememberClock = false,
 ): TripPassRecord | undefined {
   if (!record || record.status === "terminal" || !record.pass) return record;
-  if (!copyAllowed(record.pass, owner, bookingId, now)) {
+  if (!copyAllowed(record.pass, record.clockCheckedAt, owner, bookingId, now)) {
     if (typeof record.pass.copyId === "string" && record.pass.copyId) closedCopyIds.add(record.pass.copyId);
     return closeCopy(record);
   }
-  if (record.pass.clockCheckedAt === now) return record;
-  return { ...record, pass: { ...record.pass, clockCheckedAt: now } };
+  return rememberClock && record.clockCheckedAt !== now ? { ...record, clockCheckedAt: now } : record;
 }
 
 function copyClosed(before: TripPassRecord | undefined, after: TripPassRecord | undefined): boolean {
@@ -77,21 +83,46 @@ function copyClosed(before: TripPassRecord | undefined, after: TripPassRecord | 
     !!after && after.status !== "terminal" && !after.pass;
 }
 
-function readClockCheckedTrips(owner: TripPassOwner, bookingId?: number): Promise<ReadonlyMap<number, TripPassRecord> | null> {
-  return editSavedCopies<ReadonlyMap<number, TripPassRecord> | null>(owner, () => currentOwner(owner), (rows, _, closedCopyIds) => {
+async function readClockCheckedTrips(
+  owner: TripPassOwner, bookingId: number | undefined, rememberClock: boolean,
+): Promise<ReadonlyMap<number, TripPassRecord> | null> {
+  const rows = await readTripRecords(owner, () => currentOwner(owner));
+  if (!rows) return null;
+  const observedAt = Date.now();
+  const rejected = new Map<number, string>();
+  let mustWrite = false;
+  for (const [id, record] of rows) {
+    if ((bookingId !== undefined && id !== bookingId) || record.status === "terminal" || !record.pass) continue;
+    if (!copyAllowed(record.pass, record.clockCheckedAt, owner, id, observedAt)) {
+      if (typeof record.pass.copyId === "string" && record.pass.copyId) rejected.set(id, record.pass.copyId);
+      mustWrite = true;
+    } else if (rememberClock && observedAt !== record.clockCheckedAt) {
+      mustWrite = true;
+    }
+  }
+  if (!mustWrite) return rows;
+
+  return editSavedCopies<ReadonlyMap<number, TripPassRecord> | null>(owner, () => currentOwner(owner), (currentRows, _, closedCopyIds) => {
     const now = Date.now();
     let trips: Map<number, TripPassRecord> | undefined;
     let notify = false;
-    for (const [id, previous] of rows) {
+    for (const [id, previous] of currentRows) {
       if (bookingId !== undefined && id !== bookingId) continue;
-      const checked = checkCopy(previous, owner, id, now, closedCopyIds);
+      if (previous.status === "terminal" || !previous.pass) continue;
+      const copyId = previous.pass.copyId;
+      const observed = rows.get(id);
+      const sameObservedCopy = !!copyId && observed?.status !== "terminal" && observed?.pass?.copyId === copyId;
+      const rolledBack = rememberClock && now < observedAt && sameObservedCopy;
+      const reject = rolledBack || (rejected.has(id) && rejected.get(id) === copyId);
+      if (reject) closedCopyIds.add(copyId);
+      const checked = reject ? closeCopy(previous) : checkCopy(previous, owner, id, now, closedCopyIds, rememberClock);
       if (!checked || checked === previous) continue;
-      trips ??= new Map(rows);
+      trips ??= new Map(currentRows);
       trips.set(id, checked);
       notify ||= copyClosed(previous, checked);
     }
-    return { result: trips ?? rows, trips, notify };
-  }, null);
+    return { result: trips ?? currentRows, trips, notify };
+  }, null, rejected.values());
 }
 
 type RejectedCopy = readonly [bookingId: number, copyId: string];
@@ -130,7 +161,7 @@ async function change<Result>(
 export async function readTripPassStamp(owner: TripPassOwner | null, bookingId: number) {
   if (!owner || !positiveTripId(bookingId) || !currentOwner(owner)) return;
   try {
-    const rows = await readClockCheckedTrips(owner, bookingId);
+    const rows = await readClockCheckedTrips(owner, bookingId, false);
     if (!rows || !currentOwner(owner)) return;
     const record = rows.get(bookingId);
     if (record?.status === "terminal" || record?.cancellationKey) return;
@@ -173,9 +204,9 @@ export async function observeTripPass(
             sameBoardingTimestamp(record.undoAt, state.boarding_undo_onboard_at));
         const savedAt = Date.now();
         const boardingCode = record.status === "confirmed" && previousPass &&
-          copyAllowed(previousPass, owner, bookingId, savedAt) ? previousPass.boardingCode : "";
+          copyAllowed(previousPass, record.clockCheckedAt, owner, bookingId, savedAt) ? previousPass.boardingCode : "";
         const candidate = { ...snapshot, ownerId: owner.userId, sessionGeneration: owner.generation,
-          apiBase: API_BASE, copyId: crypto.randomUUID(), boardingCode, savedAt, clockCheckedAt: savedAt };
+          apiBase: API_BASE, copyId: crypto.randomUUID(), boardingCode, savedAt };
         if (matchingStage && validTripPass(candidate, owner, bookingId, API_BASE)) pass = candidate;
       }
       if (pass === previousPass && observedPauses.length === 0) return { result: true, record };
@@ -189,6 +220,7 @@ export async function observeTripPass(
         // Every observed pause invalidates in-flight meeting directions, without invalidating the boarding code.
         pauseRevision: observedPauses.length ? crypto.randomUUID() : record.pauseRevision,
         pausedMeetingPoints,
+        clockCheckedAt: pass !== previousPass ? pass?.savedAt : record.clockCheckedAt,
         pass: pass && pausedMeetingPoints.includes("pickup")
           ? { ...pass, pickup: "", savedMeeting: undefined }
           : pass,
@@ -256,7 +288,7 @@ export async function saveTripPassCode(
   try {
     await change(owner, bookingId, record => {
       if (record?.status !== "confirmed" || record.hidden || record.cancellationKey || record.revision !== revision ||
-          !record.pass || !copyAllowed(record.pass, owner, bookingId)) {
+          !record.pass || !copyAllowed(record.pass, record.clockCheckedAt, owner, bookingId)) {
         return { result: false };
       }
       if (record.pass.boardingCode === code) return { result: true };
@@ -276,7 +308,7 @@ export async function saveTripPassPayment(
         return { result: false };
       }
       const pass = { ...record.pass, payMethod, price: price ?? record.pass.price };
-      return copyAllowed(pass, owner, bookingId)
+      return copyAllowed(pass, record.clockCheckedAt, owner, bookingId)
         ? { result: true, record: { ...record, pass } }
         : { result: false };
     }, false);
@@ -288,7 +320,8 @@ export async function hideTripPass(owner: TripPassOwner, bookingId: number): Pro
   try {
     return await change(owner, bookingId, previous => {
       if (previous?.status === "terminal" || (previous?.hidden && !previous.pass)) return { result: true };
-      return { result: true, record: { ...(previous ?? newTripPassRecord()), hidden: true, pass: undefined } };
+      return { result: true,
+        record: { ...(previous ?? newTripPassRecord()), hidden: true, pass: undefined, clockCheckedAt: undefined } };
     }, false);
   } catch {
     return false;
@@ -348,7 +381,7 @@ export type OfflineTripView = {
 function visiblePass(record: TripPassRecord | undefined, owner: TripPassOwner, bookingId: number, now: number): TripPass | null {
   if (!record || record.status === "terminal" || record.hidden || record.cancellationKey || !record.pass) return null;
   const pass = { ...record.pass, pausedMeetingPoints: record.pausedMeetingPoints };
-  if (!copyAllowed(pass, owner, bookingId, now)) return null;
+  if (!copyAllowed(pass, record.clockCheckedAt, owner, bookingId, now)) return null;
   return record.status === "onboard" ? { ...pass, boardingCode: "" } : pass;
 }
 
@@ -356,7 +389,7 @@ export async function readOfflineTrip(bookingId: number): Promise<OfflineTripVie
   const owner = getAccountSession();
   if (!positiveTripId(bookingId) || !owner || !currentOwner(owner)) return null;
   try {
-    const rows = await readClockCheckedTrips(owner, bookingId);
+    const rows = await readClockCheckedTrips(owner, bookingId, true);
     await reconcileSession();
     if (!rows || !currentOwner(owner)) return null;
     const record = rows.get(bookingId);
@@ -364,9 +397,9 @@ export async function readOfflineTrip(bookingId: number): Promise<OfflineTripVie
     const cancelledInTransit = inTransitHelpAvailable(cancelledAt);
     const now = Date.now();
     const pass = visiblePass(record, owner, bookingId, now);
-    const observed = record?.status === "terminal" ? undefined : record?.pass;
-    if (observed && !copyAllowed(observed, owner, bookingId, now)) {
-      await closeObservedCopies(owner, [[bookingId, observed.copyId]]);
+    if (record && record.status !== "terminal" && record.pass &&
+        !copyAllowed(record.pass, record.clockCheckedAt, owner, bookingId, now)) {
+      await closeObservedCopies(owner, [[bookingId, record.pass.copyId]]);
       if (!currentOwner(owner)) return null;
     }
     const expiresAt = cancelledInTransit && cancelledAt !== undefined ? cancelledAt + IN_TRANSIT_MARKER_TTL_MS + 1
@@ -392,7 +425,7 @@ export async function listOfflineTripOptions(): Promise<OfflineTripOptions | nul
   const owner = getAccountSession();
   if (!owner || !currentOwner(owner)) return null;
   try {
-    const rows = await readClockCheckedTrips(owner);
+    const rows = await readClockCheckedTrips(owner, undefined, true);
     await reconcileSession();
     if (!rows || !currentOwner(owner)) return null;
     const trips: Array<OfflineTripOption & { savedAt: number }> = [];
@@ -401,7 +434,7 @@ export async function listOfflineTripOptions(): Promise<OfflineTripOptions | nul
     let expiresAt: number | undefined;
     for (const [id, record] of rows) {
       if (!positiveTripId(id)) continue;
-      if (record.status !== "terminal" && record.pass && !copyAllowed(record.pass, owner, id, now)) {
+      if (record.status !== "terminal" && record.pass && !copyAllowed(record.pass, record.clockCheckedAt, owner, id, now)) {
         rejected.push([id, record.pass.copyId]);
         continue;
       }

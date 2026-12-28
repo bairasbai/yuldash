@@ -54,7 +54,7 @@ function reset() {
     removeItem: key => values.delete(key),
   };
   const factory = new IDBFactory();
-  const h = { values, installSession, durability: [], abortNextWrite: false, pause: null, denyRead: false };
+  const h = { values, installSession, durability: [], abortNextWrite: false, pause: null, denyRead: false, beforePassWrite: null };
   globalThis.indexedDB = {
     open(name, ...args) {
       const request = factory.open(name, ...args);
@@ -64,6 +64,11 @@ function reset() {
         const start = db.transaction.bind(db);
         db.transaction = (...args) => {
           if (args[0] === "sessions" && h.denyRead) throw new Error("trip storage unavailable");
+          if (args[0] === "sessions" && args[1] === "readwrite" && h.beforePassWrite) {
+            const beforeWrite = h.beforePassWrite;
+            h.beforePassWrite = null;
+            beforeWrite();
+          }
           const tx = start(...args);
           const mode = args[1];
           if (mode === "readwrite") h.durability.push(args[2]?.durability);
@@ -243,9 +248,9 @@ await test("an unbound stored copy needs a new authenticated read", async api =>
   await save(api);
   await api.editTripRecords(owner, () => true, rows => {
     const original = rows.get(booking);
-    const { apiBase, clockCheckedAt, ...legacyCopy } = original.pass;
+    const { apiBase, ...legacyCopy } = original.pass;
     assert.equal(apiBase, api.API_BASE);
-    assert.ok(clockCheckedAt > 0);
+    assert.ok(original.clockCheckedAt > 0);
     return { result: true, trips: new Map(rows).set(booking, { ...original, pass: legacyCopy }) };
   }, false);
   const reload = await fresh();
@@ -301,6 +306,28 @@ await test("a clock rollback between the snapshot transaction and rendering hide
     assert.equal((await state(await fresh())).pass, null);
   } finally {
     gate.resolve();
+    Date.now = realNow;
+  }
+});
+
+await test("a clock rollback between reading and writing detaches only the observed copy", async (api, h) => {
+  const realNow = Date.now;
+  const start = realNow();
+  let now = start;
+  Date.now = () => now;
+  try {
+    await save(api);
+    const other = { ...snapshot, bookingId: booking + 1 };
+    await save(api, owner, other);
+    now = start + 1000;
+    h.beforePassWrite = () => { now = start + 500; };
+    assert.equal((await state(api)).pass, null);
+    now = start + 1500;
+    const reload = await fresh();
+    assert.equal((await raw(reload)).pass, undefined);
+    assert.equal((await state(reload)).pass, null);
+    assert.equal((await state(reload, other.bookingId)).pass?.boardingCode, "4931");
+  } finally {
     Date.now = realNow;
   }
 });

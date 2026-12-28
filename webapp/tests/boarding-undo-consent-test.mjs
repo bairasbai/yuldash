@@ -155,7 +155,10 @@ async function withPassStore(check) {
         const db = request.result, start = db.transaction.bind(db);
         db.transaction = (...options) => {
           const tx = start(...options);
-          if (h.changeDuringWrite && options[1] === "readwrite") queueMicrotask(() => { h.generation = "owner-2"; });
+          if (h.changeDuringWrite && options[1] === "readwrite") {
+            h.changeDuringWrite = false;
+            queueMicrotask(() => { h.generation = "owner-2"; });
+          }
           return tx;
         };
       });
@@ -211,6 +214,8 @@ await t.test("смена входа перед квитанцией и во вр
   h.generation = owner.generation;
   h.changeDuringWrite = true;
   await store.observeTripPass(owner, 42, consentReceipt, revision);
+  assert.equal(h.generation, "owner-2");
+  assert.equal((await view(store)).pass, null);
   h.generation = owner.generation;
   assert.equal((await view(store)).status, "onboard");
   assert.equal((await view(store)).pass.boardingCode, "");
