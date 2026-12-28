@@ -26226,3 +26226,9 @@ RS-FIX Android08 diagnostic ownerRoot shellPID=34740 birthUTC=2026-11-05T19:48:2
 RS-FIX Android09 UI ownerRoot shellPID=24336 birthUTC=2026-11-05T19:52:17.4016695Z cwd=C:\Users\Bayra\.codex\worktrees\rs-plans-20261024\Yuldash/android; DRAFT12 Home28green, assemble+compileAndroidTest, PINNED=true, soleGradle, normalTEMP.
 RS-FIX Android10 final units ownerRoot shellPID=29256 birthUTC=2026-11-05T19:55:16.1580874Z cwd=C:\Users\Bayra\.codex\worktrees\rs-plans-20261024\Yuldash/android; same73classes+4newDRAFT12, old8secureBackingOPEN; PINNED=false, unitonlyAPK09cef00unchangedverify.
 RS-FIX PWA08 final marker13 ownerRoot shellPID=4016 birthUTC=2026-11-05T19:58:28.4068688Z cwd=C:\Users\Bayra\.codex\worktrees\rs-plans-20261024\Yuldash/webapp; check/types/build07 mandatorycapturedgeneration; envFilefalse inlineAPI40127 andemptyexternalkeys, portsnone.
+
+## Аудит Neon №029 и №030. Срок предложения и сбой отказа в PWA
+
+1. Проверить опрос, действие водителя и таймер на одном серверном сроке. После срока закрывать карточку локально.
+2. После неопределённого отказа восстановить действующую версию только по новому успешному опросу. Проверить поздние ответы и уже подтверждённый отказ.
+3. Прогнать проверки PWA с подменой транспорта, сверить результат независимо и отдельно зафиксировать остаток Android.
