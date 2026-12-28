@@ -549,7 +549,11 @@ class ApiClientEndpointContractTest {
             okBody = """{"ok":true,"wait_until":"2099-01-01T12:00:00","wait_minutes":3,"order":{"id":1,"role":"passenger","status":"expired"}}""",
             strictEmptyReason = "Без срока ожидания нельзя подтвердить постановку в очередь",
         ) { ApiClient.waitForDriver(orderId = 1) },
-        Ep("getInstantReceipt", "GET", "/instant/orders/1/receipt") { ApiClient.getInstantReceipt(orderId = 1) },
+        Ep(
+            "getInstantReceipt", "GET", "/instant/orders/1/receipt",
+            okBody = """{"order_id":1,"role":"passenger","amount_kop":35050}""",
+            strictEmptyReason = "Без суммы чека нельзя показывать итог или делиться чеком",
+        ) { ApiClient.getInstantReceipt(orderId = 1) },
         Ep("instantCashReceived", "POST", "/instant/orders/1/cash-received") { ApiClient.instantCashReceived(orderId = 1) },
         Ep("instantLostItem", "POST", "/instant/orders/1/lost-item") { ApiClient.instantLostItem(orderId = 1) },
         Ep("getInstantTipInfo", "GET", "/instant/orders/1/tip") { ApiClient.getInstantTipInfo(orderId = 1) },

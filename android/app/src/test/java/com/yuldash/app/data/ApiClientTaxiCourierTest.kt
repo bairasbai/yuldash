@@ -54,6 +54,32 @@ class ApiClientTaxiCourierTest {
     private fun json(body: String) = MockResponse().setResponseCode(200).setBody(body)
 
     @Test
+    fun taxiReceiptChecksTheAuthoritativeMinorUnitTotal() = runBlocking {
+        val cases = listOf(
+            """"amount":188""" to 18800,
+            """"amount":21474836""" to 2147483600,
+            """"amount":21474837""" to null,
+            """"amount_kop":0,"amount":99""" to 0,
+            """"amount_kop":2147483647""" to Int.MAX_VALUE,
+            """"amount_kop":2147483648,"amount":99""" to null,
+            """"amount_kop":null,"amount":99""" to null,
+            """"amount_kop":"18850","amount":99""" to null,
+            """"amount_kop":188.5,"amount":99""" to null,
+            """"amount_kop":-1,"amount":99""" to null,
+        )
+        for ((fields, expected) in cases) {
+            server.enqueue(json("""{"order_id":71,"role":"passenger",$fields}"""))
+            val result = ApiClient.getInstantReceipt(orderId = 71)
+            if (expected == null) {
+                assertTrue("Receipt must reject $fields", result.isFailure)
+            } else {
+                assertEquals(fields, expected, result.getOrThrow().amountKop)
+            }
+            assertEquals("/instant/orders/71/receipt", server.takeRequest().path)
+        }
+    }
+
+    @Test
     fun taxiRestoreDistinguishesEmptyListFromUnreadableOrder() = runBlocking {
         val generation = ApiClient.queueSessionGeneration()
         val path = "/instant/orders/mine?limit=5&active_first=true"

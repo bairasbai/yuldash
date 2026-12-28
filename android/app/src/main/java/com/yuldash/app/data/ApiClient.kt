@@ -5105,7 +5105,17 @@ object ApiClient {
     /** Квитанция за такси-поездку (обе стороны, только после done). Телефонов в чеке нет. */
     suspend fun getInstantReceipt(orderId: Int, expectedGeneration: Long? = null): Result<InstantReceiptDto> =
         call("GET", "/instant/orders/$orderId/receipt", null, auth = true,
-            expectedGeneration = expectedGeneration, freshRead = true).map { o ->
+            expectedGeneration = expectedGeneration, freshRead = true).mapCatching { o ->
+            // Старые чеки передавали целые рубли. Явный ноль валиден, отсутствующая сумма — ошибка.
+            val hasKop = o.has("amount_kop")
+            val total = when (val value = o.opt(if (hasKop) "amount_kop" else "amount")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> error("Invalid taxi receipt total")
+            }
+            val scale = if (hasKop) 1 else 100
+            require(total in 0L..(Int.MAX_VALUE / scale).toLong())
+            val amountKop = total.toInt() * scale
             InstantReceiptDto(
                 orderId = o.optInt("order_id"),
                 role = o.optString("role"),
@@ -5113,11 +5123,8 @@ object ApiClient {
                 doneAt = o.optString("done_at"),
                 distanceKm = o.optDouble("distance_km", 0.0),
                 amount = o.optInt("amount"),
-                // Точная сумма с копейками. Сервер отдаёт её давно, но чек читал только
-                // округлённое `amount` и показывал 188,50 ₽ как «188 ₽». Фолбэк на старое
-                // поле — на случай сервера, который ещё не отдаёт amount_kop.
-                amountKop = o.optInt("amount_kop", o.optInt("amount") * 100),
-                priceKop = o.optInt("price_kop", o.optInt("amount_kop", o.optInt("amount") * 100)),
+                amountKop = amountKop,
+                priceKop = o.optInt("price_kop", amountKop),
                 promoDiscountKop = o.optInt("promo_discount_kop"),
                 waitingFeeKop = o.optInt("waiting_fee_kop"),
                 paymentMethod = o.optString("payment_method"),
