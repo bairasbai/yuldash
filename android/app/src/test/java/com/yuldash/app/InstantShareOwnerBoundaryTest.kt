@@ -52,6 +52,7 @@ abstract class ShareHelpBoundaryHarness {
     protected var sharesResponse: String? = null
     protected open fun customResponse(request: RecordedRequest, path: String): MockResponse? = null
     protected val started = CountDownLatch(1)
+    protected var shareExpiry = "2099-01-01T00:00:00Z"
     protected val release = CountDownLatch(1)
     private val returned = CountDownLatch(1)
     private lateinit var server: MockWebServer
@@ -74,7 +75,7 @@ abstract class ShareHelpBoundaryHarness {
                         p.endsWith("/shares") -> sharesResponse ?: """{"items":[]}"""
                         p.endsWith("/share") -> if (nullShare) "{}" else {
                             val n = if (rotateLink) records.count { it[0] == "POST" && it[1]!!.endsWith("/share") } else 0
-                            """{"id":${501 + n},"contact_id":${if (wrongContact) 8 else 7},"token":"synthetic-share${if (rotateLink) "-$n" else ""}"}"""
+                            """{"id":${501 + n},"contact_id":${if (wrongContact) 8 else 7},"token":"synthetic-share${if (rotateLink) "-$n" else ""}","expires_at":"$shareExpiry"}"""
                         }
                         p.endsWith("/stuck") -> """{"contacts_notified":1,"contacts_total":2}"""
                         p == "/instant/orders/91" -> """{"id":91,"role":"passenger","status":"onboard","from_text":"Пункт А","to_text":"Пункт Б","price_estimate":250,"payment_method":"cash"}"""
@@ -158,6 +159,22 @@ class InstantShareOwnerBoundaryTest : ShareHelpBoundaryHarness() {
     @Test fun oldCloseCannotDismissNextOwner() { mountShare(); changeOwner(text("Закрыть")); assertEquals(0, dismisses) }
     @Test fun duplicateShareWhileHeldSendsOnce() { holdPath = "/instant/orders/91/share"; mountShare(); val a = text("Контакт А"); compose.runOnIdle { dispatch(a); dispatch(a) }; await { started.count == 0L }; pump(); assertEquals(1, count("POST", "/share")); finishHeld() }
     @Test fun wrongContactReplyCannotPublishLink() { wrongContact = true; mountShare(); click("Контакт А"); await { count("POST", "/share") == 1 }; pump(1500); assertTrue(compose.onAllNodesWithText("Скопировать").fetchSemanticsNodes().isEmpty()); assertNull(ShadowToast.getTextOfLatestToast()) }
+    @Test fun expiredShareReplyDoesNotOfferCopyOrSend() {
+        shareExpiry = "2000-01-01T00:00:00Z"
+        mountShare()
+        click("Контакт А")
+        await { ShadowToast.getTextOfLatestToast() == "Не получилось. Повтори." }
+        assertTrue(compose.onAllNodesWithText("Скопировать").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Отозвать").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test fun legacyListWithoutExpiryDoesNotShowAnActiveLink() {
+        sharesResponse = """[{"id":501,"order_id":91,"contact_id":7,"token":"old-share"}]"""
+        mountShare()
+        await { compose.onAllNodesWithText("Контакт А").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, count("GET", "/shares"))
+        assertTrue(compose.onAllNodesWithText("Отозвать").fetchSemanticsNodes().isEmpty())
+    }
     @Test fun oldServerNullShareStillDismissesCurrentDialog() { nullShare = true; mountShare(); click("Контакт А"); await { dismisses == 1 }; assertEquals(1, count("POST", "/share")) }
     @Test fun currentShareFailureKeepsExistingDismissBehavior() { failMutation = true; mountShare(); click("Контакт А"); await { dismisses == 1 }; assertNotNull(ShadowToast.getTextOfLatestToast()) }
     @Test fun heldShareCannotPublishAfterNextOwner() { holdPath = "/instant/orders/91/share"; mountShare(); click("Контакт А"); await { started.count == 0L }; compose.runOnIdle { ApiClient.saveToken(tokenB) }; finishHeld(); assertEquals(0, dismisses); assertNull(ShadowToast.getTextOfLatestToast()); assertTrue(compose.onAllNodesWithText("Скопировать").fetchSemanticsNodes().isEmpty()) }
@@ -167,7 +184,7 @@ class InstantShareOwnerBoundaryTest : ShareHelpBoundaryHarness() {
     @Test fun oldRevokeCannotUseNextAccount() { shareAndLink(); changeOwner(text("Отозвать")); assertEquals(0, count("DELETE", "/share/501")) }
     // The toast is shown by the same commit that clears the pending check; pump so the dialog renders it before the link is read.
     // The pending spinner hides the link too, so the retry is proven by its own success toast before the link is checked.
-    @Test fun currentRevokeErrorPreservesLinkAndCanRetry() { shareAndLink(); sharesResponse = """{"items":[{"id":501,"contact_id":7,"token":"synthetic-share"}]}"""; ShadowToast.reset(); failMutation = true; click("Отозвать"); await { ShadowToast.getTextOfLatestToast() != null }; pump(); assertTrue(compose.onAllNodesWithText("Скопировать").fetchSemanticsNodes().isNotEmpty()); failMutation = false; click("Отозвать"); await { count("DELETE", "/share/501") == 2 && ShadowToast.getTextOfLatestToast() == "Ссылка отозвана" }; pump(1000); assertTrue(compose.onAllNodesWithText("Скопировать").fetchSemanticsNodes().isEmpty()) }
+    @Test fun currentRevokeErrorPreservesLinkAndCanRetry() { shareAndLink(); sharesResponse = """{"items":[{"id":501,"contact_id":7,"token":"synthetic-share","expires_at":"2099-01-01T00:00:00Z"}]}"""; ShadowToast.reset(); failMutation = true; click("Отозвать"); await { ShadowToast.getTextOfLatestToast() != null }; pump(); assertTrue(compose.onAllNodesWithText("Скопировать").fetchSemanticsNodes().isNotEmpty()); failMutation = false; click("Отозвать"); await { count("DELETE", "/share/501") == 2 && ShadowToast.getTextOfLatestToast() == "Ссылка отозвана" }; pump(1000); assertTrue(compose.onAllNodesWithText("Скопировать").fetchSemanticsNodes().isEmpty()) }
     @Test fun oldRetryCannotFetchForNextAccount() { failContacts = true; mountShare(); val a = text("Повторить"); val before = count("GET", "/trusted-contacts"); changeOwner(a); assertEquals(before, count("GET", "/trusted-contacts")) }
     @Test fun standaloneLinkCannotCopyOrRouteForNextOwner() { mountLink(); val copy = text("Скопировать"); val send = text("Отправить"); compose.runOnIdle { ApiClient.saveToken(tokenB); dispatch(copy); dispatch(send) }; pump(); assertFalse(clipboard.hasPrimaryClip()); assertNull(Shadows.shadowOf(app).nextStartedActivity) }
     @Test fun previousLinkCannotCopyAfterReplacement() { mountLink(); val copy = text("Скопировать"); compose.runOnIdle { link.value = "https://example.invalid/t/synthetic-b" }; pump(); compose.runOnIdle { dispatch(copy) }; pump(); assertFalse(clipboard.hasPrimaryClip()) }
