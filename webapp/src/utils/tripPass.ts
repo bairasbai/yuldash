@@ -13,6 +13,8 @@ export interface TripPassOwner {
 export interface TripPass {
   ownerId: number;
   sessionGeneration: string;
+  apiBase: string;
+  copyId: string;
   bookingId: number;
   rideId: number;
   fromCity: string;
@@ -33,9 +35,11 @@ export interface TripPass {
   seats: number;
   payMethod?: "cash" | "sbp" | "negotiate";
   savedAt: number;
+  clockCheckedAt: number;
 }
 
-export type TripPassSnapshot = Omit<TripPass, "ownerId" | "sessionGeneration" | "boardingCode" | "savedAt" | "pausedMeetingPoints">;
+export type TripPassSnapshot = Omit<TripPass,
+  "ownerId" | "sessionGeneration" | "apiBase" | "copyId" | "boardingCode" | "savedAt" | "clockCheckedAt" | "pausedMeetingPoints">;
 export type TripPassState = BoardingUndoTerms & {
   status: "pending" | "confirmed" | "onboard" | "done" | "cancelled";
   role?: "driver" | "passenger";
@@ -72,9 +76,11 @@ export function tripPassExpiresAt(pass: TripPass): number {
   return pass.savedAt + TRIP_PASS_MAX_AGE_MS;
 }
 
-export function validTripPass(pass: TripPass, owner: TripPassOwner, bookingId: number, now = Date.now()): boolean {
+export function validTripPass(pass: TripPass, owner: TripPassOwner, bookingId: number, apiBase: string, now = Date.now()): boolean {
   return pass?.bookingId === bookingId && pass.ownerId === owner.userId && pass.sessionGeneration === owner.generation &&
+    pass.apiBase === apiBase && typeof pass.copyId === "string" && !!pass.copyId &&
     Number.isFinite(pass.savedAt) && pass.savedAt > 0 && pass.savedAt <= now && now < tripPassExpiresAt(pass) &&
+    Number.isFinite(pass.clockCheckedAt) && pass.clockCheckedAt >= pass.savedAt && now >= pass.clockCheckedAt &&
     Number.isFinite(pass.price) && pass.price >= 0 && positiveTripId(pass.seats) && positiveTripId(pass.rideId) &&
     [pass.fromCity, pass.toCity, pass.departAt, pass.driverName, pass.driverCar, pass.driverPlate,
       pass.driverPhone, pass.boardingCode, pass.pickup].every(value => typeof value === "string") &&

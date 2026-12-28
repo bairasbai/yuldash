@@ -8,7 +8,7 @@ const CHANNEL = "yuldash-trip-pass-changes";
 type TripRecords = ReadonlyMap<number, TripPassRecord>;
 type OwnedRow = { ownerId: number; trips: Map<number, TripPassRecord>; closedRides: Set<number> };
 type SessionRow = OwnedRow | { revoked: true };
-type Edit<Result> = { result: Result; row?: SessionRow };
+type Edit<Result> = { result: Result; row?: SessionRow; notify?: boolean };
 
 const listeners = new Set<() => void>();
 let channel: BroadcastChannel | null = null;
@@ -100,7 +100,7 @@ async function access<Result>(
           result = update.result;
           if (update.row !== undefined) {
             store.put(update.row, generation);
-            changed = true;
+            changed = update.notify !== false;
           }
         } catch (error) {
           tx.abort();
@@ -131,6 +131,7 @@ export function editTripRecords<Result>(
     result: Result;
     trips?: Map<number, TripPassRecord>;
     closedRides?: Set<number>;
+    notify?: boolean;
   },
   denied: Result,
 ): Promise<Result> {
@@ -139,7 +140,7 @@ export function editTripRecords<Result>(
     if (!previous) return { result: denied };
     const update = edit(previous.trips, previous.closedRides);
     if (!update.trips && !update.closedRides) return { result: update.result };
-    return { result: update.result, row: { ownerId: owner.userId,
+    return { result: update.result, notify: update.notify, row: { ownerId: owner.userId,
       trips: update.trips ?? previous.trips, closedRides: update.closedRides ?? previous.closedRides } };
   });
 }
