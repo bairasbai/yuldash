@@ -5,11 +5,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import InstantOrder, InstantOrderStatus as S
+from app.models import InstantOrder, InstantOrderStatus as S, SafetyProfile
 from app.timeutil import utcnow
 from test_instant import _offered_order, _create_order, fake_redis  # noqa: F401
 from test_courier import _apply, _approve, _order, _courier_on, _make_courier  # noqa: F401
@@ -43,7 +43,8 @@ def test_existing_delivery_can_coexist_but_taxi_blocks_taking_next(client, user_
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Нужны независимые PostgreSQL row locks")
-def test_one_driver_cannot_accept_two_different_offers(client, user_factory, fake_redis):
+@pytest.mark.parametrize("expired_pause", [False, True], ids=["ordinary", "expired-account-pause"])
+def test_one_driver_cannot_accept_two_different_offers(client, user_factory, fake_redis, expired_pause):
     driver, passenger, first = _offered_order(client, user_factory, fake_redis)
     other_passenger = user_factory("Второй пассажир двух офферов")
     second = _create_order(client, other_passenger)
@@ -55,35 +56,61 @@ def test_one_driver_cannot_accept_two_different_offers(client, user_factory, fak
         order.current_offer_driver_id = driver["id"]
         order.offer_expires_at = utcnow() + timedelta(minutes=1)
         session.add(order)
+        if expired_pause:
+            profile = session.exec(select(SafetyProfile).where(SafetyProfile.user_id == driver["id"])).first()
+            profile = profile or SafetyProfile(user_id=driver["id"])
+            profile.standing = "suspended"
+            profile.suspended_until = utcnow() - timedelta(minutes=1)
+            session.add(profile)
         session.commit()
-    start = threading.Barrier(2)
-    widened = threading.Event()
+    assigning = threading.Event()
+    resume_assignment = threading.Event()
+    blockers = []
 
     def before_update(conn, cursor, statement, parameters, context, executemany):
-        sql = statement.lower()
-        if sql.startswith("update instantorder set") and not widened.is_set():
-            widened.set()
-            time.sleep(0.5)
+        sql = statement.lstrip().lower()
+        if sql.startswith("update instantorder set") and "driver_id" in sql and not assigning.is_set():
+            blockers.append(cursor.connection.get_backend_pid())
+            assigning.set()
+            assert resume_assignment.wait(15), "Первое принятие не отпустили"
 
     def accept(oid):
-        start.wait(timeout=5)
         return client.post(f"/instant/orders/{oid}/accept", headers=driver["auth"])
 
+    blocking_query = text(
+        "SELECT query FROM pg_stat_activity WHERE :blocker = ANY(pg_blocking_pids(pid))"
+    )
+    waiting_sql = ""
     event.listen(engine, "before_cursor_execute", before_update)
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            jobs = [pool.submit(accept, item["id"]) for item in (first, second)]
-            results = [job.result(timeout=15) for job in jobs]
+            try:
+                first_accept = pool.submit(accept, first["id"])
+                assert assigning.wait(5), "Первый POST не дошёл до записи назначения"
+                second_accept = pool.submit(accept, second["id"])
+                with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+                    deadline = time.monotonic() + 5
+                    while not second_accept.done() and time.monotonic() < deadline:
+                        waiting_sql = observer.execute(blocking_query, {"blocker": blockers[0]}).scalar() or ""
+                        if waiting_sql:
+                            break
+                        time.sleep(0.02)
+            finally:
+                resume_assignment.set()
+            results = [job.result(timeout=10) for job in (first_accept, second_accept)]
     finally:
         event.remove(engine, "before_cursor_execute", before_update)
-    assert widened.is_set()
-    assert sorted(result.status_code for result in results) == [200, 409], [r.text for r in results]
+    assert [result.status_code for result in results] == [200, 409], (waiting_sql, [r.text for r in results])
+    assert 'from "user"' in " ".join(waiting_sql.lower().split()), waiting_sql
     with Session(engine) as session:
-        active = session.exec(select(InstantOrder).where(
+        active = session.exec(select(InstantOrder.id).where(
             InstantOrder.driver_id == driver["id"],
             InstantOrder.status.in_([S.accepted, S.arriving, S.onboard]),
         )).all()
-    assert len(active) == 1
+        assert session.get(InstantOrder, second["id"]).driver_id is None
+    assert active == [first["id"]]
+    assignment = client.get("/instant/driver/assignment", headers=driver["auth"])
+    assert assignment.status_code == 200 and assignment.json()["order_id"] == first["id"], assignment.text
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Нужны независимые PostgreSQL row locks")
