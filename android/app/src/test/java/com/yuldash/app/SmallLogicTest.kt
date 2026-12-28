@@ -108,17 +108,18 @@ class SmallLogicTest {
         NavSignals.openDriverCabinet.value = false
         NavSignals.openInstantChat.value = 0
         NavSignals.openInstantOrder.value = false
-        NavSignals.openSosForOrder.value = 0
+        NavSignals.openSosForOrder.value = null
         NavSignals.openTaxiReceipt.value = 0
 
         NavSignals.openDriverCabinet.value = true
         NavSignals.openInstantChat.value = 31
         NavSignals.openInstantOrder.value = true
-        NavSignals.openSosForOrder.value = 31
+        NavSignals.openSosForOrder.value = NavSignals.TaxiSos(31, 1L)
         NavSignals.openTaxiReceipt.value = 31
 
         assertTrue(NavSignals.openDriverCabinet.value)
         assertEquals(31, NavSignals.openInstantChat.value)
+        assertEquals(31, NavSignals.openSosForOrder.value?.orderId)
         assertEquals(31, NavSignals.openTaxiReceipt.value)
 
         // Экран обязан сбросить сигнал после открытия — иначе он будет открываться сам
@@ -126,7 +127,7 @@ class SmallLogicTest {
         NavSignals.openDriverCabinet.value = false
         NavSignals.openInstantChat.value = 0
         NavSignals.openInstantOrder.value = false
-        NavSignals.openSosForOrder.value = 0
+        NavSignals.openSosForOrder.value = null
         NavSignals.openTaxiReceipt.value = 0
         assertFalse(NavSignals.openDriverCabinet.value)
         assertEquals(0, NavSignals.openInstantChat.value)

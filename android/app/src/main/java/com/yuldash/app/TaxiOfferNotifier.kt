@@ -160,7 +160,8 @@ internal object NavSignals {
     // Экран поездки прямо сейчас перед глазами. Нужен, чтобы не показывать полоску
     // «Ильдар едет» поверх экрана, где и так всё это написано крупно.
     val taxiTripOnScreen = TaxiNavigationState.tripVisible
-    val openSosForOrder = mutableStateOf(0)      // orderId → открыть SOS с контекстом заказа
+    class TaxiSos(val orderId: Int, val generation: Long)
+    val openSosForOrder = mutableStateOf<TaxiSos?>(null)
     // Экран заработка курьера — отдельный, вкладку в «Режиме курьера» он сам переключить не может.
     // Через сигнал он просит открыть «Заказы»: пустая заглушка не просто указывает дорогу, а ведёт.
     val openCourierOrders = mutableStateOf(false)

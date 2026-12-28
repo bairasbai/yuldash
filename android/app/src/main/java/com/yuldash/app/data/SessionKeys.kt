@@ -33,6 +33,7 @@ internal object SessionKeys {
         "sos_pending_intent", // nonce/hash незавершённого SOS принадлежат этому входу
         BOOKING_SCAM_TIP_OWNER,
         TAXI_DRIVER_ORDER, // номер заказа водителя для восстановления в текущей сессии
+        "taxi_line_owner", // отпечаток разрешённой фоновой смены, только в защищённых настройках
         "user_name",       // имя человека
         "user_role",       // кем он был в приложении
         "push_token",      // иначе устройство прошлого владельца снова зарегистрируется

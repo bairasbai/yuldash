@@ -243,8 +243,8 @@ private fun TaxiTripContent(
     var carBearing by remember(order.id) { mutableStateOf<Double?>(null) }
     DisposableEffect(order.id, enableLiveTracking) {
         if (!enableLiveTracking) return@DisposableEffect onDispose { }
-        val socket = com.yuldash.app.data.InstantLocationSocket(order.id, onPeer = { peer ->
-            if (peer.role == "driver") {
+        val socket = com.yuldash.app.data.InstantLocationSocket(order.id, ownerGeneration = generation, onPeer = { peer ->
+            if (peer.role == "driver" && isCurrentAction()) {
                 carPoint = Point(peer.lat, peer.lng)
                 carBearing = peer.bearing
             }
@@ -375,7 +375,7 @@ private fun TaxiTripContent(
                 // под «Безопасность»: у Яндекса до 112 два тапа, а это на один больше, чем есть
                 // у человека в беде.
                 TripSosButton(
-                    onClick = { commit { NavSignals.openSosForOrder.value = target } },
+                    onClick = { commit { NavSignals.openSosForOrder.value = NavSignals.TaxiSos(target, generation) } },
                     modifier = Modifier.align(Alignment.TopEnd)
                         .statusBarsPadding()
                         .padding(CanonSpace.lg),

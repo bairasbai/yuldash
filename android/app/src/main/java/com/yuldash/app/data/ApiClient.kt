@@ -2665,10 +2665,13 @@ object ApiClient {
             )
         }
 
-    suspend fun instantPresence(lat: Double, lng: Double, canSend: () -> Boolean): Result<Boolean> =
+    suspend fun instantPresence(
+        lat: Double, lng: Double, expectedGeneration: Long = queueSessionGeneration(), canSend: () -> Boolean,
+    ): Result<Boolean> =
         call(
             "POST", "/instant/presence", JSONObject().put("lat", lat).put("lng", lng), auth = true,
-            retryOnNetwork = false, singleAttemptMutation = true, admitWire = canSend,
+            expectedGeneration = expectedGeneration, retryOnNetwork = false, singleAttemptMutation = true,
+            admitWire = { isCurrentSession(expectedGeneration) && canSend() },
         ).map { it.optBoolean("ok") }
 
     /**
@@ -2967,8 +2970,12 @@ object ApiClient {
     }
 
     /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
-    suspend fun ackDestination(orderId: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$orderId/destination/ack", null, auth = true)
+    suspend fun ackDestination(
+        orderId: Int, expectedGeneration: Long = queueSessionGeneration(), destinationChanges: Int? = null,
+    ): Result<InstantOrderDto> =
+        call("POST", "/instant/orders/$orderId/destination/ack",
+            destinationChanges?.let { JSONObject().put("destination_changes", it) },
+            auth = true, expectedGeneration = expectedGeneration)
             .mapCatching { it.getJSONObject("order").toInstantOrderDto().also { order -> require(order.id == orderId) } }
 
     /** Водитель согласился на крупную смену (межгород / тройная цена). */
@@ -3058,8 +3065,8 @@ object ApiClient {
             .mapCatching { it.toInstantOrderSnapshot() }
 
     /** Активный оффер для водителя (поллинг-фолбэк к пушу). null = нет входящего заказа. */
-    suspend fun getDriverOffer(): Result<InstantOrderDto?> =
-        call("GET", "/instant/driver/offer", null, auth = true).map { o ->
+    suspend fun getDriverOffer(expectedGeneration: Long = queueSessionGeneration()): Result<InstantOrderDto?> =
+        call("GET", "/instant/driver/offer", null, auth = true, expectedGeneration = expectedGeneration).map { o ->
             if (o.isNull("offer")) null else o.optJSONObject("offer")?.toInstantOrderDto()
         }
 

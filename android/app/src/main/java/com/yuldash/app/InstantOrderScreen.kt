@@ -4276,7 +4276,11 @@ internal fun InstantDriverEnRouteCard(
                 }
 
                 // Безопасность (B7b-2): SOS + «Поделиться поездкой с близким» — всю активную поездку.
-                InstantSafetyRow(orderId = order.id, onShare = { showShare = true })
+                InstantSafetyRow(orderId = order.id, onShare = { showShare = true }, onSos = {
+                    ApiClient.runIfCurrentSession(stopsSession) {
+                        NavSignals.openSosForOrder.value = NavSignals.TaxiSos(order.id, stopsSession)
+                    }
+                })
                 if (order.status != "onboard") {
                     OutlinedButton(
                         // Поздняя отмена платная (подача) — честно предупреждаем ДО тапа.
@@ -4536,10 +4540,14 @@ private fun InstantCancelReasonDialog(
 // ------------------------------ Безопасность в поездке (B7b-2) ------------------------------
 /** SOS + «Поделиться поездкой»: доверие = продукт (§8). Обе кнопки ≥48dp, спокойные цвета. */
 @Composable
-private fun InstantSafetyRow(orderId: Int, onShare: (() -> Unit)? = null) {
+private fun InstantSafetyRow(
+    orderId: Int,
+    onShare: (() -> Unit)? = null,
+    onSos: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
-            onClick = { NavSignals.openSosForOrder.value = orderId },
+            onClick = onSos,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             shape = InstantControlShape,
             border = BorderStroke(1.dp, CanonRed.copy(alpha = 0.5f)),
@@ -6951,11 +6959,38 @@ internal fun InstantDriverTripScreen(
 
     // Одни и те же действия нужны до посадки и в новом onboard-навигаторе.
     // API-вызовы определены один раз, чтобы ветки экрана не расходились снова.
-    val acknowledgeDestination: (InstantOrderDto) -> Unit = { ord ->
+    fun currentTripAction(shown: InstantOrderDto) = scope.isActive && currentOrderId == shown.id &&
+        latestOrder?.id == shown.id && canAct(shown)
+
+    fun withCurrentTrip(shown: InstantOrderDto, action: (InstantOrderDto) -> Unit) {
+        ApiClient.runIfCurrentSession(driverSession) {
+            if (currentTripAction(shown)) order?.let(action)
+        }
+    }
+    fun callPassenger(shown: InstantOrderDto) = withCurrentTrip(shown) { trip ->
+        if (trip.passengerPhone.isNotBlank()) runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${trip.passengerPhone}")))
+        }
+    }
+    fun acknowledgeDestination(shown: InstantOrderDto) {
+        fun sameDestination(trip: InstantOrderDto) = trip.destinationChanges == shown.destinationChanges &&
+            trip.toLat == shown.toLat && trip.toLng == shown.toLng && trip.toText == shown.toText &&
+            !trip.hasPendingDestination
         scope.launch {
-            if (!canAct(ord)) return@launch
-            ApiClient.ackDestination(orderId)
-            openNavigator(ctx, ord.toLat, ord.toLng)
+            if (!currentTripAction(shown) || order?.let { sameDestination(it) && !it.destinationAck } != true) return@launch
+            val reply = ApiClient.ackDestination(orderId, driverSession, shown.destinationChanges).getOrNull()
+            if (!isActive) return@launch
+            withCurrentTrip(shown) { current ->
+                if (!sameDestination(current)) return@withCurrentTrip
+                if (reply == null || !ownsTrip(reply) || reply.status != current.status ||
+                    !reply.destinationAck || !sameDestination(reply)
+                ) {
+                    actionError = actionFailMsg
+                    return@withCurrentTrip
+                }
+                actionError = null
+                openNavigator(ctx, reply.toLat, reply.toLng)
+            }
         }
     }
     fun decideDestination(shown: InstantOrderDto, declineReason: String? = null) {
@@ -7080,14 +7115,12 @@ internal fun InstantDriverTripScreen(
                     busy = busy,
                     actionError = actionError,
                     onBack = onBack,
-                    onChat = { NavSignals.openInstantChat.value = current.id },
-                    onCall = {
-                        if (current.passengerPhone.isNotBlank()) runCatching {
-                            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${current.passengerPhone}")))
-                        }
-                    },
-                    onSafety = { NavSignals.openSosForOrder.value = current.id },
-                    onOpenExternalNavigator = { openNavigator(ctx, current.toLat, current.toLng) },
+                    onChat = { withCurrentTrip(current) { NavSignals.openInstantChat.value = it.id } },
+                    onCall = { callPassenger(current) },
+                    onSafety = { withCurrentTrip(current) {
+                        NavSignals.openSosForOrder.value = NavSignals.TaxiSos(it.id, driverSession)
+                    } },
+                    onOpenExternalNavigator = { withCurrentTrip(current) { openNavigator(ctx, it.toLat, it.toLng) } },
                     onFinish = { advanceTrip(current) },
                     tripControls = {
                         DriverMutableTripControls(
@@ -7166,12 +7199,14 @@ internal fun InstantDriverTripScreen(
                                     Text("${current.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${current.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}", color = CanonMuted, fontSize = 14.sp, maxLines = 1)
                                 }
                                 // «Написать» (B7b-1): чат заказа — водителю удобнее коротким текстом на месте.
-                                Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { NavSignals.openInstantChat.value = current.id }, shape = CircleShape, color = CanonMint) {
+                                Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = {
+                                    withCurrentTrip(current) { NavSignals.openInstantChat.value = it.id }
+                                }, shape = CircleShape, color = CanonMint) {
                                     Icon(Icons.Default.ChatBubble, contentDescription = appText("Написать пассажиру", "Пассажирға яҙырға"), tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(20.dp))
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 if (current.passengerPhone.isNotBlank()) {
-                                    Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${current.passengerPhone}"))) } }, shape = CircleShape, color = CanonGreen2) {
+                                    Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { callPassenger(current) }, shape = CircleShape, color = CanonGreen2) {
                                         Icon(Icons.Default.Phone, contentDescription = appText("Позвонить пассажиру", "Пассажирға шылтыратыу"), tint = CanonBg, modifier = Modifier.padding(12.dp).size(20.dp))
                                     }
                                 }
@@ -7223,7 +7258,7 @@ internal fun InstantDriverTripScreen(
                             // «Навигатор» (B7a-3): до посадки ведём к подаче (А), после — к назначению (Б).
                             // Яндекс Навигатор → Яндекс Карты → любое geo:-приложение.
                             OutlinedButton(
-                                onClick = { navigatorPoint?.let { openNavigator(ctx, it.latitude, it.longitude) } },
+                                onClick = { withCurrentTrip(current) { openNavigator(ctx, it.fromLat, it.fromLng) } },
                                 enabled = navigatorPoint != null,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(14.dp),
@@ -7262,7 +7297,11 @@ internal fun InstantDriverTripScreen(
                                 Text(actionError!!, color = CanonRed, fontSize = 14.sp)
                             }
                             // SOS (B7b-2): безопасность водителя — тоже продукт (обе стороны заказа).
-                            InstantSafetyRow(orderId = current.id)
+                            InstantSafetyRow(orderId = current.id, onSos = {
+                                withCurrentTrip(current) {
+                                    NavSignals.openSosForOrder.value = NavSignals.TaxiSos(it.id, driverSession)
+                                }
+                            })
                             TextButton(
                                 onClick = { if (!busy && !checkingCancel) confirmCancel = true },
                                 enabled = !busy && !checkingCancel,

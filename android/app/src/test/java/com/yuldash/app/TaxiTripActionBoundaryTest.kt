@@ -82,7 +82,7 @@ class TaxiTripActionBoundaryTest {
     private fun order(id:Int=91,status:String=phase)="""{"id":$id,"status":"$status","role":"passenger","driver_name":"Водитель А","driver_phone":"+70000000001","from_text":"Пункт А","to_text":"Пункт Б","price_estimate":250,"payment_method":"cash","passenger_can_close":true,"pending_destination":${if(withdrew)"null" else """{"to_text":"Прежний вопрос","price":300,"asked_at":"2026-10-10T10:00:00Z"}"""},"stops":[{"lat":54.1,"lng":55.1,"text":"Проехали","done":true},{"lat":54.2,"lng":55.2,"text":"Первая активная"},{"lat":54.3,"lng":55.3,"text":"Вторая активная"}]}"""
     private fun orderWithFee(id: Int = 91) = JSONObject(order(id)).put("cancel_fee_now_kop", cancelFeeKop).toString()
     private fun json(body:String)=MockResponse().setHeader("Content-Type","application/json").setBody(body)
-    private fun clearSignals() {NavSignals.openInstantChat.value=0;NavSignals.openSosForOrder.value=0;NavSignals.activeTaxiTrip.value=0;NavSignals.taxiOrderOnScreen.value=false;NavSignals.taxiTripOnScreen.value=false}
+    private fun clearSignals() {NavSignals.openInstantChat.value=0;NavSignals.openSosForOrder.value=null;NavSignals.activeTaxiTrip.value=0;NavSignals.taxiOrderOnScreen.value=false;NavSignals.taxiTripOnScreen.value=false}
     private fun posts(suffix:String)=records.count {it[0]=="POST" && it[1]=="/instant/orders/91/$suffix"}
     private fun pump(ms:Long=500) {repeat((ms/100).toInt()){Snapshot.sendApplyNotifications();compose.mainClock.advanceTimeBy(100);Shadows.shadowOf(Looper.getMainLooper()).idle();Thread.sleep(10)};compose.waitForIdle()}
     private fun await(check:()->Boolean)=compose.waitUntil(15000){Snapshot.sendApplyNotifications();compose.mainClock.advanceTimeBy(100);Shadows.shadowOf(Looper.getMainLooper()).idle();check()}
@@ -111,7 +111,7 @@ class TaxiTripActionBoundaryTest {
     private fun nextOwner(actions:List<()->Boolean>,logout:Boolean=false) {compose.runOnIdle {if(logout)ApiClient.logout() else ApiClient.saveToken(tokenB);actions.forEach(::dispatch)};pump(1500)}
     private fun noRouting() {
         val app=ApplicationProvider.getApplicationContext<Application>()
-        assertEquals(listOf(0,0,0,null),listOf(NavSignals.openInstantChat.value,NavSignals.openSosForOrder.value,payments,Shadows.shadowOf(app).nextStartedActivity?.action))
+        assertEquals(listOf(0,null,0,null),listOf(NavSignals.openInstantChat.value,NavSignals.openSosForOrder.value,payments,Shadows.shadowOf(app).nextStartedActivity?.action))
     }
     private fun finishHeld(){release.countDown();assertTrue(returned.await(8,TimeUnit.SECONDS));pump(1500)}
     private fun doneAction():()->Boolean {mount("onboard");click("Поездка закончилась");return text("Да, закончилась")}
@@ -212,7 +212,8 @@ class TaxiTripActionBoundaryTest {
 
     @Test fun currentOwnerRoutesChatDialPaymentAndSos() {
         mount();val actions=routing();compose.runOnIdle {actions.forEach(::dispatch)};pump()
-        assertEquals(91,NavSignals.openInstantChat.value);assertEquals(91,NavSignals.openSosForOrder.value);assertEquals(1,payments)
+        assertEquals(91,NavSignals.openInstantChat.value);assertEquals(91,NavSignals.openSosForOrder.value?.orderId);assertEquals(1,payments)
+        assertEquals(ApiClient.queueSessionGeneration(), NavSignals.openSosForOrder.value?.generation)
         val intent=Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity
         assertEquals(Intent.ACTION_DIAL,intent.action);assertEquals("tel:+70000000001",intent.data.toString())
     }
@@ -263,7 +264,7 @@ class TaxiTripActionBoundaryTest {
         compose.onAllNodesWithText("Куда едем?").assertCountEquals(0)
         assertEquals("only the preview may reach the server",1,posts("destination"))
         val sos=text("SOS");compose.runOnIdle{dispatch(sos)};pump()
-        assertEquals(91,NavSignals.openSosForOrder.value)
+        assertEquals(91,NavSignals.openSosForOrder.value?.orderId)
     }
     // Смена адреса уже ушла на сервер: шторку нельзя смахнуть, пока не придёт ответ, — иначе человек
     // не узнает итог (успех или отказ). Ответ пришёл — шторка закрывается сама.
