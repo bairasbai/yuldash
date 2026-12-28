@@ -34,6 +34,7 @@ router = APIRouter(tags=["payments"])
 # Сколько минут неоплаченный счёт на поднятие считается «тем же самым». Окно короткое: человек
 # либо платит по QR сразу, либо передумал. Дольше держать нельзя — цена тарифа может смениться.
 BOOST_PENDING_REUSE_MIN = 30
+_SERVICE_INVOICE_LOCK = 0x5955494E  # YUIN, reserved for first service invoice creation.
 
 # Деньги пришли, а применить их не к чему: наш платёж к этому моменту уже отменён (человек
 # заплатил наличными / админ отклонил), а ссылка ЮKassa жила и по ней заплатили. Отменить
@@ -112,13 +113,15 @@ def boost_plans():
     ]
 
 
-def _reuse_fresh_pending(session: Session, method: str, *identity: ColumnElement[bool]) -> Payment | None:
+def _reuse_fresh_pending(
+    session: Session, method: str, amount_kop: int, *identity: ColumnElement[bool]
+) -> Payment | None:
     """Reuse only fresh, compatible invoices. Any pending invoice may still settle."""
     incompatible = Payment.method != method
     if method == "sbp_manual":
         incompatible = or_(incompatible, Payment.provider_id != "")
     fresh_since = utcnow() - timedelta(minutes=BOOST_PENDING_REUSE_MIN)
-    needs_review = or_(incompatible, Payment.created_at < fresh_since)
+    needs_review = or_(incompatible, Payment.amount_kop != amount_kop, Payment.created_at < fresh_since)
     entry = session.exec(
         select(Payment, needs_review.label("needs_review")).where(
             *identity, Payment.status == "pending",
@@ -135,6 +138,31 @@ def _reuse_fresh_pending(session: Session, method: str, *identity: ColumnElement
             code="prior_invoice_pending",
         )
     return payment
+
+
+def _reserve_service_invoice(
+    session: Session, draft: Payment, *identity: ColumnElement[bool]
+) -> tuple[Payment, bool]:
+    """Serialize the check and write. Release the reservation before contacting any provider."""
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(_SERVICE_INVOICE_LOCK, draft.user_id)))
+    elif dialect == "sqlite":
+        # Authentication has already read through this session. Start a writer
+        # transaction before reading pending invoices and selecting the amount.
+        session.rollback()
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    else:
+        raise RuntimeError("Unsupported service invoice database")
+
+    existing = _reuse_fresh_pending(
+        session, draft.method, draft.amount_kop,
+        Payment.user_id == draft.user_id, Payment.purpose == draft.purpose, *identity,
+    )
+    if existing is None:
+        session.add(draft)
+    session.commit()
+    return (draft, False) if existing is None else (existing, True)
 
 
 def _start_yookassa(session: Session, payment: Payment, description: str, phone: str) -> dict:
@@ -613,18 +641,11 @@ def boost_create(body: BoostIn, user: User = Depends(current_user), session: Ses
 
     method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
     title, amount_kop, _hours = plan
-    payment = _reuse_fresh_pending(
-        session, method,
-        Payment.user_id == user.id, Payment.purpose == "boost",
-        Payment.ride_id == ride.id, Payment.tier == body.tier,
+    draft = Payment(user_id=user.id, purpose="boost", ride_id=ride.id, tier=body.tier,
+                    amount_kop=amount_kop, method=method)
+    payment, reused = _reserve_service_invoice(
+        session, draft, Payment.ride_id == draft.ride_id, Payment.tier == draft.tier,
     )
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="boost", ride_id=ride.id, tier=body.tier,
-                          amount_kop=amount_kop, method=method)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
 
     # СБП-перевод по номеру: платёж висит pending, активирует админ после получения денег.
     if method == "sbp_manual":
@@ -676,15 +697,8 @@ def donate_create(body: DonateIn, user: User = Depends(current_user), session: S
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
     method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
-    payment = _reuse_fresh_pending(
-        session, method, Payment.user_id == user.id, Payment.purpose == "donate", Payment.amount_kop == amount * 100,
-    )
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="donate", amount_kop=amount * 100, method=method)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+    draft = Payment(user_id=user.id, purpose="donate", amount_kop=amount * 100, method=method)
+    payment, reused = _reserve_service_invoice(session, draft, Payment.amount_kop == draft.amount_kop)
 
     if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
@@ -732,15 +746,8 @@ def support_donate(body: SupportDonateIn, user: User = Depends(current_user), se
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
     method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
-    payment = _reuse_fresh_pending(
-        session, method, Payment.user_id == user.id, Payment.purpose == "support", Payment.amount_kop == amount_kop,
-    )
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="support", amount_kop=amount_kop, method=method)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+    draft = Payment(user_id=user.id, purpose="support", amount_kop=amount_kop, method=method)
+    payment, reused = _reserve_service_invoice(session, draft, Payment.amount_kop == draft.amount_kop)
 
     # СБП-перевод по номеру: платёж висит pending, подтверждает админ после получения денег.
     if method == "sbp_manual":
