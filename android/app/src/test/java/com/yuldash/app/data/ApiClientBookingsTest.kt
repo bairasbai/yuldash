@@ -37,7 +37,7 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [34])
 class ApiClientBookingsTest {
     companion object { private val cleanupGuard = SnapshotWiringCleanupGuard() }
-    private var codeSessionPrepared = false
+    private var sessionPrepared = false
 
     private lateinit var server: MockWebServer
 
@@ -51,18 +51,18 @@ class ApiClientBookingsTest {
     @After
     fun teardown() {
         cleanupGuard.requireHealthy()
-        if (codeSessionPrepared) ApiClient.logout()
-        val drained = !codeSessionPrepared || runCatching { awaitPreparedSessionJobs() }.isSuccess
+        if (sessionPrepared) ApiClient.logout()
+        val drained = !sessionPrepared || runCatching { awaitPreparedSessionJobs() }.isSuccess
         cleanupGuard.runCleanup(drained) {
-            if (codeSessionPrepared) ApiClient.resetForTest()
+            if (sessionPrepared) ApiClient.resetForTest()
             ApiClient.testBaseUrl = null
             server.shutdown()
         }
     }
 
-    private fun prepareCodeSession() {
-        codeSessionPrepared = true
-        // Only this positive fixture gains a session; unauthenticated cases stay unchanged.
+    private fun prepareBookingSession() {
+        sessionPrepared = true
+        // Only tests that require authorization call this helper; guest fixtures stay unchanged.
         server.dispatcher = object : okhttp3.mockwebserver.QueueDispatcher() {
             override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse =
                 if (request.path in setOf("/auth/logout", "/push/unregister")) json("{}")
@@ -104,6 +104,7 @@ class ApiClientBookingsTest {
 
     @Test
     fun getMyBookingsDetailed_mapsSummaryFields() = runBlocking {
+        prepareBookingSession()
         server.enqueue(
             json(
                 """{"items":[{"id":5,"ride_id":90,"seats":2,"price":700,"status":"active",
@@ -163,7 +164,7 @@ class ApiClientBookingsTest {
 
     @Test
     fun getBoardingCode_extractsCodeString() = runBlocking {
-        prepareCodeSession()
+        prepareBookingSession()
         server.enqueue(json("""{"booking_id":7,"ride_id":90,"role":"passenger","status":"confirmed",
             "contact_unlocked":true,"from_city":"Уфа","to_city":"Сибай","depart_at":"2030-01-01T08:00:00Z"}"""))
         server.enqueue(json("""{"code":"4271"}"""))

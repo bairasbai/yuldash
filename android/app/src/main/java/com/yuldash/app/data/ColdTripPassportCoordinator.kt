@@ -185,6 +185,23 @@ internal class ColdTripPassportCoordinator(
         }
     }
 
+    fun canDrawHistorical(
+        value: HistoricalTripSummary,
+        persistExpiry: suspend (Long, HistoricalTripSummary) -> SnapshotPersistence,
+    ): Boolean {
+        val gate = OfflineTripSnapshots.gate
+        if (!OfflineTripSnapshots.cacheEnabled(value.owner) ||
+            !gate.allowsHistorical(value.owner, value.bookingId, value.rideId, value.candidate)) return false
+        val now = OfflineTripSnapshots.clock() ?: return false
+        if (value.remaining(now) != null) return true
+        if (gate.expireCandidate(value.owner, value.bookingId, value.candidate)) {
+            val epoch = storageEpoch()
+            changed()
+            jobs.launch { persistExpiry(epoch, value) }
+        }
+        return false
+    }
+
     fun canDrawCold(value: ColdTripPassport): Boolean {
         val owner = value.snapshot.owner
         val grant = value.grant
