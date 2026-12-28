@@ -50,6 +50,14 @@ function orderShareDeadline(share: TripShare, orderId: number): number {
     typeof share.token === "string" && tripLiveLink(share) ? serverMs(share.expires_at) : NaN;
 }
 
+function checkedOrderShares(rows: TripShare[], orderId: number): TripShare[] {
+  if (!Array.isArray(rows) || !rows.every(row => Number.isFinite(orderShareDeadline(row, orderId)) &&
+    Number.isSafeInteger(row.contact_id) && (row.contact_id ?? 0) > 0)) {
+    throw new Error("Invalid taxi shares");
+  }
+  return rows.filter(row => orderShareDeadline(row, orderId) > Date.now());
+}
+
 export default function ShareTripCard(target: ShareTripTarget) {
   const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
   const ownerKey = JSON.stringify([generation, target.bookingId, target.orderId]);
@@ -98,16 +106,29 @@ function OwnedShareTripCard({
     linkScope.current.shareKey = "";
   }
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const load = useCallback((signal?: AbortSignal, issued?: TripShare) => {
     const version = ++listVersion.current;
     const current = () => ownsCard() && !signal?.aborted && listVersion.current === version;
+    const clearIssued = () => {
+      invalidateLinkOperation();
+      setFocusId(null);
+      setNote("");
+    };
     const request = bookingId
       ? fetchBookingShares(bookingId, signal)
       : orderId ? fetchOrderShares(orderId, signal) : null;
     request?.then((rows) => {
-      if (current()) setShares(rows);
+      if (!current()) return;
+      const active = orderId ? checkedOrderShares(rows, orderId) : rows;
+      if (issued && !active.some(row => row.id === issued.id && row.token === issued.token &&
+        row.contact_id === issued.contact_id)) clearIssued();
+      setShares(active);
     }).catch((error) => {
-      if (!current() || error?.name === "AbortError") return;
+      if (!current() || (!issued && error?.name === "AbortError")) return;
+      // Временный сбой чтения не отменяет подтверждённый POST и доступ к отзыву.
+      if (issued && orderId && orderShareDeadline(issued, orderId) > Date.now() && error instanceof ApiError &&
+        (error.status === 0 || error.status === 408 || error.status === 429 || error.status >= 500)) return;
+      if (issued) clearIssued();
       setShares(error instanceof ApiError && (error.status === 404 || error.status === 405) ? null : []);
     });
   }, [bookingId, orderId, ownsCard]);
@@ -174,11 +195,7 @@ function OwnedShareTripCard({
     try {
       const rows = await fetchOrderShares(orderId);
       if (!ownsMutation(attempt) || version !== listVersion.current) return;
-      if (!Array.isArray(rows) || !rows.every(row => Number.isFinite(orderShareDeadline(row, orderId)) &&
-        Number.isSafeInteger(row.contact_id) && (row.contact_id ?? 0) > 0)) {
-        throw new Error("Invalid taxi shares");
-      }
-      const active = rows.filter(row => orderShareDeadline(row, orderId) > Date.now());
+      const active = checkedOrderShares(rows, orderId);
       setShares(active);
       if ("contactId" in change) {
         const stored = active.find(row => row.contact_id === change.contactId);
@@ -213,7 +230,7 @@ function OwnedShareTripCard({
         setShares((previous) => [...(previous ?? []).filter((row) => row.id !== created.id), created]);
         setFocusId(created.id);
       }
-      load();
+      load(undefined, orderId && created ? created : undefined);
       // Отправляет сам человек. SMS близкому может не уйти.
       setNote(appText("Ссылка готова — отправь её близкому сам", "Һылтанма әҙер — яҡын кешегә үҙең ебәр"));
     } catch (error) {

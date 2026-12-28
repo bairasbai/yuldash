@@ -533,6 +533,62 @@ await test("такси: поздний GET и отказ системной от
   assert.ok(!text(render(taxiTarget)).includes(LINK));
 });
 
+async function confirmedTaxiShare() {
+  const list = deferred();
+  const tree = await open({ props: taxiTarget });
+  const api = h.api;
+  let reads = 0;
+  h.api = (method, path, body) => {
+    if (method === "GET" && path === taxiList) {
+      reads++;
+      return list.promise;
+    }
+    return api(method, path, body);
+  };
+  byText(tree, "Поделиться поездкой с близким").props.onClick();
+  await all(render(taxiTarget)).find(n => n.props.className?.includes("list-row--link")).props.onClick();
+  assert.equal(reads, 1);
+  assert.deepEqual(await api("GET", taxiList), [taxiShare]);
+  const confirmed = render(taxiTarget);
+  assert.ok(text(confirmed).includes(LINK));
+  assert.ok(text(confirmed).includes("Ссылка готова"));
+  return { list, api, copy: byText(confirmed, "Скопировать") };
+}
+
+await test("такси: подтверждённую ссылку можно отозвать после временного отказа фонового GET", async () => {
+  for (const status of [503, 0, 408, 429]) {
+    const { list, api } = await confirmedTaxiShare();
+    list.reject(new h.ApiError(status, "Список недоступен"));
+    await tick();
+    const view = render(taxiTarget);
+    assert.ok(text(view).includes(LINK), "Потеряна подтверждённая ссылка после " + status);
+    const revoke = revokeTaxi(view);
+    assert.equal(revoke.props.disabled, false);
+    await revoke.props.onClick();
+    assert.deepEqual(await api("GET", taxiList), []);
+    assert.deepEqual(h.calls.filter(([method]) => method !== "GET").map(([method]) => method), ["POST", "DELETE"]);
+    assert.ok(!text(render(taxiTarget)).includes(LINK));
+    unmount();
+  }
+});
+
+await test("такси: запрет, неверный, пустой или истёкший список убирают выдачу и прежнее копирование", async () => {
+  for (const result of [401, 403, 404, [], [{ ...taxiShare, order_id: 6 }], { items: [taxiShare] },
+    [{ ...taxiShare, expires_at: "2000-01-01T00:00:00Z" }], [{ ...taxiShare, contact_id: null }]]) {
+    const { list, copy } = await confirmedTaxiShare();
+    if (typeof result === "number") list.reject(new h.ApiError(result, "Отказ"));
+    else list.resolve(result);
+    await tick();
+    await copy.props.onClick();
+    assert.deepEqual(h.clip, []);
+    const view = render(taxiTarget);
+    assert.ok(!text(view).includes(LINK));
+    assert.ok(!text(view).includes("Ссылка готова"));
+    assert.equal(revokeTaxi(view), undefined);
+    unmount();
+  }
+});
+
 await test("такси: поздний список после успешного отзыва не возвращает ссылку", async () => {
   const props = { orderId: 5 };
   const issued = taxiShare;
