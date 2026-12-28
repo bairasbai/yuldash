@@ -10,6 +10,9 @@ import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.Outbox
+import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
@@ -82,10 +85,22 @@ class SosNavigationContextTest {
                 YuldashTheme { YuldashApp() }
             }
         }
+        val previous = NavSignals.TaxiSos(42, ApiClient.queueSessionGeneration())
         compose.runOnIdle {
-            NavSignals.openSosForOrder.value = NavSignals.TaxiSos(42, ApiClient.queueSessionGeneration())
+            NavSignals.openSosForOrder.value = previous
             ApiClient.logout()
-            ApiClient.saveToken("local-sos-context-test")
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(isRoot()).fetchSemanticsNodes()
+            NavSignals.openSosForOrder.value == null && TripPassStore.ensureResetCommitted() &&
+                Outbox.ensureResetCommitted() && OfflineTripSnapshots.ensureResetCommitted()
+        }
+        compose.runOnIdle {
+            assertNotEquals(Screen.Sos, vm.screen.value)
+            assertFalse(ApiClient.isLoggedIn())
+            ApiClient.saveToken("local-sos-context-next-account")
+            assertTrue(ApiClient.isLoggedIn())
+            NavSignals.openSosForOrder.value = previous
         }
         compose.waitUntil(10_000) {
             compose.onAllNodes(isRoot()).fetchSemanticsNodes()
