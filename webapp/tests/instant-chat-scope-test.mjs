@@ -46,6 +46,7 @@ function reset(extra = {}) {
 
 function screen(language) {
   if (!screens.has(language)) screens.set(language, bundleComponent("src/screens/InstantChatScreen.tsx", {
+    real: ["../utils/serverTime"],
     mocks: {
       "/i18n/lang": langMock(language),
       "react-router-dom": "const f=()=>globalThis.__taxiChatFixture;export const useNavigate=()=> (...a)=>f().routes.push(a);export const useParams=()=>({orderId:f().order});",
@@ -255,6 +256,144 @@ await checks.test("старое фото и голос не начинают о�
     assert.deepEqual(f().rest, []);
     assert.deepEqual(voiceBubbles(view), []);
   } finally { view.unmount(); }
+});
+
+for (const lang of ["ru", "ba"]) {
+  await checks.test(lang + ": завершение при открытом WS оставляет историю, повторное окно вещей не возвращает черновик", async () => {
+    reset({ history: async () => [message(31, "История")] });
+    const view = await open(lang);
+    try {
+      f().sockets[0].handlers.onOpen();
+      await type(view, "Старое сообщение");
+      const oldSend = send(view, lang).onClick;
+      f().metadata = async id => order(id, "done");
+      tick(); await view.ready();
+      assert.equal(field(view), undefined);
+      assert(text(view.tree).includes(labels[lang].readOnly));
+      assert.deepEqual(bubble(view), ["История"]);
+      f().metadata = async id => ({ ...order(id, "done"), lost_item_until: "2099-01-01T12:00:00" });
+      tick(); await view.ready();
+      assert.equal(field(view).value, "");
+      await oldSend();
+      assert.deepEqual(f().rest, []);
+      f().metadata = async id => ({ ...order(id, "done"), lost_item_until: "2000-01-01T12:00:00" });
+      tick(); await view.ready();
+      assert.equal(field(view), undefined);
+    } finally { view.unmount(); }
+  });
+}
+
+await checks.test("переназначение в том же заказе отсекает прежний ввод, фото, WS и запоздалую сверку", async () => {
+  const photo = hold(), slow = hold();
+  reset({ uploadPhoto: () => photo.promise });
+  const view = await open();
+  try {
+    await type(view, "Для первого");
+    const old = f().sockets[0], oldField = field(view);
+    const upload = ofType(view.tree, "ChatPhotoButton")[0].props.onAttachment(new Blob(["test"]));
+    f().metadata = () => slow.promise;
+    tick();
+    f().metadata = async id => ({ ...order(id), driver_id: 42, driver_name: "Второй", reassigns: 1 });
+    old.handlers.onClose();
+    await view.ready();
+    assert.equal(subTitle(view), "Второй");
+    assert.equal(field(view).value, "");
+    oldField.onChange({ target: { value: "Старый ввод" } });
+    old.handlers.onMessage(frame(88, "Старый кадр"));
+    slow.resolve(order(31));
+    photo.resolve({ url: "/mock-media/old" });
+    await upload; await view.ready();
+    assert.equal(subTitle(view), "Второй");
+    assert.equal(field(view).value, "");
+    assert.deepEqual(bubble(view), []);
+    assert.deepEqual(f().rest, []);
+    await type(view, "Для второго");
+    await send(view).onClick();
+    assert.deepEqual(f().rest.map(r => r.body), ["Для второго"]);
+  } finally { view.unmount(); }
+});
+
+for (const outcome of ["список", "403"]) {
+  await checks.test("поздний GET истории (" + outcome + ") не меняет уже полученную историю нового назначения", async () => {
+    const old = hold(), current = hold();
+    let reads = 0;
+    reset({ history: () => ++reads === 1 ? old.promise : current.promise });
+    const view = await open();
+    try {
+      assert.equal(reads, 1);
+      f().metadata = async id => ({ ...order(id), driver_id: 42, driver_name: "Второй", reassigns: 1 });
+      tick(); await view.ready();
+      assert.deepEqual(f().reads.map(read => read.id), [31, 31]);
+      current.resolve([message(82, "Новая история", 42)]);
+      await view.ready();
+      assert.deepEqual(bubble(view), ["Новая история"]);
+      await type(view, "Второму");
+      if (outcome === "403") old.reject(new globalThis.__taxiChatErrors.ru(403));
+      else old.resolve([message(81, "Старая история", 130)]);
+      await view.ready();
+      assert.deepEqual(bubble(view), ["Новая история"]);
+      assert.equal(subTitle(view), "Второй");
+      assert.equal(field(view).value, "Второму");
+      assert.equal(reads, 2);
+    } finally { view.unmount(); }
+  });
+}
+
+await checks.test("новый водитель до первого тика не получает прежний текст даже по открытому WS", async () => {
+  reset({ socketSend: () => true });
+  const view = await open();
+  try {
+    f().sockets[0].handlers.onOpen();
+    await type(view, "Первому");
+    f().metadata = async id => ({ ...order(id), driver_name: "Второй", driver_id: 77, reassigns: 1 });
+    await send(view).onClick(); await view.ready();
+    assert.deepEqual(f().sockets[0].attempts, []);
+    assert.deepEqual(f().rest, []);
+    assert.equal(subTitle(view), "Второй");
+    assert.equal(field(view).value, "");
+  } finally { view.unmount(); }
+});
+
+await checks.test("недоступная сверка перед отправкой оставляет черновик и не отправляет сообщение", async () => {
+  reset();
+  const view = await open();
+  try {
+    await type(view, "Оставить");
+    f().metadata = async () => { throw new globalThis.__taxiChatErrors.ru(0); };
+    await send(view).onClick(); await view.ready();
+    assert.equal(field(view).value, "Оставить");
+    assert.deepEqual(f().sockets[0].attempts, []);
+    assert.deepEqual(f().rest, []);
+  } finally { view.unmount(); }
+});
+
+await checks.test("отказ 409 при отправке сразу сверяет завершение без повтора текста", async () => {
+  reset({ receiveRest: async () => {
+    f().metadata = async id => order(id, "done");
+    throw new globalThis.__taxiChatErrors.ru(409);
+  } });
+  const view = await open();
+  try {
+    await type(view, "Один раз");
+    await send(view).onClick(); await view.ready();
+    assert.equal(field(view), undefined);
+    assert.equal(f().rest.length, 1);
+  } finally { view.unmount(); }
+});
+
+await checks.test("ответ сверки после выхода не возобновляет доступ к закрытому чату", async () => {
+  reset({ metadata: async id => order(id, "done") });
+  const view = await open();
+  try {
+    const slow = hold();
+    f().metadata = () => slow.promise;
+    tick();
+    assert.equal(f().orders.length, 2);
+    f().generation = "guest"; f().owner = 0;
+    slow.resolve(order(31)); await view.ready();
+    assert.equal(field(view), undefined);
+  } finally { view.unmount(); }
+  assert.equal(f().timers.size, 0);
 });
 
 await checks.test("обычное завершенное обращение показывает подтвержденную историю без поля отправки", async () => {
