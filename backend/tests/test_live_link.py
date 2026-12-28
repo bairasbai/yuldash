@@ -653,7 +653,10 @@ def test_legacy_share_without_token_gets_one_on_reshare(client, user_factory, fa
     again = _share(client, pax, order["id"], cid)
     assert again["id"] == share["id"] and again["token"] and len(again["token"]) >= 22
 
-def test_taxi_legacy_live_link_requires_owner_to_supply_a_deadline(client, user_factory, fake_redis, monkeypatch):
+@pytest.mark.parametrize("missing_deadline", [False, True])
+def test_taxi_inactive_link_can_be_reissued_without_reopening_the_old_url(
+    client, user_factory, fake_redis, monkeypatch, missing_deadline,
+):
     from app.routers import family, share
     from app.timeutil import utcnow
 
@@ -674,20 +677,28 @@ def test_taxi_legacy_live_link_requires_owner_to_supply_a_deadline(client, user_
     with Session(engine) as session:
         record = session.exec(select(TripShare).where(TripShare.token == token)).one()
         share_id = record.id
-        record.expires_at = None
+        record.expires_at = None if missing_deadline else now
         session.commit()
 
     assert client.post(endpoint, headers=driver["auth"], **params).status_code in (403, 404)
     listed = client.get(f"/instant/orders/{order['id']}/shares", headers=owner["auth"])
-    assert listed.json()[0]["expires_at"] is None
+    assert listed.json() == []
     assert [client.get(f"/t/{token}{suffix}").status_code for suffix in ("", "/state.json")] == [404, 404]
     reissued = client.post(endpoint, headers=owner["auth"], **params)
     assert reissued.status_code == 200
-    assert reissued.json()["token"] == token
+    new_share = reissued.json()
+    assert new_share["id"] != share_id
+    assert new_share["token"] != token
     assert sent == []
     deadline = now + timedelta(hours=24)
     with Session(engine) as session:
-        assert session.get(TripShare, share_id).expires_at == deadline
-    assert client.get(f"/t/{token}/state.json").status_code == 200
+        assert session.get(TripShare, new_share["id"]).expires_at == deadline
+    assert client.get(f"/t/{token}/state.json").status_code == 404
+    assert client.delete(f"{endpoint}/{share_id}", headers=owner["auth"]).status_code == 404
+    assert client.get(f"/t/{new_share['token']}/state.json").status_code == 200
+    monkeypatch.setattr(family, "utcnow", lambda: now + timedelta(minutes=1))
+    repeated = client.post(endpoint, headers=owner["auth"], **params)
+    assert repeated.json() == new_share
+    assert sent == []
     monkeypatch.setattr(share, "utcnow", lambda: deadline)
-    assert [client.get(f"/t/{token}{suffix}").status_code for suffix in ("", "/state.json")] == [404, 404]
+    assert [client.get(f"/t/{new_share['token']}{suffix}").status_code for suffix in ("", "/state.json")] == [404, 404]

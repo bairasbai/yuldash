@@ -55,6 +55,7 @@ const RequireAuth = await compileComponent("src/components/RequireAuth.tsx");
 
 const LINK = "https://yulbash.ru/t/abcDEF123_-xyzQWERT";
 const share = { id: 9, booking_id: 42, order_id: null, parcel_id: null, contact_id: 1, token: "abcDEF123_-xyzQWERT", last_status: "shared", created_at: "", expires_at: null };
+const taxiShare = { ...share, booking_id: null, order_id: 5, expires_at: new Date(Date.now() + 60 * 60_000).toISOString() };
 const mama = { id: 1, user_id: 1, name: "Мама", relation: "мама", phone: "+79990000000", notify_by_default: true };
 
 function render(props = { bookingId: 42 }) {
@@ -93,7 +94,7 @@ function renderThroughAuth(props = { bookingId: 42 }) {
 }
 
 /** Открыть карточку: сервер знает контакты и уже выданные ссылки. */
-async function open({ shares = [], contacts = [mama], props = { bookingId: 42 }, ba = false, shareFails = null, statusFails = null, createdShare = share } = {}) {
+async function open({ shares = [], contacts = [mama], props = { bookingId: 42 }, ba = false, shareFails = null, statusFails = null, createdShare = props.orderId ? taxiShare : share } = {}) {
   Object.assign(h, { inst: { values: [], i: 0, mounted: true }, effects: [], ba, calls: [], clip: [], sys: [], ignoredUpdates: [], generation: "A", authStatus: "authed" });
   h.api = async (method, path, body) => {
     h.calls.push([method, path, body]);
@@ -138,6 +139,7 @@ async function test(name, run) {
   total++;
   try { setNavigator(); await run(); console.log("✓ " + name); }
   catch (e) { bad++; console.log("✗ " + name + "\n    " + e.message); }
+  finally { unmount(); }
 }
 
 await test("после «Поделиться»: ссылка видна, сообщение «Ссылка готова — отправь её близкому сам»", async () => {
@@ -338,7 +340,7 @@ for (const ba of [false, true]) {
     ["booking", { bookingId: 42 }, { bookingId: 99 }],
     ["order", { orderId: 5 }, { orderId: 6 }],
   ]) await test(`${language}: changing ${kind} replaces the private card before loading`, async () => {
-    const tree = await open({ shares: [share], props: initial, ba });
+    const tree = await open({ shares: [initial.orderId ? taxiShare : share], props: initial, ba });
     const instance = h.inst;
     const held = deferred();
     navigator.share = data => { h.sys.push(data); return held.promise; };
@@ -431,7 +433,7 @@ for (const ba of [false, true]) {
 
 await test("такси: поздний список после успешного отзыва не возвращает ссылку", async () => {
   const props = { orderId: 5 };
-  const issued = { ...share, booking_id: null, order_id: 5 };
+  const issued = taxiShare;
   const held = deferred();
   let loading = false;
   let tree = await open({ props, createdShare: issued });
@@ -460,7 +462,7 @@ await test("такси: поздний список после успешног�
 });
 
 await test("такси: при смене заказа старая ссылка пропадает до следующего GET", async () => {
-  const issued = { ...share, booking_id: null, order_id: 5 };
+  const issued = taxiShare;
   assert.ok(text(await open({ props: { orderId: 5 }, shares: [issued] })).includes(LINK));
   assert.ok(!text(render({ orderId: 6 })).includes(LINK), "ссылка заказа 5 не должна отображаться в заказе 6");
 });
@@ -468,7 +470,7 @@ await test("такси: при смене заказа старая ссылка
 await test("такси: завершение создания в прежнем аккаунте не показывает его ссылку", async () => {
   const props = { orderId: 5 };
   const created = deferred();
-  const issued = { ...share, booking_id: null, order_id: 5 };
+  const issued = taxiShare;
   let tree = await open({ props });
   const api = h.api;
   h.api = (method, path, body) => method === "POST" && /\/share$/.test(path)
@@ -489,7 +491,7 @@ await test("такси: завершение создания в прежнем 
 
 await test("такси: отзыв одной ссылки не откатывает подтверждённый отзыв другой", async () => {
   const props = { orderId: 5 };
-  const first = { ...share, booking_id: null, order_id: 5 };
+  const first = taxiShare;
   const second = { ...first, id: first.id + 1, token: "mnoPQR123_-uvwXYZ" };
   const tree = await open({ props, shares: [first, second] });
   const held = deferred();
@@ -515,6 +517,34 @@ await test("такси: отзыв одной ссылки не откатыва
   assert.equal(revokeButtons(render(props)).length, 1);
   assert.ok(text(render(props)).includes(LINK), "ошибка первого отзыва сохраняет первую ссылку");
   assert.ok(!text(render(props)).includes(second.token), "успех второго отзыва сохраняется");
+});
+
+await test("такси: на границе срока ссылка исчезает, старые кнопки не копируют её", async () => {
+  const props = { orderId: 5 };
+  const deadline = Date.now() + 60_000;
+  const issued = { ...taxiShare, expires_at: new Date(deadline).toISOString() };
+  const tree = await open({ props, shares: [issued] });
+  const copy = byText(tree, "Скопировать");
+  assert.ok(copy);
+  const now = Date.now;
+  Date.now = () => deadline;
+  try {
+    await copy.props.onClick();
+    assert.deepEqual(h.clip, []);
+    assert.ok(!text(render(props)).includes(LINK));
+    assert.ok(byText(render(props), "Поделиться поездкой с близким"));
+  } finally {
+    Date.now = now;
+  }
+});
+
+await test("такси: ответ без срока или с уже истёкшим сроком не даёт готовую ссылку", async () => {
+  const props = { orderId: 5 };
+  for (const expires_at of [null, "истёкшая-дата", new Date(Date.now() - 60_000).toISOString()]) {
+    const tree = await shareWithMama({ props, createdShare: { ...taxiShare, expires_at } });
+    assert.ok(!text(tree).includes(LINK));
+    assert.ok(!text(tree).includes("Ссылка готова"));
+  }
 });
 
 console.log(`Share-trip link: ${total - bad}/${total} passed; ${bad} failed`);

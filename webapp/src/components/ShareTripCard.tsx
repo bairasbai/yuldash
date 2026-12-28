@@ -21,6 +21,7 @@ import { Link } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import { serverMs } from "../utils/serverTime";
 import {
   fetchBookingShares,
   fetchOrderShares,
@@ -42,6 +43,10 @@ type ShareTripTarget = {
   orderId?: number;
 };
 
+function orderShareDeadline(share: TripShare, orderId: number): number {
+  return share.order_id === orderId && tripLiveLink(share) ? serverMs(share.expires_at) : NaN;
+}
+
 export default function ShareTripCard(target: ShareTripTarget) {
   const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
   const ownerKey = JSON.stringify([generation, target.bookingId, target.orderId]);
@@ -62,6 +67,7 @@ function OwnedShareTripCard({
   const [open, setOpen] = useState(false);
   /** Чья ссылка на экране: только что созданная, иначе первая из активных. */
   const [focusId, setFocusId] = useState<number | null>(null);
+  const [expiryTick, setExpiryTick] = useState(0);
   const linkScope = useRef({ shareKey: "", epoch: 0, mounted: false });
   const listVersion = useRef(0);
   const mutation = useRef<symbol | null>(null);
@@ -114,8 +120,20 @@ function OwnedShareTripCard({
     return () => controller.abort();
   }, [load, ownsCard]);
 
+  const now = Date.now();
+  const activeShares = orderId ? (shares ?? []).filter(share => orderShareDeadline(share, orderId) > now) : shares ?? [];
+  const nextExpiry = orderId ? Math.min(...activeShares.map(share => orderShareDeadline(share, orderId))) : Infinity;
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const delay = Math.min(Math.max(0, nextExpiry - Date.now()), 2_147_483_647);
+    const timer = setTimeout(() => {
+      if (nextExpiry <= Date.now()) setNote("");
+      setExpiryTick(tick => tick + 1);
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [nextExpiry, expiryTick]);
+
   if (shares === null) return null;
-  const activeShares = shares;
 
   function beginMutation() {
     if (!ownsCard() || mutation.current) return null;
@@ -146,6 +164,11 @@ function OwnedShareTripCard({
         : orderId ? await shareOrder(orderId, contactId) : null;
       if (!ownsMutation(operation)) return;
       setOpen(false);
+      if (orderId && (!created || !(orderShareDeadline(created, orderId) > Date.now()))) {
+        load();
+        setNote(appText("Не получилось поделиться.", "Уртаҡлашып булманы."));
+        return;
+      }
       if (created) {
         invalidateLinkOperation();
         setShares((previous) => [...(previous ?? []).filter((row) => row.id !== created.id), created]);
@@ -202,12 +225,13 @@ function OwnedShareTripCard({
     appText("Следи за моей поездкой в Юлдаш: ", "Юлдашта минең сәфәремде күҙәт: ") + link;
 
   function captureLinkOperation(link: string) {
-    return { shareKey: link === liveLink ? shareKey : "", epoch: linkScope.current.epoch };
+    const deadline = orderId && focusShare ? orderShareDeadline(focusShare, orderId) : Infinity;
+    return { shareKey: link === liveLink ? shareKey : "", epoch: linkScope.current.epoch, deadline };
   }
 
   function currentLinkOperation(owner: ReturnType<typeof captureLinkOperation>): boolean {
     const scope = linkScope.current;
-    return ownsCard() && scope.epoch === owner.epoch &&
+    return ownsCard() && Date.now() < owner.deadline && scope.epoch === owner.epoch &&
       owner.shareKey !== "" && scope.shareKey === owner.shareKey;
   }
 

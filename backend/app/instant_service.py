@@ -3717,7 +3717,9 @@ _SHARE_STATUS_TEXT_BA = {
 def _notify_order_shares(session: Session, order: InstantOrder, share_status: str) -> None:
     """SMS доверенным контактам, с кем пассажир поделился ЭТИМ заказом. Дедуп: у шаринга
     хранится last_status — повтор того же перехода SMS не шлёт (идемпотентные переходы)."""
-    shares = session.exec(select(TripShare).where(TripShare.order_id == order.id)).all()
+    shares = session.exec(select(TripShare).where(
+        TripShare.order_id == order.id, TripShare.token.is_not(None), TripShare.expires_at > utcnow(),
+    )).all()
     if not shares:
         return
     passenger = session.get(User, order.passenger_id)
