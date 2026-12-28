@@ -307,7 +307,7 @@ private fun TaxiHistoryRating(order: InstantOrderDto, generation: Long) {
                                 if (sending || !isCurrent(order.id)) return@clickable
                                 sending = true
                                 scope.launch {
-                                    val result = ApiClient.rateInstantOrder(order.id, n, expectedGeneration = generation)
+                                    val result = ApiClient.rateInstantOrder(order.id, n, expectedGeneration = generation, expectedRole = order.role)
                                     sending = false
                                     if (!isCurrent(order.id) || !ApiClient.isCurrentSession(generation)) return@launch
                                     result.onSuccess {

@@ -35,7 +35,7 @@ class TaxiDriverCompletedGuardTest {
     @Test
     fun `rating tags receipt unpaid and real shift exit stay wired`() {
         val completed = source("TaxiDriverCompletedScreen.kt")
-        assertTrue(completed.contains("ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation)"))
+        assertTrue(completed.contains("""ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation, expectedRole = "driver")"""))
         assertTrue(completed.contains("selectedTags.joinToString(\",\")"))
         assertTrue(completed.contains("TaxiDriverRatingTag(\"ontime\""))
         assertTrue(completed.contains("TaxiDriverRatingTag(\"unsafe\""))

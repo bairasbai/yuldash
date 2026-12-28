@@ -85,7 +85,7 @@ class ApiClientTaxiCourierTest {
         for (role in listOf("passenger", "driver")) {
             server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
             server.enqueue(json("""{"order_id":71,"role":"$role","amount_kop":35050,"my_stars":4,"my_rating_tags":"safe"}"""))
-            assertTrue(ApiClient.rateInstantOrder(71, 4, "safe").isSuccess)
+            assertTrue(ApiClient.rateInstantOrder(71, 4, "safe", expectedRole = role).isSuccess)
             val post = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             val read = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             assertEquals("POST", post.method)
@@ -99,18 +99,21 @@ class ApiClientTaxiCourierTest {
 
     @Test fun taxiRatingReconciliationRejectsUnrelatedOrMalformedReceipt() = runBlocking {
         for ((confirmed, order, role, stars, tags) in listOf(
-            listOf("false", "72", "passenger", "4", "safe"),
+            listOf("false", "72", "driver", "4", "safe"),
+            listOf("false", "71.5", "driver", "4", "safe"),
+            listOf("false", "\"71\"", "driver", "4", "safe"),
             listOf("false", "71", "guest", "4", "safe"),
-            listOf("false", "71", "passenger", "3", "safe"),
-            listOf("false", "71", "passenger", "\"4\"", "safe"),
+            listOf("false", "71", "passenger", "4", "safe"),
+            listOf("false", "71", "driver", "3", "safe"),
+            listOf("false", "71", "driver", "\"4\"", "safe"),
             listOf("false", "71", "driver", "4", "clean"),
             listOf("true", "71", "driver", "4", "safe"),
         )) {
             server.enqueue(MockResponse().setResponseCode(500))
             server.enqueue(json("""{"order_id":$order,"role":"$role","amount_kop":35050,"my_stars":$stars,"my_rating_tags":"$tags"}"""))
-            assertEquals(confirmed.toBoolean(), ApiClient.rateInstantOrder(71, 4, "safe").isSuccess)
+            assertEquals(confirmed.toBoolean(), ApiClient.rateInstantOrder(71, 4, "safe", expectedRole = "driver").isSuccess)
         }
-        assertEquals(12, server.requestCount)
+        assertEquals(18, server.requestCount)
     }
 
     @Test fun taxiRatingKeepsExistingTagsOnStarsOnlyUpdateAndNeverReadsAfterDenial() = runBlocking {

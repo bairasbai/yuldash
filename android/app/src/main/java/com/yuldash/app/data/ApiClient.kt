@@ -1423,7 +1423,9 @@ object ApiClient {
 
     /** Оценить вторую сторону завершённого быстрого заказа (1..5). Оценка анонимна —
      *  в рейтинг идёт только агрегат, «кто поставил» не раскрывается. */
-    suspend fun rateInstantOrder(orderId: Int, stars: Int, tags: String = "", expectedGeneration: Long? = null): Result<Unit> {
+    suspend fun rateInstantOrder(
+        orderId: Int, stars: Int, tags: String = "", expectedGeneration: Long? = null, expectedRole: String? = null,
+    ): Result<Unit> {
         val owner = expectedGeneration ?: queueSessionGeneration()
         val written = call(
             "POST",
@@ -1438,8 +1440,9 @@ object ApiClient {
         if (!isCurrentSession(owner)) return written
         // Ответ потерян: подтверждаем запись чтением того же заказа и аккаунта.
         val saved = getInstantReceipt(orderId, expectedGeneration = owner).getOrNull() ?: return written
-        if (!isCurrentSession(owner) || saved.orderId != orderId || saved.role !in setOf("passenger", "driver") ||
-            stars !in 1..5 || saved.myStars != stars || (tags.isNotEmpty() && saved.myRatingTags != tags)
+        if (!isCurrentSession(owner) || saved.role !in setOf("passenger", "driver") ||
+            (expectedRole != null && saved.role != expectedRole) || stars !in 1..5 ||
+            saved.myStars != stars || (tags.isNotEmpty() && saved.myRatingTags != tags)
         ) return written
         Analytics.log("instant_order_rate")
         return Result.success(Unit)
@@ -5119,6 +5122,7 @@ object ApiClient {
     suspend fun getInstantReceipt(orderId: Int, expectedGeneration: Long? = null): Result<InstantReceiptDto> =
         call("GET", "/instant/orders/$orderId/receipt", null, auth = true,
             expectedGeneration = expectedGeneration, freshRead = true).mapCatching { o ->
+            require(orderId > 0 && o.opt("order_id") == orderId) { "Wrong taxi receipt order" }
             // Старые чеки передавали целые рубли. Явный ноль валиден, отсутствующая сумма — ошибка.
             val hasKop = o.has("amount_kop")
             val total = when (val value = o.opt(if (hasKop) "amount_kop" else "amount")) {
@@ -5130,7 +5134,7 @@ object ApiClient {
             require(total in 0L..(Int.MAX_VALUE / scale).toLong())
             val amountKop = total.toInt() * scale
             InstantReceiptDto(
-                orderId = o.optInt("order_id"),
+                orderId = orderId,
                 role = o.optString("role"),
                 fromText = o.optString("from_text"), toText = o.optString("to_text"),
                 doneAt = o.optString("done_at"),

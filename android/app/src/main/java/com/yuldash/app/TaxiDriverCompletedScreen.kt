@@ -76,7 +76,7 @@ internal fun TaxiDriverCompletedScreen(
     generation: Long = remember { ApiClient.queueSessionGeneration() },
     ownsOrder: () -> Boolean = { true },
     rateOrder: suspend (Int, Int, String) -> Result<Unit> = { id, stars, tags ->
-        ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation)
+        ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation, expectedRole = "driver")
     },
     finishShift: suspend () -> Result<Unit> = { ApiClient.setOnline(false, owner = generation) },
 ) = TaxiCompletionContent(order, generation, ownsOrder) { actions ->
@@ -119,10 +119,9 @@ internal fun TaxiDriverCompletedScreen(
                         if (ratingSending || shiftEnding) return@TextButton
                         shiftEnding = true
                         errorText = null
-                        actions.request(finishShift) { result ->
+                        actions.request(finishShift, { shiftEnding = false }) { result ->
                             result.onSuccess { actions.leave(onShiftFinished) }
                                 .onFailure { errorText = serverSaid(it, shiftFail) }
-                            shiftEnding = false
                         }
                     },
                     enabled = !ratingSending && !shiftEnding,
@@ -209,10 +208,9 @@ internal fun TaxiDriverCompletedScreen(
                     val submittedTags = selectedTags.joinToString(",")
                     ratingSending = true
                     errorText = null
-                    actions.request({ rateOrder(order.id, submittedStars, submittedTags) }) { result ->
+                    actions.request({ rateOrder(order.id, submittedStars, submittedTags) }, { ratingSending = false }) { result ->
                         result.onSuccess { sentStars = submittedStars }
                             .onFailure { errorText = serverSaid(it, rateFail) }
-                        ratingSending = false
                     }
                 },
                 modifier = Modifier.appearIn(4),

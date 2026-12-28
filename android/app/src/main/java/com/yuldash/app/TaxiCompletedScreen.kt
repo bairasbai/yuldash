@@ -79,7 +79,7 @@ internal fun TaxiPassengerCompletedScreen(
     generation: Long = remember { ApiClient.queueSessionGeneration() },
     ownsOrder: () -> Boolean = { true },
     rateOrder: suspend (Int, Int, String) -> Result<Unit> = { id, stars, tags ->
-        ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation)
+        ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation, expectedRole = "passenger")
     },
     openLostItem: suspend (Int) -> Result<Unit> = { id ->
         ApiClient.instantLostItem(id, expectedGeneration = generation).map { Unit }
@@ -155,10 +155,9 @@ internal fun TaxiPassengerCompletedScreen(
                         val submittedStars = stars
                         val submittedTags = selectedTags.joinToString(",")
                         sending = true
-                        actions.request({ rateOrder(order.id, submittedStars, submittedTags) }) { result ->
+                        actions.request({ rateOrder(order.id, submittedStars, submittedTags) }, { sending = false }) { result ->
                             result.onSuccess { sentStars = submittedStars; errorText = null }
                                 .onFailure { errorText = serverSaid(it, rateFail) }
-                            sending = false
                         }
                     }
                 },
@@ -204,10 +203,9 @@ internal fun TaxiPassengerCompletedScreen(
                     onClick = {
                         if (!lostBusy && !sending) {
                             lostBusy = true
-                            actions.request({ openLostItem(order.id) }) { result ->
+                            actions.request({ openLostItem(order.id) }, { lostBusy = false }) { result ->
                                 result.onSuccess { errorText = null; actions.leave(onOpenChat) }
                                     .onFailure { errorText = serverSaid(it, lostFail) }
-                                lostBusy = false
                             }
                         }
                     },

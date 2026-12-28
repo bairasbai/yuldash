@@ -16,6 +16,7 @@ import androidx.compose.ui.test.v2.runComposeUiTest
 import com.yuldash.app.data.InstantOrderDto
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -138,6 +139,62 @@ class AuditDelta02RestorationTest {
         }
         awaitIdle()
         onNodeWithText("Спасибо за оценку").assertDoesNotExist()
+    }
+
+    @Test
+    fun `late lost item response cannot open chat after switching the Home tab`() = runComposeUiTest {
+        val ownsMapTab = AtomicBoolean(true)
+        val requests = AtomicInteger(0)
+        val opened = AtomicInteger(0)
+        val reply = CompletableDeferred<Unit>()
+        setContent {
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalHomeTabActionGate provides HomeTabActionGate(accepts = { ownsMapTab.get() }),
+            ) {
+                TaxiPassengerCompletedScreen(
+                    order = order("passenger"),
+                    onClose = {}, onNewOrder = {}, onOpenReceipt = {},
+                    onOpenChat = { opened.incrementAndGet() },
+                    openLostItem = {
+                        requests.incrementAndGet()
+                        reply.await()
+                        Result.success(Unit)
+                    },
+                )
+            }
+        }
+        onNodeWithText("Забыл вещь?").performScrollTo().performClick()
+        waitForStart(requests)
+        runOnIdle {
+            ownsMapTab.set(false)
+            reply.complete(Unit)
+        }
+        awaitIdle()
+        assertEquals(0, opened.get())
+    }
+
+    @Test
+    fun `fast return from receipt leaves the retained completion screen usable`() = runComposeUiTest {
+        val visible = AtomicBoolean(true)
+        val openings = AtomicInteger(0)
+        setContent {
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalTaxiCompletionActive provides { visible.get() },
+            ) {
+                TaxiPassengerCompletedScreen(
+                    order = order("passenger"),
+                    onClose = {}, onNewOrder = {}, onOpenChat = {},
+                    onOpenReceipt = { openings.incrementAndGet(); visible.set(false) },
+                )
+            }
+        }
+        onNodeWithText("Чек и детали").performScrollTo().performClick()
+        runOnIdle { visible.set(true) }
+        onNodeWithText("Чек и детали").performClick()
+
+        assertEquals(2, openings.get())
     }
 
     @Test
