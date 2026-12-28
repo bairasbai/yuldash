@@ -19,7 +19,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError, getSessionGeneration, subscribeSessionChanges } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchBookingShares,
   fetchOrderShares,

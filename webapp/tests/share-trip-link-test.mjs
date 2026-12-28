@@ -27,8 +27,9 @@ const mocks = {
   "react/jsx-runtime": `export const Fragment='fragment';export const jsx=(type,props,key)=>({type,key,props:props??{}});export const jsxs=jsx;`,
   "react-router-dom": `export const Link='Link',Navigate='Navigate';export const useLocation=()=>({pathname:'/trip/42'});`,
   lang: `export const useLang=()=>({lang:'ru',appText:(ru,ba)=>globalThis.__shareLink.ba?ba:ru});`,
+  session: `export const subscribeSessionChanges=()=>()=>{};`,
   auth: `export const useAuth=()=>({status:globalThis.__shareLink.authStatus,retrySession:()=>{}});`,
-  client: `export const API_BASE='https://yulbash.ru'; export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}} globalThis.__shareLink.ApiError=ApiError; export const getAccountSession=()=>null,isAccountSession=()=>false;export const getSessionGeneration=()=>globalThis.__shareLink.generation;export const subscribeSessionChanges=()=>()=>{};
+  client: `export const API_BASE='https://yulbash.ru'; export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}} globalThis.__shareLink.ApiError=ApiError; export const getAccountSession=()=>null,isAccountSession=()=>false;export const getSessionGeneration=()=>globalThis.__shareLink.generation;
  export const apiCommand=()=>{throw new Error("Unexpected owner-scoped contact command");}; export const apiGet=(p)=>globalThis.__shareLink.api('GET',p); export const apiPost=(p,b)=>globalThis.__shareLink.api('POST',p,b); export const apiDelete=(p)=>globalThis.__shareLink.api('DELETE',p);`,
   outbox: `export const enqueue=async()=>{};`,
   refusal: `export const useBookingRefusal=(id,fn)=>{globalThis.__shareLink.refusal={id,fn};};`,
@@ -41,7 +42,7 @@ const result = await build({
   plugins: [{ name: "share-link", setup(b) {
     b.onResolve({ filter: /.*/ }, (a) => {
       const p = a.path;
-      const k = Object.hasOwn(mocks, p) ? p : p.endsWith("/i18n/lang") ? "lang" : p.endsWith("/auth/AuthProvider") ? "auth" : p.endsWith("/api/client") || p === "./client" ? "client" : p.endsWith("/utils/outbox") ? "outbox" : p.endsWith("/utils/useBookingRefusal") ? "refusal" : p.endsWith("/components/Icons") || p === "./Icons" ? "icons" : p.endsWith("/analytics") ? "analytics" : null;
+      const k = Object.hasOwn(mocks, p) ? p : p.endsWith("/i18n/lang") ? "lang" : p.endsWith("/auth/AuthProvider") ? "auth" : p.endsWith("/utils/sessionCredentials") ? "session" : p.endsWith("/api/client") || p === "./client" ? "client" : p.endsWith("/utils/outbox") ? "outbox" : p.endsWith("/utils/useBookingRefusal") ? "refusal" : p.endsWith("/components/Icons") || p === "./Icons" ? "icons" : p.endsWith("/analytics") ? "analytics" : null;
       return k ? { path: k, namespace: "mock" } : null;
     });
     b.onLoad({ filter: /.*/, namespace: "mock" }, (a) => ({ contents: mocks[a.path], loader: "js" }));
