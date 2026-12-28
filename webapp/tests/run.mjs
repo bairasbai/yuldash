@@ -181,6 +181,7 @@ const ALL_SUITES = [
   { test: "states-test", src: null, out: null, bundle: false },
   // Движение: приложение, PWA и сайт на одной шкале — числа сверяются, сырых нет.
   { test: "motion-test", src: null, out: null, bundle: false },
+  { test: "landing-lifecycle-test", src: null, out: null, bundle: false },
   // Цена нового адреса принадлежит только последнему выбранному адресу.
   { test: "destination-preview-test", src: null, out: null, bundle: false },
   // Уже отправленный зимний вопрос восстанавливается после reload до подтверждения.

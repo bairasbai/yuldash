@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 import { LEGAL } from "./config";
 import { useLang } from "./lang";
 import { Reveal } from "./Reveal";
@@ -23,16 +23,19 @@ export function EarlyAccess() {
   const [phone, setPhone] = useState("");
   const [city, setCity] = useState("");
   const [sending, setSending] = useState(false);
+  const submitLocked = useRef(false);
   const [sent, setSent] = useState<Role | null>(null);
   const [error, setError] = useState<"phone" | "send" | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitLocked.current) return;
     const normalized = phone.replace(/[\s\-()]/g, "");
     if (!PHONE_RE.test(normalized)) {
       setError("phone");
       return;
     }
+    submitLocked.current = true;
     setSending(true);
     setError(null);
     try {
@@ -47,6 +50,7 @@ export function EarlyAccess() {
       setSent(role);
       track(role === "driver" ? "waitlist_driver" : "waitlist_passenger");
     } catch {
+      submitLocked.current = false;
       setError("send");
     } finally {
       setSending(false);

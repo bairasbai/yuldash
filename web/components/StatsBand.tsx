@@ -9,6 +9,12 @@ import { STATS_API, LIVE_STATS } from "./config";
 
 type Stat = { value: string; ru: string; ba: string };
 
+function isStat(item: unknown): item is Stat {
+  if (typeof item !== "object" || item === null) return false;
+  const { value, ru, ba } = item as Partial<Stat>;
+  return [value, ru, ba].every(field => typeof field === "string" && field.trim().length > 0);
+}
+
 // Count-up для числовой части значения ("1 200+" → бежит до 1 200, плюс суффикс).
 function AnimatedValue({ raw }: { raw: string }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -59,9 +65,11 @@ export function StatsBand() {
     let alive = true;
     fetch(STATS_API)
       .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        const items: Stat[] = Array.isArray(data) ? data : data?.items;
-        if (alive && Array.isArray(items) && items.length) setLive(items.slice(0, 4));
+      .then((data: unknown) => {
+        const items = data && typeof data === "object" && "items" in data ? data.items : data;
+        if (!alive || !Array.isArray(items)) return;
+        const stats = items.filter(isStat).slice(0, 4);
+        if (stats.length) setLive(stats);
       })
       .catch(() => {});
     return () => {
