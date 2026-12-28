@@ -22,12 +22,13 @@ const mocks = {
  export function useState(v){const x=h.inst,i=x.i++;if(!(i in x.values))x.values[i]=typeof v==='function'?v():v;return[x.values[i],v=>{if(x.mounted===false){h.ignoredUpdates.push(i);return;}x.values[i]=typeof v==='function'?v(x.values[i]):v}];}
  export function useRef(v){const x=h.inst,i=x.i++;return x.values[i]??=( {current:v} );}
  export function useCallback(fn,deps){const x=h.inst,i=x.i++,old=x.values[i];if(!old||!same(old.deps,deps))x.values[i]={fn,deps};return x.values[i].fn;}
- export function useEffect(fn,deps){const x=h.inst,i=x.i++,old=x.values[i];if(old&&same(old.deps,deps))return;const next={deps,effect:fn,cleanup:undefined};x.values[i]=next;h.effects.push(()=>{old?.cleanup?.();if(x.mounted!==false)next.cleanup=fn();});}`,
-  "react/jsx-runtime": `export const Fragment='fragment';export const jsx=(type,props)=>({type,props:props??{}});export const jsxs=jsx;`,
+ export function useEffect(fn,deps){const x=h.inst,i=x.i++,old=x.values[i];if(old&&same(old.deps,deps))return;const next={deps,effect:fn,cleanup:undefined};x.values[i]=next;h.effects.push(()=>{old?.cleanup?.();if(x.mounted!==false)next.cleanup=fn();});}
+ export const useLayoutEffect=useEffect;export const useSyncExternalStore=(_,get)=>get();`,
+  "react/jsx-runtime": `export const Fragment='fragment';export const jsx=(type,props,key)=>({type,key,props:props??{}});export const jsxs=jsx;`,
   "react-router-dom": `export const Link='Link',Navigate='Navigate';export const useLocation=()=>({pathname:'/trip/42'});`,
   lang: `export const useLang=()=>({lang:'ru',appText:(ru,ba)=>globalThis.__shareLink.ba?ba:ru});`,
   auth: `export const useAuth=()=>({status:globalThis.__shareLink.authStatus,retrySession:()=>{}});`,
-  client: `export const API_BASE='https://yulbash.ru'; export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}} globalThis.__shareLink.ApiError=ApiError; export const getAccountSession=()=>null,isAccountSession=()=>false;export const getSessionGeneration=()=>globalThis.__shareLink.generation;
+  client: `export const API_BASE='https://yulbash.ru'; export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}} globalThis.__shareLink.ApiError=ApiError; export const getAccountSession=()=>null,isAccountSession=()=>false;export const getSessionGeneration=()=>globalThis.__shareLink.generation;export const subscribeSessionChanges=()=>()=>{};
  export const apiCommand=()=>{throw new Error("Unexpected owner-scoped contact command");}; export const apiGet=(p)=>globalThis.__shareLink.api('GET',p); export const apiPost=(p,b)=>globalThis.__shareLink.api('POST',p,b); export const apiDelete=(p)=>globalThis.__shareLink.api('DELETE',p);`,
   outbox: `export const enqueue=async()=>{};`,
   refusal: `export const useBookingRefusal=(id,fn)=>{globalThis.__shareLink.refusal={id,fn};};`,
@@ -56,8 +57,14 @@ const share = { id: 9, booking_id: 42, order_id: null, parcel_id: null, contact_
 const mama = { id: 1, user_id: 1, name: "Мама", relation: "мама", phone: "+79990000000", notify_by_default: true };
 
 function render(props = { bookingId: 42 }) {
+  const owner = Card(props);
+  if (h.inst.ownerKey !== undefined && h.inst.ownerKey !== owner.key) {
+    unmount();
+    h.inst = { values: [], i: 0, mounted: true };
+  }
+  h.inst.ownerKey = owner.key;
   h.inst.i = 0; h.effects = [];
-  return Card(props);
+  return owner.type(owner.props);
 }
 const all = (n) => (n && typeof n === "object" ? [n, ...[n.props?.children].flat(Infinity).flatMap(all)] : []);
 const text = (tree) => JSON.stringify(tree);
@@ -324,22 +331,24 @@ for (const ba of [false, true]) {
     assert.ok(!text(renderThroughAuth()).includes(copiedLabel), "A completion must not paint B success");
     assert.deepEqual(h.clip, [LINK], "Already-started clipboard writes cannot be retroactively undone");
   });
-  // У текущего /trip/:id loading обычно снимает Card. Здесь отдельно требуемый
-  // контракт самой Card: изменившийся target виден уже в render, до нового effect.
+  // Внешняя карточка остаётся на том же месте. Внутренний экземпляр сменяется
+  // по ключу цели, поэтому старая ссылка исчезает до загрузки нового списка.
   for (const [kind, initial, changed] of [
     ["booking", { bookingId: 42 }, { bookingId: 99 }],
     ["order", { orderId: 5 }, { orderId: 6 }],
-  ]) await test(`${language}: same-instance ${kind} change invalidates held share before effects`, async () => {
+  ]) await test(`${language}: changing ${kind} replaces the private card before loading`, async () => {
     const tree = await open({ shares: [share], props: initial, ba });
     const instance = h.inst;
     const held = deferred();
     navigator.share = data => { h.sys.push(data); return held.promise; };
     const pending = byText(tree, sendLabel).props.onClick();
-    render(changed); // intentionally do not flush target-change effects
-    assert.equal(h.inst, instance, "This is the same component instance, not remount protection");
+    const next = render(changed); // before any new network effect
+    assert.notEqual(h.inst, instance, "The component key must bind state to the current target");
+    assert.equal(instance.mounted, false);
+    assert.ok(!text(next).includes(LINK), "The old link must disappear before a fresh read");
     held.reject(new DOMException("share target unavailable", "NotAllowedError"));
     await pending;
-    assert.deepEqual(h.clip, [], "Old target must not reach clipboard while its old effect is still active");
+    assert.deepEqual(h.clip, [], "An old request must not use clipboard before the new card loads");
   });
   await test(`${language}: target A→B→A cannot revive an operation started before the switch`, async () => {
     const tree = await open({ shares: [share], ba });
@@ -417,6 +426,95 @@ for (const ba of [false, true]) {
     assert.deepEqual(h.clip, []);
   });
 }
+
+
+await test("такси: поздний список после успешного отзыва не возвращает ссылку", async () => {
+  const props = { orderId: 5 };
+  const issued = { ...share, booking_id: null, order_id: 5 };
+  const held = deferred();
+  let loading = false;
+  let tree = await open({ props, createdShare: issued });
+  const api = h.api;
+  h.api = async (method, path, body) => {
+    if (method === "GET" && /shares$/.test(path)) {
+      loading = true;
+      return held.promise;
+    }
+    return api(method, path, body);
+  };
+  byText(tree, "Поделиться поездкой с близким").props.onClick();
+  tree = render(props);
+  const contact = all(tree).find(n => n.type === "button" && n.props.className?.includes("list-row--link"));
+  await contact.props.onClick();
+  assert.ok(loading, "перечитывание после создания действительно началось");
+  tree = render(props);
+  assert.ok(text(tree).includes(LINK));
+  const revoke = all(tree).find(n => n.type === "button" && n.props["aria-label"] === "Отозвать доступ");
+  await revoke.props.onClick();
+  assert.deepEqual(await api("GET", "/instant/orders/5/shares"), []);
+  assert.ok(!text(render(props)).includes(LINK));
+  held.resolve([issued]);
+  await tick();
+  assert.ok(!text(render(props)).includes(LINK), "старый GET не должен восстановить отозванную ссылку");
+});
+
+await test("такси: при смене заказа старая ссылка пропадает до следующего GET", async () => {
+  const issued = { ...share, booking_id: null, order_id: 5 };
+  assert.ok(text(await open({ props: { orderId: 5 }, shares: [issued] })).includes(LINK));
+  assert.ok(!text(render({ orderId: 6 })).includes(LINK), "ссылка заказа 5 не должна отображаться в заказе 6");
+});
+
+await test("такси: завершение создания в прежнем аккаунте не показывает его ссылку", async () => {
+  const props = { orderId: 5 };
+  const created = deferred();
+  const issued = { ...share, booking_id: null, order_id: 5 };
+  let tree = await open({ props });
+  const api = h.api;
+  h.api = (method, path, body) => method === "POST" && /\/share$/.test(path)
+    ? created.promise
+    : api(method, path, body);
+  byText(tree, "Поделиться поездкой с близким").props.onClick();
+  const picker = all(render(props)).find(n => n.type === "button" && n.props.className?.includes("list-row--link"));
+  const pending = picker.props.onClick();
+  h.generation = "B";
+  tree = render(props);
+  await flushEffects();
+  created.resolve(issued);
+  await pending;
+  await tick();
+  assert.ok(!text(render(props)).includes(LINK));
+  assert.ok(!text(render(props)).includes("Ссылка готова"));
+});
+
+await test("такси: отзыв одной ссылки не откатывает подтверждённый отзыв другой", async () => {
+  const props = { orderId: 5 };
+  const first = { ...share, booking_id: null, order_id: 5 };
+  const second = { ...first, id: first.id + 1, token: "mnoPQR123_-uvwXYZ" };
+  const tree = await open({ props, shares: [first, second] });
+  const held = deferred();
+  const api = h.api;
+  const requested = [];
+  h.api = (method, path, body) => {
+    if (method === "DELETE") {
+      requested.push(path);
+      if (path.endsWith("/" + first.id)) return held.promise;
+    }
+    return api(method, path, body);
+  };
+  const revokeButtons = (view) => all(view).filter(n => n.type === "button" && n.props["aria-label"] === "Отозвать доступ");
+  const pending = revokeButtons(tree)[0].props.onClick();
+  const remaining = revokeButtons(render(props))[0];
+  assert.equal(remaining.props.disabled, true);
+  await remaining.props.onClick();
+  assert.equal(requested.length, 1, "одновременно можно изменять только одну ссылку");
+  held.reject(new Error("First DELETE failed"));
+  await pending;
+  await revokeButtons(render(props))[1].props.onClick();
+  assert.equal(requested.length, 2);
+  assert.equal(revokeButtons(render(props)).length, 1);
+  assert.ok(text(render(props)).includes(LINK), "ошибка первого отзыва сохраняет первую ссылку");
+  assert.ok(!text(render(props)).includes(second.token), "успех второго отзыва сохраняется");
+});
 
 console.log(`Share-trip link: ${total - bad}/${total} passed; ${bad} failed`);
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);

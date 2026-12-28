@@ -16,10 +16,10 @@
 //  сохраняются на сервере. «Села в машину» близкие получают, когда посадку
 //  отметит водитель («Сел», решение 17.10.2026): своего «Я сел» у пассажира нет.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError, getSessionGeneration } from "../api/client";
+import { ApiError, getSessionGeneration, subscribeSessionChanges } from "../api/client";
 import {
   fetchBookingShares,
   fetchOrderShares,
@@ -35,14 +35,23 @@ import {
 import { IconCheck, IconCopy, IconShare, IconTrash, IconUsers } from "./Icons";
 import { track } from "../analytics";
 
-export default function ShareTripCard({
-  bookingId,
-  orderId,
-}: {
+type ShareTripTarget = {
   /** Ровно одно из двух: бронь попутки или такси-заказ. */
   bookingId?: number;
   orderId?: number;
-}) {
+};
+
+export default function ShareTripCard(target: ShareTripTarget) {
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  const ownerKey = JSON.stringify([generation, target.bookingId, target.orderId]);
+  return <OwnedShareTripCard key={ownerKey} {...target} generation={generation} />;
+}
+
+function OwnedShareTripCard({
+  bookingId,
+  orderId,
+  generation,
+}: ShareTripTarget & { generation: ReturnType<typeof getSessionGeneration> }) {
   const { appText } = useLang();
 
   const [contacts, setContacts] = useState<TrustedContact[]>([]);
@@ -52,102 +61,124 @@ export default function ShareTripCard({
   const [open, setOpen] = useState(false);
   /** Чья ссылка на экране: только что созданная, иначе первая из активных. */
   const [focusId, setFocusId] = useState<number | null>(null);
-  const generation = getSessionGeneration();
-  const targetKey = `booking:${bookingId ?? ""}|order:${orderId ?? ""}`;
-  const linkScope = useRef({ generation, targetKey, shareKey: "", epoch: 0, mounted: false });
+  const linkScope = useRef({ shareKey: "", epoch: 0, mounted: false });
+  const listVersion = useRef(0);
+  const mutation = useRef<symbol | null>(null);
   const previousShareKey = linkScope.current.shareKey;
-  // Смена цели видна уже при render, пока cleanup прежнего effect ещё не прошёл.
-  if (linkScope.current.generation !== generation || linkScope.current.targetKey !== targetKey) linkScope.current.epoch += 1;
-  linkScope.current.generation = generation;
-  linkScope.current.targetKey = targetKey;
   linkScope.current.shareKey = "";
-  useEffect(() => {
+
+  useLayoutEffect(() => {
     const scope = linkScope.current;
     scope.mounted = true;
     scope.epoch += 1;
-    return () => { scope.mounted = false; scope.epoch += 1; };
+    return () => {
+      scope.mounted = false;
+      scope.epoch += 1;
+      listVersion.current += 1;
+      mutation.current = null;
+    };
   }, []);
+
+  const ownsCard = useCallback(() =>
+    linkScope.current.mounted && getSessionGeneration() === generation, [generation]);
 
   function invalidateLinkOperation() {
     linkScope.current.epoch += 1;
     linkScope.current.shareKey = "";
   }
 
-  const load = useCallback(
-    (signal?: AbortSignal) => {
-      const req = bookingId
-        ? fetchBookingShares(bookingId, signal)
-        : orderId
-          ? fetchOrderShares(orderId, signal)
-          : null;
-      if (!req) return;
-      req
-        .then(setShares)
-        .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError") return;
-          // 404/405 = ручки ещё нет на проде → блок просто не показываем.
-          setShares(e instanceof ApiError && (e.status === 404 || e.status === 405) ? null : []);
-        });
-    },
-    [bookingId, orderId]
-  );
+  const load = useCallback((signal?: AbortSignal) => {
+    const version = ++listVersion.current;
+    const current = () => ownsCard() && !signal?.aborted && listVersion.current === version;
+    const request = bookingId
+      ? fetchBookingShares(bookingId, signal)
+      : orderId ? fetchOrderShares(orderId, signal) : null;
+    request?.then((rows) => {
+      if (current()) setShares(rows);
+    }).catch((error) => {
+      if (!current() || error?.name === "AbortError") return;
+      setShares(error instanceof ApiError && (error.status === 404 || error.status === 405) ? null : []);
+    });
+  }, [bookingId, orderId, ownsCard]);
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    fetchTrustedContacts(ac.signal)
-      .then(setContacts)
-      .catch(() => setContacts([]));
-    return () => ac.abort();
-  }, [load]);
+    const controller = new AbortController();
+    const current = () => ownsCard() && !controller.signal.aborted;
+    load(controller.signal);
+    fetchTrustedContacts(controller.signal).then((rows) => {
+      if (current()) setContacts(rows);
+    }).catch(() => {
+      if (current()) setContacts([]);
+    });
+    return () => controller.abort();
+  }, [load, ownsCard]);
 
   if (shares === null) return null;
   const activeShares = shares;
 
-  async function share(contactId: number) {
-    if (busy) return;
+  function beginMutation() {
+    if (!ownsCard() || mutation.current) return null;
+    const operation = Symbol();
+    mutation.current = operation;
+    listVersion.current += 1;
     setBusy(true);
     setNote("");
+    return operation;
+  }
+
+  function ownsMutation(operation: symbol) {
+    return ownsCard() && mutation.current === operation;
+  }
+
+  function finishMutation(operation: symbol) {
+    if (!ownsMutation(operation)) return;
+    mutation.current = null;
+    setBusy(false);
+  }
+
+  async function share(contactId: number) {
+    const operation = beginMutation();
+    if (!operation) return;
     try {
       const created = bookingId
         ? await shareBooking(bookingId, contactId)
-        : orderId
-          ? await shareOrder(orderId, contactId)
-          : null;
+        : orderId ? await shareOrder(orderId, contactId) : null;
+      if (!ownsMutation(operation)) return;
       setOpen(false);
       if (created) {
         invalidateLinkOperation();
-        // Ссылку показываем сразу, не дожидаясь перечитывания списка.
-        setShares((prev) => [...(prev ?? []).filter((s) => s.id !== created.id), created]);
+        setShares((previous) => [...(previous ?? []).filter((row) => row.id !== created.id), created]);
         setFocusId(created.id);
       }
       load();
-      // Не «отправлена»: SMS близкому может не уйти. Отправляет сам человек.
+      // Отправляет сам человек. SMS близкому может не уйти.
       setNote(appText("Ссылка готова — отправь её близкому сам", "Һылтанма әҙер — яҡын кешегә үҙең ебәр"));
-    } catch (e) {
-      setNote(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось поделиться.", "Уртаҡлашып булманы.")
-      );
+    } catch (error) {
+      if (!ownsMutation(operation)) return;
+      setNote(error instanceof ApiError && error.message
+        ? error.message
+        : appText("Не получилось поделиться.", "Уртаҡлашып булманы."));
     } finally {
-      setBusy(false);
+      finishMutation(operation);
     }
   }
 
   async function revoke(shareId: number) {
+    const operation = beginMutation();
+    if (!operation) return;
     invalidateLinkOperation();
-    setNote("");
-    const prev = shares ?? [];
-    setShares(prev.filter((s) => s.id !== shareId)); // оптимистично
+    setShares(activeShares.filter((row) => row.id !== shareId));
     if (focusId === shareId) setFocusId(null);
     try {
       if (bookingId) await revokeBookingShare(bookingId, shareId);
       else if (orderId) await revokeOrderShare(orderId, shareId);
-      track("revoke_share");
+      if (ownsMutation(operation)) track("revoke_share");
     } catch {
-      setShares(prev); // откат
+      if (!ownsMutation(operation)) return;
+      setShares(activeShares);
       setNote(appText("Не получилось отозвать доступ.", "Рөхсәтте кире алып булманы."));
+    } finally {
+      finishMutation(operation);
     }
   }
 
@@ -170,13 +201,12 @@ export default function ShareTripCard({
     appText("Следи за моей поездкой в Юлдаш: ", "Юлдашта минең сәфәремде күҙәт: ") + link;
 
   function captureLinkOperation(link: string) {
-    return { generation, targetKey, shareKey: link === liveLink ? shareKey : "", epoch: linkScope.current.epoch };
+    return { shareKey: link === liveLink ? shareKey : "", epoch: linkScope.current.epoch };
   }
 
   function currentLinkOperation(owner: ReturnType<typeof captureLinkOperation>): boolean {
     const scope = linkScope.current;
-    return scope.mounted && scope.epoch === owner.epoch && scope.generation === owner.generation &&
-      getSessionGeneration() === owner.generation && scope.targetKey === owner.targetKey &&
+    return ownsCard() && scope.epoch === owner.epoch &&
       owner.shareKey !== "" && scope.shareKey === owner.shareKey;
   }
 
@@ -236,6 +266,7 @@ export default function ShareTripCard({
                 type="button"
                 className="icon-btn"
                 onClick={() => revoke(s.id)}
+                disabled={busy}
                 aria-label={appText("Отозвать доступ", "Рөхсәтте кире алыу")}
               >
                 <IconTrash size={20} />
