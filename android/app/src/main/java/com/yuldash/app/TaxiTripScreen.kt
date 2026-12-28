@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import com.yandex.mapkit.geometry.Point
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.LocationSocket
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -122,6 +123,34 @@ private fun defaultStopFor(status: String): TaxiSheetStop = when (status) {
     // Приехал и ждёт — нужен он сам: имя, номер, кнопка позвонить.
     "arriving" -> TaxiSheetStop.Half
     else -> TaxiSheetStop.Half
+}
+
+/** Кадр loc не содержит назначения. Привязываем его к той же подписке, что и точку на карте. */
+@Composable
+internal fun rememberPassengerTrack(
+    order: InstantOrderDto,
+    generation: Long,
+    enabled: Boolean,
+    isCurrent: () -> Boolean,
+    subscribe: ((LocationSocket.Peer?) -> Unit) -> (() -> Unit),
+): LocationSocket.Peer? {
+    val tracking = enabled && order.isActive && order.role == "passenger" && order.driverId != null
+    // Новое назначение сразу читает пустую точку, ещё до замены сокета в DisposableEffect.
+    val sample = remember(generation, order.id, order.passengerId, order.driverId, order.reassigns, tracking) {
+        mutableStateOf<LocationSocket.Peer?>(null)
+    }
+    val currentSample by rememberUpdatedState(sample)
+    val currentOwner by rememberUpdatedState(isCurrent)
+    DisposableEffect(sample) {
+        if (!tracking) return@DisposableEffect onDispose { }
+        val close = subscribe { peer ->
+            if (sample === currentSample && (peer == null || (peer.role == "driver" && currentOwner()))) {
+                sample.value = peer
+            }
+        }
+        onDispose { close() }
+    }
+    return sample.value
 }
 
 @Composable
@@ -236,21 +265,16 @@ private fun TaxiTripContent(
         }
     }
 
-    // Живой трек машины: держим сокет заказа, пока экран на виду. Колбэк приходит с потока
-    // OkHttp — snapshot-state потокобезопасен. Ушли с экрана → закрываем, иначе сокет живёт
-    // и греет батарею у человека, который уже приехал.
-    var carPoint by remember(order.id) { mutableStateOf<Point?>(null) }
-    var carBearing by remember(order.id) { mutableStateOf<Double?>(null) }
-    DisposableEffect(order.id, enableLiveTracking) {
-        if (!enableLiveTracking) return@DisposableEffect onDispose { }
-        val socket = com.yuldash.app.data.InstantLocationSocket(order.id, ownerGeneration = generation, onPeer = { peer ->
-            if (peer.role == "driver" && isCurrentAction()) {
-                carPoint = Point(peer.lat, peer.lng)
-                carBearing = peer.bearing
-            }
-        }).also { it.connect() }
-        onDispose { socket.close() }
+    val driverFix = rememberPassengerTrack(order, generation, enableLiveTracking, ::isCurrentAction) { receive ->
+        val socket = com.yuldash.app.data.InstantLocationSocket(
+            order.id, ownerGeneration = generation, onPeer = receive,
+            onConnected = { connected -> if (!connected) receive(null) },
+        )
+        socket.connect()
+        socket::close
     }
+    val carPoint = remember(driverFix) { driverFix?.let { Point(it.lat, it.lng) } }
+    val carBearing = driverFix?.bearing
 
     CompositionLocalProvider(LocalNightRide provides if (nightRide) true else null) {
         TaxiSheetScaffold(
