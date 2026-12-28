@@ -2706,10 +2706,12 @@ object ApiClient {
         stops: List<TaxiStop> = emptyList(),
         scheduledAtIso: String? = null, // ISO-UTC, пусто = на сейчас
         options: List<String> = emptyList(),
+        expectedGeneration: Long? = null,
     ): Result<InstantEstimateDto> =
         call("POST", "/instant/estimate", instantBody(
             fromLat, fromLng, toLat, toLng, fromText, toText, category, roundTrip, returnWaitMin, stops, scheduledAtIso,
-        ).also { if (options.isNotEmpty()) it.put("options", JSONArray(options)) }, auth = true).map { o ->
+        ).also { if (options.isNotEmpty()) it.put("options", JSONArray(options)) },
+            auth = true, expectedGeneration = expectedGeneration).map { o ->
             val note = o.optJSONObject("surge_note")
             val nightNote = o.optJSONObject("night_note")   // null, когда сейчас день/ночной тариф не настроен
             val promoNote = o.optJSONObject("promo_note")   // null, когда скидки нет
@@ -2861,25 +2863,25 @@ object ApiClient {
         paymentMethod: String = "",
         maxPriceKop: Int,
         expectedGeneration: Long? = null,
+        quoteIsFresh: (() -> Boolean)? = null,
     ): Result<TaxiOrderAttempt.Delivery> {
         val body = instantBody(fromLat, fromLng, toLat, toLng, fromText, toText, category,
             roundTrip, returnWaitMin, stops)
-        body.put("max_price_kop", maxPriceKop)
-        if (options.isNotEmpty()) body.put("options", JSONArray(options))
-        if (comment.isNotBlank()) body.put("comment", comment.take(300))
-        if (entrance.isNotBlank()) body.put("entrance", entrance.take(60))
-        if (forName.isNotBlank()) body.put("for_name", forName.take(120))
-        if (forPhone.isNotBlank()) body.put("for_phone", forPhone.take(32))
-        if (womenOnly) body.put("women_only", true)
-        // Чем рассчитаются. Пусто — сервер поставит «договоримся на месте», как было раньше.
-        if (paymentMethod.isNotBlank()) body.put("payment_method", paymentMethod)
-        return TaxiOrderAttempt.send(appCtx, expectedGeneration ?: queueSessionGeneration(), body)
+            .withPassengerTaxiOrderDetails(maxPriceKop, options, comment, entrance, forName, forPhone, womenOnly, paymentMethod)
+        return TaxiOrderAttempt.send(appCtx, expectedGeneration ?: queueSessionGeneration(), body, quoteIsFresh)
     }
 
-    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long, timeoutMs: Long = 0) =
+    internal suspend fun taxiAttemptPost(
+        path: String,
+        body: JSONObject,
+        generation: Long,
+        timeoutMs: Long = 0,
+        quoteIsFresh: (() -> Boolean)? = null,
+    ): Result<JSONObject> =
         call("POST", path, body, auth = true, expectedGeneration = generation, retryOnNetwork = false,
             singleAttemptMutation = true, mutationTimeoutMs = timeoutMs,
-            withoutAuthReplay = path != "/instant/orders/close-attempt/v1")
+            withoutAuthReplay = path != "/instant/orders/close-attempt/v1",
+            beforeOneShotSend = taxiOrderBeforeSend(path, generation, quoteIsFresh))
     internal suspend fun restoreTaxiOrder(generation: Long) =
         TaxiOrderAttempt.restore(appCtx, generation)
 
@@ -3148,6 +3150,7 @@ object ApiClient {
         paymentMethod: String = "",
         maxPriceKop: Int,
         expectedGeneration: Long? = null,
+        quoteIsFresh: (() -> Boolean)? = null,
     ): Result<InstantOrderDto> {
         // Предзаказ шлёт ТОТ ЖЕ набор полей, что обычный заказ (аудит сценариев 30.08).
         // Раньше уходили только точки, время и класс: человек выбирал детское кресло,
@@ -3155,15 +3158,9 @@ object ApiClient {
         // и всё это молча пропадало. Сервер эти поля принимал и раньше, терял их клиент.
         val body = instantBody(fromLat, fromLng, toLat, toLng, fromText, toText, category,
             roundTrip, returnWaitMin, stops).put("scheduled_at", scheduledAt)
-        body.put("max_price_kop", maxPriceKop)
-        if (options.isNotEmpty()) body.put("options", JSONArray(options))
-        if (comment.isNotBlank()) body.put("comment", comment.take(300))
-        if (entrance.isNotBlank()) body.put("entrance", entrance.take(60))
-        if (forName.isNotBlank()) body.put("for_name", forName.take(120))
-        if (forPhone.isNotBlank()) body.put("for_phone", forPhone.take(32))
-        if (womenOnly) body.put("women_only", true)
-        if (paymentMethod.isNotBlank()) body.put("payment_method", paymentMethod)
-        return taxiAttemptPost("/instant/scheduled/v2", body, expectedGeneration ?: queueSessionGeneration())
+            .withPassengerTaxiOrderDetails(maxPriceKop, options, comment, entrance, forName, forPhone, womenOnly, paymentMethod)
+        return taxiAttemptPost("/instant/scheduled/v2", body, expectedGeneration ?: queueSessionGeneration(),
+            quoteIsFresh = quoteIsFresh)
             .map { it.toInstantOrderDto() }.onSuccess { Analytics.log("instant_order_schedule") }
     }
 
@@ -3679,6 +3676,7 @@ object ApiClient {
         navigation: TripNavigationReadGate? = snapshotRead?.navigation,
         bankTestScope: String? = null,
         arrayResponse: Boolean = false,
+        beforeOneShotSend: (() -> Unit)? = null,
     ): Result<JSONObject> {
         val snapshot = requestSession()
         val generation = expectedGeneration ?: snapshot.generation
@@ -3734,7 +3732,7 @@ object ApiClient {
                     val request = Request.Builder().url((expectedBase ?: BASE) + path).method(method, requestBody).headers(headers).build()
                     snapshotRead?.startWire(auth && !usedToken.isNullOrBlank())
                     if (admitWire?.invoke() == false) return@withContext staleSession()
-                    val call = oneShotTransport(connectMs, readMs, mutationTimeoutMs, singleRead).newCall(request)
+                    val call = oneShotTransport(connectMs, readMs, mutationTimeoutMs, singleRead, beforeOneShotSend).newCall(request)
                     navigation?.attach(call)
                     navigationCall = call
                     mutationResponse = call.execute()
@@ -3829,6 +3827,8 @@ object ApiClient {
             } catch (ce: CancellationException) {
                 testTrace?.invoke("вызов $method $path ОТМЕНЁН (корутину закрыли снаружи)")
                 throw ce   // отмена корутины — не глотаем и не повторяем, пробрасываем дальше
+            } catch (e: TaxiOrderBeforeSendException) {
+                return@withContext Result.failure(e)
             } catch (e: IOException) {
                 navigation?.checkOpen()
                 snapshotRead?.wireFailed()
@@ -4418,6 +4418,9 @@ object ApiClient {
         // у отправителя и курьера. nStr → null, если срока нет или сервер старый.
         deliverBy = nStr(o, "deliver_by"),
         overdue = o.optBoolean("overdue", false),
+        courierServicePriceKop = nInt(o, "courier_service_price_kop"),
+        courierExpenseReview = o.optJSONObject("courier_expense_review")?.toParcelCourierExpenseReviewDto(),
+        canReleaseCourier = if (o.isNull("can_release_courier")) null else o.optBoolean("can_release_courier"),
     )
 
     /** Разбор блока settlement (buy_bring): null, если сервер не прислал. */
@@ -5207,6 +5210,8 @@ object ApiClient {
                 deliveredAt = o.optString("delivered_at"),
                 returnedAt = o.optString("returned_at"),
                 deliveryPriceKop = o.optInt("delivery_price_kop"),
+                quotedDeliveryPriceKop = nInt(o, "quoted_delivery_price_kop"),
+                returnFeeKop = o.optInt("return_fee_kop"),
                 goodsKop = o.optInt("goods_kop"),
                 totalKop = o.optInt("total_kop"),
                 amount = o.optInt("amount"),
@@ -7102,6 +7107,8 @@ data class ParcelReceiptDto(
     // Сколько отправитель возвращает курьеру за товар, купленный курьером на свои (волна 185).
     // Старый сервер поля не присылает → 0, и чек выглядит как прежде.
     val owedToCourierKop: Int = 0,
+    val quotedDeliveryPriceKop: Int? = null,
+    val returnFeeKop: Int = 0,
 )
 
 /** «Сказать рәхмәт»: имя водителя, сказали ли уже, и (если включены денежные чаевые

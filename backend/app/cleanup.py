@@ -76,6 +76,7 @@ FAMILY_SMS_DAYS = 30
 # применяются и при ночной чистке, и при удалении аккаунта.
 CLEANED_BY_CASCADE = {
     "routewatchoneshot": {"watch_id": "routewatch.id"},
+    "parcel_courier_release": {"parcel_id": "parceldelivery.id"},  # расходы живут вместе с посылкой
     "ridecodriverinvitation": {"ride_id": "ride.id"},  # приглашение живёт до очистки рейса
     "detourcapreceipt": {"booking_id": "booking.id"},
     "jointdetourcapreceipt": {"booking_id": "booking.id"},

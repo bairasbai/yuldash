@@ -1,5 +1,7 @@
 """Регрессия BE06: неизвестный исход создания платежа в ЮKassa."""
 
+from datetime import timedelta
+
 import pytest
 
 from sqlmodel import Session, select
@@ -7,6 +9,7 @@ from sqlmodel import Session, select
 from app.config import settings
 from app.db import engine
 from app.models import Payment, UserRole
+from app.timeutil import utcnow
 
 from test_flows import _publish
 
@@ -158,3 +161,164 @@ def test_yookassa_timeout_reuses_same_donate_or_support_payment(
             assert len(rows) == 1
     finally:
         settings.payments_provider, settings.yookassa_shop_id, settings.yookassa_secret_key = old
+
+
+@pytest.mark.parametrize(
+    ("path", "purpose", "input_body", "amount_kop"),
+    [
+        ("/boost/create", "boost", {"tier": "quick"}, 2000),
+        ("/donate", "donate", {"amount": 50}, 5000),
+        ("/support/donate", "support", {"amount_kop": 5000}, 5000),
+    ],
+)
+@pytest.mark.parametrize(("provider", "method"), [("yookassa", "yookassa"), ("sbp_manual", "sbp_manual")])
+def test_invoice_method_is_committed_before_payment_handoff(
+    client, user_factory, monkeypatch, path, purpose, input_body, amount_kop, provider, method,
+):
+    payer = user_factory("Be06FirstWrite", role=UserRole.driver)
+    admin = user_factory("Be06FirstWriteAdmin", role=UserRole.admin)
+    body = {**input_body}
+    if purpose == "boost":
+        ride = _publish(client, payer, frm="Be06FirstWriteFrom", to="Be06FirstWriteTo")
+        body["ride_id"] = ride["id"]
+
+    monkeypatch.setattr(settings, "payments_provider", provider)
+    observed = []
+
+    def read_first_commit(payment):
+        with Session(engine) as observer:
+            saved = observer.get(Payment, payment.id)
+            assert saved is not None
+            observed.append((saved.id, saved.method, saved.status, saved.provider_id, saved.amount_kop))
+
+    def send_to_yookassa(_session, payment, _description, _phone):
+        read_first_commit(payment)
+        return {
+            "provider_id": "yk_first_write_fixture",
+            "status": "pending",
+            "confirmation_url": "https://pay.example/first-write",
+        }
+
+    def notify_sbp(_session, payment):
+        read_first_commit(payment)
+
+    monkeypatch.setattr("app.routers.payments._start_yookassa", send_to_yookassa)
+    monkeypatch.setattr("app.routers.payments._notify_new_payment", notify_sbp)
+    response = client.post(path, headers=payer["auth"], json=body)
+    assert response.status_code == 200
+    payment_id = response.json()["payment_id"]
+    assert response.json()["method"] == method
+    assert observed == [(payment_id, method, "pending", "", amount_kop)]
+
+    if method == "sbp_manual":
+        again = client.post(path, headers=payer["auth"], json=body)
+        assert again.json()["payment_id"] == payment_id
+        assert len(observed) == 1
+        queue = client.get("/admin/payments/pending", headers=admin["auth"])
+        assert queue.status_code == 200
+        assert payment_id in {row["payment_id"] for row in queue.json()}
+
+
+@pytest.mark.parametrize(("path", "purpose", "body"), [
+    ("/boost/create", "boost", {"tier": "quick"}),
+    ("/donate", "donate", {"amount": 50}),
+    ("/support/donate", "support", {"amount_kop": 5000}),
+])
+@pytest.mark.parametrize(("old_method", "new_method"), [("sbp_manual", "yookassa"), ("yookassa", "sbp_manual")])
+@pytest.mark.parametrize("minutes_old", [3, 31])
+def test_existing_invoice_keeps_its_method_and_is_not_duplicated(
+    client, user_factory, monkeypatch, path, purpose, body, old_method, new_method, minutes_old,
+):
+    payer = user_factory("ProviderSwitch", role=UserRole.driver)
+    body = dict(body)
+    if purpose == "boost":
+        body["ride_id"] = _publish(client, payer, frm="ProviderSwitchFrom", to="ProviderSwitchTo")["id"]
+
+    handoffs = []
+
+    def fake_gateway(_amount, _text, metadata, **_kwargs):
+        handoffs.append(("online", int(metadata["payment_id"])))
+        return {
+            "provider_id": "provider-switch-fixture",
+            "status": "pending",
+            "confirmation_url": "https://pay.example/provider-switch",
+        }
+
+    def fake_notify(_session, payment):
+        handoffs.append(("manual", payment.id))
+
+    monkeypatch.setattr("app.routers.payments.create_payment", fake_gateway)
+    monkeypatch.setattr("app.routers.payments._notify_new_payment", fake_notify)
+    monkeypatch.setattr(settings, "payments_provider", old_method)
+    initial = client.post(path, headers=payer["auth"], json=body)
+    assert initial.status_code == 200, initial.json()
+    payment_id = initial.json()["payment_id"]
+    with Session(engine) as session:
+        row = session.get(Payment, payment_id)
+        row.created_at = utcnow() - timedelta(minutes=minutes_old)
+        session.add(row)
+        session.commit()
+        initial_identity = (row.id, row.method, row.provider_id, row.status)
+        payer_id = row.user_id
+
+    monkeypatch.setattr(settings, "payments_provider", new_method)
+    response = client.post(path, headers=payer["auth"], json=body)
+    with Session(engine) as session:
+        rows = session.exec(select(Payment).where(Payment.user_id == payer_id, Payment.purpose == purpose)).all()
+        identities = [(row.id, row.method, row.provider_id, row.status) for row in rows]
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "prior_invoice_pending"
+    assert f"№{payment_id}" in response.json()["detail"]["ru"]
+    assert identities == [initial_identity]
+    assert len(handoffs) == 1
+
+    with Session(engine) as session:
+        row = session.get(Payment, payment_id)
+        row.status = "canceled"
+        session.add(row)
+        session.commit()
+
+    after_close = client.post(path, headers=payer["auth"], json=body)
+    assert after_close.status_code == 200
+    assert after_close.json()["method"] == new_method
+    assert after_close.json()["payment_id"] != payment_id
+    assert len(handoffs) == 2
+
+@pytest.mark.parametrize(("method", "provider_id"), [("", ""), ("yookassa", ""), ("sbp_manual", "online-fixture")])
+def test_older_incompatible_invoice_blocks_even_with_a_newer_matching_invoice(
+    client, user_factory, monkeypatch, method, provider_id,
+):
+    payer = user_factory("MixedInvoiceMethods")
+    other = user_factory("OtherMixedInvoiceMethods")
+    monkeypatch.setattr(settings, "payments_provider", "sbp_manual")
+
+    def unexpected_handoff(*_args, **_kwargs):
+        pytest.fail("Existing invoice should not be handed off again")
+
+    monkeypatch.setattr("app.routers.payments._notify_new_payment", unexpected_handoff)
+    monkeypatch.setattr("app.routers.payments.create_payment", unexpected_handoff)
+    with Session(engine) as session:
+        conflicting = Payment(user_id=payer["id"], purpose="support", amount_kop=5000,
+                              method=method, provider_id=provider_id, created_at=utcnow() - timedelta(hours=2))
+        matching = Payment(user_id=payer["id"], purpose="support", amount_kop=5000, method="sbp_manual")
+        unrelated = Payment(user_id=other["id"], purpose="support", amount_kop=5000, method="yookassa")
+        another_amount = Payment(user_id=payer["id"], purpose="support", amount_kop=6000, method="yookassa")
+        session.add_all([conflicting, matching, unrelated, another_amount])
+        session.commit()
+        conflicting_id, matching_id = conflicting.id, matching.id
+
+    blocked = client.post("/support/donate", headers=payer["auth"], json={"amount_kop": 5000})
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["code"] == "prior_invoice_pending"
+    assert f"№{conflicting_id}" in blocked.json()["detail"]["ru"]
+
+    with Session(engine) as session:
+        row = session.get(Payment, conflicting_id)
+        assert (row.method, row.provider_id, row.status) == (method, provider_id, "pending")
+        row.status = "canceled"
+        session.add(row)
+        session.commit()
+
+    allowed = client.post("/support/donate", headers=payer["auth"], json={"amount_kop": 5000})
+    assert allowed.status_code == 200
+    assert allowed.json()["payment_id"] == matching_id

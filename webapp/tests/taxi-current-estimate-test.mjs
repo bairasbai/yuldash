@@ -21,11 +21,12 @@ const pickup = {
 const minutes = sheet => ofType(sheet().body, "span")
   .filter(x => x.props.className === "taxi-class__eta").map(x => text(x));
 
-async function run(lang, scenario) {
+async function run(lang, scenario, ownerGeneration) {
   const requests = [], orders = [], scheduled = [];
+  let scheduledNavigations = 0;
   let view;
   globalThis.__taxiQuote = {
-    ApiError: QuoteError,
+    ApiError: QuoteError, generation: 1,
     estimate: input => new Promise((resolve, reject) => requests.push({ input, resolve, reject })),
     order: async body => (orders.push(body), { id: 8 }),
     schedule: async body => (scheduled.push(body), { id: 9 }),
@@ -37,7 +38,7 @@ async function run(lang, scenario) {
       mocks: {
         "/i18n/lang": langMock(lang),
         "/useTaxiNearbyMap": "export const useTaxiNearbyMap = () => [];",
-        "/api/client": "export const ApiError = globalThis.__taxiQuote.ApiError; export const getSessionGeneration = () => 1, getAccountSession = () => null;",
+        "/api/client": "export const ApiError = globalThis.__taxiQuote.ApiError; export const getSessionGeneration = () => globalThis.__taxiQuote.generation, getAccountSession = () => null;",
         "react-router-dom": "export const useNavigate = () => () => {}, useLocation = () => ({});",
         "/components/PayMethodPicker": `
           export default "PayMethodPicker";
@@ -61,7 +62,7 @@ async function run(lang, scenario) {
         `,
       },
     });
-    view = mount(screen, { from, to, setFrom() {}, setTo() {}, onOrdered() {}, onScheduled() {} });
+    view = mount(screen, { from, to, ownerGeneration, setFrom() {}, setTo() {}, onOrdered() {}, onScheduled() { scheduledNavigations++; } });
     await view.settle();
     const sheet = () => ofType(view.tree, "TaxiSheet")[0].props;
     const cta = () => ofType(sheet().footer, "button").find(x => x.props.className.includes("__cta"));
@@ -73,7 +74,7 @@ async function run(lang, scenario) {
       await cta().props.onClick();
       assert.equal(orders.length + scheduled.length, 0);
     };
-    await scenario({ view, sheet, cta, option, buttons, update, blocked, requests, orders, scheduled });
+    await scenario({ view, sheet, cta, option, buttons, update, blocked, requests, orders, scheduled, scheduledNavigations: () => scheduledNavigations });
   } finally {
     view?.unmount();
     delete globalThis.__taxiQuote;
@@ -364,6 +365,27 @@ await checks.test("Предзаказ ждёт расчёт именно на в
     assert.equal(scheduled[0].scheduled_at, last.input.scheduled_at);
     assert.equal(last.input.scheduled_at, new Date("2030-03-01T19:30").toISOString());
   }));
+
+await checks.test("Подтверждение предзаказа после смены входа не открывает чужой список", () =>
+  run("ru", async ({ view, sheet, buttons, cta, update, requests, scheduled, scheduledNavigations }) => {
+    requests[0].resolve(quote(415));
+    await view.settle();
+    buttons().find(button => text(button).trim() === "На время").props.onClick();
+    update();
+    const input = ofType(sheet().extra, "input").find(node => node.props.type === "datetime-local");
+    input.props.onChange({ target: { value: "2030-03-01T18:30" } });
+    update();
+    requests.at(-1).resolve(quote(423));
+    await view.settle();
+    const response = Promise.withResolvers();
+    globalThis.__taxiQuote.schedule = body => { scheduled.push(body); return response.promise; };
+    const sent = cta().props.onClick();
+    assert.equal(scheduled.length, 1);
+    globalThis.__taxiQuote.generation = 2;
+    response.resolve({ id: 9 });
+    await sent;
+    assert.equal(scheduledNavigations(), 0);
+  }, 1));
 
 await checks.test("Повторный расчёт не сбрасывает выбранную обратную поездку", () =>
   run("ru", async ({ view, cta, option, update, blocked, requests, orders }) => {

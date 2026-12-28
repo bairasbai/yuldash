@@ -13,7 +13,7 @@
 // ================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { loadTaxiRoute, saveTaxiRoute, discardTaxiRoute } from "../utils/taxiRouteDraft";
-import { classPickupMinutes, pickupObservationRemaining, startPickupObservation } from "../utils/taxiPickupTiming";
+import { classPickupMinutes, pickupObservationRemaining, priceLockRemaining, startPickupObservation, watchObservationExpiry } from "../utils/taxiPickupTiming";
 import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
@@ -180,7 +180,8 @@ export default function InstantOrderScreen() {
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
   const [ownerGeneration] = useState(getSessionGeneration);
-  const { state } = useLocation();
+  const { state, key: navigationKey } = useLocation();
+  const dismissedSchedule = useRef<string | null>(null);
   const scheduledOrderId: number | null = state?.generation === ownerGeneration
     && Number.isSafeInteger(state.scheduledOrderId) && state.scheduledOrderId > 0
     ? state.scheduledOrderId : null;
@@ -218,8 +219,10 @@ export default function InstantOrderScreen() {
     }
   }, [order]);
 
-  // ---------------- boot: гео → доступность → восстановление активного ----------------
+  // Сначала восстанавливаем поездку. Подача и доступность нужны только для новой.
   const bootController = useRef<AbortController | null>(null);
+  const bootText = useRef(appText);
+  useLayoutEffect(() => { bootText.current = appText; }, [appText]);
   const boot = useCallback(() => {
     if (getSessionGeneration() !== ownerGeneration) return;
     bootController.current?.abort();
@@ -228,10 +231,16 @@ export default function InstantOrderScreen() {
     const current = () => !controller.signal.aborted && getSessionGeneration() === ownerGeneration;
     setView("boot");
     const bootRevision = loadTaxiRoute(ownerGeneration)?.revision ?? null;
+    const selectedSchedule = dismissedSchedule.current === navigationKey ? null : scheduledOrderId;
     const proceed = (pt: GeoPoint | null) => {
       if (!current()) return;
-      if (pt && !manualPickup.current) {
-        const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
+      const saved = loadTaxiRoute(ownerGeneration);
+      setDraft(saved);
+      if (saved?.from) {
+        manualPickup.current = true;
+        setFrom(saved.from);
+      } else if (pt && !manualPickup.current) {
+        const origin = { lat: pt.lat, lng: pt.lng, text: bootText.current("Моё место", "Урыным") };
         setFrom(origin);
         // «Моё место» — это подпись для человека, а не адрес. Без обратного геокодера
         // ровно эта строка уходила в заказ, и водитель в списке видел безымянную точку;
@@ -244,43 +253,8 @@ export default function InstantOrderScreen() {
           })
           .catch(() => {});
       }
-      // Сначала — есть ли уже живой заказ (восстановление экрана).
-      taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
-        .then(async (list) => {
-          if (!current()) return;
-          const live = list.find(passengerOrderIsActive);
-          if (live) {
-            discardTaxiRoute(ownerGeneration, bootRevision);
-            setOrder(live);
-            setView("tracking");
-            return;
-          }
-          if (scheduledOrderId !== null) {
-            const owner = getAccountSession();
-            if (!owner || owner.generation !== ownerGeneration) throw new Error("Session changed");
-            const selected = await taxiRequest(signal => fetchInstantOrder(scheduledOrderId, signal, ownerGeneration), controller.signal);
-            if (!current()) return;
-            if (getAccountSession()?.userId !== owner.userId || selected?.id !== scheduledOrderId
-              || !isPassengerOrderSnapshot(selected, owner.userId) || !Number.isFinite(serverMs(selected.scheduled_at))
-              || selected.status === "scheduled") throw new Error("Unexpected scheduled order");
-            if (passengerOrderIsActive(selected)) discardTaxiRoute(ownerGeneration, bootRevision);
-            setOrder(selected);
-            setView("tracking");
-            return;
-          }
-          const saved = loadTaxiRoute(ownerGeneration);
-          setDraft(saved);
-          if (saved) {
-            if (saved.from) {
-              manualPickup.current = true;
-              setFrom(saved.from);
-            }
-            setTo(saved.to);
-          }
-          checkAvailability(saved?.from ?? pt);
-        })
-        // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
-        .catch(() => { if (current()) setView("error"); });
+      if (saved) setTo(saved.to);
+      checkAvailability(saved?.from ?? pt);
     };
     const checkAvailability = (pt: GeoPoint | null) => {
       taxiRequest(signal => fetchTaxiAvailability(pt?.lat, pt?.lng, signal), controller.signal)
@@ -303,30 +277,57 @@ export default function InstantOrderScreen() {
         });
     };
 
+    const showTrip = (trip: InstantOrder) => {
+      discardTaxiRoute(ownerGeneration, bootRevision);
+      setOrder(trip);
+      setView("tracking");
+    };
+    const readOrders = (locatePickup: boolean) => {
+      taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
+        .then(async list => {
+          if (!current()) return;
+          const live = list.find(passengerOrderIsActive);
+          if (live) {
+            showTrip(live);
+          } else if (selectedSchedule !== null) {
+            const owner = getAccountSession();
+            if (!owner || owner.generation !== ownerGeneration) throw new Error("Session changed");
+            const selected = await taxiRequest(signal => fetchInstantOrder(selectedSchedule, signal, ownerGeneration), controller.signal);
+            if (!current()) return;
+            if (getAccountSession()?.userId !== owner.userId || selected?.id !== selectedSchedule
+              || !isPassengerOrderSnapshot(selected, owner.userId) || !Number.isFinite(serverMs(selected.scheduled_at))
+              || selected.status === "scheduled") throw new Error("Unexpected scheduled order");
+            if (passengerOrderIsActive(selected)) showTrip(selected);
+            else {
+              setOrder(selected);
+              setView("tracking");
+            }
+          } else if (locatePickup && navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(
+              p => proceed({ lat: p.coords.latitude, lng: p.coords.longitude }),
+              () => proceed(null),
+              { timeout: 8000, maximumAge: 60000 },
+            );
+          } else {
+            proceed(null);
+          }
+        })
+        // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
+        .catch(() => { if (current()) setView("error"); });
+    };
     const pending = pendingTaxiAttempt();
     if (pending) {
       pending.then(restored => {
         if (!current()) return;
-        if (restored) {
-          discardTaxiRoute(ownerGeneration, bootRevision);
-          setOrder(restored);
-          setView("tracking");
-        } else proceed(null);
+        if (restored) showTrip(restored);
+        else readOrders(false);
       }).catch(() => {
         if (current()) setView("error");
       });
-      return;
-    }
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (p) => proceed({ lat: p.coords.latitude, lng: p.coords.longitude }),
-        () => proceed(null),
-        { timeout: 8000, maximumAge: 60000 }
-      );
     } else {
-      proceed(null);
+      readOrders(true);
     }
-  }, [appText, ownerGeneration, scheduledOrderId]);
+  }, [ownerGeneration, scheduledOrderId, navigationKey]);
 
   useEffect(() => {
     boot();
@@ -367,11 +368,14 @@ export default function InstantOrderScreen() {
   }, [pollingId, applyRefresh, ownerGeneration]);
 
   function backToCompose() {
+    if (getSessionGeneration() !== ownerGeneration) return;
+    if (scheduledOrderId !== null) dismissedSchedule.current = navigationKey;
     setDraft(null);
     setActiveTaxiOrder(null);
     setOrder(null);
     setTo(null);
-    setView("compose");
+    if (from) setView("compose");
+    else boot();
   }
 
   /**
@@ -526,7 +530,7 @@ export function ComposeView({
   const [geoNote, setGeoNote] = useState("");
   const [category, setCategory] = useState<TaxiCategory>(draft?.category ?? "standard");
   const [quote, setQuote] = useState<{
-    input: EstimateInput; result: EstimateResult | null;
+    input: EstimateInput; result: EstimateResult | null; started: ReturnType<typeof startPickupObservation>;
   } | null>(null);
   const [quoteRetry, setQuoteRetry] = useState(0);
   const [changedQuote, setChangedQuote] = useState<EstimateInput | null>(null);
@@ -616,52 +620,51 @@ export function ComposeView({
   const showPickupPreview = currentPickup && when === "now" && !womenOnly && !options.length;
   useEffect(() => {
     if (!pickupObservation || typeof window === "undefined") return;
-    let timer: number;
-    const recheck = () => {
-      window.clearTimeout(timer);
-      const remaining = pickupObservationRemaining(pickupObservation.started);
-      if (remaining > 0) timer = window.setTimeout(recheck, remaining);
-      else setPickupObservation((current) => current === pickupObservation ? null : current);
-    };
-    recheck();
-    document.addEventListener("visibilitychange", recheck);
-    window.addEventListener("pageshow", recheck);
-    window.addEventListener("focus", recheck);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", recheck);
-      window.removeEventListener("pageshow", recheck);
-      window.removeEventListener("focus", recheck);
-    };
+    return watchObservationExpiry(
+      () => pickupObservationRemaining(pickupObservation.started),
+      () => setPickupObservation(current => current === pickupObservation ? null : current),
+    );
   }, [pickupObservation]);
 
-
   const currentQuote = quote?.input === quoteInput ? quote : null;
-  const estimate = currentQuote?.result ?? null;
+  const estimate = currentQuote && priceLockRemaining(currentQuote.started, currentQuote.result?.price_locked_sec) > 0
+    ? currentQuote.result : null;
   const payable = estimate?.price_with_discount ?? estimate?.price;
   const estimating = !!quoteInput && !currentQuote;
+
+  useEffect(() => {
+    const seconds = currentQuote?.result?.price_locked_sec;
+    if (!currentQuote || !seconds || typeof window === "undefined") return;
+    return watchObservationExpiry(
+      () => priceLockRemaining(currentQuote.started, seconds),
+      () => setQuote(current => current === currentQuote ? { ...currentQuote, result: null } : current),
+    );
+  }, [currentQuote]);
 
   useEffect(() => {
     if (!quoteInput) return;
     let alive = true;
     setError(null);
-    const pickupStarted = startPickupObservation();
+    // The response may spend part of its lock lifetime in flight.
+    const started = startPickupObservation();
+    const currentSession = () => ownerGeneration === undefined || getSessionGeneration() === ownerGeneration;
     instantEstimate(quoteInput)
       .then((result) => {
-        if (!alive) return;
+        if (!alive || !currentSession()) return;
         const amount = result?.price_with_discount ?? result?.price;
         if (!result || !Number.isSafeInteger(result.price) || !Number.isSafeInteger(amount)
           || amount < 0 || amount > result.price || !Number.isSafeInteger(amount * 100)
           || ((result.promo_discount_kop ?? 0) > 0 && result.price_with_discount == null)) {
           throw new Error("Missing taxi estimate price");
         }
-        setQuote({ input: quoteInput, result });
-        setPickupObservation(result.options?.some(o => classPickupMinutes(o) !== null)
-          ? { input: quoteInput, started: pickupStarted } : null);
+        const fresh = priceLockRemaining(started, result.price_locked_sec) > 0;
+        setQuote({ input: quoteInput, result: fresh ? result : null, started });
+        setPickupObservation(fresh && result.options?.some(o => classPickupMinutes(o) !== null)
+          ? { input: quoteInput, started } : null);
       })
       .catch((e) => {
-        if (!alive) return;
-        setQuote({ input: quoteInput, result: null });
+        if (!alive || !currentSession()) return;
+        setQuote({ input: quoteInput, result: null, started });
         setError(
           e instanceof ApiError && e.status === 404
             ? appText("Оценка появится после обновления сервиса.", "Баһалау яңыртыуҙан һуң күренәсәк.")
@@ -673,7 +676,7 @@ export function ComposeView({
     return () => {
       alive = false;
     };
-  }, [quoteInput, quoteRetry]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [quoteInput, quoteRetry, ownerGeneration]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ❄️ Погода на маршруте заказа — по координатам точек (сервер округляет их до ~5 км).
   const weather = useRouteWeather({
@@ -694,7 +697,14 @@ export function ComposeView({
   const canOrder = !!estimate && !classClosed(category) && !busy && (!roundTrip || estimate.round_trip_available === true);
 
   async function order() {
-    if (!canOrder || !quoteInput || payable == null || submitting.current) return;
+    if (!canOrder || !currentQuote?.result || !quoteInput || payable == null || submitting.current) return;
+    const { price_locked_sec: lockSeconds } = currentQuote.result;
+    const freshlyQuoted = () => priceLockRemaining(currentQuote.started, lockSeconds) > 0;
+    const invalidateQuote = () => setQuote(current => current === currentQuote ? { ...currentQuote, result: null } : current);
+    if (!freshlyQuoted()) {
+      invalidateQuote();
+      return;
+    }
     if (when === "later" && !(scheduledMs > Date.now())) {
       setSchedAt("");
       return;
@@ -718,15 +728,20 @@ export function ComposeView({
       women_only: womenOnly || undefined,
       payment_method: payMethod,
     };
+    const expiredQuote = new Error("Taxi quote expired");
+    const beforePost = () => {
+      if (!freshlyQuoted()) throw expiredQuote;
+    };
     try {
       if (quoteInput.scheduled_at) {
-        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at });
+        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, beforePost);
+        if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         track("instant_order_schedule", { category });
         onScheduled();
       } else {
-        const o = await createInstantOrder(body);
+        const o = await createInstantOrder(body, beforePost);
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
@@ -740,6 +755,11 @@ export function ComposeView({
         return;
       }
       submitting.current = false;
+      if (e === expiredQuote) {
+        invalidateQuote();
+        setBusy(false);
+        return;
+      }
       if (e instanceof ApiError && e.status === 409 && e.code === "price_changed") {
         setChangedQuote(quoteInput);
         setQuote(null);
@@ -1274,7 +1294,7 @@ export function ComposeView({
                   "Хаҡ үҙгәрҙе. Яңы сумманы тикшер ҙә «Заказ итеү»гә тағы баҫ.")}
               </div>}
               {error && <div className="auth__error" role="alert">{error}</div>}
-              {currentQuote?.result === null && (
+              {currentQuote && !estimate && !busy && (
                 <button type="button" className="btn-soft" onClick={() => {
                   setQuote(null);
                   setQuoteRetry((attempt) => attempt + 1);

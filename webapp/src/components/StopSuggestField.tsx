@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { searchSettlements, type Settlement } from "../api/geo";
 import { ApiError } from "../api/client";
 import { useLang } from "../i18n/lang";
+import { foldSettlementName as fold, stripSettlementPrefix } from "../settlementNames";
 
 export const MAX_RIDE_STOPS = 4;
 const MAX_STOP_LENGTH = 60;
@@ -34,10 +35,7 @@ function rideStopLookupQuery(value: string): string | null {
   const query = base.join(" ");
   return plainStopText(query) ? query : null;
 }
-const fold = (value: string) => value.trim().toLowerCase().replace(/[ёәөүһҙҫңғҡ]/g,
-  (letter) => ({ ё: "е", ә: "а", ө: "о", ү: "у", һ: "х", ҙ: "з", ҫ: "с", ң: "н", ғ: "г", ҡ: "к" } as Record<string, string>)[letter]!);
-export const rideStopName = (value: string) => value.split("(")[0].trim()
-  .replace(/^(?:(?:д|дер|с|п|пос|пгт|г)\.\s*|(?:деревня|село|посёлок|поселок|пгт|аул)\s+)/i, "").trim();
+export const rideStopName = (value: string) => stripSettlementPrefix(value.split("(")[0]);
 const key = (value: string) => fold(rideStopName(value));
 const districtOf = (value: string) => {
   const text = value.trim();

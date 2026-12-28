@@ -98,7 +98,7 @@ def test_broken_pooling_service_does_not_stop_taxi_and_parcel_reminders(
     """Упал поиск броней — напоминания по такси и доставке обязаны уйти."""
 
 
-    from app import rate_reminder as rr
+    from app import rate_reminder as rr, services
     from app.models import InstantOrder, InstantOrderStatus as S, ParcelDelivery, UserRole
     from app.timeutil import utcnow
 
@@ -121,7 +121,7 @@ def test_broken_pooling_service_does_not_stop_taxi_and_parcel_reminders(
         for сервис in rr.СЕРВИСЫ
     )
     monkeypatch.setattr(rr, "СЕРВИСЫ", сломанная)
-    monkeypatch.setattr(rr, "push_notification", lambda *a, **k: None)
+    monkeypatch.setattr(services, "_send_notification_push", lambda *a, **k: None)
 
     with Session(engine) as s:
         напомнили = rr.rate_reminder_once(s)

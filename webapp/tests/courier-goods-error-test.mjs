@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { bundleComponent, button as findButton, langMock, mount, ofType, text as renderedText } from "./shallow-harness.mjs";
 const root=fileURLToPath(new URL('../',import.meta.url));
 const h=globalThis.__courierGoods={};
 const mocks={
@@ -65,4 +66,91 @@ await test('422 budget rejection is visible beside order; entered cost survives 
 });
 await test('ordinary success enables delivery',async()=>{h.save=async(id,kop)=>({settlement:{goods_actual_kop:kop,total_due_kop:kop+50000}});input(render()).props.onChange({target:{value:'100'}});await button(render(),'Сохранить').props.onClick();await flush();assert.ok(button(render(),'Доставлено'));});
 await test('network failure has readable retry guidance in RU and BA',async()=>{for(const ba of [false,true]){await reset(ba);h.save=async()=>{throw new Error('')};input(render()).props.onChange({target:{value:'100'}});await button(render(),ba?'Һаҡлау':'Сохранить').props.onClick();await flush();const alerts=nodes(render(),n=>n.props.role==='alert');assert.equal(alerts.length,1);assert.ok(text(alerts[0]).includes(ba?'Ҡабатлап':'Повтори'));assert.equal(input(render()).props.value,'100');}});
+
+// The sender-facing form uses the same real API adapter as the parcel card.
+class RaiseBudgetError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+h.RaiseBudgetError = RaiseBudgetError;
+
+const raiseClient = "const h = globalThis.__courierGoods;" +
+  "export const ApiError = h.RaiseBudgetError;" +
+  "export const apiGet = () => { throw new Error('Unexpected read'); };" +
+  "export const apiPost = (path, body) => h.raise(path, body);";
+const raisePath = "/courier/orders/42/raise-budget";
+
+function openRaiseBudget(Component, labels, response = async () => ({})) {
+  const requests = [];
+  let reloaded = 0;
+  h.raise = (path, body) => {
+    requests.push({ path, body });
+    return response(path, body);
+  };
+
+  const form = mount(Component, { parcelId: 42, currentKop: 1234, onDone: () => { reloaded++; } });
+  findButton(form.render(), labels.open).props.onClick();
+  form.render();
+
+  async function submit(value) {
+    const event = { target: { value }, currentTarget: { value } };
+    ofType(form.tree, "input")[0].props.onChange(event);
+    findButton(form.render(), labels.submit).props.onClick();
+    await form.settle();
+  }
+
+  return { form, requests, submit, reloads: () => reloaded };
+}
+
+for (const [locale, labels] of Object.entries({
+  ru: { open: "Согласен на большую сумму", submit: "Поднять сумму", invalid: "Введи сумму", more: "Новая сумма должна быть больше" },
+  ba: { open: "Ҙурыраҡ суммаға риза", submit: "Сумманы күтәреү", invalid: "Сумманы индер", more: "Яңы сумма" },
+})) {
+  const RaiseBudget = await bundleComponent("src/components/RaiseBudget.tsx", {
+    real: ["/api/courier", "/utils/format"],
+    mocks: { "/i18n/lang": langMock(locale), "/client": raiseClient },
+  });
+
+  await test(locale + ": sender sees the agreed cents and submits exactly one kopeck more", async () => {
+    const { form, requests, submit, reloads } = openRaiseBudget(RaiseBudget, labels);
+    const agreement = renderedText(form.tree);
+    await submit(locale === "ru" ? "12,35" : "12.35");
+    assert.deepEqual(requests, [{ path: raisePath, body: { cod_amount_kop: 1235 } }]);
+    assert.match(agreement, /12,34 ₽/u);
+    assert.equal(reloads(), 1);
+    form.unmount();
+  });
+
+  await test(locale + ": invalid, equal or lower amount does not send a request", async () => {
+    const { form, requests, submit, reloads } = openRaiseBudget(RaiseBudget, labels);
+    for (const raw of ["", "-90", "1e2", "12.999", "12,", "12,34", "12.33"]) {
+      await submit(raw);
+      assert.deepEqual(requests, [], raw);
+      const message = renderedText(form.tree);
+      assert.ok(message.includes(raw === "12,34" || raw === "12.33" ? labels.more : labels.invalid), raw);
+    }
+    assert.equal(reloads(), 0);
+    form.unmount();
+  });
+
+  await test(locale + ": server refusal keeps the exact amount available for correction and retry", async () => {
+    const { form, requests, submit, reloads } = openRaiseBudget(RaiseBudget, labels, async (_path, body) => {
+      if (body.cod_amount_kop > 500000) throw new RaiseBudgetError(422, "QA limit");
+      return { ok: true };
+    });
+    await submit("5000.01");
+    assert.deepEqual(requests, [{ path: raisePath, body: { cod_amount_kop: 500001 } }]);
+    assert.equal(ofType(form.tree, "input")[0].props.value, "5000.01");
+    assert.match(renderedText(form.tree), /QA limit/);
+    assert.equal(reloads(), 0);
+
+    await submit("13");
+    assert.deepEqual(requests.at(-1), { path: raisePath, body: { cod_amount_kop: 1300 } });
+    assert.equal(reloads(), 1);
+    form.unmount();
+  });
+}
+
 console.log(`Courier goods: ${passed} passed, ${failed} failed`);if(failed)process.exitCode=1;
