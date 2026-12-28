@@ -9,11 +9,18 @@ from sqlalchemy import event, text
 from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import InstantOrder, InstantOrderStatus as S, SafetyProfile
+from app.models import InstantOrder, InstantOrderStatus as S, ParcelDelivery, SafetyProfile, UserRole
 from app.timeutil import utcnow
 from test_instant import _offered_order, _create_order, fake_redis  # noqa: F401
 from test_courier import _apply, _approve, _order, _courier_on, _make_courier  # noqa: F401
-from app.models import UserRole, ParcelDelivery
+
+
+def _set_account_pause(session, driver_id, until):
+    profile = session.exec(select(SafetyProfile).where(SafetyProfile.user_id == driver_id)).first()
+    profile = profile or SafetyProfile(user_id=driver_id)
+    profile.standing = "suspended"
+    profile.suspended_until = until
+    session.add(profile)
 
 
 def test_existing_delivery_can_coexist_but_taxi_blocks_taking_next(client, user_factory, fake_redis):
@@ -57,11 +64,7 @@ def test_one_driver_cannot_accept_two_different_offers(client, user_factory, fak
         order.offer_expires_at = utcnow() + timedelta(minutes=1)
         session.add(order)
         if expired_pause:
-            profile = session.exec(select(SafetyProfile).where(SafetyProfile.user_id == driver["id"])).first()
-            profile = profile or SafetyProfile(user_id=driver["id"])
-            profile.standing = "suspended"
-            profile.suspended_until = utcnow() - timedelta(minutes=1)
-            session.add(profile)
+            _set_account_pause(session, driver["id"], utcnow() - timedelta(minutes=1))
         session.commit()
     assigning = threading.Event()
     resume_assignment = threading.Event()
@@ -111,6 +114,20 @@ def test_one_driver_cannot_accept_two_different_offers(client, user_factory, fak
     assert active == [first["id"]]
     assignment = client.get("/instant/driver/assignment", headers=driver["auth"])
     assert assignment.status_code == 200 and assignment.json()["order_id"] == first["id"], assignment.text
+
+
+def test_driver_with_active_account_pause_cannot_accept_existing_offer(client, user_factory, fake_redis):
+    driver, _, offer = _offered_order(client, user_factory, fake_redis)
+    with Session(engine) as session:
+        _set_account_pause(session, driver["id"], utcnow() + timedelta(minutes=10))
+        session.commit()
+
+    refused = client.post(f"/instant/orders/{offer['id']}/accept", headers=driver["auth"])
+    assert refused.status_code == 403, refused.text
+    assert "Аккаунт на паузе" in refused.json()["detail"]["ru"]
+    with Session(engine) as session:
+        order = session.get(InstantOrder, offer["id"])
+        assert (order.status, order.driver_id) == (S.offered, None)
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Нужны независимые PostgreSQL row locks")
