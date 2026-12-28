@@ -146,6 +146,30 @@ def test_passenger_cannot_confirm_for_the_driver(client, user_factory):
     assert r.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("status", "seen_version"), [(S.onboard, 1), (S.done, 2)], ids=["new-destination", "completed-order"],
+)
+def test_does_not_acknowledge_a_stale_or_completed_destination(client, user_factory, status, seen_version):
+    pax = user_factory("DelayedAckPassenger")
+    drv = user_factory("DelayedAckDriver", role=UserRole.driver)
+    oid = _make_order(pax["id"], drv["id"], status=status, destination_changes=2)
+    result = client.post(f"/instant/orders/{oid}/destination/ack", headers=drv["auth"],
+                         json={"destination_changes": seen_version})
+    assert result.status_code == 409, result.text
+    with Session(engine) as session:
+        assert session.get(InstantOrder, oid).destination_ack_at is None
+
+
+def test_acknowledges_the_current_destination_version(client, user_factory):
+    pax = user_factory("CurrentAckPassenger")
+    drv = user_factory("CurrentAckDriver", role=UserRole.driver)
+    oid = _make_order(pax["id"], drv["id"], destination_changes=2)
+    result = client.post(f"/instant/orders/{oid}/destination/ack", headers=drv["auth"],
+                         json={"destination_changes": 2})
+    assert result.status_code == 200, result.text
+    assert result.json()["order"]["destination_ack"] is True
+
+
 # ------------------------------ «не смогу» ------------------------------
 def test_driver_ends_the_ride_early_and_gets_paid(client, user_factory):
     """Водитель сошёл с маршрута: поездка ЗАВЕРШАЕТСЯ, деньги за проеденное причитаются.

@@ -1054,8 +1054,8 @@ export function changeDestination(
 }
 
 /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
-export function ackDestination(orderId: number): Promise<{ ok: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/destination/ack`);
+export function ackDestination(orderId: number, destinationChanges: number): Promise<{ ok: boolean; order?: InstantOrder }> {
+  return apiPost(`/instant/orders/${orderId}/destination/ack`, { destination_changes: destinationChanges });
 }
 
 /** Водитель согласился на крупную смену (межгород / тройная цена). */

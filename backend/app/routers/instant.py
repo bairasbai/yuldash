@@ -1318,9 +1318,13 @@ def change_destination(order_id: int, body: DestinationIn,
     return {**quote, "applied": True, "order": isv.order_payload(session, order, user)}
 
 
+class DestinationAckIn(BaseModel):
+    destination_changes: int | None = Field(default=None, ge=0, strict=True)
+
+
 @router.post("/instant/orders/{order_id}/destination/ack")
-def ack_destination(order_id: int, user: User = Depends(current_user),
-                    session: Session = Depends(get_session)):
+def ack_destination(order_id: int, body: DestinationAckIn | None = None,
+                    user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Водитель нажал «Понял» — он видел новый адрес.
 
     Пока подтверждения нет, пассажиру через минуту покажем «водитель ещё не видел, позвони».
@@ -1330,6 +1334,12 @@ def ack_destination(order_id: int, user: User = Depends(current_user),
     order = _locked_order(session, order_id)
     if not order or order.driver_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
+    version = body.destination_changes if body is not None else None
+    if order.status not in (S.accepted, S.arriving, S.onboard) or (
+        version is not None and order.destination_changes != version
+    ):
+        raise herr(409, "Адрес или статус поездки изменился. Проверь заказ.",
+                   "Адрес йәки сәфәрҙең хәле үҙгәрҙе. Заказды тикшер.")
     isv.ack_destination(session, order)
     return {"ok": True, "order": isv.order_payload(session, order, user)}
 
