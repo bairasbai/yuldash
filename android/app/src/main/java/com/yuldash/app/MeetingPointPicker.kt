@@ -13,14 +13,17 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.MeetingPointInput
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
@@ -62,6 +65,14 @@ internal fun MeetingPointRow(
 @Composable
 private fun LocalAppLanguageSafe(): Boolean = LocalAppLanguage.current == AppLanguage.Ba
 
+/** Equal DETAILS can carry a new proof. Callbacks must follow the accepted instance. */
+@Composable
+private fun <T> rememberMeetingReference(value: T): State<T> {
+    val state = remember { mutableStateOf(value, referentialEqualityPolicy()) }
+    state.value = value
+    return state
+}
+
 internal fun hasOwnPickup(d: com.yuldash.app.data.BookingDetailsDto?): Boolean = d?.role == "passenger" &&
     (d.meetLat != null || d.meetNote.isNotBlank() || d.meetLandmarkRu.isNotBlank() || d.meetLandmarkBa.isNotBlank())
 
@@ -74,7 +85,7 @@ internal fun OwnMeetingPoints(
 ) {
     val d = details?.takeIf { it.role == "passenger" } ?: return
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val latest by androidx.compose.runtime.rememberUpdatedState(d)
+    val latest by rememberMeetingReference(d)
     fun current() = scope.isActive && latest === d && isCurrent()
     TripAuthorityContent(::current) {
         Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
@@ -123,7 +134,7 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
     val d = details?.takeIf { it.role == "passenger" } ?: return
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val session = remember(d.bookingId) { com.yuldash.app.data.ApiClient.queueSessionGeneration() }
-    val latest by androidx.compose.runtime.rememberUpdatedState(d)
+    val latest by rememberMeetingReference(d)
     fun mounted() = scope.isActive && latest === d && com.yuldash.app.data.ApiClient.isCurrentSession(session) && (isCurrentParent?.invoke() != false)
     fun current() = (if (completionScope == null) mounted() else completionScope.isActive &&
         com.yuldash.app.data.ApiClient.isCurrentSession(session) && isCurrentParent?.invoke() != false) &&
@@ -203,7 +214,7 @@ internal fun BookingMeetingActions(
 ) {
     if (details.role != "passenger") return
     val actionScope = androidx.compose.runtime.rememberCoroutineScope()
-    val latest by androidx.compose.runtime.rememberUpdatedState(details)
+    val latest by rememberMeetingReference(details)
     fun current() = actionScope.isActive && latest === details && isCurrent()
     val status = details.status
     if (status != "pending" && status != "confirmed" && status != "onboard") return
@@ -226,7 +237,9 @@ internal fun BookingMeetingActions(
                     style = AppButtonStyle.Secondary,
                 )
             } else {
-                var editing by remember { mutableStateOf<String?>(null) }
+                var editing by remember(ApiClient.queueSessionGeneration(), details.bookingId, details.meetingVersion) {
+                    mutableStateOf<String?>(null)
+                }
                 meetingEditableKinds(status).forEach { kind ->
                     AppButton(
                         text = if (kind == "pickup") appText("Изменить место посадки", "Ултырыу урынын үҙгәртеү")

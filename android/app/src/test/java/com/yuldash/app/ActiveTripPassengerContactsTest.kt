@@ -915,6 +915,38 @@ class ActiveTripPassengerContactsTest {
         compose.onAllNodesWithText("Код не сохранён на телефоне").assertCountEquals(0)
     }
 
+    @Test fun meetingEditorKeepsDraftAcrossEqualDetailsRefresh() {
+        openScreen()
+        awaitCompletePassport()
+        scrollTo("Изменить место посадки")
+        compose.onNodeWithText("Изменить место посадки").performClick()
+        compose.onNodeWithText("Где тебя забрать?").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextReplacement("У синих ворот")
+
+        val before = requireNotNull(OfflineTripSnapshots.projection(42))
+        pumpPollPeriod()
+        compose.waitUntil(15000) {
+            settle()
+            val current = OfflineTripSnapshots.projection(42)
+            current != null && current.proof.request.ticket != before.proof.request.ticket &&
+                currentTripPrivateDetails(42) === current.details
+        }
+        val refreshed = requireNotNull(OfflineTripSnapshots.projection(42))
+        assertEquals(before.details, refreshed.details)
+        assertNotSame(before.details, refreshed.details)
+        compose.onNodeWithText("Где тебя забрать?").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertTextContains("У синих ворот")
+
+        meetingVersion = refreshed.details.meetingVersion + 1
+        pumpPollPeriod()
+        compose.waitUntil(15000) {
+            settle()
+            currentTripPrivateDetails(42)?.meetingVersion == meetingVersion
+        }
+        compose.onNodeWithText("Где тебя забрать?").assertDoesNotExist()
+        assertFalse(requests.any { it == "POST /bookings/42/meeting-point" })
+    }
+
     @Test fun heldOldCodeCannotAttachToNewEqualDetailsOrShowADiskFailure() {
         openScreen()
         awaitCompletePassport()
