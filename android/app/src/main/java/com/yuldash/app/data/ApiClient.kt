@@ -1432,14 +1432,15 @@ object ApiClient {
             "/instant/orders/$orderId/rate",
             JSONObject().put("stars", stars).put("tags", tags),
             auth = true, expectedGeneration = owner,
-            retryOnNetwork = false, singleAttemptMutation = true, withoutAuthReplay = true,
+            retryOnNetwork = false, singleAttemptMutation = true,
         ).map { }
         if (written.isSuccess) return written.onSuccess { Analytics.log("instant_order_rate") }
         val failure = written.exceptionOrNull()
         if (failure !is IOException && !(failure is ApiException && failure.status in 500..599)) return written
         if (!isCurrentSession(owner)) return written
         // Ответ потерян: подтверждаем запись чтением того же заказа и аккаунта.
-        val saved = getInstantReceipt(orderId, expectedGeneration = owner).getOrNull() ?: return written
+        val saved = getInstantReceipt(orderId, expectedGeneration = owner, retryOnNetwork = false)
+            .getOrNull() ?: return written
         if (!isCurrentSession(owner) || saved.role !in setOf("passenger", "driver") ||
             (expectedRole != null && saved.role != expectedRole) || stars !in 1..5 ||
             saved.myStars != stars || (tags.isNotEmpty() && saved.myRatingTags != tags)
@@ -5119,9 +5120,12 @@ object ApiClient {
         }
 
     /** Квитанция за такси-поездку (обе стороны, только после done). Телефонов в чеке нет. */
-    suspend fun getInstantReceipt(orderId: Int, expectedGeneration: Long? = null): Result<InstantReceiptDto> =
+    suspend fun getInstantReceipt(
+        orderId: Int, expectedGeneration: Long? = null, retryOnNetwork: Boolean = true,
+    ): Result<InstantReceiptDto> =
         call("GET", "/instant/orders/$orderId/receipt", null, auth = true,
-            expectedGeneration = expectedGeneration, freshRead = true).mapCatching { o ->
+            expectedGeneration = expectedGeneration, freshRead = true,
+            retryOnNetwork = retryOnNetwork, singleRead = !retryOnNetwork).mapCatching { o ->
             require(orderId > 0 && o.opt("order_id") == orderId) { "Wrong taxi receipt order" }
             // Старые чеки передавали целые рубли. Явный ноль валиден, отсутствующая сумма — ошибка.
             val hasKop = o.has("amount_kop")
