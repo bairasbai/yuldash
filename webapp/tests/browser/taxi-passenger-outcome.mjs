@@ -9,8 +9,8 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const api = "/__taxi_wait_phase";
 const labels = {
-  ru: { active: "В пути", submit: "Отправить оценку", thanks: "Спасибо за оценку", receipt: "Чек и детали", back: "Назад", to: "Куда едем" },
-  ba: { active: "Юлда", submit: "Баһаны ебәреү", thanks: "Баһа өсөн рәхмәт", receipt: "Чек һәм ентеклектәр", back: "Артҡа", to: "Ҡайҙа барабыҙ" },
+  ru: { active: "В пути", submit: "Отправить оценку", thanks: "Спасибо за оценку", receipt: "Чек и детали", back: "Назад", to: "Куда едем", searching: "Подбираем водителя" },
+  ba: { active: "Юлда", submit: "Баһаны ебәреү", thanks: "Баһа өсөн рәхмәт", receipt: "Чек һәм ентеклектәр", back: "Артҡа", to: "Ҡайҙа барабыҙ", searching: "Йөрөтөүсе эҙләйбеҙ" },
 };
 const now = Date.parse("2026-12-28T10:00:00Z");
 
@@ -22,6 +22,8 @@ async function verify(browser, origin, lang, theme) {
   const page = await context.newPage();
   const text = labels[lang];
   const writes = [];
+  const newOrders = [];
+  let nextOrder = null;
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   const token = "e30." + Buffer.from('{"sub":"19"}').toString("base64url") + ".fixture";
@@ -58,12 +60,32 @@ async function verify(browser, origin, lang, theme) {
           ? route.fulfill({ status: 503, json: {} })
           : route.fulfill({ json: { ratee_id: 91, rating: stars, count: 1 } });
       }
+      if (request.method() === "POST" && path === "/instant/estimate") {
+        const { category } = request.postDataJSON();
+        return route.fulfill({ json: {
+          price: 420, price_locked_sec: 180, base_price: 420, ride_price: 420, distance_km: 6, eta_min: 13,
+          options: [{ category, price: 420, open: true }], price_factors: [], available_options: [],
+        } });
+      }
+      if (request.method() === "POST" && path === "/instant/orders/attempt/v2") {
+        const body = request.postDataJSON();
+        newOrders.push(body);
+        nextOrder = {
+          ...order, id: 902, status: "searching", driver_id: null, driver_name: "", driver_car: "",
+          from_text: body.from_text, to_text: body.to_text, my_stars: 0, can_rate: false,
+        };
+        return route.fulfill({ json: nextOrder });
+      }
       if (request.method() !== "GET") return route.abort();
       if (path === "/config/features") return route.fulfill({ json: { taxi: true } });
       if (path === "/instant/availability") return route.fulfill({ json: { enabled: true } });
       if (path === "/instant/nearby-drivers") return route.fulfill({ json: { drivers: [] } });
-      if (path === "/instant/orders/mine") return route.fulfill({ json: [order] });
+      if (path === "/places/recent") return route.fulfill({ json: [
+        { address: "Следующий адрес", lat: 54.76, lng: 55.99 },
+      ] });
+      if (path === "/instant/orders/mine") return route.fulfill({ json: nextOrder ? [nextOrder, order] : [order] });
       if (path === "/instant/orders/901") return route.fulfill({ json: order });
+      if (path === "/instant/orders/902" && nextOrder) return route.fulfill({ json: nextOrder });
       if (path === "/instant/orders/901/receipt") {
         return route.fulfill({ json: {
           order_id: order.id, role: "passenger", from_text: order.from_text, to_text: order.to_text,
@@ -122,8 +144,16 @@ async function verify(browser, origin, lang, theme) {
       throw new Error(`${lang} ${theme} next order: ${errors.join("; ")} ${(await page.locator("body").innerText()).slice(0, 350)}`, { cause: error });
     }
     assert.equal(await page.getByText(text.thanks, { exact: true }).count(), 0);
+    await page.getByRole("textbox", { name: text.to, exact: true }).focus();
+    await page.getByText("Следующий адрес", { exact: true }).first().click();
+    await page.getByRole("button", { name: /до.*420|420.*тиклем/ }).click();
+    await page.getByText(text.searching, { exact: true }).first().waitFor();
+    assert.equal(newOrders.length, 1);
+    assert.equal(newOrders[0].to_text, "Следующий адрес");
+    assert.equal(nextOrder.id, 902);
+    assert.deepEqual(writes, [4, 5]);
     assert.deepEqual(errors, []);
-    console.log(lang, theme, "completed passenger trip, rating readback, receipt edit and next order passed");
+    console.log(lang, theme, "completed passenger trip, rating readback, receipt edit and a new order passed");
   } finally {
     await context.close();
   }
