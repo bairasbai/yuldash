@@ -748,7 +748,11 @@ private fun ParcelRaiseBudgetBlock(p: com.yuldash.app.data.ParcelDto) {
 /** Блок расчёта «купи и привези»: за товар · доставка · получатель платит.
  *  forCourier=true — подсказка курьеру («укажи, сколько потратил»); false — отправителю. */
 @Composable
-internal fun ParcelSettlementBlock(s: com.yuldash.app.data.ParcelSettlementDto, forCourier: Boolean) {
+internal fun ParcelSettlementBlock(
+    s: com.yuldash.app.data.ParcelSettlementDto,
+    forCourier: Boolean,
+    senderPriceDiffers: Boolean = false,
+) {
     val hasGoods = s.goodsActualKop > 0
     Surface(color = CanonWarnBg, shape = CanonItemShape) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -757,7 +761,11 @@ internal fun ParcelSettlementBlock(s: com.yuldash.app.data.ParcelSettlementDto, 
                 Text(appText("Купи и привези", "Ал да килтер"), color = CanonWarn, fontWeight = FontWeight.Bold, fontSize = DeliveryCaption, lineHeight = DeliveryCaptionLine)
             }
             if (hasGoods) SettlementAmountRow(appText("За товар", "Тауар өсөн"), kopToRub(s.goodsActualKop))
-            SettlementAmountRow(appText("Доставка", "Илтеү"), kopToRub(s.deliveryKop))
+            SettlementAmountRow(
+                if (senderPriceDiffers) appText("Доставка в расчёте с курьером", "Курьер менән иҫәпләшеүҙә илтеү хаҡы")
+                else appText("Доставка", "Илтеү"),
+                kopToRub(s.deliveryKop),
+            )
             if (hasGoods) {
                 // Итог получателя — главная цифра блока, поэтому в колонку: длинная башкирская
                 // подпись и сумма в одной строке отжимали друг друга.
@@ -2834,7 +2842,13 @@ private fun MyParcelCard(p: ParcelDto, busy: Boolean, rated: Boolean, onCancel: 
             }
             if (!terminal) ParcelTrackLinkBlock(p.id)
             if (p.deliveryType == "buy_bring") {
-                p.settlement?.let { ParcelSettlementBlock(it, forCourier = false) }
+                p.settlement?.let {
+                    ParcelSettlementBlock(
+                        it,
+                        forCourier = false,
+                        senderPriceDiffers = p.courierServicePriceKop != null && p.priceKop != it.deliveryKop,
+                    )
+                }
                 // Курьер стоит у прилавка, товар дороже сметы — и до сих пор это был тупик:
                 // сервер отвечал ему «пусть заказчик поднимет сумму», а у заказчика такой
                 // кнопки не было нигде (аудит сценариев 30.08). Пока заказ живой — есть.

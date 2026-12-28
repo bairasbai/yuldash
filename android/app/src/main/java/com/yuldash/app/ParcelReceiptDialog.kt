@@ -78,8 +78,15 @@ fun ParcelReceiptDialog(parcelId: Int?, onDismiss: () -> Unit) {
                     ReceiptRow(appText("Куда", "Ҡайҙа"), "${r.fromCity} → ${r.toCity}")
                     val quotedPrice = r.quotedDeliveryPriceKop
                     val returned = r.status == "returned"
+                    val agreedSenderPrice = r.role == "sender" && r.status == "delivered" &&
+                        r.owedToCourierKop == 0 && quotedPrice != null && quotedPrice != r.deliveryPriceKop
                     if (quotedPrice != null && (returned || quotedPrice != r.deliveryPriceKop)) {
-                        ReceiptRow(appText("Цена для отправителя", "Ебәреүсе өсөн хаҡ"), rublesOf(quotedPrice))
+                        ReceiptRow(
+                            if (agreedSenderPrice) appText("Согласованная цена доставки", "Килешелгән илтеү хаҡы")
+                            else appText("Цена для отправителя", "Ебәреүсе өсөн хаҡ"),
+                            rublesOf(quotedPrice),
+                            strong = agreedSenderPrice,
+                        )
                     }
                     ReceiptRow(
                         if (returned || quotedPrice != null) appText("Оплата за доставку", "Илтеү өсөн түләү")
@@ -107,10 +114,13 @@ fun ParcelReceiptDialog(parcelId: Int?, onDismiss: () -> Unit) {
                         )
                     }
                     ReceiptRow(
-                        if (r.owedToCourierKop > 0) appText("Вернуть курьеру", "Курьерға ҡайтарырға")
-                        else appText("Итого", "Барыһы"),
+                        when {
+                            r.owedToCourierKop > 0 -> appText("Вернуть курьеру", "Курьерға ҡайтарырға")
+                            agreedSenderPrice -> appText("Расчёт с курьером", "Курьер менән иҫәпләшеү")
+                            else -> appText("Итого", "Барыһы")
+                        },
                         rublesOf(r.totalKop),
-                        strong = true,
+                        strong = !agreedSenderPrice,
                     )
                     if (r.owedToCourierKop > 0) {
                         Text(
