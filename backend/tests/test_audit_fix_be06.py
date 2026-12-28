@@ -1,14 +1,18 @@
 """Регрессия BE06: неизвестный исход создания платежа в ЮKassa."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
 
 import pytest
 
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from app.config import settings
 from app.db import engine
 from app.models import Payment, UserRole
+from app.routers import payments as payment_routes
 from app.timeutil import utcnow
 
 from test_flows import _publish
@@ -336,3 +340,132 @@ def test_older_unresolved_invoice_blocks_even_with_a_newer_matching_invoice(
     allowed = client.post("/support/donate", headers=payer["auth"], json={"amount_kop": 5000})
     assert allowed.status_code == 200
     assert allowed.json()["payment_id"] == matching_id
+
+
+@pytest.mark.parametrize(("path", "purpose", "body"), [
+    ("/boost/create", "boost", {"tier": "quick"}),
+    ("/donate", "donate", {"amount": 50}),
+    ("/support/donate", "support", {"amount_kop": 5000}),
+])
+@pytest.mark.parametrize("method", ["sbp_manual", "yookassa"])
+def test_concurrent_first_service_invoice_uses_one_payment(
+    client, user_factory, monkeypatch, path, purpose, body, method,
+):
+    payer = user_factory("ConcurrentInvoice", role=UserRole.driver)
+    body = dict(body)
+    if purpose == "boost":
+        body["ride_id"] = _publish(client, payer, frm="InvoiceRaceFrom", to="InvoiceRaceTo")["id"]
+
+    first_looked_up = Event()
+    second_reached_reservation = Event()
+    second_looked_up = Event()
+    release_first = Event()
+    handoffs = []
+    reuse = payment_routes._reuse_fresh_pending
+
+    def pause_first_search(*args):
+        existing = reuse(*args)
+        if not first_looked_up.is_set():
+            assert existing is None
+            first_looked_up.set()
+            assert release_first.wait(timeout=10)
+        else:
+            second_reached_reservation.set()
+            second_looked_up.set()
+        return existing
+
+    def notice_reservation_attempt(_connection, _cursor, statement, _params, _context, _many):
+        if first_looked_up.is_set() and (
+            "PG_ADVISORY_XACT_LOCK" in statement.upper() or statement.strip().upper() == "BEGIN IMMEDIATE"
+        ):
+            second_reached_reservation.set()
+
+    def fake_notify(_session, payment):
+        assert second_looked_up.wait(timeout=10)
+        handoffs.append(payment.id)
+
+    def fake_gateway(amount, _description, metadata, *, idempotence_key, **_kwargs):
+        assert second_looked_up.wait(timeout=10)
+        handoffs.append((idempotence_key, amount))
+        return provider_reply(metadata["payment_id"])
+
+    def provider_reply(payment_id):
+        return {
+            "status": "pending",
+            "provider_id": f"concurrent-invoice-{payment_id}",
+            "confirmation_url": f"https://pay.example/concurrent/{payment_id}",
+        }
+
+    monkeypatch.setattr(settings, "payments_provider", method)
+    monkeypatch.setattr(payment_routes, "_reuse_fresh_pending", pause_first_search)
+    monkeypatch.setattr(payment_routes, "_notify_new_payment", fake_notify)
+    monkeypatch.setattr(payment_routes, "create_payment", fake_gateway)
+    monkeypatch.setattr(payment_routes, "fetch_payment",
+                        lambda provider_id: provider_reply(provider_id.rsplit("-", 1)[-1]))
+    event.listen(engine, "before_cursor_execute", notice_reservation_attempt)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as requests:
+            first = requests.submit(client.post, path, headers=payer["auth"], json=body)
+            try:
+                assert first_looked_up.wait(timeout=10)
+                second = requests.submit(client.post, path, headers=payer["auth"], json=body)
+                assert second_reached_reservation.wait(timeout=10)
+            finally:
+                release_first.set()
+            results = [first.result(timeout=15), second.result(timeout=15)]
+    finally:
+        event.remove(engine, "before_cursor_execute", notice_reservation_attempt)
+
+    assert [r.status_code for r in results] == [200, 200]
+    ids = {r.json()["payment_id"] for r in results}
+    assert len(ids) == 1
+    confirmed_id = ids.pop()
+    with Session(engine) as observer:
+        rows = observer.exec(select(Payment).where(
+            Payment.user_id == payer["id"], Payment.purpose == purpose
+        )).all()
+        assert [(row.id, row.status, row.method) for row in rows] == [(confirmed_id, "pending", method)]
+        amount_kop = rows[0].amount_kop
+
+    if method == "sbp_manual":
+        assert handoffs == [confirmed_id]
+    else:
+        assert set(handoffs) == {(f"yuldash-payment-{confirmed_id}", amount_kop)}
+
+
+@pytest.mark.parametrize("method", ["sbp_manual", "yookassa"])
+def test_boost_price_change_keeps_existing_invoice_amount(client, user_factory, monkeypatch, method):
+    payer = user_factory("ChangedBoostPrice", role=UserRole.driver)
+    ride = _publish(client, payer, frm="OldBoostPrice", to="NewBoostPrice")
+    handoffs = []
+
+    def fake_notify(_session, payment):
+        handoffs.append(payment.amount_kop)
+
+    def fake_gateway(amount, _description, metadata, **_kwargs):
+        handoffs.append(amount)
+        return {"status": "pending", "provider_id": f"mock-price-{metadata['payment_id']}",
+                "confirmation_url": "https://pay.example/price"}
+
+    monkeypatch.setattr(settings, "payments_provider", method)
+    monkeypatch.setattr(payment_routes, "_notify_new_payment", fake_notify)
+    monkeypatch.setattr(payment_routes, "create_payment", fake_gateway)
+    monkeypatch.setattr(payment_routes, "fetch_payment",
+                        lambda *_args: pytest.fail("Old conflicting invoice must be reviewed locally"))
+    body = {"ride_id": ride["id"], "tier": "quick"}
+    first = client.post("/boost/create", headers=payer["auth"], json=body)
+    assert first.status_code == 200, first.json()
+    original_id = first.json()["payment_id"]
+
+    title, amount_kop, hours = payment_routes.BOOST_PLANS["quick"]
+    monkeypatch.setitem(payment_routes.BOOST_PLANS, "quick", (title, amount_kop + 100, hours))
+    blocked = client.post("/boost/create", headers=payer["auth"], json=body)
+    assert blocked.status_code == 409
+    assert blocked.json()["detail"]["code"] == "prior_invoice_pending"
+    assert handoffs == [amount_kop]
+
+    with Session(engine) as observer:
+        rows = observer.exec(select(Payment).where(
+            Payment.user_id == payer["id"], Payment.purpose == "boost",
+        )).all()
+        assert [(row.id, row.amount_kop, row.status) for row in rows] == [(original_id, amount_kop, "pending")]
