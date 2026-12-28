@@ -229,11 +229,8 @@ def apply_rating(session: Session, rater: User, ratee_id: int, *, stars: int,
         session.add(Rating(booking_id=booking_id, order_id=order_id, rater_id=rater.id,
                            ratee_id=ratee_id, stars=stars, text=text, tags=tags,
                            text_published=False))
-    session.commit()
-    if booking_id is not None:
-        log.info("[RATE] src=%s stars=%s kept=false", "notification" if only_if_new else "app", stars)
-
-    avg, cnt = user_rating(session, ratee_id)     # витрина: доверие человеку одно, все роли вместе
+    session.flush()
+    d_avg, d_cnt = 0.0, 0
 
     # Санкции — по той роли, за которую наказываем (волна 194; у курьера то же чинили в 186).
     # `DriverProfile.rating` читает matcher (`instant_service._score`): просевший балл = меньше
@@ -241,13 +238,22 @@ def apply_rating(session: Session, rater: User, ratee_id: int, *, stars: int,
     # приходили обе стороны — водителю переписывали его рабочий балл по единицам, которые он
     # получил, сидя ПАССАЖИРОМ в чужой машине.
     if rated_as_driver(session, ratee_id, booking_id=booking_id, order_id=order_id):
+        # У разных поездок разные замки оценки. Перед чтением среднего
+        # сериализуем пересчёт для одного профиля до конца транзакции.
+        prof = session.exec(
+            select(DriverProfile).where(DriverProfile.user_id == ratee_id)
+            .with_for_update().execution_options(populate_existing=True)
+        ).first()
         d_avg, d_cnt = driver_rating(session, ratee_id)
-        prof = session.exec(select(DriverProfile).where(DriverProfile.user_id == ratee_id)).first()
         if prof and d_cnt > 0:
             prof.rating = round(d_avg, 1)
             session.add(prof)
-            session.commit()
-        if d_cnt > 0 and advise:
-            from . import quality
-            quality.maybe_low_rating_advice(session, ratee_id, d_avg)
+
+    avg, cnt = user_rating(session, ratee_id)
+    session.commit()
+    if booking_id is not None:
+        log.info("[RATE] src=%s stars=%s kept=false", "notification" if only_if_new else "app", stars)
+    if d_cnt > 0 and advise:
+        from . import quality
+        quality.maybe_low_rating_advice(session, ratee_id, d_avg)
     return RatingResult(avg, cnt, stars) if with_outcome else (avg, cnt)
