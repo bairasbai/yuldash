@@ -207,6 +207,81 @@ def test_worker_rechecks_wait_queue_after_versioned_replacement(client, user_fac
         assert old_order.status == S.expired and old_order.wait_until is None and not old_order.retry_count
 
 
+@pytest.mark.parametrize("replacement", ["offered", "queue", "expired"])
+def test_late_wait_cannot_revive_a_replaced_queue(client, user_factory, fake_redis, replacement):
+    passenger = user_factory("ПоздняяОчередь")
+    auth = passenger["auth"]
+    old = _order_in_queue(client, passenger)
+    if replacement == "offered":
+        _driver_online(client, user_factory, "ПервыйСвободный")
+        _driver_online(client, user_factory, "ВторойСвободный")
+    result = client.post("/instant/orders/attempt/v2", headers=auth, json={
+        **_order_body(), "request_key": str(uuid4()), "max_price_kop": 1_000_000,
+    })
+    assert result.status_code == 200, result.text
+    new = result.json()["id"]
+    assert old != new
+    if replacement == "queue":
+        assert client.post(f"/instant/orders/{new}/wait", headers=auth).status_code == 200
+    elif replacement == "offered":
+        assert result.json()["status"] == "offered"
+    else:
+        assert result.json()["status"] == "expired"
+
+    late = client.post(f"/instant/orders/{old}/wait", headers=auth)
+    _let_worker_retry(old)
+    with Session(engine) as session:
+        assert old not in taxi_worker.retry_waiting_orders(session)
+        assert session.get(InstantOrder, old).wait_until is None
+    assert late.status_code == 409
+    assert _alive_orders(passenger["id"]) == ([] if replacement == "expired" else [new])
+    assert client.post(f"/instant/orders/{new}/cancel", headers=auth).status_code == 200
+
+
+def test_explicit_v2_order_replaces_both_legacy_queues(client, user_factory, fake_redis):
+    passenger = user_factory("ДвеСтарыеОчереди")
+    now = utcnow()
+    with Session(engine) as session:
+        old = [InstantOrder(passenger_id=passenger["id"], status=S.expired, **_order_body(),
+                            searching_at=now - timedelta(hours=1), wait_until=now + timedelta(minutes=5))
+               for _ in range(2)]
+        session.add_all(old)
+        session.commit()
+        ids = {order.id for order in old}
+        assert ids.isdisjoint(taxi_worker.retry_waiting_orders(session, dry_run=True))
+        assert ids.isdisjoint(taxi_worker.retry_waiting_orders(session))
+    _driver_online(client, user_factory, "ОднаМашина")
+    result = client.post("/instant/orders/attempt/v2", headers=passenger["auth"], json={
+        **_order_body(), "request_key": str(uuid4()), "max_price_kop": 1_000_000,
+    })
+    assert result.status_code == 200 and result.json()["status"] == "offered"
+    oid = result.json()["id"]
+    assert oid not in ids and _alive_orders(passenger["id"]) == [oid]
+    with Session(engine) as session:
+        for old_id in ids:
+            order = session.get(InstantOrder, old_id)
+            assert order.status == S.expired and order.wait_until is None and not order.retry_count
+    assert client.post(f"/instant/orders/{oid}/cancel", headers=passenger["auth"]).status_code == 200
+
+
+def test_wait_retry_does_not_announce_driver_before_accept(client, user_factory, fake_redis, monkeypatch):
+    passenger = user_factory("ЖдуПринятия")
+    oid = _order_in_queue(client, passenger)
+    _let_worker_retry(oid)
+    driver = _driver_online(client, user_factory, "ПокаНеПринял")
+    notices = []
+    monkeypatch.setattr(taxi_worker, "push_notification",
+                        lambda *args, **kwargs: notices.append(kwargs.get("ref_id")))
+    with Session(engine) as session:
+        assert oid in taxi_worker.retry_waiting_orders(session)
+        assert session.get(InstantOrder, oid).status == S.offered
+    path = f"/instant/orders/{oid}"
+    assert client.post(path + "/decline", headers=driver["auth"]).status_code == 200
+    assert client.get(path, headers=passenger["auth"]).json()["status"] == "expired"
+    assert oid not in notices
+    assert client.post(path + "/cancel", headers=passenger["auth"]).status_code == 200
+
+
 # ============== 3. Очередь не должна умирать молча ==============
 def test_wait_queue_resets_offer_counter(client, user_factory, fake_redis):
     """`instant_max_offers` — потолок «сколько раз предлагаем заказ ЗА КРУГ». Он копился за всю

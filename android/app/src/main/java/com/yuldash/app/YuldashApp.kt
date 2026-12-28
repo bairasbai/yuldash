@@ -162,8 +162,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -386,6 +384,11 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
     // Not inferred from a link's completed flag: only a server status from this login and booking.
     var activeTripTerminalHint by remember(screenStateOwner, navigationSession) { mutableStateOf<ActiveTripTerminalHint?>(null) }
     var instantTripOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("instantTripOrderId", screenStateOwner)) { mutableStateOf(0) }   // «Быстрый заказ»: id заказа для экрана поездки водителя
+    var scheduledTaxiResultId by rememberSaveable(screenStateOwner, navigationSession,
+        saver = rootNavigationStateSaver<Int>("scheduledTaxiResultId", screenStateOwner)) { mutableStateOf(0) }
+    LaunchedEffect(screen) {
+        if (screen != Screen.InstantOrder) scheduledTaxiResultId = 0
+    }
     val taxiLaunchPending = rememberTaxiLaunchPending(vm, prefs, taxiRecovery) { instantTripOrderId = it }
     var instantChatOrderId by vm.instantChatOrderId   // ID чата сохраняется вместе с маршрутом.
     var sosOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("sosOrderId", screenStateOwner)) { mutableStateOf(0) }           // SOS с контекстом такси-заказа (B7b-2); 0 = без заказа
@@ -1245,6 +1248,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             Screen.Courier -> OrdersNav(
                 screen = scr,
                 instantTripOrderId = instantTripOrderId,
+                scheduledTaxiResultId = scheduledTaxiResultId,
                 instantChatOrderId = instantChatOrderId,
                 taxiReceiptOrderId = taxiReceiptOrderId,
                 isCurrentReceipt = { id -> screen == Screen.TaxiReceipt && taxiReceiptOrderId == id },
@@ -1737,8 +1741,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             ) }
             Screen.ScheduledOrders -> ScheduledOrdersScreen(
                 onBack = { goBack() },
-                // Активировал предзаказ → в обычный экран заказа: он восстановит заказ в поиске.
-                onActivated = { screen = Screen.InstantOrder }
+                onActivated = { id ->
+                    scheduledTaxiResultId = id
+                    screen = Screen.InstantOrder
+                },
             )
             Screen.SupportTickets -> SupportTicketsScreen(
                 onBack = { goBack() },
@@ -1907,19 +1913,6 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         }
     }
 }
-
-/** Field identity prevents same-type legacy ID collisions as well as invalid casts.
- * Anonymous pre-schema root state is intentionally discarded; owner-scoped screen drafts are separate. */
-private inline fun <reified T> rootNavigationStateSaver(field: String, ownerId: Int? = null): Saver<MutableState<T>, Any> = Saver(
-    save = { arrayListOf("yuldash-root-navigation-v1", field, ownerId, it.value) },
-    restore = { stored ->
-        val record = stored as? List<*>
-        if (record?.size == 4 && record[0] == "yuldash-root-navigation-v1" && record[1] == field &&
-            record[2] == ownerId && record[3] is T)
-            mutableStateOf(record[3] as T)
-        else null
-    },
-)
 
 @Composable
 private fun OnboardingScreen(

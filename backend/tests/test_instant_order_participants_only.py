@@ -132,7 +132,15 @@ def test_offered_driver_sees_the_offer(client, user_factory):
     assert r.json()["from_lat"] == round(ORIG[0], 2)
 
     # А отказаться от предложенного — по-прежнему можно.
-    assert client.post(f"/instant/orders/{oid}/decline", headers=drv["auth"]).status_code == 200
+    released = client.post(f"/instant/orders/{oid}/decline", headers=drv["auth"])
+    assert released.status_code == 200
+    assert released.json() == {
+        "id": oid, "role": "driver", "status": "cancelled", "driver_released": True,
+        "from_text": "", "to_text": "",
+    }
+    assert client.get(f"/instant/orders/{oid}", headers=drv["auth"]).status_code == 403
+    assert client.post(f"/instant/orders/{oid}/decline", headers=drv["auth"]).status_code == 403
+    assert client.get(f"/instant/orders/{oid}", headers=pax["auth"]).json()["status"] == "expired"
 
 
 def test_admin_also_goes_through_admin_handles(client, user_factory, accepted_order):

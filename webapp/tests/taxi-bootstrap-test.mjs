@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {build} from 'esbuild';
 import {fileURLToPath} from 'node:url';
+import {load} from './fake-react.mjs';
+const {isPassengerOrderSnapshot}=await load('export {isPassengerOrderSnapshot} from "./src/api/instant";',[
+  [/\/client$/,'export const apiGet=()=>null, apiPost=()=>null, apiCommand=()=>null, getAccountSession=()=>null, isAccountSession=()=>false;'],
+]);
 async function loadTaxiScreen(file){
 const entry=fileURLToPath(new URL('../src/screens/'+file,import.meta.url));
 const source=await readFile(entry,'utf8'), mocks={};
@@ -22,24 +26,30 @@ export const useLayoutEffect=useEffect;`;
 mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(type,props)=>({type,props});export const jsxs=jsx;`;
 mocks['../i18n/lang']=`export const useLang=()=>({lang:'ru',appText:globalThis.__taxiBoot.appText});`;
 mocks['../features']=`export const useFeatures=()=>({taxi:globalThis.__taxiBoot.taxi!==false,ready:true});`;
-mocks['react-router-dom']=`export const useNavigate=()=>(path,opts)=>globalThis.__taxiBoot.nav.push([path,opts?.state??null]);`;
+mocks['react-router-dom']=`export const useNavigate=()=>(path,opts)=>globalThis.__taxiBoot.nav.push([path,opts?.state??null]);
+export const useLocation=()=>({state:globalThis.__taxiBoot.route});`;
 mocks['../api/client']=`export const getSessionGeneration=()=>globalThis.__taxiBoot.generation;
-export const getAccountSession=()=>({userId:7,generation:getSessionGeneration()});
+export const getAccountSession=()=>({userId:globalThis.__taxiBoot.userId??7,generation:getSessionGeneration()});
 export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
 delete mocks['../utils/sosLink'];
 delete mocks['../utils/driverActiveOrder'];
 delete mocks['../utils/privacy'];
 delete mocks['../utils/taxiRequest'];
 delete mocks['../utils/taxiPoints'];
+delete mocks['../utils/serverTime'];
 mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked=()=>null;',
   "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
 mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
 if(file==='InstantDriverTripScreen.tsx'){
-  mocks['../api/driver']='export const fetchDriverStatus=async()=>({online:false}),setDriverOnline=()=>null;';
-  const responses={fetchTaxiDriverAssignment:'51',fetchTaxiApplication:'null',fetchInstantOrder:'globalThis.__taxiBoot.order',
+  mocks['../api/driver']='export const fetchDriverStatus=async()=>({online:!!globalThis.__taxiBoot.online}),setDriverOnline=()=>null;';
+  mocks['../api/instant']+="\nimport {ApiError} from '../api/client';";
+  const responses={fetchTaxiDriverAssignment:'globalThis.__taxiBoot.assignment ? globalThis.__taxiBoot.assignment() : 51',fetchTaxiApplication:'null',
+    fetchInstantOrder:'globalThis.__taxiBoot.detail ? globalThis.__taxiBoot.detail(ApiError,...args) : globalThis.__taxiBoot.order',
+    cancelInstantOrder:'globalThis.__taxiBoot.cancel(...args)',
+    fetchDriverOffer:'globalThis.__taxiBoot.offer()',fetchDemand:'({zones:[]})',
     fetchPretrip:'null',fetchWorkday:'null',fetchWorkZone:'null'};
   for(const [name,value] of Object.entries(responses)){
-    mocks['../api/instant']=mocks['../api/instant'].replace(`export const ${name}=()=>null;`,`export const ${name}=async()=>${value};`);
+    mocks['../api/instant']=mocks['../api/instant'].replace(`export const ${name}=()=>null;`,`export const ${name}=async(...args)=>${value};`);
   }
 }else{
 mocks['../api/instant']+=`
@@ -47,7 +57,13 @@ export const fetchMyOrders=(...args)=>{const h=globalThis.__taxiBoot;h.orderCall
 export const fetchTaxiAvailability=()=>{const h=globalThis.__taxiBoot;h.availabilityCalls++;return h.availability();};`;
 // Replace the placeholder exports for controlled APIs, leaving other imports as fixtures.
 mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchMyOrders=()=>null;','').replace('export const fetchTaxiAvailability=()=>null;','').replace('export const ACTIVE_PASSENGER_STATUSES=()=>null;',`export const ACTIVE_PASSENGER_STATUSES=['searching','accepted','arriving','onboard'];`);
-mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchInstantOrder=()=>null;', 'export const fetchInstantOrder=()=>globalThis.__taxiBoot.pending.promise;');
+mocks['../api/instant']=mocks['../api/instant'].replace('export const fetchInstantOrder=()=>null;', `export const fetchInstantOrder=(id,signal,generation)=>{
+  const h=globalThis.__taxiBoot;
+  h.reads.push([id,generation,signal]);
+  return h.pending.promise;
+};`);
+mocks['../api/instant']=mocks['../api/instant'].replace('export const isPassengerOrderSnapshot=()=>null;',
+  'export const isPassengerOrderSnapshot=(...args)=>globalThis.__taxiBoot.isPassengerOrderSnapshot(...args);');
 mocks['../api/discovery']=`export const reverseGeocode=()=>globalThis.__taxiBoot.address.promise;export const geocode=()=>null;`;
 }
 const result=await build({entryPoints:[entry],bundle:true,write:false,platform:'node',format:'esm',jsx:'automatic',plugins:[{name:'taxi-fixtures',setup(b){b.onResolve({filter:/.*/},a=>a.path in mocks?{path:a.path,namespace:'fixture'}:undefined);b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:mocks[a.path],loader:'js'}));}}]});
@@ -62,10 +78,11 @@ function text(n){return typeof n==='string'?n:!n||typeof n!=='object'?'':[n.prop
 async function settle(h,Screen=Passenger){for(let i=0;i<25;i++){if(h.dirty){h.dirty=false;h.cursor=0;h.effects=[];h.tree=Screen();for(const effect of h.effects)effect();}await Promise.resolve();}assert.equal(h.dirty,false);}
 let total=0,failed=0;
 async function check(name,fn){total++;const h=globalThis.__taxiBoot={slots:[],cursor:0,effects:[],dirty:true,appText:ru=>ru,address:deferred(),orderCalls:0,availabilityCalls:0,orders:async()=>[],availability:async()=>({enabled:true}),gps:null};
- h.generation='owner';h.nav=[];
+ h.generation='owner';h.nav=[];h.reads=[];h.isPassengerOrderSnapshot=isPassengerOrderSnapshot;
  globalThis.localStorage={getItem:()=>null};
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{geolocation:{getCurrentPosition:(yes,no)=>{h.gps={yes,no};}}}});globalThis.window={setInterval:()=>1,clearInterval:()=>{}};
- try{await fn(h);console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);}}
+ try{await fn(h);console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);}
+ finally{for(const slot of h.slots)slot?.cleanup?.();}}
 async function start(h,geo=false){await settle(h);geo?h.gps.yes({coords:{latitude:54,longitude:55}}):h.gps.no();await settle(h);}
 function safetyButton(trip){
   const tree=trip.type(trip.props);
@@ -99,6 +116,318 @@ for(const [role,status] of [['passenger','accepted'],['passenger','arriving'],['
     assert.deepEqual(h.nav,[]);
   });
 }
+const driverOrder={id:51,role:'driver',driver_id:7,status:'accepted',from_text:'A',to_text:'B'};
+const released={id:51,role:'driver',status:'cancelled',driver_released:true,from_text:'',to_text:''};
+async function enterDriver(h){
+  h.order=driverOrder;
+  h.stored='51';
+  const key='yuldash.taxi.activeOrder';
+  globalThis.localStorage={getItem:k=>k===key?h.stored:null,removeItem:k=>{if(k===key)h.stored=null;}};
+  window.setInterval=(fn,ms)=>{if(ms===3000)h.poll=fn;return 1;};
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  return ()=>screen(h,'DriverTrip')?.props;
+}
+await check('released driver returns to line without rendering the private trip',async h=>{
+  h.online=true;
+  navigator.geolocation=null;
+  let offers=0;
+  h.offer=()=>{offers++;return {offer:null};};
+  const trip=await enterDriver(h);
+  assert.equal(offers,0);
+  h.cancel=(...args)=>{h.sent=args;return released;};
+  trip().onCancel();
+  await settle(h,Driver);
+  assert.equal(trip(),undefined);
+  assert.ok(nodes(h.tree).some(n=>typeof n.props?.onGoOffline==='function'));
+  assert.equal(offers,1);
+  assert.equal(h.stored,null);
+  assert.deepEqual(h.sent.slice(0,3),[51,'driver_cancel','owner']);
+  assert.ok(h.sent[3] instanceof AbortSignal);
+});
+for(const next of [null,51,52]){
+  await check('lost driver cancellation verifies current assignment: '+next,async h=>{
+    const trip=await enterDriver(h);
+    let posts=0,reads=0;
+    h.cancel=()=>{posts++;throw Error('lost');};
+    h.assignment=()=>{reads++;return next;};
+    h.detail=(ApiError,id)=>{
+      if(next===null)throw new ApiError(403,'No longer assigned');
+      return {...driverOrder,id};
+    };
+    const cancel=trip().onCancel;
+    cancel();cancel();
+    await settle(h,Driver);
+    assert.equal(posts,1);
+    assert.ok(reads>=1);
+    assert.equal(trip()?.order.id,next??undefined);
+    assert.equal(h.stored,next===51?'51':null);
+  });
+}
+for(const status of [403,404]){
+  await check('late driver release after a lost POST and an active first read: '+status,async h=>{
+    h.online=true;
+    navigator.geolocation=null;
+    h.offer=()=>({offer:null});
+    const trip=await enterDriver(h);
+    let posts=0,reads=0;
+    h.cancel=()=>{posts++;throw Error('lost');};
+    h.assignment=()=>++reads===1?51:null;
+    trip().onCancel();
+    await settle(h,Driver);
+    assert.equal(trip().order.id,51);
+    assert.equal(h.stored,'51');
+    assert.equal(reads,1);
+    h.detail=ApiError=>{throw new ApiError(status,'released');};
+    h.poll();
+    await settle(h,Driver);
+    assert.equal(trip(),undefined);
+    assert.ok(nodes(h.tree).some(n=>typeof n.props?.onGoOffline==='function'));
+    assert.equal(h.stored,null);
+    assert.deepEqual([posts,reads],[1,2]);
+  });
+}
+await check('driver poll: 503 or unconfirmed 403 keeps the trip, a new assignment restores its own details',async h=>{
+  const trip=await enterDriver(h);
+  let status=503,reads=0;
+  h.assignment=()=>{reads++;throw Error('offline');};
+  h.detail=(ApiError,id)=>{
+    if(id===52)return {...driverOrder,id};
+    throw new ApiError(status,'unavailable');
+  };
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(reads,0);
+  status=403;
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(reads,1);
+  assert.equal(trip().order.id,51);
+  assert.equal(h.stored,'51');
+  h.assignment=()=>52;
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(trip()?.order.id,52);
+});
+await check('403 and empty assignment still require details: retain on 503 and show a confirmed no-show',async h=>{
+  const trip=await enterDriver(h);
+  let reads=0;
+  h.assignment=()=>null;
+  h.detail=ApiError=>{
+    if(++reads===1)throw new ApiError(403,'unavailable');
+    if(reads===2)throw new ApiError(503,'offline');
+    return {...driverOrder,status:'cancelled',no_show:true};
+  };
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(reads,2);
+  assert.equal(trip().order.id,51);
+  assert.equal(h.stored,'51');
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(trip()?.order.no_show,true);
+  assert.equal(h.stored,null);
+});
+await check('stale 403 cannot invalidate a newer driver poll',async h=>{
+  const trip=await enterDriver(h);
+  const late=deferred();
+  let reads=0;
+  h.assignment=()=>{reads++;return null;};
+  h.detail=async ApiError=>{await late.promise;throw new ApiError(403,'old');};
+  h.poll();
+  h.detail=()=>({...driverOrder,passenger_name:'new'});
+  h.poll();
+  await settle(h,Driver);
+  late.resolve();
+  await settle(h,Driver);
+  assert.equal(reads,0);
+  assert.equal(trip().order.passenger_name,'new');
+  assert.equal(h.stored,'51');
+});
+for(const change of [{generation:'other'},{userId:8}]){
+  await check('late 403 assignment cannot release after '+JSON.stringify(change),async h=>{
+    const trip=await enterDriver(h);
+    const late=deferred();
+    let reads=0;
+    h.assignment=()=>{reads++;return late.promise;};
+    h.detail=ApiError=>{throw new ApiError(403,'released');};
+    h.poll();
+    await settle(h,Driver);
+    assert.equal(reads,1);
+    Object.assign(h,change);
+    late.resolve(null);
+    await settle(h,Driver);
+    assert.equal(trip().order.id,51);
+    assert.equal(h.stored,'51');
+  });
+}
+await check('lost cancellation and failed read resume through polling; 403 alone cannot release',async h=>{
+  const trip=await enterDriver(h);
+  let posts=0;
+  h.cancel=()=>{posts++;throw Error('lost');};
+  h.assignment=()=>{throw Error('offline');};
+  h.detail=ApiError=>{throw new ApiError(403,'Unavailable');};
+  trip().onCancel();
+  await settle(h,Driver);
+  assert.equal(trip().order.id,51);
+  h.assignment=()=>51;
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  assert.equal(trip().order.id,51);
+  h.assignment=()=>null;
+  h.poll();
+  await settle(h,Driver);
+  assert.equal(trip(),undefined);
+  assert.equal(h.stored,null);
+  assert.equal(posts,1);
+});
+await check('retry after unknown no-show reads own final result without resubmission',async h=>{
+  const trip=await enterDriver(h);
+  let posts=0;
+  h.cancel=()=>{posts++;throw Error('lost');};
+  h.assignment=()=>{throw Error('offline');};
+  trip().onNoShow();
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  h.assignment=()=>null;
+  h.detail=()=>({...driverOrder,status:'cancelled',no_show:true});
+  trip().onNoShow();
+  await settle(h,Driver);
+  assert.equal(posts,1);
+  assert.equal(trip().order.no_show,true);
+  assert.equal(h.stored,null);
+});
+await check('wrong id, role or coordinates cannot release current driver',async h=>{
+  const trip=await enterDriver(h);
+  for(const wrong of [{...released,id:52},{...released,role:'passenger'},
+    {...driverOrder,status:'cancelled',from_lat:54,from_lng:null}]){
+    h.cancel=()=>wrong;
+    trip().onCancel();
+    await settle(h,Driver);
+    assert.equal(trip().order.status,'accepted');
+    assert.equal(h.stored,'51');
+  }
+});
+await check('null details after lost response are not proof of release',async h=>{
+  const trip=await enterDriver(h);
+  h.cancel=()=>{throw Error('lost');};
+  h.assignment=()=>null;
+  h.detail=()=>null;
+  trip().onCancel();
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  assert.equal(trip()?.order.id,51);
+});
+await check('late cancellation never clears a newer order in storage',async h=>{
+  const trip=await enterDriver(h);
+  const late=deferred();
+  h.cancel=()=>late.promise;
+  trip().onCancel();
+  h.stored='52';
+  late.resolve(released);
+  await settle(h,Driver);
+  assert.equal(h.stored,'52');
+});
+await check('stale GET cannot revive a trip after no-show',async h=>{
+  const trip=await enterDriver(h);
+  const late=deferred();
+  h.detail=()=>late.promise;
+  trip().onRefresh();
+  h.cancel=()=>({...driverOrder,status:'cancelled',no_show:true});
+  trip().onNoShow();
+  await settle(h,Driver);
+  late.resolve(driverOrder);
+  await settle(h,Driver);
+  assert.equal(trip()?.order.status,'cancelled');
+});
+await check('late cancellation after session change cannot clear storage or replace trip',async h=>{
+  const trip=await enterDriver(h);
+  const late=deferred();
+  h.cancel=()=>late.promise;
+  trip().onCancel();
+  h.generation='other';
+  late.resolve(released);
+  await settle(h,Driver);
+  assert.equal(h.stored,'51');
+  assert.equal(trip().order.status,'accepted');
+});
+const route={scheduledOrderId:21,generation:'owner'};
+const reservation={id:21,role:'passenger',passenger_id:7,status:'expired',scheduled_at:'2026-12-20T05:00:00Z',wait_until:null};
+for(const status of ['expired','cancelled','done','accepted']){
+  await check('selected scheduled result outside mine opens '+status,async h=>{
+    h.route=route;h.pending=deferred();
+    await start(h);
+    assert.equal(h.reads.length,1);
+    assert.deepEqual(h.reads[0].slice(0,2),[21,'owner']);
+    assert.ok(h.reads[0][2] instanceof AbortSignal);
+    const result={...reservation,status};
+    h.pending.resolve(result);
+    await settle(h);
+    assert.deepEqual(screen(h,'TrackingView')?.props.order,result);
+    assert.equal(h.availabilityCalls,0);
+  });
+}
+for(const live of [{...reservation,id:42,status:'accepted'},{...reservation,id:43,wait_until:'2099-01-01T00:00:00Z'}]){
+  await check('current trip or queue wins over previous scheduled result '+live.id,async h=>{
+    h.route=route;h.orders=async()=>[reservation,live];
+    await start(h);
+    assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
+    assert.equal(h.reads.length,0);
+  });
+}
+for(const wrong of [{id:12},{passenger_id:9},{role:'driver'},{scheduled_at:'bad'},{status:'scheduled'},{from_lat:54,from_lng:null}]){
+  await check('wrong scheduled result cannot open a new order: '+JSON.stringify(wrong),async h=>{
+    h.route=route;h.pending=deferred();h.pending.resolve({...reservation,...wrong});
+    await start(h);
+    assert.match(text(h.tree),/Не получилось/);
+    assert.equal(screen(h,'TrackingView'),undefined);
+    assert.equal(screen(h,'ComposeView'),undefined);
+  });
+}
+for(const changed of [{generation:'other'},{userId:9}]){
+  await check('late scheduled result ignored after account switch '+JSON.stringify(changed),async h=>{
+    h.route=route;h.pending=deferred();
+    await start(h);
+    assert.equal(h.reads.length,1);
+    Object.assign(h,changed);
+    h.pending.resolve(reservation);
+    await settle(h);
+    assert.equal(screen(h,'TrackingView'),undefined);
+    assert.equal(screen(h,'ComposeView'),undefined);
+  });
+}
+await check('old account link does not request its scheduled order',async h=>{
+  h.route={...route,generation:'previous'};
+  await start(h);
+  assert.deepEqual(h.reads,[]);
+});
+await check('retry after scheduled read error first restores the live trip',async h=>{
+  h.route=route;h.pending=deferred();
+  await start(h);
+  h.pending.reject(Error('offline'));
+  await settle(h);
+  assert.equal(screen(h,'ComposeView'),undefined);
+  const live={...reservation,id:52,status:'accepted'};
+  h.orders=async()=>[live];
+  nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить').props.onClick();
+  await settle(h);h.gps.no();await settle(h);
+  assert.equal(h.reads.length,1);
+  assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
+});
+await check('older scheduled read cannot replace a later active trip',async h=>{
+  h.route=route;h.pending=deferred();
+  await start(h);
+  const live={...reservation,id:52,status:'accepted'};
+  h.orders=async()=>[live];
+  h.route={...route,scheduledOrderId:53};
+  h.dirty=true;
+  await start(h);
+  assert.equal(h.reads[0][2].aborted,true);
+  h.pending.resolve(reservation);
+  await settle(h);
+  assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
+});
 await check('restoring the passenger trip after an account switch cannot bind it to the new session',async h=>{
   h.orders=async()=>[{id:51,status:'accepted',role:'passenger'}];
   await settle(h);

@@ -19,7 +19,7 @@ from ..db import get_session
 from ..errors import herr
 from ..ledger import has_instant_online_attempt
 from ..middleware import user_over_limit
-from ..models import (DriverProfile, InstantOrder, InstantOrderStatus as S, PriceComplaint,
+from ..models import (DriverProfile, InstantOrder, InstantOrderStatus as S, OfferDecline, PriceComplaint,
                       Rating, Settlement, TaxiApplication, User)
 from ..safety_logic import account_paused, ensure_active
 from ..security import current_user, require_telegram_admin
@@ -756,6 +756,12 @@ class FareConsentIn(BaseModel):
 @router.post("/instant/orders/{order_id}/price-consent")
 def approve_fare(order_id: int, body: FareConsentIn, user: User = Depends(current_user),
                  session: Session = Depends(get_session)):
+    # Согласие на предзаказ может сразу начать поиск. Как и в /wait,
+    # сначала блокируем пассажира, затем заказ. Для подачи порядок не меняем.
+    if session.exec(select(InstantOrder.id).where(
+        InstantOrder.id == order_id, InstantOrder.passenger_id == user.id, InstantOrder.status == S.scheduled,
+    )).first() is not None:
+        isv.lock_search_passenger(session, user.id)
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
@@ -959,18 +965,30 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
 
 
 class DeclineIn(BaseModel):
-    """Почему водитель не взял заказ (опц.: старый клиент тела не шлёт).
-
-    Зачем спрашиваем: без причины платформа видит только «не берут» и продолжает слать те же
-    заказы тем же людям. С причиной становится видно, что чинить — далеко подавать, мало денег,
-    неудобное направление. Это диагностика матчинга, а не наказание: на отказ никаких санкций
-    нет и не будет, иначе водители начнут просто уходить в офлайн вместо честного отказа.
-    """
+    """Версия увиденного предложения. Старый клиент может отказаться без тела."""
     reason: Optional[str] = Field(None, max_length=32)
+    offer_expires_at: str | None = Field(default=None, min_length=1, max_length=64)
+    track_reason: bool = Field(default=False, strict=True)
+
+
+class DeclineReasonIn(BaseModel):
+    decline_id: int = Field(gt=0, strict=True)
+    reason: str = Field(min_length=1, max_length=32)
 
 
 # Причины отказа от оффера. Закрытый список — свободный текст никто не читает и не агрегирует.
 _DECLINE_REASONS = {"far", "cheap", "direction", "busy", "break", "other"}
+
+
+def _after_release(session: Session, order: InstantOrder, user: User) -> dict:
+    """Подтверждение для водителя, который перестал быть участником заказа."""
+    if isv.is_order_participant(order, user.id):
+        return isv.order_payload(session, order, user)
+    # Старые клиенты закрывают карточку по cancelled и ожидают строки адресов.
+    return {
+        "id": order.id, "role": "driver", "status": "cancelled", "driver_released": True,
+        "from_text": "", "to_text": "",
+    }
 
 
 @router.post("/instant/orders/{order_id}/decline")
@@ -980,15 +998,35 @@ def decline(order_id: int, body: DeclineIn | None = None,
 
     Права проверяем ДО отказа: ручка идемпотентна и постороннему ничего не меняла, но
     исправно возвращала витрину чужого заказа — с точкой подачи и телефоном водителя
-    (аудит 2026-08-07). После отказа заказ уходит следующему кандидату, и отказавшийся
-    перестаёт быть участником — поэтому витрину отдаём с `actor_authorized`.
+    (аудит 2026-08-07). После отказа бывший кандидат получает только подтверждение.
     """
-    order = _order_for_view(session, order_id, user)
-    reason = ((body.reason if body else "") or "").strip().lower()
-    if reason and reason not in _DECLINE_REASONS:
-        reason = "other"      # незнакомое значение не роняет отказ: отказаться важнее, чем классифицировать
-    order = isv.decline_offer(session, order_id, user.id, reason=reason)
-    return isv.order_payload(session, order, user, actor_authorized=True)
+    if body and "reason" in body.model_fields_set:
+        # Этот запрос старых клиентов не указывает, к какому из отказов относится причина.
+        return {"id": order_id, "recorded": False}
+    if body and body.track_reason and body.offer_expires_at is None:
+        raise herr(422, "Нужна версия предложения", "Тәҡдимдең версияһы кәрәк")
+    _order_for_view(session, order_id, user)
+    order, event_id = isv.decline_offer(
+        session, order_id, user.id, offer_expires_at=body.offer_expires_at if body else None,
+        track_reason=body.track_reason if body else False,
+    )
+    payload = _after_release(session, order, user)
+    if event_id is not None:
+        payload["decline_event_id"] = event_id
+    return payload
+
+
+@router.post("/instant/orders/{order_id}/decline-reason")
+def record_decline_reason(order_id: int, body: DeclineReasonIn,
+                          user: User = Depends(current_user), session: Session = Depends(get_session)):
+    reason = body.reason.strip().lower()
+    event = (OfferDecline.id == body.decline_id, OfferDecline.order_id == order_id, OfferDecline.driver_id == user.id)
+    updated = session.execute(update(OfferDecline).where(*event, OfferDecline.reason == "")
+                              .values(reason=reason if reason in _DECLINE_REASONS else "other"))
+    if not updated.rowcount and session.exec(select(OfferDecline.id).where(*event)).first() is None:
+        raise herr(404, "Отказ не найден", "Кире ҡағыу табылманы")
+    session.commit()
+    return {"recorded": True}
 
 
 class ArrivedIn(BaseModel):
@@ -1029,11 +1067,9 @@ def arrived(order_id: int, body: ArrivedIn | None = None,
     if lat is None or lng is None:
         try:
             from .. import livepos
-            # Ключ ровно тот, что пишет WS-трек поездки (location.py, livepos_set("order", …)).
-            # Здесь читалось "instant" — ключи разные, позиция всегда None, проверка молча
-            # пропускалась ВСЕГДА. А тела запроса Android не шлёт, значит гео-проверки «Я на
-            # месте» в проде не существовало вовсе (аудит 2026-08-07).
-            pos = livepos.livepos_get("order", order_id)
+            # Общий кэш заказа может ещё содержать точку прежнего назначения.
+            position_kind = livepos.taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns)
+            pos = livepos.livepos_get(position_kind, order_id) if position_kind is not None else None
             if pos and pos.get("ts"):
                 age = (utcnow() - datetime.fromisoformat(pos["ts"])).total_seconds()
                 if 0 <= age <= _ARRIVED_POS_FRESH_SEC:
@@ -1130,6 +1166,7 @@ def wait_for_driver(order_id: int, user: User = Depends(current_user),
     не исключение, а норма: человек получал отказ за 2 секунды и уходил к конкуренту.
     Теперь пассажир ставит заказ в очередь, а фоновый воркер (app/taxi_worker.py) спокойно
     перезапускает поиск до order_wait_max_min минут и пушит, как только машина найдётся."""
+    isv.lock_search_passenger(session, user.id)
     order = _locked_order(session, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
@@ -1140,10 +1177,23 @@ def wait_for_driver(order_id: int, user: User = Depends(current_user),
                    "Машина табылғанға тиклем генә көтөп була")
     if order.fare_consent and json.loads(order.fare_consent).get("discount_released"):
         raise taxi_consent.changed()
+    now = utcnow()
+    # Старый /wait может опоздать даже к моменту, когда новый заказ уже
+    # остался без машины. Будущая запись в календаре не заменяет текущую.
+    newer = select(InstantOrder.id).where(
+        InstantOrder.passenger_id == user.id, InstantOrder.id > order.id,
+        InstantOrder.scheduled_at.is_(None),
+    )
+    if order.scheduled_at is not None and order.searching_at is not None:
+        # У активированного предзаказа ID старше поездок до начала его поиска.
+        newer = newer.where(InstantOrder.created_at >= order.searching_at)
+    if session.exec(select(newer.exists() | isv.other_live_order(user.id, order.id, now))).one():
+        raise herr(409, "У тебя уже есть другой заказ. Проверь поездку.",
+                   "Һинең башҡа заказың бар инде. Сәфәрҙе тикшер.")
     result = session.execute(update(InstantOrder).where(
         InstantOrder.id == order.id, InstantOrder.status == order.status,
         InstantOrder.fare_consent == order.fare_consent,
-    ).values(wait_until=utcnow() + timedelta(minutes=isv.settings.order_wait_max_min)))
+    ).values(wait_until=now + timedelta(minutes=isv.settings.order_wait_max_min)))
     if not result.rowcount:
         raise taxi_consent.changed()
     session.commit()
@@ -1476,11 +1526,7 @@ def cancel(order_id: int, body: CancelIn | None = None, user: User = Depends(cur
     reason = body.reason if body else ""
     order = isv.cancel_order(session, order_id, actor, user.id, reason,
                              max_cancel_fee_kop=body.max_cancel_fee_kop if body else 0)
-    # Права проверены выше, ДО отмены. Водитель, бросивший заказ, может перестать быть его
-    # участником прямо в этом вызове: заказ возвращается в поиск и уходит следующему
-    # (`_reassign_after_driver_cancel`). Ответ на собственный запрос он получить обязан —
-    # тот же случай, что у отказа от оффера, ради которого флаг и заведён.
-    return isv.order_payload(session, order, user, actor_authorized=True)
+    return _after_release(session, order, user)
 
 
 @router.post("/instant/orders/{order_id}/passenger-done")

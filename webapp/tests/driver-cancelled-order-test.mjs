@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { all, bundleComponent, langMock, mount, text } from "./shallow-harness.mjs";
+import { load } from "./fake-react.mjs";
 import {
   canRestoreDriverOrder,
   driverOrderState,
@@ -85,6 +86,18 @@ for (const broken of [null, {}, { ...assigned, status: "unexpected" }]) {
 }
 check(/fetchInstantOrder\(orderId, undefined, generation\)\s*\.then\(\(o\) => \{\s*if \(!alive \|\| getSessionGeneration\(\) !== generation/.test(screen),
   "запоздалый ответ сверяется с поколением сессии после чтения");
+
+const { cancelInstantOrder } = await load('export { cancelInstantOrder } from "./src/api/instant";', [
+  [/\/client$/, `
+    export const apiPost = (path, body, options) => ({path, body, options});
+    export const getAccountSession = () => null, isAccountSession = () => false, apiGet = () => null, apiCommand = () => null;
+  `],
+]);
+const signal = new AbortController().signal;
+const call = await cancelInstantOrder(17, "no_show", "driver-session", signal);
+check(call.path === "/instant/orders/17/cancel" && call.body.reason === "no_show" &&
+  call.options?.oneShot === true && call.options?._generation === "driver-session" && call.options?.signal === signal,
+  "отмена водителя не повторяется при обновлении сессии и ограничена исходным запросом");
 
 const values = new Map([["active", "18"]]);
 const storage = {

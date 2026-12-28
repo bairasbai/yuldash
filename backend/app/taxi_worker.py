@@ -35,7 +35,6 @@ from itertools import zip_longest
 from time import monotonic
 
 from sqlalchemy import func, or_
-from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
@@ -73,11 +72,7 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
     now = utcnow()
     batch_size = 200
     # Занятые не занимают места в пачке. При активации сервис проверит ещё раз.
-    active = aliased(InstantOrder)
-    busy = select(active.id).where(
-        active.passenger_id == InstantOrder.passenger_id,
-        active.status.in_(isv.LIVE_ORDER_STATUSES),
-    ).exists()
+    busy = isv.other_live_order(InstantOrder.passenger_id, InstantOrder.id, now)
     due = select(InstantOrder).where(
         ~busy,
         InstantOrder.status == S.scheduled,
@@ -106,10 +101,12 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
     for o in rows:
         if monotonic() >= deadline:
             break
+        oid = o.id
         try:
             isv.activate_scheduled(session, o, background=True, on_started=done.append)
         except Exception as e:  # noqa: BLE001 — один заказ не должен ронять прогон
-            log.warning(f"[TAXI-WORKER] активация предзаказа #{o.id}: {type(e).__name__}: {e}")
+            session.rollback()
+            log.warning(f"[TAXI-WORKER] активация предзаказа #{oid}: {type(e).__name__}: {e}")
     return done
 
 
@@ -189,8 +186,8 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
     """Пассажир нажал «подождать» (wait_until в будущем) → тихо перезапускаем поиск.
 
     notify=False: пассажир УЖЕ знает, что машин нет — повторять ему «рядом никого» каждые
-    две минуты значит выпросить выключение уведомлений. Нашли водителя → обычный оффер, и
-    пассажир получит нормальный пуш о найденной машине."""
+    две минуты значит выпросить выключение уведомлений. О предложении знает водитель,
+    пассажира уведомляет штатный переход в accepted."""
     now = utcnow()
     gap = timedelta(minutes=settings.order_retry_every_min)
     cutoff = now - gap
@@ -200,6 +197,7 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
             InstantOrder.wait_until != None,            # noqa: E711
             InstantOrder.wait_until > now,
             InstantOrder.status.in_((S.expired, S.searching)),
+            ~isv.other_live_order(InstantOrder.passenger_id, InstantOrder.id, now),
             (InstantOrder.searching_at.is_(None)) | (InstantOrder.searching_at <= cutoff),
         ).order_by(InstantOrder.wait_until, InstantOrder.id).limit(200)
     ).all()
@@ -211,24 +209,14 @@ def retry_waiting_orders(session: Session, dry_run: bool = False) -> list:
         if dry_run:
             retried.append(o.id)
             continue
+        oid = o.id
         try:
-            count_before = len(retried)
-            fresh = isv.start_matching(
+            isv.start_matching(
                 session, o, notify=False, waiting_cutoff=cutoff, on_started=retried.append,
             )
-            if len(retried) > count_before and fresh is not None and fresh.status == S.offered:
-                try:
-                    push_notification(
-                        session, fresh.passenger_id, "taxi",
-                        "Водитель нашёлся 🚕", "Водитель табылды 🚕",
-                        "Мы нашли машину по твоему заказу.",
-                        "Заказың буйынса машина таптыҡ.",
-                        ref_kind="instant", ref_id=fresh.id,
-                    )
-                except Exception:  # noqa: BLE001
-                    pass
         except Exception as e:  # noqa: BLE001
-            log.warning(f"[TAXI-WORKER] перезапуск поиска #{o.id}: {type(e).__name__}: {e}")
+            session.rollback()
+            log.warning(f"[TAXI-WORKER] перезапуск поиска #{oid}: {type(e).__name__}: {e}")
     return retried
 
 

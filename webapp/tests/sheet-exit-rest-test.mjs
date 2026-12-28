@@ -226,7 +226,7 @@ h.setStop = Instant.setStop;
 
 const Taxi = await load(
   "src/screens/InstantOrderScreen.tsx",
-  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {} export const getSessionGeneration=()=>"owner";`]], [...SHEET_EXIT, /\/utils\/format$/])
+  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {} export const getSessionGeneration=()=>"owner", getAccountSession=()=>null;`]], [...SHEET_EXIT, /\/utils\/format$/])
 );
 
 // ---------------------------------------------------------------- 5. код вручения (посылки)

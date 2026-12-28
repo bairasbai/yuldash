@@ -15,12 +15,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { loadTaxiRoute, saveTaxiRoute, discardTaxiRoute } from "../utils/taxiRouteDraft";
 import { classPickupMinutes, pickupObservationRemaining, startPickupObservation } from "../utils/taxiPickupTiming";
 import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
-import { useNavigate, type NavigateFunction } from "react-router-dom";
+import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
 import { taxiCancellation } from "../utils/taxiCancellation";
 import { taxiSosState } from "../utils/sosLink";
-import { ApiError, getSessionGeneration } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
 import {
   fetchTaxiAvailability,
@@ -32,6 +32,7 @@ import {
   createScheduledOrder,
   fetchMyOrders,
   fetchInstantOrder,
+  isPassengerOrderSnapshot,
   ACTIVE_PASSENGER_STATUSES,
   isUnlocked,
   fetchAlternatives,
@@ -54,7 +55,7 @@ import { track } from "../analytics";
 import { SubHeader } from "./ConsentsScreen";
 import WeatherWarningCard, { useRouteWeather } from "../components/WeatherWarningCard";
 import ShareTripCard from "../components/ShareTripCard";
-import TaxiTripActions, { WaitForCarCard } from "../components/TaxiTripActions";
+import TaxiTripActions, { isQueueSnapshot, WaitForCarCard } from "../components/TaxiTripActions";
 import PriceComplaint from "../components/PriceComplaint";
 import PriceFactors from "../components/PriceFactors";
 import TaxiPriceConsent from "../components/TaxiPriceConsent";
@@ -179,6 +180,10 @@ export default function InstantOrderScreen() {
 
   const [order, setOrder] = useState<InstantOrder | null>(null);
   const [ownerGeneration] = useState(getSessionGeneration);
+  const { state } = useLocation();
+  const scheduledOrderId: number | null = state?.generation === ownerGeneration
+    && Number.isSafeInteger(state.scheduledOrderId) && state.scheduledOrderId > 0
+    ? state.scheduledOrderId : null;
   const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
   useLayoutEffect(() => {
     sosTrip.current = view === "tracking" && order && isUnlocked(order.status)
@@ -241,12 +246,25 @@ export default function InstantOrderScreen() {
       }
       // Сначала — есть ли уже живой заказ (восстановление экрана).
       taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
-        .then((list) => {
+        .then(async (list) => {
           if (!current()) return;
           const live = list.find(passengerOrderIsActive);
           if (live) {
             discardTaxiRoute(ownerGeneration, bootRevision);
             setOrder(live);
+            setView("tracking");
+            return;
+          }
+          if (scheduledOrderId !== null) {
+            const owner = getAccountSession();
+            if (!owner || owner.generation !== ownerGeneration) throw new Error("Session changed");
+            const selected = await taxiRequest(signal => fetchInstantOrder(scheduledOrderId, signal, ownerGeneration), controller.signal);
+            if (!current()) return;
+            if (getAccountSession()?.userId !== owner.userId || selected?.id !== scheduledOrderId
+              || !isPassengerOrderSnapshot(selected, owner.userId) || !Number.isFinite(serverMs(selected.scheduled_at))
+              || selected.status === "scheduled") throw new Error("Unexpected scheduled order");
+            if (passengerOrderIsActive(selected)) discardTaxiRoute(ownerGeneration, bootRevision);
+            setOrder(selected);
             setView("tracking");
             return;
           }
@@ -308,7 +326,7 @@ export default function InstantOrderScreen() {
     } else {
       proceed(null);
     }
-  }, [appText, ownerGeneration]);
+  }, [appText, ownerGeneration, scheduledOrderId]);
 
   useEffect(() => {
     boot();
@@ -324,6 +342,7 @@ export default function InstantOrderScreen() {
     applied.current = sequence;
     setOrder(current => {
       if (!current || current.id !== next.id || !canRefreshOrder(current)) return current;
+      if ((current.status === "expired" || current.wait_until) && !isQueueSnapshot(next, current.id)) return current;
       if ((next.reassigns ?? 0) < (current.reassigns ?? 0)) return current;
       return next;
     });
@@ -363,7 +382,7 @@ export default function InstantOrderScreen() {
    * круг поллинга подтянет его сам.
    */
   const refreshOrder = useCallback((confirmedUntil?: string) => {
-    if (!order || ownerGeneration !== getSessionGeneration()) return;
+    if (!order || ownerGeneration !== getSessionGeneration()) return Promise.resolve(false);
     if (confirmedUntil) {
       // POST уже подтвердил очередь. Предыдущий GET не должен отменить это подтверждение.
       applied.current = ++requested.current;
@@ -371,9 +390,18 @@ export default function InstantOrderScreen() {
         ? { ...current, wait_until: confirmedUntil } : current);
     }
     const sequence = ++requested.current;
-    fetchInstantOrder(order.id, undefined, ownerGeneration)
-      .then(o => applyRefresh(o, sequence))
-      .catch(() => {});
+    const queue = order.status === "expired" || !!order.wait_until;
+    const read = (signal?: AbortSignal) => fetchInstantOrder(order.id, signal, ownerGeneration);
+    return (queue ? taxiRequest(read) : read())
+      .then(o => {
+        if (ownerGeneration !== getSessionGeneration() || sequence <= applied.current ||
+            o?.id !== order.id || o.role !== "passenger" || !validTaxiPoints(o) ||
+            (o.reassigns ?? 0) < (order.reassigns ?? 0) ||
+            (queue && !isQueueSnapshot(o, order.id))) return false;
+        applyRefresh(o, sequence);
+        return true;
+      })
+      .catch(() => false);
   }, [order, applyRefresh, ownerGeneration]);
 
   const deadline = order?.status === "expired" ? serverMs(order.wait_until) : 0;
@@ -1473,7 +1501,7 @@ export function TrackingView({
   onCancelled: () => void;
   onNewOrder: () => void;
   /** Перечитать заказ сразу после действия в поездке (смена адреса, остановки, оплата). */
-  onRefresh: (confirmedUntil?: string) => void;
+  onRefresh: (confirmedUntil?: string) => Promise<boolean>;
   onOpenChat: () => void;
 }) {
   const { appText, lang } = useLang();
@@ -1697,7 +1725,7 @@ export function TrackingView({
           {/* Ждать — это ТРЕТИЙ ответ, между «попробовать снова» и «уехать попуткой».
               Ночью в райцентре машины освобождаются через десять минут, и человек
               обычно готов их дождаться, если ему не надо для этого сидеть в экране. */}
-          <WaitForCarCard order={order} waiting={waiting} onWaiting={onRefresh} onCancelled={onCancelled} onNewOrder={onNewOrder} />
+          <WaitForCarCard key={order.id} order={order} waiting={waiting} onWaiting={onRefresh} onClosed={onClosed} onCancelled={onCancelled} onNewOrder={onNewOrder} />
           {/* Машин нет — но в ту же сторону кто-то и так едет. Попутка дешевле
               и часто быстрее, чем ждать такси, которого в селе может не быть вовсе. */}
           <button type="button" className="btn-soft" onClick={() => navigate("/map")}>

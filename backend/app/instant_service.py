@@ -19,7 +19,9 @@ from datetime import datetime, timedelta
 from enum import Enum
 from typing import Callable, Optional
 
-from sqlalchemy import update
+from sqlalchemy import case, update
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from sqlalchemy import func
@@ -2953,10 +2955,10 @@ def _reassign_after_driver_cancel(session: Session, order_id: int,
             r = _redis()
             r.sadd(_tried_key(order_id), int(cancelled_driver_id))
             r.expire(_tried_key(order_id), 3600)
-        except Exception:  # noqa: BLE001 — Redis лёг: хуже, чем «повторно предложим», не будет
+        except Exception:  # noqa: BLE001 — ближайший подбор исключает этого водителя явно
             pass
     _notify_reassign(session, order)
-    return try_offer_next(session, order)
+    return try_offer_next(session, order, withdrawn_driver=cancelled_driver_id)
 
 
 # ============================ Matcher (подбор + офферы) ============================
@@ -3316,6 +3318,24 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True,
 LIVE_ORDER_STATUSES = (S.created, S.searching, S.offered, S.accepted, S.arriving, S.onboard)
 
 
+def lock_search_passenger(session: Session, passenger_id: int) -> None:
+    # NO KEY UPDATE конфликтует с lock_passenger при создании заказа и с таким
+    # же поиском, но не с FK уведомления при accept, уже захватившем заказ.
+    session.exec(select(User.id).where(User.id == passenger_id).with_for_update(key_share=True)).one()
+
+
+def other_live_order(passenger_id, order_id, now: datetime):
+    """Условие SQL для одной строки и для отбора пачки до LIMIT.
+
+    Ожидание машины тоже занимает пассажира, даже между кругами поиска.
+    """
+    other = aliased(InstantOrder)
+    return select(other.id).where(
+        other.passenger_id == passenger_id, other.id != order_id,
+        other.status.in_(LIVE_ORDER_STATUSES) | ((other.status == S.expired) & (other.wait_until > now)),
+    ).exists()
+
+
 def scheduled_price_cap_rub(shown_rub: int) -> Optional[int]:
     """Потолок цены предзаказа: больше этого с человека не берём. None — обещание выключено.
 
@@ -3366,14 +3386,7 @@ def activate_scheduled(session: Session, order: InstantOrder, *,
     #
     # Не отменяем — откладываем: заказ человек сделал сам, и он актуален. Освободится (доехал
     # или отменил) — активируется следующим проходом. Заказы уходят по одному, а не пачкой.
-    busy = session.exec(
-        select(InstantOrder).where(
-            InstantOrder.passenger_id == order.passenger_id,
-            InstantOrder.id != order.id,
-            InstantOrder.status.in_(LIVE_ORDER_STATUSES),
-        ).limit(1)
-    ).first()
-    if busy is not None:
+    if session.exec(select(other_live_order(order.passenger_id, order.id, utcnow()))).one():
         return order   # остаётся scheduled — ждёт своей очереди
     est = estimate(session, (order.from_lat, order.from_lng),
                    (order.to_lat, order.to_lng), order.category or "standard",
@@ -3485,8 +3498,15 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True, *
     раз предлагать заказ ЗА КРУГ». Он копился за всю жизнь заказа, и очередь «подожду машину»
     после 8 суммарных офферов замолкала навсегда — полоска «ищем машину» живая, а сервер уже
     никому не предлагает, даже если свободный водитель стоит в ста метрах."""
+    # Между отбором и стартом предзаказа уже были commit. Снова сериализуем
+    # переход с созданием обычного заказа и /wait, затем проверяем занятость в CAS.
+    resume = scheduled_only or waiting_cutoff is not None
+    if resume:
+        lock_search_passenger(session, order.passenger_id)
     now = utcnow()
     matching = update(InstantOrder).where(InstantOrder.id == order.id)
+    if resume:
+        matching = matching.where(~other_live_order(order.passenger_id, order.id, now))
     if waiting_cutoff is not None:
         # Срок ожидания могли снять после SELECT воркера при создании нового заказа.
         matching = matching.where(
@@ -3512,13 +3532,18 @@ def _offer_version(order: InstantOrder) -> tuple:
 
 
 def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool = True, *,
-                            expected_offer: Optional[tuple] = None) -> InstantOrder:
+                            expected_offer: Optional[tuple] = None,
+                            before_commit: Callable[[], None] | None = None) -> InstantOrder:
     """Оффер отклонён/протух → назад в searching → следующий кандидат.
 
     Условие `status = offered` — то же CAS, что в `start_matching`: без него протухший оффер
     из фоновой пачки воскрешал заказ, который водитель уже принял (заказ отбирался у него
     посреди подачи) или который пассажир уже отменил."""
     driver, offered_at, expires_at = expected_offer or _offer_version(order)
+    now = utcnow()
+    # В очереди начинается новый проход. Просроченный таймер прежнего прохода
+    # не должен отдать эту же машину между подтверждением отказа и подбором.
+    searching_at = case((InstantOrder.wait_until > now, now), else_=InstantOrder.searching_at)
     result = session.execute(
         update(InstantOrder)
         # Пока шёл запрос, тот же заказ могли предложить снова, даже тому же водителю.
@@ -3526,13 +3551,15 @@ def advance_after_no_accept(session: Session, order: InstantOrder, notify: bool 
                InstantOrder.current_offer_driver_id == driver,
                InstantOrder.offered_at == offered_at,
                InstantOrder.offer_expires_at == expires_at)
-        .values(status=S.searching, current_offer_driver_id=None, offer_expires_at=None)
+        .values(status=S.searching, searching_at=searching_at, current_offer_driver_id=None, offer_expires_at=None)
     )
+    if result.rowcount and before_commit is not None:
+        before_commit()
     session.commit()
     order = session.get(InstantOrder, order.id)
     if result.rowcount == 0:
         return order        # заказ уже не в оффере (принят/отменён/закрыт) — не трогаем
-    return try_offer_next(session, order, notify)
+    return try_offer_next(session, order, notify, withdrawn_driver=driver)
 
 
 def reconcile_offer(session: Session, order: InstantOrder) -> InstantOrder:
@@ -3543,25 +3570,46 @@ def reconcile_offer(session: Session, order: InstantOrder) -> InstantOrder:
     return order
 
 
-def decline_offer(session: Session, order_id: int, driver_id: int, reason: str = "") -> InstantOrder:
-    """Водитель отклонил оффер → следующий кандидат. Идемпотентно."""
+def decline_offer(
+    session: Session, order_id: int, driver_id: int, *,
+    offer_expires_at: str | None = None, track_reason: bool = False,
+) -> tuple[InstantOrder, int | None]:
+    """Вернуть результат отказа и ID события, если клиент запросил запись причины."""
     order = session.get(InstantOrder, order_id)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
-    if order.status != S.offered or order.current_offer_driver_id != driver_id:
-        # оффер уже не актуален (принят/протух/отдан другому) — не ошибка
-        return order
-    # Запись причины завершает транзакцию. После неё ORM может вернуть уже новую карточку.
+    current = order.status == S.offered and order.current_offer_driver_id == driver_id
+    if offer_expires_at is not None and (
+        not current or order.offer_expires_at is None or order.offer_expires_at.isoformat() != offer_expires_at
+    ):
+        raise herr(409, "Предложение уже изменилось", "Тәҡдим үҙгәргән инде")
+    if not current:
+        return order, None
+
     expected_offer = _offer_version(order)
-    if reason:
-        # Журнал причин (разбор №2). Пишем ДО перехода, но отдельным try: сорвавшаяся запись
-        # статистики не должна мешать водителю отказаться — отказ важнее аналитики.
+    claimed = False
+    event_id = None
+
+    def remember_decline() -> None:
+        nonlocal claimed, event_id
+        claimed = True
+        if not track_reason:
+            return
+        # Ошибка необязательного журнала не должна откатывать сам отказ.
         try:
-            session.add(OfferDecline(order_id=order_id, driver_id=driver_id, reason=reason[:32]))
-            session.commit()
-        except Exception:  # noqa: BLE001
-            session.rollback()
-    return advance_after_no_accept(session, order, expected_offer=expected_offer)
+            with session.begin_nested():
+                entry = OfferDecline(order_id=order_id, driver_id=driver_id)
+                session.add(entry)
+                session.flush()
+                created_id = entry.id
+        except SQLAlchemyError:
+            return
+        event_id = created_id
+
+    order = advance_after_no_accept(session, order, expected_offer=expected_offer, before_commit=remember_decline)
+    if offer_expires_at is not None and not claimed:
+        raise herr(409, "Предложение уже изменилось", "Тәҡдим үҙгәргән инде")
+    return order, event_id
 
 
 # ============================ Push / приватность ============================

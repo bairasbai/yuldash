@@ -11,6 +11,7 @@
 from datetime import timedelta
 
 import pytest
+from fastapi import HTTPException
 from sqlmodel import Session, select
 
 from app import models as M
@@ -122,6 +123,121 @@ def test_busy_passenger_cannot_fill_entire_scheduled_batch(client, user_factory)
         chosen = tw.activate_due_scheduled(session, dry_run=True)
         assert ready.id in chosen
         assert not any(session.get(M.InstantOrder, oid).passenger_id == busy for oid in chosen)
+
+
+def test_future_schedule_does_not_block_current_wait(client, user_factory):
+    pax = user_factory("CurrentWaitBeforeFutureRide")
+    oid = _order(pax["id"], status=S.expired)
+    _order(pax["id"], status=S.scheduled, scheduled_at=utcnow() + timedelta(days=1))
+    path = f"/instant/orders/{oid}"
+    assert client.post(path + "/wait", headers=pax["auth"]).status_code == 200
+    assert client.post(path + "/cancel", headers=pax["auth"]).status_code == 200
+
+
+def test_activated_schedule_can_wait_after_an_intervening_finished_trip(client, user_factory):
+    pax = user_factory("ScheduledBeforeFinishedTrip")
+    now = utcnow()
+    oid = _order(pax["id"], status=S.scheduled, scheduled_at=now - timedelta(minutes=1),
+                 created_at=now - timedelta(days=1))
+    _order(pax["id"], status=S.done, created_at=now - timedelta(hours=1))
+    activated = client.post(f"/instant/scheduled/{oid}/activate", headers=pax["auth"])
+    assert activated.status_code == 200 and activated.json()["status"] == "expired"
+    path = f"/instant/orders/{oid}"
+    waiting = client.post(path + "/wait", headers=pax["auth"])
+    assert waiting.status_code == 200 and waiting.json()["wait_until"]
+    assert client.post(path + "/cancel", headers=pax["auth"]).status_code == 200
+
+
+def test_wait_queue_defers_schedule_in_worker_and_api(client, user_factory):
+    pax = user_factory("WaitingBeforeSchedule")
+    due = utcnow() - timedelta(minutes=2)
+    oid = _order(pax["id"], status=S.scheduled, scheduled_at=due)
+    wait = _order(pax["id"], status=S.expired, wait_until=utcnow() + timedelta(minutes=5))
+    with Session(engine) as s:
+        assert oid not in tw.activate_due_scheduled(s, dry_run=True)
+    r = client.post(f"/instant/scheduled/{oid}/activate", headers=pax["auth"])
+    assert r.status_code == 200 and r.json()["status"] == "scheduled"
+    assert client.post(f"/instant/orders/{wait}/cancel", headers=pax["auth"]).status_code == 200
+    with Session(engine) as s:
+        assert oid in tw.activate_due_scheduled(s)
+
+
+@pytest.mark.parametrize("source", ["wait", "schedule"])
+def test_matching_rechecks_busy_after_selection(client, user_factory, source):
+    passenger = user_factory("PassengerOccupiedAfterSelection")["id"]
+    cutoff = utcnow() - timedelta(minutes=2)
+    waiting = source == "wait"
+    oid = _order(passenger, status=S.expired if waiting else S.scheduled,
+                 wait_until=utcnow() + timedelta(minutes=5) if waiting else None)
+    with Session(engine) as session:
+        stale = session.get(M.InstantOrder, oid)
+        active = _order(passenger, status=S.accepted)
+        started = []
+        result = tw.isv.start_matching(session, stale, scheduled_only=not waiting,
+                                       waiting_cutoff=cutoff if waiting else None, on_started=started.append)
+        assert not started and not result.retry_count
+        assert result.status == (S.expired if waiting else S.scheduled)
+        assert session.get(M.InstantOrder, active).status == S.accepted
+        result.wait_until = None
+        result.status = session.get(M.InstantOrder, active).status = S.cancelled
+        session.commit()
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Нужны блокировки PostgreSQL")
+@pytest.mark.parametrize("source", ["wait", "retry", "schedule"])
+def test_pg_passenger_lock_serializes_search_with_new_order(client, user_factory, source):
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic, sleep
+
+    from sqlalchemy import text
+
+    from app import taxi_attempts
+
+    passenger = user_factory("QueuedWhileOrdering")
+    owner = passenger["id"]
+    initial = S.scheduled if source == "schedule" else S.expired
+    until = utcnow() + timedelta(minutes=5) if source == "retry" else None
+    oid = _order(owner, status=initial, wait_until=until)
+
+    def resume():
+        if source == "wait":
+            return client.post(f"/instant/orders/{oid}/wait", headers=passenger["auth"]).status_code
+        with Session(engine) as worker:
+            started = []
+            tw.isv.start_matching(worker, worker.get(M.InstantOrder, oid),
+                                  scheduled_only=source == "schedule",
+                                  waiting_cutoff=utcnow() if source == "retry" else None,
+                                  on_started=started.append)
+            return started
+
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as creation:
+        taxi_attempts.lock_passenger(creation, owner)
+        locker = creation.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        new = M.InstantOrder(passenger_id=owner, status=S.created)
+        creation.add(new)
+        creation.flush()
+        pending = pool.submit(resume)
+        try:
+            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as monitor:
+                deadline = monotonic() + 8
+                while monotonic() < deadline:
+                    if monitor.execute(text(
+                        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE :locker = ANY(pg_blocking_pids(pid)))"
+                    ), {"locker": locker}).scalar_one():
+                        break
+                    assert not pending.done(), "поиск обошёл блокировку пассажира"
+                    sleep(0.02)
+                else:
+                    pytest.fail("PostgreSQL не подтвердил ожидание блокировки пассажира")
+        finally:
+            creation.commit()
+        assert pending.result(timeout=10) == (409 if source == "wait" else [])
+        old = creation.get(M.InstantOrder, oid)
+        assert old.status == initial and old.wait_until == until and not old.retry_count
+        assert new.status == S.created
+        old.wait_until = None
+        old.status = new.status = S.cancelled
+        creation.commit()
 
 
 @pytest.mark.parametrize("final", [S.expired, S.cancelled, S.searching])
@@ -344,24 +460,28 @@ def test_late_timeout_does_not_discard_replaced_offer(client, user_factory, monk
         assert _get(oid).current_offer_driver_id == (other if change == "driver" else first)
 
 
-def test_decline_reason_commit_cannot_clear_another_drivers_offer(client, user_factory, monkeypatch):
+def test_decline_cannot_clear_or_record_a_concurrently_replaced_offer(client, user_factory, monkeypatch):
     first = user_factory("OfferA", role=M.UserRole.driver)["id"]
     second = user_factory("OfferB", role=M.UserRole.driver)["id"]
+    expires = utcnow() + timedelta(minutes=1)
     oid = _order(user_factory("OwnerAB")["id"], status=S.offered, current_offer_driver_id=first,
-                 offered_at=utcnow(), offer_expires_at=utcnow() + timedelta(minutes=1))
+                 offered_at=utcnow(), offer_expires_at=expires)
+    advance = tw.isv.advance_after_no_accept
+
+    def replace_before_claim(session, order, **kwargs):
+        with Session(engine) as other:
+            other.get(M.InstantOrder, oid).current_offer_driver_id = second
+            other.commit()
+        return advance(session, order, **kwargs)
+
+    monkeypatch.setattr(tw.isv, "advance_after_no_accept", replace_before_claim)
     with Session(engine) as session:
-        commit = session.commit
-
-        def replace_then_commit():
-            monkeypatch.setattr(session, "commit", commit)
-            with Session(engine) as other:
-                other.get(M.InstantOrder, oid).current_offer_driver_id = second
-                other.commit()
-            commit()
-
-        monkeypatch.setattr(session, "commit", replace_then_commit)
-        result = tw.isv.decline_offer(session, oid, first, "far")
+        with pytest.raises(HTTPException) as stale:
+            tw.isv.decline_offer(session, oid, first, offer_expires_at=expires.isoformat(), track_reason=True)
+        assert stale.value.status_code == 409
+        result = session.get(M.InstantOrder, oid)
         assert result.status == S.offered and result.current_offer_driver_id == second
+        assert session.exec(select(M.OfferDecline).where(M.OfferDecline.order_id == oid)).first() is None
 
 
 @pytest.mark.parametrize("extend", [True, False])
