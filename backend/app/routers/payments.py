@@ -113,21 +113,21 @@ def boost_plans():
 
 
 def _reuse_fresh_pending(session: Session, method: str, *identity: ColumnElement[bool]) -> Payment | None:
-    """Reuse fresh invoices only within their method. Old pending ones can still settle."""
+    """Reuse only fresh, compatible invoices. Any pending invoice may still settle."""
     incompatible = Payment.method != method
     if method == "sbp_manual":
         incompatible = or_(incompatible, Payment.provider_id != "")
     fresh_since = utcnow() - timedelta(minutes=BOOST_PENDING_REUSE_MIN)
+    needs_review = or_(incompatible, Payment.created_at < fresh_since)
     entry = session.exec(
-        select(Payment, incompatible.label("incompatible_method")).where(
+        select(Payment, needs_review.label("needs_review")).where(
             *identity, Payment.status == "pending",
-            or_(incompatible, Payment.created_at >= fresh_since),
-        ).order_by(incompatible.desc(), Payment.id.desc()).limit(1)
+        ).order_by(needs_review.desc(), Payment.id.desc()).limit(1)
     ).first()
     if entry is None:
         return None
-    payment, wrong_method = entry
-    if wrong_method:
+    payment, review_required = entry
+    if review_required:
         raise herr(
             409,
             f"Платёж №{payment.id} ещё не подтверждён. Проверь его в банке или обратись в поддержку.",

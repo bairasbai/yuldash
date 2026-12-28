@@ -224,10 +224,17 @@ def test_invoice_method_is_committed_before_payment_handoff(
     ("/donate", "donate", {"amount": 50}),
     ("/support/donate", "support", {"amount_kop": 5000}),
 ])
-@pytest.mark.parametrize(("old_method", "new_method"), [("sbp_manual", "yookassa"), ("yookassa", "sbp_manual")])
-@pytest.mark.parametrize("minutes_old", [3, 31])
+@pytest.mark.parametrize(("old_method", "new_method", "minutes_old", "missing_provider_id"), [
+    ("sbp_manual", "yookassa", 3, False),
+    ("yookassa", "sbp_manual", 3, False),
+    ("sbp_manual", "yookassa", 31, False),
+    ("yookassa", "sbp_manual", 31, False),
+    ("sbp_manual", "sbp_manual", 31, False),
+    ("yookassa", "yookassa", 31, False),
+    ("yookassa", "yookassa", 31, True),
+])
 def test_existing_invoice_keeps_its_method_and_is_not_duplicated(
-    client, user_factory, monkeypatch, path, purpose, body, old_method, new_method, minutes_old,
+    client, user_factory, monkeypatch, path, purpose, body, old_method, new_method, minutes_old, missing_provider_id,
 ):
     payer = user_factory("ProviderSwitch", role=UserRole.driver)
     body = dict(body)
@@ -256,6 +263,8 @@ def test_existing_invoice_keeps_its_method_and_is_not_duplicated(
     with Session(engine) as session:
         row = session.get(Payment, payment_id)
         row.created_at = utcnow() - timedelta(minutes=minutes_old)
+        if missing_provider_id:
+            row.provider_id = ""  # An online payment could have been created before the response was lost.
         session.add(row)
         session.commit()
         initial_identity = (row.id, row.method, row.provider_id, row.status)
@@ -284,8 +293,13 @@ def test_existing_invoice_keeps_its_method_and_is_not_duplicated(
     assert after_close.json()["payment_id"] != payment_id
     assert len(handoffs) == 2
 
-@pytest.mark.parametrize(("method", "provider_id"), [("", ""), ("yookassa", ""), ("sbp_manual", "online-fixture")])
-def test_older_incompatible_invoice_blocks_even_with_a_newer_matching_invoice(
+@pytest.mark.parametrize(("method", "provider_id"), [
+    ("", ""),
+    ("yookassa", ""),
+    ("sbp_manual", "online-fixture"),
+    ("sbp_manual", ""),
+])
+def test_older_unresolved_invoice_blocks_even_with_a_newer_matching_invoice(
     client, user_factory, monkeypatch, method, provider_id,
 ):
     payer = user_factory("MixedInvoiceMethods")
