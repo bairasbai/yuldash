@@ -513,21 +513,48 @@ class TaxiDriverJourneyTest {
         assertTrue(declines.single().getBoolean("track_reason"))
     }
 
-    @Test fun declineAutoSkipsExpiredVersionOnlyOnceAndIgnoresMissingDeadline() {
+    @Test fun expiredOrMissingOfferDoesNotShowOrSendDecline() {
         val old = "2020-05-06T10:11:12.123456"
         val polls = AtomicInteger()
+        val releaseExpired = CountDownLatch(1)
+        val releaseCurrent = CountDownLatch(1)
         offerReply = {
             val incoming = JSONObject(order())
-            if (polls.incrementAndGet() == 1) incoming.remove("offer_expires_at")
-            else incoming.put("offer_expires_at", old)
+            when (polls.incrementAndGet()) {
+                1 -> incoming.remove("offer_expires_at")
+                2 -> {
+                    check(releaseExpired.await(15, TimeUnit.SECONDS))
+                    incoming.put("offer_expires_at", old)
+                }
+                3, 4 -> incoming.put("offer_expires_at", old)
+                else -> check(releaseCurrent.await(15, TimeUnit.SECONDS))
+            }
             json("""{"offer":$incoming}""")
         }
-        mount()
-        advanceUntil { polls.get() >= 4 }
-        compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
-        assertEquals(listOf("decline"), writes.toList())
-        assertEquals(old, declines.single().getString("offer_expires_at"))
-        assertFalse(declines.single().getBoolean("track_reason"))
+
+        fun assertNoOfferOrDecline() {
+            compose.onNodeWithText("Входящий заказ").assertDoesNotExist()
+            compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+            assertTrue(writes.isEmpty())
+            assertTrue(declines.isEmpty())
+        }
+
+        try {
+            mount()
+            advanceUntil { polls.get() >= 2 }
+            assertNoOfferOrDecline()
+
+            releaseExpired.countDown()
+            advanceUntil { polls.get() >= 5 }
+            assertNoOfferOrDecline()
+
+            releaseCurrent.countDown()
+            advanceUntil { compose.onAllNodesWithText("Принять").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Принять").assertIsEnabled()
+        } finally {
+            releaseExpired.countDown()
+            releaseCurrent.countDown()
+        }
     }
 
     @Test fun declineLateResponseCannotReplaceReofferedOrderOrItsReason() {
