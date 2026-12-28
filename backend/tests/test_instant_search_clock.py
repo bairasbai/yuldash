@@ -51,11 +51,20 @@ def test_get_order_keeps_clocks(client, user_factory):
     assert got.json()["created_at"] == o["created_at"]
 
 
-def test_created_at_survives_search_restart(client, user_factory):
+def test_created_at_survives_search_restart(client, user_factory, request):
     """Очередь «рядом никого»: воркер перезапускает подбор. Пассажир ждёт с самого начала,
     поэтому created_at обязан остаться прежним, а searching_at — сдвинуться."""
     pax = user_factory("ClockRetry")
     o = _create(client, pax)
+
+    def clear_wait():
+        with Session(engine) as session:
+            order = session.get(InstantOrder, o["id"])
+            order.wait_until = None
+            session.commit()
+
+    # Чужие проверки не должны подбирать водителя синтетическому заказу часов.
+    request.addfinalizer(clear_wait)
     now = utcnow()
     first_round = now - timedelta(minutes=taxi_worker.settings.order_retry_every_min + 1)
     with Session(engine) as s:
