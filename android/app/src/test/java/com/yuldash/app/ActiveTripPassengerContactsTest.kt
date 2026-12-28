@@ -379,7 +379,7 @@ class ActiveTripPassengerContactsTest {
         compose.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 BookingMeetingActions(d, busy = busy.value, error = error.value,
-                    onPropose = { kind, point, onSaved ->
+                    onPropose = { kind, point, onSaved, _ ->
                         assertEquals("dropoff", kind); sent = point; saved = onSaved; busy.value = true
                     }, onWithdraw = {})
             }
