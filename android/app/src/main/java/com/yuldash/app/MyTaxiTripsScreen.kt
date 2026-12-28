@@ -9,7 +9,11 @@ package com.yuldash.app
 // Что показываем: завершённые и отменённые заказы сверху вниз, с датой, маршрутом и суммой.
 // Тап по завершённой → чек. Все состояния (загрузка / пусто / ошибка) + обновление жестом.
 
+import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,9 +30,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LocalTaxi
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -36,18 +43,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
+import kotlinx.coroutines.launch
 
 /**
  * История поездок пассажира на такси.
@@ -56,6 +71,12 @@ import com.yuldash.app.data.InstantOrderDto
  */
 @Composable
 internal fun MyTaxiTripsScreen(onBack: () -> Unit, onOpenReceipt: (Int) -> Unit) {
+    val generation by ApiClient.sessionChanges.collectAsState()
+    key(generation) { MyTaxiTripsContent(generation, onBack, onOpenReceipt) }
+}
+
+@Composable
+private fun MyTaxiTripsContent(generation: Long, onBack: () -> Unit, onOpenReceipt: (Int) -> Unit) {
     var orders by remember { mutableStateOf<List<InstantOrderDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf(false) }
@@ -63,7 +84,7 @@ internal fun MyTaxiTripsScreen(onBack: () -> Unit, onOpenReceipt: (Int) -> Unit)
 
     LaunchedEffect(reload) {
         loading = true
-        ApiClient.getMyInstantOrders(limit = 50)
+        ApiClient.getMyInstantOrders(limit = 50, expectedGeneration = generation)
             .onSuccess { list ->
                 // Показываем только завершённое: активный заказ живёт на своём экране,
                 // здесь он бы сбивал с толку («поездка идёт, а я в истории»).
@@ -114,6 +135,7 @@ internal fun MyTaxiTripsScreen(onBack: () -> Unit, onOpenReceipt: (Int) -> Unit)
                     else -> items(orders, key = { it.id }) { o ->
                         TaxiTripHistoryCard(
                             order = o,
+                            generation = generation,
                             onClick = { if (o.status == "done") onOpenReceipt(o.id) },
                         )
                     }
@@ -137,7 +159,7 @@ internal fun rememberTaxiQueueActive(waitUntil: String?): Boolean {
 
 /** Карточка одной поездки: дата, маршрут, сумма. Завершённая — открывает чек. */
 @Composable
-private fun TaxiTripHistoryCard(order: InstantOrderDto, onClick: () -> Unit) {
+private fun TaxiTripHistoryCard(order: InstantOrderDto, generation: Long, onClick: () -> Unit) {
     val done = order.status == "done"
     val waiting = order.status == "expired" && rememberTaxiQueueActive(order.waitUntil)
     val systemTimeout = order.status == "expired" &&
@@ -220,7 +242,7 @@ private fun TaxiTripHistoryCard(order: InstantOrderDto, onClick: () -> Unit) {
                     }
                 }
                 AnimatedVisibility(visible = open) {
-                    InstantRateAndReport(order = order, isDriver = order.role == "driver")
+                    TaxiHistoryRating(order, generation)
                 }
             }
         }
@@ -251,4 +273,165 @@ private fun tripDayLabel(iso: String?): String {
         c.get(java.util.Calendar.YEAR),
         c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE),
     )
+}
+
+@Composable
+private fun TaxiHistoryRating(order: InstantOrderDto, generation: Long) {
+    val isDriver = order.role == "driver"
+    val isCurrent = LocalTaxiCompletionActive.current
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    var stars by remember(order.id, order.myStars) { mutableIntStateOf(order.myStars) }
+    var sending by remember(order.id) { mutableStateOf(false) }
+    var showReport by remember(order.id) { mutableStateOf(false) }
+    val thanksMsg = appText("Спасибо за оценку!", "Баһа өсөн рәхмәт!")
+    val rateFail = appText("Не получилось оценить. Проверь сеть.", "Баһалап булманы. Селтәрҙе тикшер.")
+    val sentMsg = appText("Жалоба отправлена. Спасибо, разберёмся.", "Ялыу ебәрелде. Рәхмәт, тикшерербеҙ.")
+    val sendFail = appText("Не удалось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер.")
+    Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                if (isDriver) appText("Как прошла поездка с пассажиром?", "Пассажир менән сәфәр нисек үтте?")
+                else appText("Как прошла поездка?", "Сәфәр нисек үтте?"),
+                color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                (1..5).forEach { n ->
+                    val filled = n <= stars
+                    val scale by animateFloatAsState(if (filled) 1f else 0.86f, label = "star$n")
+                    val starCd = starsText(n)
+                    // Тач-цель ≥48dp (иконка визуально 40dp внутри), анимация масштаба сохранена.
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(enabled = order.canRate && !sending) {
+                                if (sending || !isCurrent(order.id)) return@clickable
+                                sending = true
+                                scope.launch {
+                                    val result = ApiClient.rateInstantOrder(order.id, n, expectedGeneration = generation, expectedRole = order.role)
+                                    sending = false
+                                    if (!isCurrent(order.id) || !ApiClient.isCurrentSession(generation)) return@launch
+                                    result.onSuccess {
+                                        stars = n
+                                        Toast.makeText(ctx, thanksMsg, Toast.LENGTH_SHORT).show()
+                                    }.onFailure { Toast.makeText(ctx, serverSaid(it, rateFail), Toast.LENGTH_LONG).show() }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Default.Star,
+                            contentDescription = starCd,
+                            tint = if (filled) CanonStar else CanonMuted,
+                            modifier = Modifier.size(40.dp).graphicsLayer { scaleX = scale; scaleY = scale },
+                        )
+                    }
+                }
+            }
+            Text(
+                appText("Оценка анонимна — видно только средний рейтинг.", "Баһа аноним — тик уртаса рейтинг күренә."),
+                color = CanonMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
+            )
+            // «Рәхмәт» — сразу здесь, а не только в чеке: до чека нужно догадаться, а сказать
+            // спасибо хочется в ту же минуту. Денег не двигаем: это жест, а не чаевые, и кнопки
+            // с суммой у нас нет намеренно — платёж идёт мимо приложения, и такая кнопка врала бы.
+            if (!isDriver) InstantThanksRow(orderId = order.id, generation = generation)
+            TextButton(onClick = { showReport = true }) {
+                Text(
+                    if (isDriver) appText("Пожаловаться на пассажира", "Пассажирға ялыу")
+                    else appText("Пожаловаться на водителя", "Йөрөтөүсегә ялыу"),
+                    color = CanonMuted, fontSize = 14.sp,
+                )
+            }
+        }
+    }
+    if (showReport) {
+        ReportCategoryDialog(
+            title = if (isDriver) appText("Жалоба на пассажира", "Пассажирға ялыу")
+            else appText("Жалоба на водителя", "Йөрөтөүсегә ялыу"),
+            categories = if (isDriver) reportCategoriesPassenger() else reportCategoriesDriver(),
+            onDismiss = { showReport = false },
+            onSend = { category, details ->
+                showReport = false
+                scope.launch {
+                    if (!isCurrent(order.id)) return@launch
+                    ApiClient.reportUser(reason = details, category = category, orderId = order.id, expectedGeneration = generation)
+                        .onSuccess { Toast.makeText(ctx, sentMsg, Toast.LENGTH_SHORT).show() }
+                        .onFailure { Toast.makeText(ctx, serverSaid(it, sendFail), Toast.LENGTH_LONG).show() }
+                }
+            },
+        )
+    }
+}
+
+/**
+ * «Сказать рәхмәт» водителю — строкой на экране завершения.
+ *
+ * Механизм существовал давно: ручка на сервере, метод в клиенте, кнопка в чеке. Но чек человек
+ * открывает редко — сначала надо догадаться, что он есть. Тёплое спасибо жило за двумя тапами
+ * от той минуты, когда его хочется сказать.
+ *
+ * Это же и наш ответ чаевым: кнопки с суммой у нас нет намеренно — платёж идёт мимо приложения,
+ * и такая кнопка врала бы. Жест ничего не стоит и до водителя доходит.
+ */
+@Composable
+private fun InstantThanksRow(orderId: Int, generation: Long) {
+    val isCurrent = LocalTaxiCompletionActive.current
+    val scope = rememberCoroutineScope()
+    var thanked by remember(orderId) { mutableStateOf(false) }
+    var busy by remember(orderId) { mutableStateOf(false) }
+    // Спрашиваем сервер, не благодарил ли он уже: предлагать второй раз то, что человек
+    // сделал минуту назад, — мелкая, но обидная небрежность.
+    LaunchedEffect(orderId) {
+        ApiClient.getInstantTipInfo(orderId, expectedGeneration = generation).onSuccess { thanked = it.alreadyThanked }
+    }
+    Surface(
+        onClick = {
+            if (thanked || busy || !isCurrent(orderId)) return@Surface
+            busy = true
+            scope.launch {
+                ApiClient.sayInstantThanks(orderId, expectedGeneration = generation).onSuccess { thanked = true }
+                busy = false
+            }
+        },
+        color = if (thanked) CanonMint else CanonBg,
+        shape = CanonItemShape,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        // По центру, как и всё в карточке оценки: заголовок, звёзды, подпись и «пожаловаться»
+        // центрированы, и один блок, прижатый влево, ломал ось — глаз спотыкался именно
+        // на нём, хотя виноват был не он, а разнобой.
+        Column(
+            Modifier.fillMaxWidth().padding(CanonSpace.md).heightIn(min = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(CanonSpace.xs),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+            ) {
+                // Одно сердце, а не два: рядом с иконкой стояло ещё и эмодзи в тексте.
+                Icon(
+                    Icons.Default.Favorite,
+                    contentDescription = null,
+                    tint = CanonGreen2,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    if (thanked) appText("«Рәхмәт» сказан", "Рәхмәт әйтелде")
+                    else appText("Понравилось? Скажи «рәхмәт»", "Оҡшанымы? Рәхмәт әйт"),
+                    style = CanonBodyStrong,
+                    color = CanonText,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Text(
+                if (thanked) appText("Водитель это увидит", "Йөрөтөүсе быны күрер")
+                else appText("Тёплое спасибо водителю — без денег", "Йөрөтөүсегә йылы рәхмәт — аҡсаһыҙ"),
+                style = CanonCaption,
+                color = CanonMuted,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
 }

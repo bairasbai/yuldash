@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -15,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
 
 /**
  * Сетевой слой `ApiClient`: группа ТАКСИ (instant) и КУРЬЕР/ПОСЫЛКИ — на локальном MockWebServer.
@@ -52,6 +54,129 @@ class ApiClientTaxiCourierTest {
     }
 
     private fun json(body: String) = MockResponse().setResponseCode(200).setBody(body)
+
+    @Test
+    fun taxiReceiptChecksTheAuthoritativeMinorUnitTotal() = runBlocking {
+        val cases = listOf(
+            """"amount":188""" to 18800,
+            """"amount":21474836""" to 2147483600,
+            """"amount":21474837""" to null,
+            """"amount_kop":0,"amount":99""" to 0,
+            """"amount_kop":2147483647""" to Int.MAX_VALUE,
+            """"amount_kop":2147483648,"amount":99""" to null,
+            """"amount_kop":null,"amount":99""" to null,
+            """"amount_kop":"18850","amount":99""" to null,
+            """"amount_kop":188.5,"amount":99""" to null,
+            """"amount_kop":-1,"amount":99""" to null,
+        )
+        for ((fields, expected) in cases) {
+            server.enqueue(json("""{"order_id":71,"role":"passenger",$fields}"""))
+            val result = ApiClient.getInstantReceipt(orderId = 71)
+            if (expected == null) {
+                assertTrue("Receipt must reject $fields", result.isFailure)
+            } else {
+                assertEquals(fields, expected, result.getOrThrow().amountKop)
+            }
+            assertEquals("/instant/orders/71/receipt", server.takeRequest().path)
+        }
+    }
+
+    @Test fun taxiRatingLostReplyReadsTheSameOrderWithoutRepeatingTheWrite() = runBlocking {
+        for (role in listOf("passenger", "driver")) {
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(json("""{"order_id":71,"role":"$role","amount_kop":35050,"my_stars":4,"my_rating_tags":"safe"}"""))
+            assertTrue(ApiClient.rateInstantOrder(71, 4, "safe", expectedRole = role).isSuccess)
+            val post = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            val read = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("POST", post.method)
+            assertEquals("/instant/orders/71/rate", post.path)
+            assertEquals("GET", read.method)
+            assertEquals("/instant/orders/71/receipt", read.path)
+            assertEquals(post.getHeader("Authorization"), read.getHeader("Authorization"))
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun taxiRatingReconciliationRejectsUnrelatedOrMalformedReceipt() = runBlocking {
+        for ((confirmed, order, role, stars, tags) in listOf(
+            listOf("false", "72", "driver", "4", "safe"),
+            listOf("false", "71.5", "driver", "4", "safe"),
+            listOf("false", "\"71\"", "driver", "4", "safe"),
+            listOf("false", "71", "guest", "4", "safe"),
+            listOf("false", "71", "passenger", "4", "safe"),
+            listOf("false", "71", "driver", "3", "safe"),
+            listOf("false", "71", "driver", "\"4\"", "safe"),
+            listOf("false", "71", "driver", "4", "clean"),
+            listOf("true", "71", "driver", "4", "safe"),
+        )) {
+            server.enqueue(MockResponse().setResponseCode(500))
+            server.enqueue(json("""{"order_id":$order,"role":"$role","amount_kop":35050,"my_stars":$stars,"my_rating_tags":"$tags"}"""))
+            assertEquals(confirmed.toBoolean(), ApiClient.rateInstantOrder(71, 4, "safe", expectedRole = "driver").isSuccess)
+        }
+        assertEquals(18, server.requestCount)
+    }
+
+    @Test fun taxiRatingKeepsExistingTagsOnStarsOnlyUpdateAndNeverReadsAfterDenial() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(json("""{"order_id":71,"role":"passenger","amount_kop":35050,"my_stars":4,"my_rating_tags":"polite"}"""))
+        assertTrue(ApiClient.rateInstantOrder(71, 4).isSuccess)
+        server.enqueue(MockResponse().setResponseCode(403))
+        assertTrue(ApiClient.rateInstantOrder(71, 4).isFailure)
+
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun taxiRatingRefreshesExpiredLoginThenReconcilesAResponseLostAfterTheWrite() = runBlocking {
+        val oldAccess = "header.eyJzdWIiOiIxMSJ9.old"
+        val newAccess = "header.eyJzdWIiOiIxMSJ9.new"
+        server.enqueue(json("""{"access_token":"$oldAccess","refresh_token":"fixture-old"}"""))
+        assertTrue(ApiClient.verifyCode("+79990000001", "1234", "Пассажир стенда").isSuccess)
+        assertEquals("/auth/verify", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        val owner = ApiClient.queueSessionGeneration()
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(json("""{"access_token":"$newAccess","refresh_token":"fixture-new"}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(json("""{"order_id":71,"role":"passenger","amount_kop":35050,"my_stars":5}"""))
+
+        assertTrue(ApiClient.rateInstantOrder(71, 5, expectedGeneration = owner, expectedRole = "passenger").isSuccess)
+        val denied = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        val refresh = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        val written = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        val confirmed = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals(listOf("/instant/orders/71/rate", "/auth/refresh", "/instant/orders/71/rate", "/instant/orders/71/receipt"),
+            listOf(denied.path, refresh.path, written.path, confirmed.path))
+        assertEquals("Bearer $oldAccess", denied.getHeader("Authorization"))
+        assertEquals("Bearer $newAccess", written.getHeader("Authorization"))
+        assertEquals("Bearer $newAccess", confirmed.getHeader("Authorization"))
+        assertEquals(owner, ApiClient.queueSessionGeneration())
+        assertEquals(5, server.requestCount)
+    }
+
+    @Test fun taxiRatingReceiptKeepsItsNetworkRetryLimitAfterLoginRefresh() = runBlocking {
+        val oldAccess = "header.eyJzdWIiOiIxMSJ9.old"
+        val newAccess = "header.eyJzdWIiOiIxMSJ9.new"
+        server.enqueue(json("""{"access_token":"$oldAccess","refresh_token":"fixture-old"}"""))
+        assertTrue(ApiClient.verifyCode("+79990000001", "1234", "Пассажир стенда").isSuccess)
+        assertEquals("/auth/verify", server.takeRequest(2, TimeUnit.SECONDS)?.path)
+        val owner = ApiClient.queueSessionGeneration()
+
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(MockResponse().setResponseCode(401))
+        server.enqueue(json("""{"access_token":"$newAccess","refresh_token":"fixture-new"}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(json("""{"order_id":71,"role":"passenger","amount_kop":35050,"my_stars":5}"""))
+
+        assertTrue(ApiClient.rateInstantOrder(71, 5, expectedGeneration = owner, expectedRole = "passenger").isFailure)
+        val requests = List(4) { checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)) }
+        assertEquals(
+            listOf("/instant/orders/71/rate", "/instant/orders/71/receipt", "/auth/refresh", "/instant/orders/71/receipt"),
+            requests.map { it.path },
+        )
+        assertEquals("Bearer $oldAccess", requests[1].getHeader("Authorization"))
+        assertEquals("Bearer $newAccess", requests[3].getHeader("Authorization"))
+        assertEquals(5, server.requestCount)
+    }
 
     @Test
     fun taxiRestoreDistinguishesEmptyListFromUnreadableOrder() = runBlocking {

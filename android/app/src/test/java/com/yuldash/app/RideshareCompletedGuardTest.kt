@@ -50,9 +50,11 @@ class RideshareCompletedGuardTest {
 
     @Test
     fun `receipt restores only own rating and counterparty`() {
-        val api = source("data/ApiClient.kt")
-        assertTrue(api.contains("counterpartyName = o.optString(\"counterparty_name\")"))
-        assertTrue(api.contains("myStars = o.optInt(\"my_stars\")"))
-        assertTrue(api.contains("myRatingTags = o.optString(\"my_rating_tags\")"))
+        val receipt = source("data/TripReceipt.kt")
+        assertTrue(source("data/ApiClient.kt").contains("OfflineTripSnapshotHooks.receipt(bookingId, expectedGeneration)"))
+        assertTrue(source("data/OfflineTripSnapshotHooks.kt").contains("parseTripReceiptDto(it, startedElapsedMs)"))
+        assertTrue(receipt.contains("counterpartyName = o.optString(\"counterparty_name\")"))
+        assertTrue(receipt.contains("myStars = o.optInt(\"my_stars\")"))
+        assertTrue(receipt.contains("myRatingTags = o.optString(\"my_rating_tags\")"))
     }
 }

@@ -35,13 +35,13 @@ class TaxiDriverCompletedGuardTest {
     @Test
     fun `rating tags receipt unpaid and real shift exit stay wired`() {
         val completed = source("TaxiDriverCompletedScreen.kt")
-        assertTrue(completed.contains("ApiClient.rateInstantOrder(id, stars, tags)"))
+        assertTrue(completed.contains("""ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation, expectedRole = "driver")"""))
         assertTrue(completed.contains("selectedTags.joinToString(\",\")"))
         assertTrue(completed.contains("TaxiDriverRatingTag(\"ontime\""))
         assertTrue(completed.contains("TaxiDriverRatingTag(\"unsafe\""))
         assertTrue(completed.contains("UnpaidReportButton(orderId = order.id)"))
         assertTrue(completed.contains("Подтвердить наличные, маршрут и помощь"))
-        assertTrue(completed.contains("ApiClient.setOnline(false)"))
+        assertTrue(completed.contains("ApiClient.setOnline(false, owner = generation)"))
         assertTrue(completed.contains("Вернуться на линию"))
         assertTrue(completed.contains("Завершить смену"))
     }

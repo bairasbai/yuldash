@@ -1423,14 +1423,31 @@ object ApiClient {
 
     /** Оценить вторую сторону завершённого быстрого заказа (1..5). Оценка анонимна —
      *  в рейтинг идёт только агрегат, «кто поставил» не раскрывается. */
-    suspend fun rateInstantOrder(orderId: Int, stars: Int, tags: String = "", expectedGeneration: Long? = null): Result<Unit> =
-        call(
+    suspend fun rateInstantOrder(
+        orderId: Int, stars: Int, tags: String = "", expectedGeneration: Long? = null, expectedRole: String? = null,
+    ): Result<Unit> {
+        val owner = expectedGeneration ?: queueSessionGeneration()
+        val written = call(
             "POST",
             "/instant/orders/$orderId/rate",
             JSONObject().put("stars", stars).put("tags", tags),
-            auth = true, expectedGeneration = expectedGeneration,
+            auth = true, expectedGeneration = owner,
+            retryOnNetwork = false, singleAttemptMutation = true,
         ).map { }
-            .onSuccess { Analytics.log("instant_order_rate") }
+        if (written.isSuccess) return written.onSuccess { Analytics.log("instant_order_rate") }
+        val failure = written.exceptionOrNull()
+        if (failure !is IOException && !(failure is ApiException && failure.status in 500..599)) return written
+        if (!isCurrentSession(owner)) return written
+        // Ответ потерян: подтверждаем запись чтением того же заказа и аккаунта.
+        val saved = getInstantReceipt(orderId, expectedGeneration = owner, retryOnNetwork = false)
+            .getOrNull() ?: return written
+        if (!isCurrentSession(owner) || saved.role !in setOf("passenger", "driver") ||
+            (expectedRole != null && saved.role != expectedRole) || stars !in 1..5 ||
+            saved.myStars != stars || (tags.isNotEmpty() && saved.myRatingTags != tags)
+        ) return written
+        Analytics.log("instant_order_rate")
+        return Result.success(Unit)
+    }
 
     suspend fun blockUser(userId: Int): Result<Unit> =
         call("POST", "/blocks", JSONObject().put("blocked_user_id", userId), auth = true).map { }
@@ -3796,7 +3813,8 @@ object ApiClient {
                     navigation?.release(navigationCall)
                     val refreshed = tryRefresh(usedToken, generation, admitWire.takeIf { mutationTimeoutMs > 0 }, navigation)
                     snapshotRead?.refresh()
-                    if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true, expectedGeneration = generation,
+                    if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true,
+                        retryOnNetwork = retryOnNetwork, expectedGeneration = generation, singleRead = singleRead,
                         idempotencyKey = idempotencyKey, singleAttemptMutation = singleAttemptMutation, snapshotRead = snapshotRead,
                         wireBody = wireBody, expectedBase = expectedBase, onDeletionConfirmed = onDeletionConfirmed,
                         admitWire = admitWire, freshRead = freshRead, mutationTimeoutMs = mutationTimeoutMs, claimBody = claimBody,
@@ -5103,21 +5121,32 @@ object ApiClient {
         }
 
     /** Квитанция за такси-поездку (обе стороны, только после done). Телефонов в чеке нет. */
-    suspend fun getInstantReceipt(orderId: Int, expectedGeneration: Long? = null): Result<InstantReceiptDto> =
+    suspend fun getInstantReceipt(
+        orderId: Int, expectedGeneration: Long? = null, retryOnNetwork: Boolean = true,
+    ): Result<InstantReceiptDto> =
         call("GET", "/instant/orders/$orderId/receipt", null, auth = true,
-            expectedGeneration = expectedGeneration, freshRead = true).map { o ->
+            expectedGeneration = expectedGeneration, freshRead = true,
+            retryOnNetwork = retryOnNetwork, singleRead = !retryOnNetwork).mapCatching { o ->
+            require(orderId > 0 && o.opt("order_id") == orderId) { "Wrong taxi receipt order" }
+            // Старые чеки передавали целые рубли. Явный ноль валиден, отсутствующая сумма — ошибка.
+            val hasKop = o.has("amount_kop")
+            val total = when (val value = o.opt(if (hasKop) "amount_kop" else "amount")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> error("Invalid taxi receipt total")
+            }
+            val scale = if (hasKop) 1 else 100
+            require(total in 0L..(Int.MAX_VALUE / scale).toLong())
+            val amountKop = total.toInt() * scale
             InstantReceiptDto(
-                orderId = o.optInt("order_id"),
+                orderId = orderId,
                 role = o.optString("role"),
                 fromText = o.optString("from_text"), toText = o.optString("to_text"),
                 doneAt = o.optString("done_at"),
                 distanceKm = o.optDouble("distance_km", 0.0),
                 amount = o.optInt("amount"),
-                // Точная сумма с копейками. Сервер отдаёт её давно, но чек читал только
-                // округлённое `amount` и показывал 188,50 ₽ как «188 ₽». Фолбэк на старое
-                // поле — на случай сервера, который ещё не отдаёт amount_kop.
-                amountKop = o.optInt("amount_kop", o.optInt("amount") * 100),
-                priceKop = o.optInt("price_kop", o.optInt("amount_kop", o.optInt("amount") * 100)),
+                amountKop = amountKop,
+                priceKop = o.optInt("price_kop", amountKop),
                 promoDiscountKop = o.optInt("promo_discount_kop"),
                 waitingFeeKop = o.optInt("waiting_fee_kop"),
                 paymentMethod = o.optString("payment_method"),
@@ -5127,7 +5156,7 @@ object ApiClient {
                 driverVerified = o.optBoolean("driver_verified"),
                 counterpartyId = o.optInt("counterparty_id"),
                 counterpartyName = o.optString("counterparty_name"),
-                myStars = o.optInt("my_stars"),
+                myStars = (o.opt("my_stars") as? Int)?.takeIf { it in 1..5 } ?: 0,
                 myRatingTags = o.optString("my_rating_tags"),
                 ratingAllowed = o.allowsInstantReceiptRating(),
                 ridePrice = o.optInt("ride_price"),

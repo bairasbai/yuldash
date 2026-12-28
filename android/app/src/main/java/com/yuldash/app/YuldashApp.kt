@@ -1207,6 +1207,9 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         // Состояние экрана переживает уход с него: ушёл в «Способы оплаты» и вернулся —
         // маршрут, цена и введённый текст на месте. Обычный `when` уничтожает композицию
         // ушедшего экрана вместе с его состоянием, и человек вводил адрес заново.
+        CompositionLocalProvider(LocalTaxiCompletionActive provides { id ->
+            vm.screen.value.contentScreen() == scr && (scr != Screen.InstantDriverTrip || instantTripOrderId == id)
+        }) {
         screenStates.SaveableStateProvider(if (scr == Screen.CreateRide) createRideStateKey(screenStateOwner, createRidePrefill) else "$screenStateOwner:${scr.name}") {
         when (scr) {
             // Кабинет админа — двадцать один экран, и все просят одно и то же:
@@ -1913,6 +1916,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             Screen.Coupons -> ScreenGate(Feature.Business, ComingSoonKind.Business, { goBack() }, findRide, closedContent = { ExistingCouponHistoryScreen({ goBack() }, findRide) }) { CouponsScreen(onBack = { goBack() }) }
             Screen.PartnerCabinet -> ScreenGate(Feature.Business, ComingSoonKind.Business, { goBack() }, findRide, appText("Мой бизнес", "Минең бизнес"), closedContent = { ExistingPartnerRedeemScreen({ goBack() }, findRide) }) { PartnerCabinetScreen(onBack = { goBack() }) }
             Screen.PromoCode -> PromoCodeScreen(onBack = { goBack() })
+        }
         }
         }
         }

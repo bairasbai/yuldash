@@ -189,6 +189,7 @@ class ApiClientEndpointContractTest {
         val path: String,
         val okBody: String? = null,
         val strictEmptyReason: String? = null,
+        val recoveryStatusOn500: Int? = null,
         val call: suspend () -> Any?,
     )
 
@@ -372,7 +373,9 @@ class ApiClientEndpointContractTest {
         Ep("winterCheck", "POST", "/bookings/1/winter-check") { ApiClient.winterCheck(bookingId = 1) },
         Ep("winterCheckOk", "POST", "/bookings/1/winter-check/ok") { ApiClient.winterCheckOk(bookingId = 1) },
         Ep("getMyRestrictions", "GET", "/me/restrictions") { ApiClient.getMyRestrictions() },
-        Ep("rateInstantOrder", "POST", "/instant/orders/1/rate") { ApiClient.rateInstantOrder(orderId = 1, stars = 1) },
+        Ep("rateInstantOrder", "POST", "/instant/orders/1/rate", recoveryStatusOn500 = 503) {
+            ApiClient.rateInstantOrder(orderId = 1, stars = 1, expectedRole = "passenger")
+        },
         Ep("matchRides", "GET", "/match/rides") { ApiClient.matchRides(requestId = 1) },
         Ep("getMyResponses", "GET", "/responses/mine") { ApiClient.getMyResponses() },
         Ep("counterOffer", "POST", "/responses/1/counter") { ApiClient.counterOffer(responseId = 1, price = 1) },
@@ -549,7 +552,11 @@ class ApiClientEndpointContractTest {
             okBody = """{"ok":true,"wait_until":"2099-01-01T12:00:00","wait_minutes":3,"order":{"id":1,"role":"passenger","status":"expired"}}""",
             strictEmptyReason = "Без срока ожидания нельзя подтвердить постановку в очередь",
         ) { ApiClient.waitForDriver(orderId = 1) },
-        Ep("getInstantReceipt", "GET", "/instant/orders/1/receipt") { ApiClient.getInstantReceipt(orderId = 1) },
+        Ep(
+            "getInstantReceipt", "GET", "/instant/orders/1/receipt",
+            okBody = """{"order_id":1,"role":"passenger","amount_kop":35050}""",
+            strictEmptyReason = "Без суммы чека нельзя показывать итог или делиться чеком",
+        ) { ApiClient.getInstantReceipt(orderId = 1) },
         Ep("instantCashReceived", "POST", "/instant/orders/1/cash-received") { ApiClient.instantCashReceived(orderId = 1) },
         Ep("instantLostItem", "POST", "/instant/orders/1/lost-item") { ApiClient.instantLostItem(orderId = 1) },
         Ep("getInstantTipInfo", "GET", "/instant/orders/1/tip") { ApiClient.getInstantTipInfo(orderId = 1) },
@@ -613,6 +620,7 @@ class ApiClientEndpointContractTest {
         val bad = mutableListOf<String>()
         for (ep in endpoints()) {
             server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"boom"}"""))
+            ep.recoveryStatusOn500?.let { status -> server.enqueue(MockResponse().setResponseCode(status)) }
             val res = runCatching { ep.call() }
             drain()
             val r = res.getOrNull()
