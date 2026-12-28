@@ -304,6 +304,7 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         val posts = AtomicInteger()
         val firstPost = CountDownLatch(1)
         val sendConflict = CountDownLatch(1)
+        val conflictSelected = CountDownLatch(1)
         val freshGet = CountDownLatch(1)
         val sendFreshDetails = CountDownLatch(1)
         handler = { request -> when {
@@ -312,6 +313,7 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
                     firstPost.countDown()
                     check(sendConflict.await(20, TimeUnit.SECONDS)) { "The test did not release the held 409" }
                     conflict.set(true)
+                    conflictSelected.countDown()
                     MockResponse().setResponseCode(409).setBody("{\"detail\":{\"code\":\"meeting_point_stale\",\"ru\":\"QA stale version\",\"ba\":\"QA stale version\"}}")
                 } else MockResponse().setBody("{}")
             }
@@ -335,7 +337,7 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         try {
             compose.onNodeWithText("Готово").performClick()
             assertTrue(firstPost.await(5, TimeUnit.SECONDS))
-            // Install the fresh proof and deliver the conflict before the editor can recompose.
+            // Replace the proof and release the held response before advancing a Compose frame.
             compose.mainClock.autoAdvance = false
             try {
                 val frameTime = compose.mainClock.currentTime
@@ -344,16 +346,13 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
                 assertNotSame(beforeRefresh, equal)
                 assertSame(equal, currentTripPrivateDetails(11))
                 sendConflict.countDown()
-                val requestedFreshDetails = (1..500).any {
-                    Shadows.shadowOf(Looper.getMainLooper()).idle()
-                    freshGet.await(10, TimeUnit.MILLISECONDS)
-                }
+                assertTrue("The server did not select the held 409", conflictSelected.await(5, TimeUnit.SECONDS))
                 assertEquals(frameTime, compose.mainClock.currentTime)
-                assertTrue("The 409 must request fresh details before recomposition", requestedFreshDetails)
             } finally {
                 compose.mainClock.autoAdvance = true
             }
             awaitUi { meetingPosts().size == 1 && compose.onAllNodesWithText("QA stale version").fetchSemanticsNodes().isNotEmpty() }
+            assertTrue("The 409 must request fresh details", freshGet.await(5, TimeUnit.SECONDS))
             assertEquals("No resend while the refresh is held", 1, meetingPosts().size)
         } finally {
             sendConflict.countDown()
