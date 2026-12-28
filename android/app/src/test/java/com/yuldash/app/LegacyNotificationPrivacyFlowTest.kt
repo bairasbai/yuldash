@@ -46,8 +46,14 @@ class LegacyNotificationPrivacyFlowTest {
         server=MockWebServer().apply {
             dispatcher=object:Dispatcher() {
                 override fun dispatch(request:RecordedRequest):MockResponse {
-                    records+=Triple(request.method!!,request.requestUrl!!.encodedPath,request.getHeader("Authorization"))
-                    return MockResponse().setHeader("Content-Type","application/json").setBody("""{"items":[],"unread":0}""")
+                    val path = request.requestUrl!!.encodedPath
+                    records += Triple(request.method!!, path, request.getHeader("Authorization"))
+                    val body = if (path == "/instant/orders/44") {
+                        """{"id":44,"role":"passenger","status":"done","driver_id":90,"reassigns":0}"""
+                    } else {
+                        """{"items":[],"unread":0}"""
+                    }
+                    return MockResponse().setHeader("Content-Type","application/json").setBody(body)
                 }
             };start()
         }
@@ -77,7 +83,7 @@ class LegacyNotificationPrivacyFlowTest {
     private fun remainsNotificationsWithoutPrivateRead() {
         pump(1500);assertEquals(Screen.Notifications,vm.screen.value);assertNull(vm.pendingScreenNavigation.value)
         assertFalse(vm.hasHandledNotificationDelivery("unspent-legacy-flow"))
-        assertFalse(records.any {it.second=="/instant/orders/44/messages"})
+        assertFalse(records.any { it.second in setOf("/instant/orders/44", "/instant/orders/44/messages") })
         compose.onNodeWithText("Уведомления").assertExists()
         assertEquals(0,NavSignals.openInstantChat.value)
     }
@@ -89,6 +95,7 @@ class LegacyNotificationPrivacyFlowTest {
                 records.any {it.first=="GET" && it.second=="/instant/orders/44/messages" && it.third=="Bearer $token"}
         }
         pump();compose.onNodeWithText("Чат с водителем").assertExists();assertEquals(44,vm.instantChatOrderId.value)
+        assertTrue(records.any { it == Triple("GET", "/instant/orders/44", "Bearer $token") })
         assertTrue(vm.hasHandledNotificationDelivery("unspent-legacy-flow"))
         // Login/logout and language sync are independent account actions, not private navigation writes.
         assertFalse("Unexpected private write: ${records.map {it.first to it.second}}",
