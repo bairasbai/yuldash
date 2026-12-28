@@ -314,6 +314,20 @@ def test_a_passenger_already_in_the_car_is_not_re_searched(client, user_factory,
     o = _db_order(oid)
     assert o.status == S.cancelled, "заказ ушёл в поиск, хотя пассажир был в машине"
     assert o.reassigns == 0
+    url = f"/instant/orders/{oid}"
+    for role, actor in (("driver", d), ("passenger", pax)):
+        details = client.get(url, headers=actor["auth"])
+        assert details.status_code == 200, details.text
+        body = details.json()
+        assert (body["role"], body["status"], body["my_stars"]) == (role, "cancelled", 0)
+        assert body["can_rate"] is False
+
+        receipt = client.get(url + "/receipt", headers=actor["auth"])
+        assert receipt.status_code == 409, receipt.text
+        assert "amount_kop" not in receipt.json()
+
+        rating = client.post(url + "/rate", headers=actor["auth"], json={"stars": 4})
+        assert rating.status_code == 409, rating.text
 
 
 def test_no_show_does_not_send_anyone_to_an_empty_porch(client, user_factory, fake_redis):
