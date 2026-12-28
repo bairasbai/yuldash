@@ -33,6 +33,7 @@ import {
   fetchInstantOrder,
   acceptOrder,
   declineOrder,
+  recordDeclineReason,
   DECLINE_REASONS,
   type DeclineReason,
   arrivedOrder,
@@ -256,6 +257,9 @@ export default function InstantDriverTripScreen() {
   // Запросы опроса могут вернуться в обратном порядке. Только новая карточка
   // меняет владельца ответа на «Принять», а пустой опрос лишь убирает её.
   const offerPoll = useRef({ requested: 0, applied: 0, lastNew: 0, visible: null as string | null });
+  type ReasonPrompt = { orderId: number; eventId: number };
+  const [askWhy, setAskWhy] = useState<ReasonPrompt | null>(null);
+  const lastDecline = useRef<{ window: string; prompt: ReasonPrompt | null } | null>(null);
   /** Заказ берётся прямо сейчас — второй тап не должен слать второй запрос. */
   const [accepting, setAccepting] = useState(false);
   const pendingAccept = useRef(false);
@@ -269,6 +273,8 @@ export default function InstantDriverTripScreen() {
   const [acceptNote, setAcceptNote] = useState("");
   // Ответы старого опроса и действий не должны возвращать закрытую карточку.
   const closeOffer = useCallback(() => {
+    lastDecline.current = null;
+    setAskWhy(null);
     offerPoll.current.applied = offerPoll.current.requested;
     offerPoll.current.visible = null;
     offerPoll.current.lastNew = 0;
@@ -316,6 +322,12 @@ export default function InstantDriverTripScreen() {
   const [demandError, setDemandError] = useState(false);
 
   const activeRead = useRef({ issued: 0, applied: 0 });
+  const cancelRequest = useRef<AbortController | null>(null);
+  const unverifiedCancel = useRef<number | null>(null);
+  useEffect(() => () => {
+    cancelRequest.current?.abort();
+    unverifiedCancel.current = null;
+  }, [active?.id]);
   const setCurrentActive = useCallback((order: InstantOrder | null, sequence?: number) => {
     // Подтверждение действия закрывает все чтения, начатые до него.
     activeRead.current.applied = sequence ?? activeRead.current.issued;
@@ -517,7 +529,11 @@ export default function InstantDriverTripScreen() {
           if (pendingAccept.current && !r.offer) return;
           setOfferBlocked(r.blocked ?? null);
           const next = r.offer ? offerWindow(r.offer) : null;
+          // Опрос может обогнать запись отказа. Не возвращаем ту же карточку.
+          if (next && next === lastDecline.current?.window) return;
           if (next && next !== offerPoll.current.visible) {
+            lastDecline.current = null;
+            setAskWhy(null);
             offerPoll.current.lastNew = poll;
             setAcceptNote("");
             ringOffer();
@@ -531,6 +547,7 @@ export default function InstantDriverTripScreen() {
     const iv = window.setInterval(tick, OFFER_POLL_MS);
     return () => {
       alive = false;
+      lastDecline.current = null;
       window.clearInterval(iv);
     };
   }, [online, active, needsCheck]);
@@ -570,16 +587,18 @@ export default function InstantDriverTripScreen() {
 
   // ---------------- Поллинг активной поездки (статус пассажира: отмена и т.п.) ----------------
   useEffect(() => {
-    if (!active) return;
+    if (!active || !account || driverOrderState(active, active.id, account.userId) !== "active") return;
     let alive = true;
     const orderId = active.id;
     const iv = window.setInterval(() => {
-      if (!account || getSessionGeneration() !== generation) return;
+      if (cancelRequest.current || getSessionGeneration() !== generation) return;
+      if (unverifiedCancel.current === orderId) return void cancelActive();
       const sequence = ++activeRead.current.issued;
+      const currentOrder = () => sequence > activeRead.current.applied &&
+        isCurrentDriverOrderPoll(activeIdRef.current, orderId);
       fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
-          if (!alive || getSessionGeneration() !== generation || sequence <= activeRead.current.applied ||
-              !isCurrentDriverOrderPoll(activeIdRef.current, orderId) ||
+          if (!alive || getSessionGeneration() !== generation || !currentOrder() ||
               driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
@@ -595,13 +614,19 @@ export default function InstantDriverTripScreen() {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
           }
         })
-        .catch(() => {});
+        .catch(error => {
+          // Первая сверка могла обогнать отмену. Потеря доступа сама по себе не снимает заказ.
+          if (!(error instanceof ApiError) || (error.status !== 403 && error.status !== 404) ||
+              !alive || !currentDriver() || !currentOrder()) return;
+          unverifiedCancel.current = orderId;
+          void cancelActive();
+        });
     }, OFFER_POLL_MS);
     return () => {
       alive = false;
       window.clearInterval(iv);
     };
-  }, [active?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active?.id, active?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function toggleOnline() {
     const isCurrent = () => getSessionGeneration() === generation;
@@ -763,28 +788,34 @@ export default function InstantDriverTripScreen() {
    * Без причин платформа видит только «не берут» и продолжает слать те же
    * заказы тем же людям.
    */
-  const [askWhy, setAskWhy] = useState<number | null>(null);
-
-  async function skip(afterFailedAccept = false) {
-    if (!offer || offerPoll.current.visible !== offerWindow(offer) || (accepting && !afterFailedAccept)) return;
-    const id = offer.id;
-    if (!afterFailedAccept) setAcceptNote("");
+  async function skip(automatic = false) {
+    if (!offer || !currentDriver() || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return;
+    const { id, offer_expires_at: expiresAt } = offer;
+    if (!automatic) setAcceptNote("");
     closeOffer();
+    if (typeof expiresAt !== "string" || !expiresAt.trim()) return;
+    const attempt = { window: offerWindow(offer), prompt: null as ReasonPrompt | null };
+    lastDecline.current = attempt;
     try {
-      await declineOrder(id);
-      // Дедлайн истёк сам — спрашивать нечего: водитель ничего не решал.
-      if (!afterFailedAccept) setAskWhy(id);
+      const result = await assignmentRequest(s => declineOrder(id, expiresAt, !automatic, generation, s));
+      if (automatic || lastDecline.current !== attempt || !currentDriver() || result?.id !== id) return;
+      const eventId = result.decline_event_id;
+      if (eventId == null || !Number.isSafeInteger(eventId) || eventId <= 0) return;
+      attempt.prompt = { orderId: id, eventId };
+      setAskWhy(attempt.prompt);
     } catch {
-      /* уже ушёл дальше */
+      /* Без подтверждения нет вопроса и повторного отказа. */
     }
   }
 
-  async function sendWhy(reason: DeclineReason) {
-    const id = askWhy;
+  async function finishReason(reason?: DeclineReason) {
+    const attempt = lastDecline.current;
+    if (!attempt || !askWhy || attempt.prompt !== askWhy || !currentDriver()) return;
+    attempt.prompt = null;
     setAskWhy(null);
-    if (!id) return;
+    if (!reason) return;
     try {
-      await declineOrder(id, reason);
+      await assignmentRequest(s => recordDeclineReason(askWhy.orderId, askWhy.eventId, reason, generation, s));
     } catch {
       /* причина — не критично: отказ уже прошёл */
     }
@@ -799,7 +830,9 @@ export default function InstantDriverTripScreen() {
    * следующий круг поллинга подтянет её сам.
    */
   function refreshActive() {
-    if (!active || !account || !currentDriver() || activeIdRef.current !== active.id) return;
+    if (!active || !account || !currentDriver() || activeIdRef.current !== active.id ||
+        cancelRequest.current || unverifiedCancel.current === active.id ||
+        driverOrderState(active, active.id, account.userId) !== "active") return;
     const orderId = active.id;
     const sequence = ++activeRead.current.issued;
     fetchInstantOrder(orderId, undefined, generation)
@@ -812,6 +845,7 @@ export default function InstantDriverTripScreen() {
 
   async function advance(next: "arrived" | "onboard" | "done") {
     if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id) return;
+    if (unverifiedCancel.current === active.id) return void cancelActive();
     setTripBusy(true);
     try {
       const fn = next === "arrived" ? arrivedOrder : next === "onboard" ? onboardOrder : doneOrder;
@@ -838,33 +872,72 @@ export default function InstantDriverTripScreen() {
     }
   }
 
-  async function cancelActive(reason: "driver_cancel" | "no_show" = "driver_cancel") {
-    if (!active || tripBusy) return;
-    setTripNote("");
+  // Без причины — только сверка после потери ответа, в том числе из опроса.
+  async function cancelActive(reason?: "driver_cancel" | "no_show") {
+    if (!active || !account || !currentDriver() || activeIdRef.current !== active.id || cancelRequest.current ||
+        (reason && tripBusy) || driverOrderState(active, active.id, account.userId) !== "active") return;
+    const id = active.id;
+    if (!reason && unverifiedCancel.current !== id) return;
+    const controller = new AbortController();
+    cancelRequest.current = controller;
+    activeRead.current.applied = activeRead.current.issued;
+    const current = () => !controller.signal.aborted && currentDriver() && activeIdRef.current === id;
+    const close = (final: InstantOrder | null) => {
+      clearStoredDriverOrder(localStorage, ACTIVE_KEY, id);
+      unverifiedCancel.current = null;
+      setTripNote("");
+      setCurrentActive(final);
+    };
+    const uncertain = appText("Уточняем, отменилась ли поездка. Проверь связь.", "Сәфәрҙең кире алыныуын тикшерәбеҙ. Бәйләнеште тикшер.");
     setTripBusy(true);
     try {
-      const o = await cancelInstantOrder(active.id, reason);
-      track("instant_order_cancel");
-      clearStoredDriverOrder(localStorage, ACTIVE_KEY, active.id);
-      // Заказ закрыт (не вышел / пассажир уже в машине) — экран «Заказ отменён», как в приложении.
-      // До посадки сервер отдаёт заказ следующему водителю и возвращает его в поиске — нам он
-      // больше не принадлежит, возвращаемся на линию.
-      if (o.status === "cancelled") setCurrentActive(o);
-      else setCurrentActive(null);
-    } catch (e) {
-      // Обрыв связи: выходить НЕЛЬЗЯ. Раньше экран закрывался в любом случае —
-      // заказ оставался живым, а пассажир ждал машину, которая не приедет.
-      setTripNote(
-        e instanceof ApiError && e.status === 0
-          ? appText(
-              "Не получилось отменить — нет связи. Поездка ещё активна, попробуй ещё раз.",
-              "Кире алып булманы — бәйләнеш юҡ. Сәфәр әле әүҙем, тағы ҡабатла."
-            )
-          : e instanceof ApiError && e.message
-            ? e.message
-            : appText("Не получилось отменить. Проверь сеть и повтори.", "Кире алып булманы. Селтәрҙе тикшереп ҡабатла.")
-      );
+      let failure = appText("Не получилось отменить. Проверь сеть и повтори.", "Кире алып булманы. Селтәрҙе тикшереп ҡабатла.");
+      if (reason && unverifiedCancel.current !== id) {
+        unverifiedCancel.current = id;
+        const result = await assignmentRequest(s => cancelInstantOrder(id, reason, generation, s), controller.signal)
+          .catch(error => {
+            if (error instanceof ApiError && error.message) failure = error.message;
+            return null;
+          });
+        if (!current()) return;
+        if (result?.id === id && result.role === "driver" && result.status === "cancelled") {
+          if ("driver_released" in result) {
+            if (result.driver_released === true && result.from_text === "" && result.to_text === "") {
+              track("instant_order_cancel");
+              return close(null);
+            }
+          } else if (driverOrderState(result, id, account.userId) === "released") {
+            track("instant_order_cancel");
+            return close(result);
+          }
+        }
+      }
+      const assigned = await assignmentRequest(s => fetchTaxiDriverAssignment(s, generation), controller.signal);
+      if (!current()) return;
+      if (assigned !== null && assigned !== id) {
+        close(null);
+        setBootAttempt(value => value + 1);
+        return;
+      }
+      // Без нового назначения ещё возможен собственный итог неявки.
+      const released = Symbol("released");
+      const fresh = await assignmentRequest(s => fetchInstantOrder(id, s, generation), controller.signal).catch<typeof released>(error => {
+        if (assigned === null && error instanceof ApiError && (error.status === 403 || error.status === 404)) return released;
+        throw error;
+      });
+      if (!current()) return;
+      if (fresh === released) return close(null);
+      const state = driverOrderState(fresh, id, account.userId);
+      if (state === "released") return close(fresh.status === "expired" ? null : fresh);
+      if (state === "active" && assigned === id) {
+        unverifiedCancel.current = null;
+        setCurrentActive(fresh);
+        setTripNote(reason ? failure : "");
+      } else setTripNote(uncertain);
+    } catch {
+      if (current()) setTripNote(uncertain);
     } finally {
+      cancelRequest.current = null;
       setTripBusy(false);
     }
   }
@@ -1003,9 +1076,10 @@ export default function InstantDriverTripScreen() {
           onGoOffline={() => void toggleOnline()}
           declinePanel={
             <DeclineReasonPanel
-              orderId={!offer ? askWhy : null}
-              onPick={(reason) => void sendWhy(reason)}
-              onDismiss={() => setAskWhy(null)}
+              key={askWhy?.eventId}
+              orderId={!offer && askWhy ? askWhy.orderId : null}
+              onPick={(reason) => void finishReason(reason)}
+              onDismiss={() => void finishReason()}
             />
           }
         />
@@ -1411,7 +1485,7 @@ function OfferOverlay({
   accepting: boolean;
   note: string;
   onAccept: () => Promise<"accepted" | "retry" | "closed">;
-  onSkip: (afterFailedAccept?: boolean) => void;
+  onSkip: (automatic?: boolean) => void;
 }) {
   const { appText } = useLang();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -1907,8 +1981,8 @@ function DriverTrip({
         <AlertDialog
           title={appText("Отменить поездку?", "Сәфәрҙе кире алаһыңмы?")}
           text={appText(
-            "Пассажир получит уведомление, заказ закроется. Это действие нельзя отменить. Один раз — ничего страшного, но если отменять принятые заказы часто, новые заказы какое-то время приходить не будут.",
-            "Пассажирға хәбәр бара, заказ ябыла. Был эште кире ҡайтарып булмай. Бер тапҡыр — бер ни ҙә булмай, әммә ҡабул ителгән заказдарҙы йыш кире алһаң, яңы заказдар бер аҙ ваҡыт килмәйәсәк."
+            "Заказ закроется у тебя. Пассажир увидит отмену или продолжение поиска. Если отменять принятые заказы часто, новые предложения могут на время приостановиться.",
+            "Заказ һиндә ябыла. Пассажир заказдың кире алыныуын йәки машина эҙләүҙең дауам итеүен күрер. Ҡабул ителгән заказҙарҙы йыш кире алһаң, яңы тәҡдимдәр бер аҙға килмәй торорға мөмкин."
           )}
           onClose={() => !busy && setConfirmCancel(false)}
           confirm={{

@@ -327,7 +327,12 @@ def test_decline_moves_to_next(client, user_factory, fake_redis):
         offered_to = s.get(InstantOrder, first).current_offer_driver_id
     decliner = d1 if offered_to == d1["id"] else d2
     other = d2 if decliner is d1 else d1
-    client.post(f"/instant/orders/{first}/decline", headers=decliner["auth"])
+    released = client.post(f"/instant/orders/{first}/decline", headers=decliner["auth"])
+    assert released.status_code == 200
+    assert released.json() == {
+        "id": first, "role": "driver", "status": "cancelled", "driver_released": True,
+        "from_text": "", "to_text": "",
+    }
     with Session(engine) as s:
         assert s.get(InstantOrder, first).current_offer_driver_id == other["id"]
 
@@ -356,7 +361,13 @@ def test_driver_cancel_after_accept(client, user_factory, fake_redis):
     client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
     r = client.post(f"/instant/orders/{oid}/cancel", headers=d["auth"], json={"reason": "поломка"})
     assert r.status_code == 200, r.text
-    assert r.json()["status"] != "cancelled", "заказ похоронили вместе с отменой водителя"
+    assert r.json() == {
+        "id": oid, "role": "driver", "status": "cancelled", "driver_released": True,
+        "from_text": "", "to_text": "",
+    }
+    actual = client.get(f"/instant/orders/{oid}", headers=pax["auth"])
+    assert actual.status_code == 200
+    assert actual.json()["status"] == "expired", "нет замены — поиск завершён без машины"
     with Session(engine) as s:
         o = s.get(InstantOrder, oid)
     assert o.driver_id is None, "бросивший всё ещё числится водителем"

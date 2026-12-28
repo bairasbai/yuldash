@@ -174,7 +174,11 @@ for (const [lang, entry, busyLabel, emptyLabel, errorLabel, retryLabel] of [
       real: ["/utils/destinationPreview.js"],
       mocks: {
         "/i18n/lang": langMock(lang),
-        "/api/client": "export class ApiError extends Error {} export const getSessionGeneration = () => globalThis.__addressSearchFixture.generation;",
+        "/api/client": `
+          export class ApiError extends Error {}
+          export const getSessionGeneration = () => globalThis.__addressSearchFixture.generation;
+          export const getAccountSession = () => ({ generation: getSessionGeneration(), userId: 3 });
+        `,
         "/api/discovery": "export const geocode = (query, signal) => new Promise((resolve, reject) => globalThis.__addressSearchFixture.push({query, signal, resolve, reject}));",
       },
     });

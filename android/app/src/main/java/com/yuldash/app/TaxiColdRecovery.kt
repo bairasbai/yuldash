@@ -15,6 +15,7 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.NetworkMonitor
+import com.yuldash.app.data.TaxiOrderAttempt
 import com.yuldash.app.data.taxiAssignment
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
@@ -34,6 +35,18 @@ private fun Result<*>?.temporaryFailure(): Boolean {
 internal fun InstantOrderDto.matchesDriverTrip(requestedId: Int, owner: Int?): Boolean =
     requestedId > 0 && id == requestedId && role == "driver" && owner != null && owner > 0 && driverId == owner &&
         (isActive || status == "done" || status == "cancelled")
+
+/** Активная поездка имеет приоритет над выбранным результатом предзаказа. */
+internal suspend fun restorePassengerTaxiOrder(generation: Long, selectedId: Int): Result<TaxiOrderAttempt.Delivery?> =
+    ApiClient.restoreTaxiOrder(generation).mapCatching { current ->
+        if (current != null || selectedId <= 0) return@mapCatching current
+        val owner = checkNotNull(ApiClient.myUserId())
+        val order = ApiClient.getInstantOrder(selectedId, generation, freshRead = true).getOrThrow()
+        check(ApiClient.isCurrentSession(generation) && ApiClient.myUserId() == owner &&
+            order.id == selectedId && order.role == "passenger" && (order.passengerId == null || order.passengerId == owner) &&
+            scheduledOrderTime(order.scheduledAt) != null && (order.isSearching || order.isActive || order.isTerminal))
+        TaxiOrderAttempt.Delivery(order)
+    }
 
 // Номер из старого входа не переносим. И сохранённый, и найденный номер подтверждаем деталями.
 private suspend fun driverTrip(

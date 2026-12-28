@@ -1072,33 +1072,78 @@ class ApiClientTaxiCourierTest {
 
     // ==================== Разбор №2 (2026-08-03): новый контракт ====================
 
+    private val version = "2026-12-27T16:00:00.123456+00:00"
+
+    @Test
+    fun instantDecline_neverSendsUnversionedRequests() = runBlocking {
+        server.enqueue(json("""{"id":7,"status":"cancelled"}"""))
+        for (missing in listOf(null, "", " ")) {
+            assertTrue(ApiClient.instantDecline(7, missing, true, ApiClient.queueSessionGeneration()).isFailure)
+        }
+        assertEquals(0, server.requestCount)
+    }
+
     /** Причина отказа водителя — диагностика матчинга. Без неё видно только «не берут». */
     @Test
     fun instantDecline_sendsReasonWhenGiven() = runBlocking {
-        server.enqueue(json("""{"id":7,"status":"searching"}"""))
-        ApiClient.instantDecline(7, reason = "far", expectedGeneration = ApiClient.queueSessionGeneration()).getOrThrow()
+        server.enqueue(json("""{"id":7,"status":"cancelled","decline_event_id":91}"""))
+        val event = requireNotNull(ApiClient.instantDecline(7, version, true, ApiClient.queueSessionGeneration()).getOrThrow())
         val req = server.takeRequest()
+        assertEquals("POST", req.method)
         assertEquals("/instant/orders/7/decline", req.path)
-        assertTrue(req.body.readUtf8().contains("far"))
+        val offer = JSONObject(req.body.readUtf8())
+        assertEquals(2, offer.length())
+        assertEquals(version, offer.getString("offer_expires_at"))
+        assertEquals(true, offer.get("track_reason"))
+        server.enqueue(json("""{"recorded":true}"""))
+        ApiClient.instantDeclineReason(event, "far").getOrThrow()
+        val note = server.takeRequest()
+        assertEquals("POST", note.method)
+        assertEquals("/instant/orders/7/decline-reason", note.path)
+        val body = JSONObject(note.body.readUtf8())
+        assertEquals(2, body.length())
+        assertEquals(91, body.get("decline_id"))
+        assertEquals("far", body.get("reason"))
     }
 
-    /** Пустая причина не должна попасть в тело: сервер понял бы её как категорию. */
     @Test
     fun instantDecline_doesNotSendOldOfferOrReasonWithNewAccount() = runBlocking {
         val previous = ApiClient.queueSessionGeneration()
         ApiClient.saveToken("header.eyJzdWIiOiIyMiJ9.signature")
         server.enqueue(json("""{"id":7,"status":"expired"}"""))
 
-        assertTrue(ApiClient.instantDecline(7, expectedGeneration = previous).isFailure)
-        assertTrue(ApiClient.instantDecline(7, reason = "far", expectedGeneration = previous).isFailure)
+        assertTrue(ApiClient.instantDecline(7, version, false, previous).isFailure)
+        assertTrue(ApiClient.instantDeclineReason(TaxiDeclineEvent(7, 91, previous), "far").isFailure)
         assertEquals(0, server.requestCount)
     }
 
     @Test
     fun instantDecline_omitsEmptyReason() = runBlocking {
-        server.enqueue(json("""{"id":8,"status":"searching"}"""))
-        ApiClient.instantDecline(8, expectedGeneration = ApiClient.queueSessionGeneration()).getOrThrow()
-        assertTrue(!server.takeRequest().body.readUtf8().contains("reason"))
+        server.enqueue(json("""{"id":8,"status":"searching","decline_event_id":91}"""))
+        assertNull(ApiClient.instantDecline(8, version, false, ApiClient.queueSessionGeneration()).getOrThrow())
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(false, body.get("track_reason"))
+        assertEquals(version, body.getString("offer_expires_at"))
+        assertFalse(body.has("reason"))
+    }
+
+    @Test fun instantDecline_requiresMatchingOrderAndPositiveIntegerEvent() = runBlocking {
+        val generation = ApiClient.queueSessionGeneration()
+        for (bad in listOf("null", "0", "-1", "2.5", "\"3\"", "true", "2147483648")) {
+            server.enqueue(json("""{"id":7,"status":"cancelled","decline_event_id":$bad}"""))
+            assertNull(ApiClient.instantDecline(7, version, true, generation).getOrThrow())
+        }
+        server.enqueue(json("""{"id":8,"status":"cancelled","decline_event_id":91}"""))
+        assertTrue(ApiClient.instantDecline(7, version, true, generation).isFailure)
+    }
+
+    @Test fun instantDecline_lostReplyNeverReplaysEitherMutation() = runBlocking {
+        val generation = ApiClient.queueSessionGeneration()
+        repeat(3) { server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)) }
+        assertTrue(ApiClient.instantDecline(7, version, true, generation).isFailure)
+        assertEquals(1, server.requestCount)
+        assertTrue(ApiClient.instantDeclineReason(TaxiDeclineEvent(7, 91, generation), "far").isFailure)
+        assertEquals(2, server.requestCount)
     }
 
     /** Вес/тип/хрупкость видны курьеру ДО принятия — по ним он и решает, берётся ли. */

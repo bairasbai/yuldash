@@ -3087,16 +3087,6 @@ object ApiClient {
             .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
 
-    /** Водитель пропускает оффер → matcher предлагает следующему. */
-    /** Водитель не берёт заказ. `reason` (far|cheap|direction|busy|break|other) — не наказание,
-     *  а диагностика: без причины видно только «не берут», и матчинг продолжает слать те же
-     *  заказы тем же людям. Пусто = старое поведение, отказ проходит в любом случае. */
-    suspend fun instantDecline(id: Int, reason: String = "", expectedGeneration: Long): Result<InstantOrderDto> {
-        val body = JSONObject()
-        if (reason.isNotBlank()) body.put("reason", reason)
-        return call("POST", "/instant/orders/$id/decline", body, auth = true, expectedGeneration = expectedGeneration).map { it.toInstantOrderDto() }
-    }
-
     /** Водитель поехал к пассажиру: accepted → arriving. */
     suspend fun instantArrived(id: Int): Result<InstantOrderDto> =
         call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true)
@@ -3131,6 +3121,7 @@ object ApiClient {
         reason: String = "",
         expectedGeneration: Long? = null,
         maxCancelFeeKop: Int? = null, // Водитель отменяет без согласования цены пассажира.
+        singleAttempt: Boolean = false,
     ): Result<InstantOrderDto> {
         val body = JSONObject().put("reason", reason)
         if (maxCancelFeeKop != null) {
@@ -3138,8 +3129,8 @@ object ApiClient {
             body.put("max_cancel_fee_kop", maxCancelFeeKop)
         }
         return call("POST", "/instant/orders/$id/cancel", body, auth = true,
-            expectedGeneration = expectedGeneration, retryOnNetwork = maxCancelFeeKop == null,
-            singleAttemptMutation = maxCancelFeeKop != null)
+            expectedGeneration = expectedGeneration, retryOnNetwork = !singleAttempt && maxCancelFeeKop == null,
+            singleAttemptMutation = singleAttempt || maxCancelFeeKop != null, withoutAuthReplay = singleAttempt)
             .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_cancel") }
     }
@@ -5106,12 +5097,12 @@ object ApiClient {
     }
 
     /** «Подожду машину» после «рядом никого»: заказ встаёт в очередь, воркер продолжит поиск. */
-    suspend fun waitForDriver(orderId: Int): Result<InstantWaitDto> =
-        call("POST", "/instant/orders/$orderId/wait", JSONObject(), auth = true).map { o ->
+    suspend fun waitForDriver(orderId: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantWaitDto> =
+        taxiAttemptPost("/instant/orders/$orderId/wait", JSONObject(), expectedGeneration).mapCatching { o ->
             InstantWaitDto(
-                waitUntil = o.optString("wait_until"),
+                waitUntil = if (!o.has("ok") || o.opt("ok") == true) o.getString("wait_until") else "",
                 waitMinutes = o.optInt("wait_minutes"),
-                order = o.optJSONObject("order")?.toInstantOrderDto(),
+                order = if (o.has("order")) o.getJSONObject("order").toInstantOrderSnapshot() else null,
             )
         }
 
@@ -6018,6 +6009,8 @@ data class InstantOrderDto(
     val priceConsentWaiting: Boolean = false,
     val priceConsentApprovedKop: Int? = null,
     val stopRevision: Int? = null,
+    val driverReleased: Boolean = false,
+    val validQueueResult: Boolean = false,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100

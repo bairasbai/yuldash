@@ -32,6 +32,37 @@ class TaxiDriverWaitingInstrumentedTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun cancellationExplainsContinuedSearchInBothLanguagesAndThemes() {
+        val presentation = mutableStateOf(AppLanguage.Ru to false)
+        var confirmations = 0
+        composeRule.setContent {
+            val (language, dark) = presentation.value
+            CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                YuldashTheme(darkTheme = dark) {
+                    TaxiDriverCancellationDialog(
+                        noShow = false,
+                        onboard = false,
+                        enabled = true,
+                        onDismiss = {},
+                        onConfirm = { confirmations++ },
+                    )
+                }
+            }
+        }
+        for (language in listOf(AppLanguage.Ru, AppLanguage.Ba)) {
+            val explanation = if (language == AppLanguage.Ru) "Пассажир увидит отмену или продолжение поиска."
+            else "Пассажир заказдың кире алыныуын йәки машина эҙләүҙең дауам итеүен күрер."
+            val confirm = if (language == AppLanguage.Ru) "Отменить поездку" else "Сәфәрҙе кире алыу"
+            for (dark in listOf(false, true)) {
+                composeRule.runOnIdle { presentation.value = language to dark }
+                composeRule.onNodeWithText(explanation, substring = true).assertIsDisplayed()
+                composeRule.onNodeWithText(confirm).assertIsEnabled().performClick()
+            }
+        }
+        composeRule.runOnIdle { assertEquals(4, confirmations) }
+    }
+
+    @Test
     fun waiting_opensCalmCompactMap() {
         render()
 

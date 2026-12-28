@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { load } from "./fake-react.mjs";
 import { all as zoneNodes, bundleComponent, button as zoneButton, langMock, mount, text as zoneText } from "./shallow-harness.mjs";
 
 const fixture = () => globalThis.taxiAdmissionFixture;
@@ -34,6 +35,7 @@ const delegates = {
   "../api/instant": [
     "fetchTaxiApplication", "fetchTaxiAvailability", "applyTaxi", "updateTaxiDocuments",
     "fetchTaxiDriverAssignment", "fetchInstantOrder", "fetchDriverOffer", "fetchWorkday", "acceptOrder", "arrivedOrder",
+    "declineOrder", "recordDeclineReason",
     "fetchPretrip", "fetchWorkZone", "fetchDemand",
   ],
   "../api/driver": ["fetchDriverStatus", "setDriverOnline", "uploadDoc", "setDriverProfile", "submitDriverVerify"],
@@ -484,6 +486,147 @@ function prepareOffers(f) {
   f.fetchTaxiApplication = async () => ({ ...application, status: "approved" });
   return () => poll();
 }
+
+const declineApi = await load('export * from "./src/api/instant";', [[/\/client$/, `
+  export const apiPost=(...args)=>globalThis.taxiAdmissionFixture.post(...args);
+  export const apiGet=()=>null, apiCommand=()=>null, getAccountSession=()=>null, isAccountSession=()=>false;
+`]]);
+const firstOffer={id:91,offer_expires_at:"2031-01-01T00:00:10.123456Z"};
+const secondOffer={...firstOffer,offer_expires_at:"2031-01-01T00:00:30.654321Z"};
+const question=()=>component("DriverWaiting")?.props.declinePanel?.props;
+async function prepareDecline(f, offer=firstOffer) {
+  const poll=prepareOffers(f);
+  f.offer=offer;
+  f.fetchDriverOffer=async()=>({offer:f.offer});
+  f.declineOrder=declineApi.declineOrder;
+  f.recordDeclineReason=declineApi.recordDeclineReason;
+  f.posts=[];
+  f.post=async (path,body,opts)=>{
+    f.posts.push({path,body,opts});
+    return f.reply ? f.reply() : {id:91,decline_event_id:47};
+  };
+  await settle(TaxiDrive);
+  return async next=>{f.offer=next;poll();await settle(TaxiDrive);};
+}
+
+await check("один версионный отказ и отдельная причина подтверждённого события",async f=>{
+  const next=await prepareDecline(f);
+  let resolve;
+  f.reply=()=>new Promise(r=>{resolve=r;});
+  const skip=component("OfferOverlay").props.onSkip;
+  const pending=skip();
+  skip();
+  await settle(TaxiDrive);
+  assert.equal(component("OfferOverlay"),undefined);
+  assert.equal(question().orderId,null);
+  await next(firstOffer);
+  assert.equal(component("OfferOverlay"),undefined,"опрос не возвращает отклонённую версию");
+  f.reply=null;
+  resolve({id:91,decline_event_id:47});
+  await pending;
+  await settle(TaxiDrive);
+  assert.equal(question().orderId,91);
+  const choose=question().onPick;
+  choose("far");choose("busy");
+  await settle(TaxiDrive);
+  assert.deepEqual(f.posts.map(({path,body})=>[path,body]),[
+    ["/instant/orders/91/decline",{offer_expires_at:firstOffer.offer_expires_at,track_reason:true}],
+    ["/instant/orders/91/decline-reason",{decline_id:47,reason:"far"}],
+  ]);
+  for(const {opts} of f.posts){
+    assert.equal(opts.oneShot,true);
+    assert.equal(opts._generation,"original");
+    assert.ok(opts.signal instanceof AbortSignal);
+  }
+  await next(null);
+  assert.equal(question().orderId,null);
+});
+await check("таймер или неудачный приём не запрашивают причину",async f=>{
+  await prepareDecline(f);
+  await component("OfferOverlay").props.onSkip(true);
+  await settle(TaxiDrive);
+  assert.deepEqual(f.posts.map(p=>p.body),[{offer_expires_at:firstOffer.offer_expires_at,track_reason:false}]);
+  assert.equal(question().orderId,null);
+});
+for(const reply of [{id:91},{id:92,decline_event_id:47},{id:91,decline_event_id:0},{id:91,decline_event_id:1.2}]){
+  await check("неподтверждённое событие не открывает вопрос "+JSON.stringify(reply),async f=>{
+    await prepareDecline(f);
+    f.reply=()=>reply;
+    await component("OfferOverlay").props.onSkip();
+    await settle(TaxiDrive);
+    assert.equal(question().orderId,null);
+    assert.equal(f.posts.length,1);
+  });
+}
+await check("поздний отказ не заменяет событие нового предложения с тем же номером",async f=>{
+  const next=await prepareDecline(f);
+  let resolve;
+  f.reply=()=>new Promise(r=>{resolve=r;});
+  const pending=component("OfferOverlay").props.onSkip();
+  await next(secondOffer);
+  f.reply=()=>({id:91,decline_event_id:48});
+  await component("OfferOverlay").props.onSkip();
+  await settle(TaxiDrive);
+  resolve({id:91,decline_event_id:47});
+  await pending;
+  await settle(TaxiDrive);
+  question().onPick("other");
+  await settle(TaxiDrive);
+  assert.equal(f.posts.length,3);
+  assert.deepEqual(f.posts[2].body,{decline_id:48,reason:"other"});
+});
+for(const change of ["offer","generation"]){
+  await check("устаревшая панель не записывает причину: "+change,async f=>{
+    const next=await prepareDecline(f);
+    await component("OfferOverlay").props.onSkip();
+    await settle(TaxiDrive);
+    const choose=question().onPick;
+    if(change==="offer"){await next(secondOffer);await next(null);}
+    else f.generation="next";
+    choose("busy");
+    await settle(TaxiDrive);
+    assert.equal(f.posts.length,1);
+  });
+}
+await check("пропуск без исходной версии не отправляет отказ",async f=>{
+  await prepareDecline(f,{id:91,offer_expires_at:null});
+  await component("OfferOverlay").props.onSkip();
+  await settle(TaxiDrive);
+  assert.equal(f.posts.length,0);
+  assert.equal(question().orderId,null);
+});
+await check("ошибка отказа не вызывает повтор без версии",async f=>{
+  const next=await prepareDecline(f);
+  f.reply=()=>{throw new DriverApiError(403,"late");};
+  await component("OfferOverlay").props.onSkip();
+  await next(firstOffer);
+  assert.equal(f.posts.length,1);
+  assert.equal(question().orderId,null);
+  assert.equal(component("OfferOverlay"),undefined);
+});
+await check("после смены сеанса нельзя отправить сохранённый отказ",async f=>{
+  await prepareDecline(f);
+  const skip=component("OfferOverlay").props.onSkip;
+  f.generation="other";
+  await skip();
+  assert.deepEqual(f.posts,[]);
+});
+await check("позднее закрытие первого вопроса не скрывает новый",async f=>{
+  const next=await prepareDecline(f);
+  await component("OfferOverlay").props.onSkip();
+  await settle(TaxiDrive);
+  const old=question();
+  await next(secondOffer);
+  f.reply=()=>({id:91,decline_event_id:48});
+  await component("OfferOverlay").props.onSkip();
+  await settle(TaxiDrive);
+  old.onDismiss();old.onPick("busy");
+  await settle(TaxiDrive);
+  assert.equal(question().orderId,91);
+  question().onPick("break");
+  await settle(TaxiDrive);
+  assert.deepEqual(f.posts.slice(2).map(p=>p.body),[{decline_id:48,reason:"break"}]);
+});
 
 for (const [id, status] of [[92, 403], [92, 409], [91, 410], [92, 503]]) {
   await check(`поздний ${status} не закрывает следующее предложение ${id} и не оставляет текст ошибки`, async f => {
