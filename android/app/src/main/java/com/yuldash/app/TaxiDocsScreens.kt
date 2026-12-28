@@ -76,9 +76,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.CarPhotoDto
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.PretripApi
 import com.yuldash.app.data.TaxiApplicationDto
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -873,34 +877,27 @@ internal fun daysUntilIso(iso: String?): Int? {
 
 @Composable
 internal fun PretripCheckScreen(onBack: () -> Unit, onConfirmed: () -> Unit = {}) {
-    val scope = rememberCoroutineScope()
-    var state by remember { mutableStateOf<com.yuldash.app.data.PretripDto?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf(false) }
+    val owner = ApiClient.sessionChanges.collectAsState().value
+    val form = remember(owner) { PretripForm(
+        isCurrent = { ApiClient.isCurrentSession(owner) },
+        readStatus = { PretripApi.read(owner) },
+        sendConfirmation = { PretripApi.confirm(owner, it) },
+    ) }
+    val state by key(owner) { form.state.collectAsState() }
+    val scope = key(owner) { rememberCoroutineScope() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var reload by remember { mutableIntStateOf(0) }
 
-    // Три галочки: подтверждать за человека нельзя, поэтому изначально все выключены.
-    var health by remember { mutableStateOf(false) }
-    var car by remember { mutableStateOf(false) }
-    var sober by remember { mutableStateOf(false) }
-    var note by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var errText by remember { mutableStateOf<String?>(null) }
-
-    val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
-    ResizeWindowForKeyboard()   // Клавиатура сжимает окно, а не сдвигает: иначе на Android 15+ к сдвигу добавляется imePadding — двойной скачок (приёмка PR210, эмулятор 24.10).
-    LaunchedEffect(reload) {
-        loading = true; error = false
-        ApiClient.getPretrip().onSuccess { state = it }.onFailure { error = true }
-        loading = false
+    ResizeWindowForKeyboard()
+    LaunchedEffect(form, lifecycle, reload) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (ApiClient.isCurrentSession(owner)) {
+                form.refresh()
+                delay(30_000)
+            }
+        }
     }
-
-    val confirmed = state?.confirmed == true
-    // Обязательна отметка сегодня или нет — решает сервер (флаг pretrip_check_required).
-    // Раньше этот ответ приходил и молча выбрасывался: экран всем одинаково намекал, что
-    // без отметки на линию не пустят. Пока флаг выключен — это неправда, и врать нельзя.
-    val required = state?.required == true
-    val allChecked = health && car && sober
+    val (health, car, sober, note) = state.draft
 
     Scaffold(
         containerColor = CanonBg,
@@ -914,15 +911,23 @@ internal fun PretripCheckScreen(onBack: () -> Unit, onConfirmed: () -> Unit = {}
             contentPadding = PaddingValues(top = GapS, bottom = BottomPad),
         ) {
             when {
-                loading && state == null -> item(key = "skeleton") { PretripSkeleton() }
-                error && state == null -> item(key = "error") {
+                state.loading -> item(key = "skeleton") { PretripSkeleton() }
+                state.unknown -> item(key = "verify") {
+                    AppErrorState(
+                        onRetry = { scope.launch { form.refresh(verify = true) } },
+                        text = appText("Не удалось подтвердить готовность. Проверь статус.",
+                            "Әҙерлекте раҫлап булманы. Торошто тикшер."),
+                        retryLabel = appText("Проверить статус", "Торошто тикшереү"),
+                    )
+                }
+                state.readFailed -> item(key = "error") {
                     Box(Modifier.appearIn(0)) { AppErrorState(onRetry = { reload++ }) }
                 }
-                confirmed -> item(key = "done") {
-                    Box(Modifier.appearIn(0)) { PretripDoneCard(state?.confirmedAt) }
+                state.status?.confirmed == true -> item(key = "done") {
+                    Box(Modifier.appearIn(0)) { PretripDoneCard(state.status?.confirmedAt) }
                 }
                 else -> {
-                    item(key = "intro") { Box(Modifier.appearIn(0)) { PretripIntroCard(required) } }
+                    item(key = "intro") { Box(Modifier.appearIn(0)) { PretripIntroCard(state.status?.required == true) } }
                     item(key = "progress") {
                         PretripProgress(
                             done = (if (health) 1 else 0) + (if (car) 1 else 0) + (if (sober) 1 else 0),
@@ -935,8 +940,8 @@ internal fun PretripCheckScreen(onBack: () -> Unit, onConfirmed: () -> Unit = {}
                                 Icons.Default.Favorite,
                                 appText("Чувствую себя хорошо", "Үҙемде яҡшы тоям"),
                                 appText("Выспался, могу вести машину", "Йоҡлағанмын, машина йөрөтә алам"),
-                                health,
-                            ) { health = !health }
+                                health, state.editable,
+                            ) { form.edit { it.copy(health = !it.health) } }
                         }
                     }
                     item(key = "car") {
@@ -945,8 +950,8 @@ internal fun PretripCheckScreen(onBack: () -> Unit, onConfirmed: () -> Unit = {}
                                 Icons.Default.DirectionsCar,
                                 appText("Машина исправна", "Машина төҙөк"),
                                 appText("Тормоза, свет, резина, стёкла — в порядке", "Тормоз, ут, резина, быяла — тәртиптә"),
-                                car,
-                            ) { car = !car }
+                                car, state.editable,
+                            ) { form.edit { it.copy(car = !it.car) } }
                         }
                     }
                     item(key = "sober") {
@@ -955,14 +960,15 @@ internal fun PretripCheckScreen(onBack: () -> Unit, onConfirmed: () -> Unit = {}
                                 Icons.Default.Block,
                                 appText("Алкоголя не было", "Эсемлек эсмәнем"),
                                 appText("И лекарств, которые влияют на реакцию", "Реакцияға тәьҫир иткән дарыуҙар ҙа юҡ"),
-                                sober,
-                            ) { sober = !sober }
+                                sober, state.editable,
+                            ) { form.edit { it.copy(sober = !it.sober) } }
                         }
                     }
                     item(key = "note") {
                         OutlinedTextField(
                             value = note,
-                            onValueChange = { note = it.take(300) },
+                            onValueChange = { text -> form.edit { it.copy(note = text.take(300)) } },
+                            enabled = state.editable,
                             label = { Text(appText("Заметка (необязательно)", "Билдә (мотлаҡ түгел)")) },
                             placeholder = { Text(appText("«Заменил лампу ближнего света»", "«Яҡын ут лампаһын алмаштырҙым»")) },
                             // Пустое поле — подсказка, начал писать — счётчик. Высота одинаковая,
@@ -986,22 +992,13 @@ internal fun PretripCheckScreen(onBack: () -> Unit, onConfirmed: () -> Unit = {}
                         Column {
                             AppButton(
                                 text = appText("Подтвердить готовность", "Әҙерлекте раҫлау"),
-                                onClick = {
-                                    if (busy) return@AppButton
-                                    busy = true; errText = null
-                                    scope.launch {
-                                        ApiClient.confirmPretrip(note)
-                                            .onSuccess { state = it; onConfirmed() }
-                                            .onFailure { errText = (it as? ApiException)?.message ?: errFallback }
-                                        busy = false
-                                    }
-                                },
-                                enabled = allChecked,
-                                loading = busy,
+                                onClick = { scope.launch { if (form.confirm()) onConfirmed() } },
+                                enabled = state.canConfirm,
+                                loading = state.busy,
                                 icon = Icons.Default.CheckCircle,
                             )
-                            PretripHint(visible = !allChecked)
-                            InlineNotice(text = errText, ok = false)
+                            PretripHint(visible = !state.draft.allChecked)
+                            InlineNotice(text = state.actionError?.let { (it as? ApiException)?.message }, ok = false)
                         }
                     }
                 }
@@ -1114,7 +1111,7 @@ private fun PretripHint(visible: Boolean) {
  * а состояние держит галочка справа — её и озвучиваем.
  */
 @Composable
-private fun PretripCheckItem(icon: ImageVector, title: String, subtitle: String, checked: Boolean, onToggle: () -> Unit) {
+private fun PretripCheckItem(icon: ImageVector, title: String, subtitle: String, checked: Boolean, enabled: Boolean, onToggle: () -> Unit) {
     val bg by animateColorAsState(if (checked) CanonMint else CanonSurface, tween(CanonMotion.NORMAL), label = "pretripBg")
     val line by animateColorAsState(if (checked) CanonGreen2 else CanonBorder, tween(CanonMotion.NORMAL), label = "pretripLine")
     val bubble by animateColorAsState(if (checked) CanonSurface else CanonMint, tween(CanonMotion.NORMAL), label = "pretripBubble")
@@ -1124,7 +1121,8 @@ private fun PretripCheckItem(icon: ImageVector, title: String, subtitle: String,
         shape = CanonItemShape,
         border = BorderStroke(1.dp, line),
         // bounceClick — то же лёгкое сжатие под пальцем, что у карточек по всему приложению.
-        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp).bounceClick(onToggle),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)
+            .then(if (enabled) Modifier.bounceClick(onToggle) else Modifier),
     ) {
         Row(Modifier.padding(ItemPad), verticalAlignment = Alignment.CenterVertically) {
             Surface(color = bubble, shape = CircleShape) {
