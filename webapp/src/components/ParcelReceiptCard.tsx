@@ -62,6 +62,9 @@ export default function ParcelReceiptCard({ parcelId }: { parcelId: number }) {
   }
 
   const returned = data?.status === "returned";
+  const agreedSenderPrice = data?.role === "sender" && data.status === "delivered" &&
+    data.owed_to_courier_kop === 0 && data.quoted_delivery_price_kop != null &&
+    data.quoted_delivery_price_kop !== data.delivery_price_kop;
   return (
     <div className="act-card">
       <div className="act-card__title">
@@ -98,7 +101,13 @@ export default function ParcelReceiptCard({ parcelId }: { parcelId: number }) {
           <div className="info-list">
             {data.quoted_delivery_price_kop != null &&
               (returned || data.quoted_delivery_price_kop !== data.delivery_price_kop) && (
-                <Row k={appText("Цена для отправителя", "Ебәреүсе өсөн хаҡ")} v={kopExactLabel(data.quoted_delivery_price_kop)} />
+                <Row
+                  k={agreedSenderPrice
+                    ? appText("Согласованная цена доставки", "Килешелгән илтеү хаҡы")
+                    : appText("Цена для отправителя", "Ебәреүсе өсөн хаҡ")}
+                  v={kopExactLabel(data.quoted_delivery_price_kop)}
+                  strong={agreedSenderPrice}
+                />
               )}
             <Row
               k={returned || data.quoted_delivery_price_kop != null
@@ -141,9 +150,11 @@ export default function ParcelReceiptCard({ parcelId }: { parcelId: number }) {
             <Row
               k={data.owed_to_courier_kop > 0
                 ? appText("Вернуть курьеру", "Курьерға ҡайтарырға")
-                : appText("Итого", "Барлығы")}
+                : agreedSenderPrice
+                  ? appText("Расчёт с курьером", "Курьер менән иҫәпләшеү")
+                  : appText("Итого", "Барлығы")}
               v={kopExactLabel(data.total_kop)}
-              strong
+              strong={!agreedSenderPrice}
             />
           </div>
 
