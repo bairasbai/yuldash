@@ -47,7 +47,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,7 +61,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
-import kotlinx.coroutines.launch
 
 /**
  * Первый экран после завершения поездки — утверждённый вариант B.
@@ -78,20 +76,23 @@ internal fun TaxiPassengerCompletedScreen(
     onNewOrder: () -> Unit,
     onOpenReceipt: () -> Unit,
     onOpenChat: () -> Unit,
+    generation: Long = remember { ApiClient.queueSessionGeneration() },
+    ownsOrder: () -> Boolean = { true },
     rateOrder: suspend (Int, Int, String) -> Result<Unit> = { id, stars, tags ->
-        ApiClient.rateInstantOrder(id, stars, tags)
+        ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation)
     },
     openLostItem: suspend (Int) -> Result<Unit> = { id ->
-        ApiClient.instantLostItem(id).map { Unit }
+        ApiClient.instantLostItem(id, expectedGeneration = generation).map { Unit }
     },
-) {
-    val scope = rememberCoroutineScope()
+) = TaxiCompletionContent(order, generation, ownsOrder) { actions ->
     var stars by rememberSaveable(order.id) { mutableIntStateOf(0) }
     var selectedTags by rememberSaveable(order.id) { mutableStateOf(emptyList<String>()) }
     var sending by remember(order.id) { mutableStateOf(false) }
-    var sent by rememberSaveable(order.id) { mutableStateOf(false) }
+    var sentStars by rememberSaveable(order.id) { mutableIntStateOf(0) }
     var lostBusy by remember(order.id) { mutableStateOf(false) }
     var errorText by remember(order.id) { mutableStateOf<String?>(null) }
+    val confirmedStars = order.myStars.takeIf { it in 1..5 } ?: sentStars
+    val canSubmit = order.canRate && confirmedStars == 0
     val rateFail = appText(
         "Не получилось отправить оценку. Проверь сеть и повтори.",
         "Баһаны ебәреп булманы. Селтәрҙе тикшереп ҡабатла.",
@@ -102,7 +103,7 @@ internal fun TaxiPassengerCompletedScreen(
     )
 
     Column(Modifier.fillMaxSize()) {
-        TaxiCompletedTopBar(onClose)
+        TaxiCompletedTopBar { actions.leave(onClose) }
         Column(
             Modifier
                 .fillMaxSize()
@@ -115,19 +116,20 @@ internal fun TaxiPassengerCompletedScreen(
             TaxiCompletedPerson(order)
 
             AnimatedContent(
-                targetState = sent,
+                targetState = confirmedStars,
                 transitionSpec = {
                     (fadeIn(tween(CanonMotion.NORMAL)) + scaleIn(initialScale = 0.96f)) togetherWith
                         (fadeOut(tween(CanonMotion.QUICK)) + scaleOut(targetScale = 0.96f))
                 },
                 label = "taxiRatingResult",
-            ) { completed ->
-                if (completed) {
-                    TaxiRatingThanks(stars)
-                } else {
+            ) { saved ->
+                if (saved > 0) {
+                    TaxiRatingThanks(saved)
+                } else if (order.canRate) {
                     TaxiRatingPicker(
                         stars = stars,
                         selectedTags = selectedTags,
+                        enabled = canSubmit && !sending,
                         onStars = { value ->
                             stars = value
                             selectedTags = emptyList()
@@ -144,29 +146,30 @@ internal fun TaxiPassengerCompletedScreen(
             TaxiPromoPayRow(order = order, forDriver = false)
 
             AppButton(
-                text = if (sent) appText("Готово", "Әҙер")
-                else appText("Отправить оценку", "Баһаны ебәреү"),
+                text = if (canSubmit) appText("Отправить оценку", "Баһаны ебәреү")
+                else appText("Готово", "Әҙер"),
                 onClick = {
-                    if (sent) {
-                        onNewOrder()
+                    if (!canSubmit) {
+                        actions.leave(onNewOrder)
                     } else if (stars > 0 && !sending) {
+                        val submittedStars = stars
+                        val submittedTags = selectedTags.joinToString(",")
                         sending = true
-                        scope.launch {
-                            rateOrder(order.id, stars, selectedTags.joinToString(","))
-                                .onSuccess { sent = true; errorText = null }
+                        actions.request({ rateOrder(order.id, submittedStars, submittedTags) }) { result ->
+                            result.onSuccess { sentStars = submittedStars; errorText = null }
                                 .onFailure { errorText = serverSaid(it, rateFail) }
                             sending = false
                         }
                     }
                 },
                 loading = sending,
-                enabled = sent || (stars > 0 && !sending),
+                enabled = !sending && (!canSubmit || stars > 0),
                 style = AppButtonStyle.Primary,
                 height = 54.dp,
             )
 
-            if (!sent) {
-                TextButton(onClick = onNewOrder, modifier = Modifier.heightIn(min = 48.dp)) {
+            if (canSubmit) {
+                TextButton(onClick = { actions.leave(onNewOrder) }, enabled = !sending, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(appText("Пропустить", "Үткәреп ебәреү"), style = CanonBodyStrong, color = CanonGreen2)
                 }
             }
@@ -190,7 +193,8 @@ internal fun TaxiPassengerCompletedScreen(
                     icon = Icons.Default.ReceiptLong,
                     label = appText("Чек и детали", "Чек һәм ентеклектәр"),
                     description = appText("Сумма, маршрут и помощь", "Сумма, юл һәм ярҙам"),
-                    onClick = onOpenReceipt,
+                    busy = sending,
+                    onClick = { if (!sending) actions.leave(onOpenReceipt) },
                 )
                 TaxiCompletedActionRow(
                     icon = Icons.Default.Search,
@@ -198,11 +202,10 @@ internal fun TaxiPassengerCompletedScreen(
                     description = appText("Откроем чат поездки на 48 часов", "Сәфәр чатын 48 сәғәткә асабыҙ"),
                     busy = lostBusy,
                     onClick = {
-                        if (!lostBusy) {
+                        if (!lostBusy && !sending) {
                             lostBusy = true
-                            scope.launch {
-                                openLostItem(order.id)
-                                    .onSuccess { errorText = null; onOpenChat() }
+                            actions.request({ openLostItem(order.id) }) { result ->
+                                result.onSuccess { errorText = null; actions.leave(onOpenChat) }
                                     .onFailure { errorText = serverSaid(it, lostFail) }
                                 lostBusy = false
                             }
@@ -299,6 +302,7 @@ private fun TaxiCompletedPerson(order: InstantOrderDto) {
 private fun TaxiRatingPicker(
     stars: Int,
     selectedTags: List<String>,
+    enabled: Boolean,
     onStars: (Int) -> Unit,
     onTag: (String) -> Unit,
 ) {
@@ -325,7 +329,7 @@ private fun TaxiRatingPicker(
                     Modifier
                         .size(52.dp)
                         .semantics { role = Role.Button }
-                        .clickable { onStars(value) },
+                        .clickable(enabled = enabled) { onStars(value) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -349,6 +353,7 @@ private fun TaxiRatingPicker(
                     val selected = tag.code in selectedTags
                     Surface(
                         onClick = { onTag(tag.code) },
+                        enabled = enabled,
                         shape = CircleShape,
                         color = if (selected) CanonMint else CanonBg,
                         border = BorderStroke(1.dp, if (selected) CanonGreen2 else CanonBorder),

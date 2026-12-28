@@ -114,6 +114,7 @@ class TaxiPostTripInstrumentedTest {
         driverPhone = "+7 927 000-00-00",
         passengerName = "Александр",
         passengerPhone = "+7 927 111-11-11",
+        canRate = true,
         driverTrips = 312,
         driverFrom = "Баймак",
         driverPlate = "А123ВС 02",

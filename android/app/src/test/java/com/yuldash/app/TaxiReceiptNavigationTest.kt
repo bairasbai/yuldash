@@ -211,7 +211,7 @@ class TaxiReceiptNavigationTest {
 
         compose.onNodeWithText("Повторить").assertIsDisplayed().performClick()
         verifyReceipt(expectedReads = 2)
-        compose.onNodeWithContentDescription("Поделиться чеком").assertIsEnabled()
+        assertReceiptCanBeShared()
     }
 
     @Test fun passengerReceiptAcceptsExplicitZeroAmount() {
@@ -228,7 +228,7 @@ class TaxiReceiptNavigationTest {
         openThroughSignal()
         waitForText("Итого")
         compose.onAllNodesWithText("0 ₽").onFirst().performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Поделиться чеком").assertIsEnabled()
+        assertReceiptCanBeShared()
         compose.onNodeWithText("Повторить").assertDoesNotExist()
         assertEquals(listOf("Bearer local-receipt-$role"), receiptTokens.toList())
     }
@@ -242,8 +242,14 @@ class TaxiReceiptNavigationTest {
         openThroughSignal()
         waitForText("Итого")
         compose.onAllNodesWithText("350 ₽").onFirst().performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Поделиться чеком").assertIsEnabled()
+        assertReceiptCanBeShared()
         assertEquals(listOf("Bearer local-receipt-$role"), receiptTokens.toList())
+    }
+
+    private fun assertReceiptCanBeShared() {
+        val shareAction = hasContentDescription("Поделиться чеком") and hasClickAction()
+        compose.onNode(shareAction and !hasText("Поделиться чеком")).assertIsEnabled()
+        compose.onNode(shareAction and hasText("Поделиться чеком")).assertIsEnabled()
     }
 
     @Test fun unfinishedOrderShowsPendingInsteadOfInventedReceipt() {

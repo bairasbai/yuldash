@@ -1871,7 +1871,8 @@ private fun InstantOrderContent(
                     }
                     else -> current?.let { o ->   // done
                         TaxiPassengerCompletedScreen(
-                            order = o,
+                            order = o, generation = generation,
+                            ownsOrder = { TaxiNavigationState.isScreenOwner(generation, publisher) && order?.id == o.id && order?.status == "done" },
                             onClose = onBack,
                             onNewOrder = { order = null },
                             onOpenReceipt = { NavSignals.openTaxiReceipt.value = o.id },
@@ -4921,87 +4922,6 @@ internal fun DriverPayMethodCard(
     }
 }
 
-@Composable
-internal fun InstantRateAndReport(order: InstantOrderDto, isDriver: Boolean) {
-    val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
-    var stars by remember(order.id) { mutableIntStateOf(0) }
-    var rated by remember(order.id) { mutableStateOf(false) }
-    var showReport by remember(order.id) { mutableStateOf(false) }
-    val thanksMsg = appText("Спасибо за оценку!", "Баһа өсөн рәхмәт!")
-    val rateFail = appText("Не получилось оценить. Проверь сеть.", "Баһалап булманы. Селтәрҙе тикшер.")
-    val sentMsg = appText("Жалоба отправлена. Спасибо, разберёмся.", "Ялыу ебәрелде. Рәхмәт, тикшерербеҙ.")
-    val sendFail = appText("Не удалось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер.")
-    Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                if (isDriver) appText("Как прошла поездка с пассажиром?", "Пассажир менән сәфәр нисек үтте?")
-                else appText("Как прошла поездка?", "Сәфәр нисек үтте?"),
-                color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                (1..5).forEach { n ->
-                    val filled = n <= stars
-                    val scale by animateFloatAsState(if (filled) 1f else 0.86f, label = "star$n")
-                    val starCd = starsText(n)
-                    // Тач-цель ≥48dp (иконка визуально 40dp внутри), анимация масштаба сохранена.
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clickable {
-                                stars = n
-                                scope.launch {
-                                    ApiClient.rateInstantOrder(order.id, n)
-                                        .onSuccess { if (!rated) { rated = true; Toast.makeText(ctx, thanksMsg, Toast.LENGTH_SHORT).show() } }
-                                        .onFailure { Toast.makeText(ctx, serverSaid(it, rateFail), Toast.LENGTH_LONG).show() }
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Default.Star,
-                            contentDescription = starCd,
-                            tint = if (filled) CanonStar else CanonMuted,
-                            modifier = Modifier.size(40.dp).graphicsLayer { scaleX = scale; scaleY = scale },
-                        )
-                    }
-                }
-            }
-            Text(
-                appText("Оценка анонимна — видно только средний рейтинг.", "Баһа аноним — тик уртаса рейтинг күренә."),
-                color = CanonMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
-            )
-            // «Рәхмәт» — сразу здесь, а не только в чеке: до чека нужно догадаться, а сказать
-            // спасибо хочется в ту же минуту. Денег не двигаем: это жест, а не чаевые, и кнопки
-            // с суммой у нас нет намеренно — платёж идёт мимо приложения, и такая кнопка врала бы.
-            if (!isDriver) InstantThanksRow(orderId = order.id)
-            TextButton(onClick = { showReport = true }) {
-                Text(
-                    if (isDriver) appText("Пожаловаться на пассажира", "Пассажирға ялыу")
-                    else appText("Пожаловаться на водителя", "Йөрөтөүсегә ялыу"),
-                    color = CanonMuted, fontSize = 14.sp,
-                )
-            }
-        }
-    }
-    if (showReport) {
-        ReportCategoryDialog(
-            title = if (isDriver) appText("Жалоба на пассажира", "Пассажирға ялыу")
-            else appText("Жалоба на водителя", "Йөрөтөүсегә ялыу"),
-            categories = if (isDriver) reportCategoriesPassenger() else reportCategoriesDriver(),
-            onDismiss = { showReport = false },
-            onSend = { category, details ->
-                showReport = false
-                scope.launch {
-                    ApiClient.reportUser(reason = details, category = category, orderId = order.id)
-                        .onSuccess { Toast.makeText(ctx, sentMsg, Toast.LENGTH_SHORT).show() }
-                        .onFailure { Toast.makeText(ctx, serverSaid(it, sendFail), Toast.LENGTH_LONG).show() }
-                }
-            },
-        )
-    }
-}
-
 /**
  * B8-8: мягкий баннер пассажиру после отмены, когда телефон/чат уже открывались
  * («увод мимо приложения»). Не обвиняем — по-добрососедски напоминаем про защиту и SOS.
@@ -6796,7 +6716,8 @@ internal fun InstantDriverTripScreen(
                     tone = InstantTone.Bad,
                 )
                 current.status == "done" -> TaxiDriverCompletedScreen(
-                    order = current,
+                    order = current, generation = driverSession,
+                    ownsOrder = { currentOrderId == current.id && order?.let { it.status == "done" && ownsTrip(it) } == true },
                     onReturnToLine = onFinished,
                     onShiftFinished = onFinished,
                     onOpenReceipt = { NavSignals.openTaxiReceipt.value = current.id },
@@ -7759,77 +7680,6 @@ private fun OrderPointRow(
             TextButton(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(actionLabel, style = CanonBody, color = CanonGreen2, maxLines = 1)
             }
-        }
-    }
-}
-
-/**
- * «Сказать рәхмәт» водителю — строкой на экране завершения.
- *
- * Механизм существовал давно: ручка на сервере, метод в клиенте, кнопка в чеке. Но чек человек
- * открывает редко — сначала надо догадаться, что он есть. Тёплое спасибо жило за двумя тапами
- * от той минуты, когда его хочется сказать.
- *
- * Это же и наш ответ чаевым: кнопки с суммой у нас нет намеренно — платёж идёт мимо приложения,
- * и такая кнопка врала бы. Жест ничего не стоит и до водителя доходит.
- */
-@Composable
-private fun InstantThanksRow(orderId: Int) {
-    val scope = rememberCoroutineScope()
-    var thanked by remember(orderId) { mutableStateOf(false) }
-    var busy by remember(orderId) { mutableStateOf(false) }
-    // Спрашиваем сервер, не благодарил ли он уже: предлагать второй раз то, что человек
-    // сделал минуту назад, — мелкая, но обидная небрежность.
-    LaunchedEffect(orderId) {
-        ApiClient.getInstantTipInfo(orderId).onSuccess { thanked = it.alreadyThanked }
-    }
-    Surface(
-        onClick = {
-            if (thanked || busy) return@Surface
-            busy = true
-            scope.launch {
-                ApiClient.sayInstantThanks(orderId).onSuccess { thanked = true }
-                busy = false
-            }
-        },
-        color = if (thanked) CanonMint else CanonBg,
-        shape = CanonItemShape,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        // По центру, как и всё в карточке оценки: заголовок, звёзды, подпись и «пожаловаться»
-        // центрированы, и один блок, прижатый влево, ломал ось — глаз спотыкался именно
-        // на нём, хотя виноват был не он, а разнобой.
-        Column(
-            Modifier.fillMaxWidth().padding(CanonSpace.md).heightIn(min = 48.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(CanonSpace.xs),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
-            ) {
-                // Одно сердце, а не два: рядом с иконкой стояло ещё и эмодзи в тексте.
-                Icon(
-                    Icons.Default.Favorite,
-                    contentDescription = null,
-                    tint = CanonGreen2,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    if (thanked) appText("«Рәхмәт» сказан", "Рәхмәт әйтелде")
-                    else appText("Понравилось? Скажи «рәхмәт»", "Оҡшанымы? Рәхмәт әйт"),
-                    style = CanonBodyStrong,
-                    color = CanonText,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            Text(
-                if (thanked) appText("Водитель это увидит", "Йөрөтөүсе быны күрер")
-                else appText("Тёплое спасибо водителю — без денег", "Йөрөтөүсегә йылы рәхмәт — аҡсаһыҙ"),
-                style = CanonCaption,
-                color = CanonMuted,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

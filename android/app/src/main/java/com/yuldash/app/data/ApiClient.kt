@@ -1423,14 +1423,27 @@ object ApiClient {
 
     /** Оценить вторую сторону завершённого быстрого заказа (1..5). Оценка анонимна —
      *  в рейтинг идёт только агрегат, «кто поставил» не раскрывается. */
-    suspend fun rateInstantOrder(orderId: Int, stars: Int, tags: String = "", expectedGeneration: Long? = null): Result<Unit> =
-        call(
+    suspend fun rateInstantOrder(orderId: Int, stars: Int, tags: String = "", expectedGeneration: Long? = null): Result<Unit> {
+        val owner = expectedGeneration ?: queueSessionGeneration()
+        val written = call(
             "POST",
             "/instant/orders/$orderId/rate",
             JSONObject().put("stars", stars).put("tags", tags),
-            auth = true, expectedGeneration = expectedGeneration,
+            auth = true, expectedGeneration = owner,
+            retryOnNetwork = false, singleAttemptMutation = true, withoutAuthReplay = true,
         ).map { }
-            .onSuccess { Analytics.log("instant_order_rate") }
+        if (written.isSuccess) return written.onSuccess { Analytics.log("instant_order_rate") }
+        val failure = written.exceptionOrNull()
+        if (failure !is IOException && !(failure is ApiException && failure.status in 500..599)) return written
+        if (!isCurrentSession(owner)) return written
+        // Ответ потерян: подтверждаем запись чтением того же заказа и аккаунта.
+        val saved = getInstantReceipt(orderId, expectedGeneration = owner).getOrNull() ?: return written
+        if (!isCurrentSession(owner) || saved.orderId != orderId || saved.role !in setOf("passenger", "driver") ||
+            stars !in 1..5 || saved.myStars != stars || (tags.isNotEmpty() && saved.myRatingTags != tags)
+        ) return written
+        Analytics.log("instant_order_rate")
+        return Result.success(Unit)
+    }
 
     suspend fun blockUser(userId: Int): Result<Unit> =
         call("POST", "/blocks", JSONObject().put("blocked_user_id", userId), auth = true).map { }
@@ -5134,7 +5147,7 @@ object ApiClient {
                 driverVerified = o.optBoolean("driver_verified"),
                 counterpartyId = o.optInt("counterparty_id"),
                 counterpartyName = o.optString("counterparty_name"),
-                myStars = o.optInt("my_stars"),
+                myStars = (o.opt("my_stars") as? Int)?.takeIf { it in 1..5 } ?: 0,
                 myRatingTags = o.optString("my_rating_tags"),
                 ratingAllowed = o.allowsInstantReceiptRating(),
                 ridePrice = o.optInt("ride_price"),

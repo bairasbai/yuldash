@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -15,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
 
 /**
  * Сетевой слой `ApiClient`: группа ТАКСИ (instant) и КУРЬЕР/ПОСЫЛКИ — на локальном MockWebServer.
@@ -77,6 +79,48 @@ class ApiClientTaxiCourierTest {
             }
             assertEquals("/instant/orders/71/receipt", server.takeRequest().path)
         }
+    }
+
+    @Test fun taxiRatingLostReplyReadsTheSameOrderWithoutRepeatingTheWrite() = runBlocking {
+        for (role in listOf("passenger", "driver")) {
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+            server.enqueue(json("""{"order_id":71,"role":"$role","amount_kop":35050,"my_stars":4,"my_rating_tags":"safe"}"""))
+            assertTrue(ApiClient.rateInstantOrder(71, 4, "safe").isSuccess)
+            val post = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            val read = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("POST", post.method)
+            assertEquals("/instant/orders/71/rate", post.path)
+            assertEquals("GET", read.method)
+            assertEquals("/instant/orders/71/receipt", read.path)
+            assertEquals(post.getHeader("Authorization"), read.getHeader("Authorization"))
+        }
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun taxiRatingReconciliationRejectsUnrelatedOrMalformedReceipt() = runBlocking {
+        for ((confirmed, order, role, stars, tags) in listOf(
+            listOf("false", "72", "passenger", "4", "safe"),
+            listOf("false", "71", "guest", "4", "safe"),
+            listOf("false", "71", "passenger", "3", "safe"),
+            listOf("false", "71", "passenger", "\"4\"", "safe"),
+            listOf("false", "71", "driver", "4", "clean"),
+            listOf("true", "71", "driver", "4", "safe"),
+        )) {
+            server.enqueue(MockResponse().setResponseCode(500))
+            server.enqueue(json("""{"order_id":$order,"role":"$role","amount_kop":35050,"my_stars":$stars,"my_rating_tags":"$tags"}"""))
+            assertEquals(confirmed.toBoolean(), ApiClient.rateInstantOrder(71, 4, "safe").isSuccess)
+        }
+        assertEquals(12, server.requestCount)
+    }
+
+    @Test fun taxiRatingKeepsExistingTagsOnStarsOnlyUpdateAndNeverReadsAfterDenial() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(500))
+        server.enqueue(json("""{"order_id":71,"role":"passenger","amount_kop":35050,"my_stars":4,"my_rating_tags":"polite"}"""))
+        assertTrue(ApiClient.rateInstantOrder(71, 4).isSuccess)
+        server.enqueue(MockResponse().setResponseCode(403))
+        assertTrue(ApiClient.rateInstantOrder(71, 4).isFailure)
+
+        assertEquals(3, server.requestCount)
     }
 
     @Test

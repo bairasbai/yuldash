@@ -6,6 +6,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.StateRestorationTester
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.yuldash.app.data.InstantOrderDto
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,6 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -80,7 +83,7 @@ class AuditDelta02RestorationTest {
         restoration.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 TaxiPassengerCompletedScreen(
-                    order = order("passenger"),
+                    order = order("passenger", canRate = true),
                     onClose = {},
                     onNewOrder = {},
                     onOpenReceipt = {},
@@ -102,6 +105,39 @@ class AuditDelta02RestorationTest {
         restoration.emulateSaveAndRestore()
 
         onNodeWithText("Отправить оценку").assertIsEnabled()
+    }
+
+    @Test
+    fun `late rating completion is ignored after the screen loses ownership`() = runComposeUiTest {
+        val ownsScreen = AtomicBoolean(true)
+        val reachedTransport = AtomicInteger(0)
+        val reply = CompletableDeferred<Unit>()
+        setContent {
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalTaxiCompletionActive provides { ownsScreen.get() },
+            ) {
+                TaxiPassengerCompletedScreen(
+                    order = order("passenger", canRate = true),
+                    onClose = {}, onNewOrder = {}, onOpenReceipt = {}, onOpenChat = {},
+                    rateOrder = { _, _, _ ->
+                        reachedTransport.incrementAndGet()
+                        reply.await()
+                        Result.success(Unit)
+                    },
+                )
+            }
+        }
+        onNodeWithContentDescription("5 звёзд", useUnmergedTree = true)
+            .onParent().performClick()
+        onNodeWithText("Отправить оценку").performScrollTo().assertIsDisplayed().performClick()
+        waitForStart(reachedTransport)
+        runOnIdle {
+            ownsScreen.set(false)
+            reply.complete(Unit)
+        }
+        awaitIdle()
+        onNodeWithText("Спасибо за оценку").assertDoesNotExist()
     }
 
     @Test

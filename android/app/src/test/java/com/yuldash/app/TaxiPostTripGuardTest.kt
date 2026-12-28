@@ -27,8 +27,9 @@ class TaxiPostTripGuardTest {
         assertTrue(host.contains("openTaxiReceipt.value = o.id"))
         assertTrue(completed.contains("Как прошла поездка?"))
         assertTrue(completed.contains("Чек и детали"))
-        assertTrue(completed.contains("ApiClient.rateInstantOrder(id, stars, tags)"))
-        assertTrue(completed.contains("ApiClient.instantLostItem(id)"))
+        assertTrue(completed.contains("ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation)"))
+        assertTrue(completed.contains("ApiClient.instantLostItem(id, expectedGeneration = generation)"))
+        assertTrue(completed.contains("val canSubmit = order.canRate && confirmedStars == 0"))
     }
 
     @Test

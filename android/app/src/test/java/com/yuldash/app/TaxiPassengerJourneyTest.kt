@@ -34,6 +34,8 @@ import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Real passenger UI/API; the HTTP fixture advances the other participant's statuses. */
 @RunWith(RobolectricTestRunner::class)
@@ -48,6 +50,8 @@ class TaxiPassengerJourneyTest {
     private val ratings = CopyOnWriteArrayList<String>()
     private val polls = CopyOnWriteArrayList<String>()
     @Volatile private var status = "searching"
+    @Volatile private var savedRating = 0
+    @Volatile private var ratingResponseGate: CountDownLatch? = null
     private var rejectFirst = false
     @Volatile private var changedPrice = false
     @Volatile private var proposal = false
@@ -112,7 +116,11 @@ class TaxiPassengerJourneyTest {
                                 .put("scheduled_at", "2026-12-14T12:00:00Z").toString() else order())
                         }
                         path == "/instant/orders/72" && liveRideFixture -> json(otherActiveOrder())
-                        path == "/instant/orders/71/rate" -> { ratings.add(request.body.readUtf8()); json("{}") }
+                        path == "/instant/orders/71/rate" && request.method == "POST" -> {
+                            ratings.add(request.body.readUtf8())
+                            if (ratingResponseGate?.await(15, TimeUnit.SECONDS) == false) json("{}", 503)
+                            else json("{}")
+                        }
                         path == "/places/saved/10/used" || path == "/places/recent" -> json("{}")
                         else -> json("{}", 404)
                     }
@@ -240,6 +248,45 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithText("Чек и детали").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(71, NavSignals.openTaxiReceipt.value) }
         assertTrue(polls.containsAll(listOf("accepted", "arriving", "onboard", "done")))
+    }
+
+    @Test fun completedOrderShowsSavedRatingWithoutAllowingAnotherSubmission() {
+        savedRating = 4
+        completeRideForRating()
+
+        compose.onNodeWithText("4 звезды").performScrollTo().assertIsDisplayed()
+        compose.onAllNodes(hasText("Отправить оценку") and isEnabled()).assertCountEquals(0)
+        assertTrue(ratings.isEmpty())
+    }
+
+    @Test fun sendingRatingLocksTheSelectedStarsUntilServerReply() {
+        ApiClient.testTimeoutMs = 20_000
+        val releaseResponse = CountDownLatch(1)
+        ratingResponseGate = releaseResponse
+        try {
+            completeRideForRating()
+            compose.onNodeWithContentDescription("5 звёзд").performScrollTo().performClick()
+            compose.onNodeWithText("Отправить оценку").performScrollTo().performClick()
+            compose.waitUntil(15_000) { ratings.isNotEmpty() }
+
+            compose.onAllNodes(
+                hasContentDescription("2 звезды") and hasClickAction() and isEnabled(),
+            ).assertCountEquals(0)
+        } finally {
+            releaseResponse.countDown()
+        }
+
+        waitForText("Спасибо за оценку")
+        compose.onNodeWithText("5 звёзд").performScrollTo().assertIsDisplayed()
+        assertEquals(5, JSONObject(ratings.single()).getInt("stars"))
+    }
+
+    private fun completeRideForRating() {
+        chooseAddress()
+        compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
+        waitForText("Ищем машину")
+        advanceDriver("onboard", "В пути")
+        advanceDriver("done", "Поездка завершена")
     }
 
     @Test fun dueScheduledOrderWaitsForConsentBeforeOpeningSearch() {
@@ -515,7 +562,9 @@ class TaxiPassengerJourneyTest {
             consents.isNotEmpty() -> """"price_consent_approved_kop":31000,"""
             else -> ""
         }
-        return """{${consent}"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА","can_rate":true}"""
+        val rating = if (status == "done" && savedRating > 0)
+            """"my_stars":$savedRating,"can_rate":false""" else """"can_rate":true"""
+        return """{${consent}"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА",$rating}"""
     }
     private fun otherActiveOrder() = JSONObject(order()).put("id", 72).put("status", "accepted").toString()
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
