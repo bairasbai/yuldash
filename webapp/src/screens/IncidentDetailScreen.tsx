@@ -371,7 +371,7 @@ export default function IncidentDetailScreen() {
           )}
 
           {/* Решение */}
-          {(inc.status === "resolved" || ((disruption || detour) && inc.status === "appealed" && !!inc.resolution)) && (
+          {(inc.status === "resolved" || (inc.status === "appealed" && !!inc.resolution)) && (
             <>
               <h2 className="section-title">{appText("Решение", "Ҡарар")}</h2>
               <div className="act-card act-card--mint">
@@ -564,7 +564,7 @@ export default function IncidentDetailScreen() {
                   "Бәхәс ябыла, страйк та, иҫкәртеү ҙә булмай. Был ҡарарҙы кире ҡайтарып булмай."
                 )}
               </p>
-              {err && <div className="auth__error">{err}</div>}
+              {err && <div className="auth__error" role="alert">{err}</div>}
               <div className="act-card__actions">
                 <button
                   type="button"
@@ -575,7 +575,15 @@ export default function IncidentDetailScreen() {
                   {busy ? (childRestraint ? appText("Отправляем…", "Ебәрәбеҙ…") : appText("Закрываем…", "Ябабыҙ…"))
                     : appText("Да, решили миром", "Эйе, килештек")}
                 </button>
-                <button type="button" className="btn-ghost" onClick={() => setSheet("none")}>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    setErr("");
+                    setSheet("none");
+                  }}
+                >
                   {appText("Отмена", "Баш тартыу")}
                 </button>
               </div>

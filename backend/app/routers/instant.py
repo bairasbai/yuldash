@@ -762,6 +762,8 @@ def approve_fare(order_id: int, body: FareConsentIn, user: User = Depends(curren
         InstantOrder.id == order_id, InstantOrder.passenger_id == user.id, InstantOrder.status == S.scheduled,
     )).first() is not None:
         isv.lock_search_passenger(session, user.id)
+    # Активация после согласия может отменить предзаказ. Сначала берём блокировки скидки.
+    promo_ride.lock_for_order_change(session, user.id)
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")

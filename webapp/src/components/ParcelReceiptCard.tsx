@@ -21,7 +21,7 @@ import { formatWhen, kopExactLabel } from "../utils/format";
 /** Строка счёта. Ноль не показываем: пустые строки превращают чек в шум. */
 function Row({ k, v, strong }: { k: string; v: string; strong?: boolean }) {
   return (
-    <div className="info-row">
+    <div className="info-row detour-fare-row">
       <span className="info-row__k">{k}</span>
       <span className="info-row__v">{strong ? <b>{v}</b> : v}</span>
     </div>
@@ -61,6 +61,7 @@ export default function ParcelReceiptCard({ parcelId }: { parcelId: number }) {
     );
   }
 
+  const returned = data?.status === "returned";
   return (
     <div className="act-card">
       <div className="act-card__title">
@@ -95,49 +96,67 @@ export default function ParcelReceiptCard({ parcelId }: { parcelId: number }) {
 
           {/* Деньги. Разделяем доставку и товар: это разные карманы и разные основания. */}
           <div className="info-list">
-            <Row k={appText("Доставка", "Илтеү")} v={kopExactLabel(data.delivery_price_kop)} />
+            {data.quoted_delivery_price_kop != null &&
+              (returned || data.quoted_delivery_price_kop !== data.delivery_price_kop) && (
+                <Row k={appText("Цена для отправителя", "Ебәреүсе өсөн хаҡ")} v={kopExactLabel(data.quoted_delivery_price_kop)} />
+              )}
+            <Row
+              k={returned || data.quoted_delivery_price_kop != null
+                ? appText("Оплата за доставку", "Илтеү өсөн түләү")
+                : appText("Доставка", "Илтеү")}
+              v={kopExactLabel(returned ? 0 : data.delivery_price_kop)}
+            />
             {data.goods_kop > 0 && (
               <Row k={appText("Товар", "Тауар")} v={kopExactLabel(data.goods_kop)} />
             )}
             {/* Компенсации курьеру: они идут ему целиком, комиссия с них не берётся. */}
-            {data.pickup_fee_kop > 0 && (
+            {!returned && data.pickup_fee_kop > 0 && (
               <Row
                 k={appText("Дорога курьера к посылке", "Курьерҙың аҫылмаға тиклемге юлы")}
                 v={kopExactLabel(data.pickup_fee_kop)}
               />
             )}
-            {data.weather_fee_kop > 0 && (
+            {!returned && data.weather_fee_kop > 0 && (
               <Row k={appText("Зимняя дорога", "Ҡышҡы юл")} v={kopExactLabel(data.weather_fee_kop)} />
             )}
             {/* Ожидание раздельно по концам: задерживают курьера разные люди. */}
-            {data.waiting_sender_kop > 0 && (
+            {!returned && data.waiting_sender_kop > 0 && (
               <Row
                 k={appText("Ожидание у отправителя", "Ебәреүсе янында көтөү")}
                 v={kopExactLabel(data.waiting_sender_kop)}
               />
             )}
-            {data.waiting_receiver_kop > 0 && (
+            {!returned && data.waiting_receiver_kop > 0 && (
               <Row
                 k={appText("Ожидание у получателя", "Алыусы янында көтөү")}
                 v={kopExactLabel(data.waiting_receiver_kop)}
               />
             )}
             {data.return_fee_kop > 0 && (
-              <Row k={appText("Возврат", "Кире ҡайтарыу")} v={kopExactLabel(data.return_fee_kop)} />
+              <Row k={appText("Компенсация за возврат", "Кире ҡайтарыу өсөн компенсация")} v={kopExactLabel(data.return_fee_kop)} />
             )}
             {data.cancel_fee_kop > 0 && (
               <Row k={appText("Отмена", "Кире алыу")} v={kopExactLabel(data.cancel_fee_kop)} />
             )}
-            <Row k={appText("Итого", "Барлығы")} v={kopExactLabel(data.total_kop)} strong />
+            <Row
+              k={data.owed_to_courier_kop > 0
+                ? appText("Вернуть курьеру", "Курьерға ҡайтарырға")
+                : appText("Итого", "Барлығы")}
+              v={kopExactLabel(data.total_kop)}
+              strong
+            />
           </div>
 
-          {/* Долг за товар: отдельной строкой, а не «догадайся по статусу». */}
+          {data.quoted_delivery_price_kop != null && (
+            <p className="act-card__text">
+              {appText("Подачу и ожидание курьеров поддержка разбирает отдельно.",
+                "Курьерҙарҙың килеүен һәм көтөүен ярҙам хеҙмәте айырым ҡарай.")}
+            </p>
+          )}
+
           {data.owed_to_courier_kop > 0 && (
             <p className="act-card__text">
-              {appText(
-                `Курьер купил товар на свои — верни ему ${kopExactLabel(data.owed_to_courier_kop)}.`,
-                `Курьер тауарҙы үҙ аҡсаһына алған — уға ${kopExactLabel(data.owed_to_courier_kop)} ҡайтар.`
-              )}
+              {appText("Если не договорились, открой спор в доставке.", "Килешмәһәгеҙ, илтеүҙә бәхәс ас.")}
             </p>
           )}
 

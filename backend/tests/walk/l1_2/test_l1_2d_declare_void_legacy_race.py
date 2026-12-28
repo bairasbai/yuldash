@@ -149,15 +149,21 @@ def test_double_tap_counts_the_promise_once(client, user_factory):
     (`declare_count` → `declare_abuse` закрывает такси) и не выдаётся за «уже оплачено»."""
     drv, (d1,) = _driver_with_debts(user_factory, "L12dDoubleTap", [10_000])
 
-    def first_tap():
+    def submit():
         with Session(engine) as s:
             return debt_mod.declare_paid(s, drv["id"])
 
-    with _in_the_window(first_tap) as box:
-        with Session(engine) as s:
-            second = debt_mod.declare_paid(s, drv["id"])
+    if engine.dialect.name == "postgresql":
+        from test_l1_2d_reverse_race_pg import _race
 
-    assert box["fired"] and box["result"] == 10_000
+        def submit_first(session):
+            assert debt_mod.declare_paid(session, drv["id"]) == 10_000
+
+        second = _race(submit_first, submit, blocked_query='%"user"%')
+    else:
+        with _in_the_window(submit) as box:
+            second = submit()
+        assert box["fired"] and box["result"] == 10_000
     assert second == 0
     assert (_debt(d1).status, _debt(d1).declare_count) == (DebtStatus.pending, 1)
 

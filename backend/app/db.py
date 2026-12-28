@@ -110,14 +110,16 @@ def _migrate_sqlite_add_columns() -> None:
 
 def init_db() -> None:
     # импорт моделей регистрирует таблицы в metadata
-    from . import models  # noqa: F401
-    # checkfirst НЕ потокобезопасен: при нескольких воркерах gunicorn два процесса
-    # одновременно видят «таблицы нет» и делают CREATE → второй падает DuplicateTable.
-    # Глотаем эту гонку (таблицу создал другой воркер) — идемпотентно.
+    from . import models, parcel_reassignment  # noqa: F401
     try:
         SQLModel.metadata.create_all(engine)
-    except ProgrammingError as e:  # psycopg2 DuplicateTable и т.п. при гонке воркеров
-        log.warning(f"[INIT_DB] create_all race ignored: {e}")
+    except ProgrammingError as exc:
+        if engine.dialect.name != "postgresql" or getattr(exc.orig, "pgcode", None) != "42P07":
+            raise
+        # Конкурирующий воркер мог создать ту же таблицу. Первая транзакция
+        # откатилась целиком, поэтому нужно повторно проверить всю схему.
+        log.warning("[INIT_DB] PostgreSQL duplicate table (42P07), retrying schema creation")
+        SQLModel.metadata.create_all(engine)
     _migrate_sqlite_add_columns()
     if not settings.is_prod:
         from .owner_switches import seed_login_settings

@@ -27,7 +27,7 @@ mocks['react/jsx-runtime']=`export const Fragment='fragment';export const jsx=(t
 mocks['../i18n/lang']=`export const useLang=()=>({lang:'ru',appText:globalThis.__taxiBoot.appText});`;
 mocks['../features']=`export const useFeatures=()=>({taxi:globalThis.__taxiBoot.taxi!==false,ready:true});`;
 mocks['react-router-dom']=`export const useNavigate=()=>(path,opts)=>globalThis.__taxiBoot.nav.push([path,opts?.state??null]);
-export const useLocation=()=>({state:globalThis.__taxiBoot.route});`;
+export const useLocation=()=>({state:globalThis.__taxiBoot.route,key:globalThis.__taxiBoot.routeKey??'initial'});`;
 mocks['../api/client']=`export const getSessionGeneration=()=>globalThis.__taxiBoot.generation;
 export const getAccountSession=()=>({userId:globalThis.__taxiBoot.userId??7,generation:getSessionGeneration()});
 export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
@@ -83,7 +83,14 @@ async function check(name,fn){total++;const h=globalThis.__taxiBoot={slots:[],cu
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{geolocation:{getCurrentPosition:(yes,no)=>{h.gps={yes,no};}}}});globalThis.window={setInterval:()=>1,clearInterval:()=>{}};
  try{await fn(h);console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);}
  finally{for(const slot of h.slots)slot?.cleanup?.();}}
-async function start(h,geo=false){await settle(h);geo?h.gps.yes({coords:{latitude:54,longitude:55}}):h.gps.no();await settle(h);}
+async function start(h, geo = false) {
+  await settle(h);
+  if (h.gps) {
+    if (geo) h.gps.yes({ coords: { latitude: 54, longitude: 55 } });
+    else h.gps.no();
+  }
+  await settle(h);
+}
 function safetyButton(trip){
   const tree=trip.type(trip.props);
   const sheet=nodes(tree).find(n=>n.props?.overlay);
@@ -411,9 +418,29 @@ await check('retry after scheduled read error first restores the live trip',asyn
   const live={...reservation,id:52,status:'accepted'};
   h.orders=async()=>[live];
   nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить').props.onClick();
-  await settle(h);h.gps.no();await settle(h);
+  await settle(h);
+  assert.equal(h.gps,null);
   assert.equal(h.reads.length,1);
   assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
+});
+await check('a new order leaves a selected scheduled result even after retry',async h=>{
+  h.route=route;h.pending=deferred();h.pending.resolve({...reservation,status:'cancelled'});
+  await start(h);
+  assert.equal(screen(h,'TrackingView')?.props.order.id,reservation.id);
+  h.availability=async()=>{throw Error('offline');};
+  screen(h,'TrackingView').props.onNewOrder();
+  await start(h);
+  assert.match(text(h.tree),/Не получилось/);
+  assert.equal(h.reads.length,1);
+  h.availability=async()=>({enabled:true});
+  nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить').props.onClick();
+  await start(h);
+  assert.ok(screen(h,'ComposeView'));
+  assert.equal(h.reads.length,1);
+  h.routeKey='new-history-entry';h.dirty=true;
+  await settle(h);
+  assert.equal(h.reads.length,2);
+  assert.equal(screen(h,'TrackingView')?.props.order.id,reservation.id);
 });
 await check('older scheduled read cannot replace a later active trip',async h=>{
   h.route=route;h.pending=deferred();
@@ -429,10 +456,11 @@ await check('older scheduled read cannot replace a later active trip',async h=>{
   assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
 });
 await check('restoring the passenger trip after an account switch cannot bind it to the new session',async h=>{
-  h.orders=async()=>[{id:51,status:'accepted',role:'passenger'}];
+  const held = deferred();
+  h.orders = () => held.promise;
   await settle(h);
-  h.generation='other';
-  h.gps.no();
+  h.generation = 'other';
+  held.resolve([{ id: 51, status: 'accepted', role: 'passenger' }]);
   await settle(h);
   assert.equal(screen(h,'TrackingView'),undefined,'previous account trip must never mount');
   assert.deepEqual(h.nav,[]);
@@ -445,7 +473,7 @@ await check('current trip can open generic SOS when an older response omits the 
 });
 await check('orders outage does not offer a duplicate new order',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);assert.equal(screen(h,'ComposeView'),undefined);assert.match(text(h.tree),/Не получилось/);assert.equal(h.availabilityCalls,0);});
 await check('availability outage is a retryable error, not a closed city',async h=>{h.availability=async()=>{throw Error('offline');};await start(h);assert.doesNotMatch(text(h.tree),/Такси скоро/);assert.match(text(h.tree),/Не получилось/);});
-await check('retry restores the existing trip instead of creating another',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);h.orders=async()=>[{id:42,status:'accepted'}];const retry=nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить');assert.ok(retry);retry.props.onClick();await settle(h);h.gps.no();await settle(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
+await check('retry restores the existing trip instead of creating another',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);h.orders=async()=>[{id:42,status:'accepted'}];const retry=nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить');assert.ok(retry);retry.props.onClick();await settle(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
 await check('an active order is restored before availability',async h=>{h.orders=async()=>[{id:42,status:'onboard'}];await start(h);assert.equal(h.activeFirst,true);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
 await check('silent mine permits retry and late empty result cannot replace the recovered trip',async h=>{
   const held=deferred(), timers=new Set();
@@ -464,13 +492,72 @@ await check('silent mine permits retry and late empty result cannot replace the 
     const trip={id:91,role:'passenger',status:'onboard',from_lat:54,from_lng:55};
     h.orders=async()=>[trip];
     nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить').props.onClick();
-    await settle(h);h.gps.no();await settle(h);
+    await settle(h);
     held.resolve([]);await settle(h);
     assert.deepEqual(screen(h,'TrackingView').props.order,trip);
     assert.equal(h.availabilityCalls,0);
     assert.equal(timers.size,0);
   } finally { [globalThis.setTimeout,globalThis.clearTimeout]=original; }
 });
+
+await check('restore the active trip without waiting for a location decision', async h => {
+  h.orders = async () => [{ id: 80, status: 'accepted', role: 'passenger' }];
+  await settle(h);
+  assert.equal(screen(h, 'TrackingView')?.props.order.id, 80);
+  assert.equal(h.gps, null, 'An already active ride does not need a new pickup');
+  assert.equal(h.availabilityCalls, 0);
+});
+
+await check('language changes during an active ride do not restart bootstrap', async h => {
+  h.orders = async () => [{ id: 42, status: 'onboard', role: 'passenger' }];
+  await start(h);
+  assert.equal(screen(h, 'TrackingView')?.props.order.id, 42);
+  const previousGpsRequest = h.gps;
+  h.appText = (_ru, ba) => ba;
+  h.dirty = true;
+  await settle(h);
+  assert.equal(screen(h, 'TrackingView')?.props.order.id, 42);
+  assert.equal(h.gps, previousGpsRequest);
+  assert.equal(h.orderCalls, 1);
+});
+
+await check('a pickup discovered after a language change uses the current language', async h => {
+  await settle(h);
+  const pickup = h.gps;
+  h.appText = (_ru, ba) => ba;
+  h.dirty = true;
+  await settle(h);
+  assert.equal(h.gps, pickup);
+  assert.equal(h.orderCalls, 1);
+  pickup.yes({ coords: { latitude: 54, longitude: 55 } });
+  await settle(h);
+  assert.equal(screen(h, 'ComposeView')?.props.from.text, 'Урыным');
+});
+
+await check('a new order after a restored trip prepares a pickup and checks availability', async h => {
+  const trip = { id: 91, role: 'passenger', status: 'accepted' };
+  h.orders = async () => [trip];
+  await settle(h);
+  assert.equal(h.gps, null);
+  screen(h, 'TrackingView').props.onClosed({ ...trip, status: 'cancelled' });
+  await settle(h);
+  h.orders = async () => [];
+  screen(h, 'TrackingView').props.onNewOrder();
+  await settle(h);
+  assert.equal(screen(h, 'ComposeView'), undefined, 'Do not show the form until the pickup is prepared');
+  const pickup = h.gps;
+  assert.ok(pickup);
+  h.appText = (_ru, ba) => ba;
+  h.dirty = true;
+  await settle(h);
+  assert.equal(h.gps, pickup);
+  pickup.yes({ coords: { latitude: 54, longitude: 55 } });
+  await settle(h);
+  assert.equal(screen(h, 'ComposeView')?.props.from.text, 'Урыным');
+  assert.equal(h.orderCalls, 2);
+  assert.equal(h.availabilityCalls, 1);
+});
+
 
 await check('incomplete coordinates cannot replace a known passenger trip',async h=>{
   const trip={id:91,role:'passenger',status:'arriving',from_lat:54,from_lng:55};

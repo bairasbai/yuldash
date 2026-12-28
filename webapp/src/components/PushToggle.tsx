@@ -14,6 +14,7 @@ import {
   enableWebPush,
   disableWebPush,
   isWebPushEnabled,
+  restoreWebPushEnabled,
   isIos,
   isStandalone,
   pushSupported,
@@ -33,12 +34,21 @@ export default function PushToggle() {
   const [msg, setMsg] = useState<Msg>(null);
   const generation = getSessionGeneration();
   const operation = useRef<symbol | null>(null);
+  const statusRead = useRef<symbol | null>(null);
 
   useEffect(() => {
+    const read = Symbol();
+    statusRead.current = read;
     setEnabled(isWebPushEnabled());
     setBusy("idle");
     setMsg(null);
-    return () => { operation.current = null; };
+    void restoreWebPushEnabled().then(restored => {
+      if (statusRead.current === read && getSessionGeneration() === generation) setEnabled(restored);
+    });
+    return () => {
+      statusRead.current = null;
+      operation.current = null;
+    };
   }, [generation]);
 
   const iosNeedsInstall = isIos() && !isStandalone();
@@ -96,6 +106,7 @@ export default function PushToggle() {
   async function changePush(mode: Exclude<Busy, "idle">) {
     if (operation.current || getSessionGeneration() !== generation) return;
     const current = Symbol();
+    statusRead.current = null;
     operation.current = current;
     const owned = () => operation.current === current && getSessionGeneration() === generation;
     const failedDisable: Msg = { kind: "warn", text: appText(

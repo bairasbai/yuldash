@@ -10,6 +10,7 @@
 - что «не знаем погоду» = «не берём денег».
 """
 import pytest
+from fakeredis import FakeRedis
 
 from app import instant_service as isv
 from app import pricing
@@ -111,7 +112,10 @@ def test_demand_zone_carries_distance_from_the_driver(monkeypatch):
 
     zone = (52.60, 58.32)
     monkeypatch.setattr(isv2, "_active_search_points", lambda session: [zone])
-    monkeypatch.setattr(isv2, "driver_position", lambda did: (52.591, 58.317))
+    redis = FakeRedis(decode_responses=True)
+    redis.geoadd(isv2.PRESENCE_KEY, (58.317, 52.591, "driver:7"))
+    redis.set("presence:hb:7", "1", ex=settings.presence_ttl_sec)
+    monkeypatch.setattr(isv2, "_redis", lambda: redis)
     from app import taxi as taxi_mod
     monkeypatch.setattr(taxi_mod, "availability", lambda *a, **kw: {"enabled": True})
 
@@ -123,15 +127,18 @@ def test_demand_zone_carries_distance_from_the_driver(monkeypatch):
     assert set(z) == {"lat", "lng", "weight", "requests", "dist_km"}
 
 
-def test_demand_without_driver_position_has_no_invented_distance(monkeypatch):
-    """Позиции нет (только вышел на линию, нет Redis) → поля нет вовсе.
-    «Зона 1» честнее выдуманных километров."""
+@pytest.mark.parametrize("state", ["redis_unavailable", "no_point", "expired_heartbeat"])
+def test_demand_without_fresh_driver_position_has_no_distance(monkeypatch, state):
     from app import instant_service as isv2
 
     monkeypatch.setattr(isv2, "_active_search_points", lambda session: [(52.60, 58.32)])
-    monkeypatch.setattr(isv2, "driver_position", lambda did: None)
+    redis = None if state == "redis_unavailable" else FakeRedis(decode_responses=True)
+    if state == "expired_heartbeat":
+        redis.geoadd(isv2.PRESENCE_KEY, (58.317, 52.591, "driver:7"))
+        assert redis.exists("presence:hb:7") == 0
+    monkeypatch.setattr(isv2, "_redis", lambda: redis)
     from app import taxi as taxi_mod
     monkeypatch.setattr(taxi_mod, "availability", lambda *a, **kw: {"enabled": True})
 
     z = isv2.demand_zones(None, driver_id=7)["zones"][0]
-    assert "dist_km" not in z
+    assert z == {"lat": 52.60, "lng": 58.32, "weight": 1.0, "requests": 1}

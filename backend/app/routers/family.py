@@ -46,16 +46,15 @@ router = APIRouter(tags=["family"])
 MAX_TRUSTED_CONTACTS = 10          # разумный потолок «своих» → анти-SMS-бомбинг (каждый SOS/статус шлёт SMS всем)
 
 
-def _ensure_share_token(session: Session, share: TripShare) -> str:
-    """Токен live-ссылки (B7c): ≥16 случайных байт. Строки до миграции w2_livelink живут
-    с token=NULL — догенерируем при первом обращении (лениво, без бэкфилла)."""
-    if not share.token:
-        share.token = secrets.token_urlsafe(16)
-        if share.expires_at is None:
-            share.expires_at = utcnow() + _SHARE_TTL   # P3: легаси-строки без TTL иначе жили бы вечно
-        session.add(share)
-        session.commit()
-        session.refresh(share)
+def _ensure_share_token(session: Session, share: TripShare, *, expires_at: datetime) -> str:
+    """При повторной выдаче сохраняем токен и выбранный для этого режима срок вместе."""
+    if share.token and share.expires_at == expires_at:
+        return share.token
+    share.token = share.token or secrets.token_urlsafe(16)
+    share.expires_at = expires_at
+    session.add(share)
+    session.commit()
+    session.refresh(share)
     return share.token
 
 
@@ -172,16 +171,9 @@ def share_trip(booking_id: int, body: ShareIn, user: User = Depends(current_user
         select(TripShare).where(TripShare.booking_id == booking_id, TripShare.contact_id == body.contact_id)
     ).first()
     if existing:
-        _ensure_share_token(session, existing)   # строка до w2_livelink → догенерировать токен
-        # Повторное «поделиться» оживляет ТУ ЖЕ ссылку — ту, что у близкого уже есть. Раньше
-        # возвращалась строка с истёкшим сроком: человек жал ещё раз, а ссылка оставалась мёртвой.
-        # Срок только продлеваем, не укорачиваем. Отозванной ссылки здесь нет: отзыв удаляет строку.
-        срок = _trip_share_expires(ride)
-        if existing.expires_at is None or existing.expires_at < срок:
-            existing.expires_at = срок
-            session.add(existing)
-            session.commit()
-            session.refresh(existing)
+        # Повторное «поделиться» продлевает ту же ссылку до срока поездки.
+        deadline = _trip_share_expires(ride)
+        _ensure_share_token(session, existing, expires_at=max(existing.expires_at or deadline, deadline))
         return existing
     share = TripShare(booking_id=booking_id, contact_id=body.contact_id,
                       token=secrets.token_urlsafe(16), expires_at=_trip_share_expires(ride))
@@ -280,7 +272,8 @@ def share_instant_trip(order_id: int, body: ShareIn, user: User = Depends(curren
         select(TripShare).where(TripShare.order_id == order_id, TripShare.contact_id == body.contact_id)
     ).first()
     if existing:
-        _ensure_share_token(session, existing)   # строка до w2_livelink → догенерировать токен
+        deadline = existing.expires_at or utcnow() + _SHARE_TTL
+        _ensure_share_token(session, existing, expires_at=deadline)
         return existing   # дедуп: повторный share тем же контактом не плодит дубли SMS
     token = secrets.token_urlsafe(16)
     share = TripShare(order_id=order_id, contact_id=body.contact_id,
@@ -344,14 +337,11 @@ def parcel_track_link(parcel_id: int, user: User = Depends(current_user),
         select(TripShare).where(TripShare.parcel_id == parcel_id).order_by(TripShare.id.desc())
     ).first()
     if existing:
-        token = _ensure_share_token(session, existing)   # дедуп: та же ссылка получателю
-        # Доставка затянулась дольше TTL (72ч), а посылка ещё живая → продлеваем срок ТОГО ЖЕ
-        # токена: ссылка из SMS у получателя снова работает. Иначе тупик: старая сгорела,
-        # а новую не выпустить — дедуп вечно возвращает мёртвую.
-        if existing.expires_at and existing.expires_at <= utcnow():
-            existing.expires_at = utcnow() + _PARCEL_SHARE_TTL
-            session.add(existing)
-            session.commit()
+        now = utcnow()
+        deadline = existing.expires_at
+        if deadline is None or deadline <= now:
+            deadline = now + _PARCEL_SHARE_TTL
+        token = _ensure_share_token(session, existing, expires_at=deadline)
         return {"token": token, "url": _live_link(token), "sms_sent": False}
     # Анти-SMS-бомбинг: receiver_phone не верифицирован, SMS уходит за счёт платформы. Потолок
     # был свой и считался по строкам шаринга — он работал, но только здесь, и только пока строки

@@ -10,7 +10,9 @@
 //
 //  Оплачено — карточки нет вовсе.
 // ================================================================
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { fetchReceipt } from "../api/bookings";
@@ -24,14 +26,23 @@ import {
 } from "../api/wallet";
 import { IconWallet, IconCheck } from "./Icons";
 import { rememberPayment } from "../utils/pendingPayment";
+import {
+  bookingCommandOwner,
+  recordPaidTaxiReceipt,
+  hasTaxiPaymentHold,
+  ownsTaxiPaymentHold,
+  releaseTaxiPaymentHold,
+  reserveTaxiPaymentHold,
+} from "../utils/bookingCommandStore";
 
 const RECEIPT_CHECK_DELAY_MS = 2_000;
 type PaymentAttempt = {
   owner: string;
-  phase: "ready" | "waiting" | "paid";
+  phase: "loading" | "ready" | "waiting" | "paid";
   busy: PayMethodKey | "check" | null;
   error: string | null;
   linkUnavailable?: boolean;
+  storageUnavailable?: boolean;
 };
 
 export default function PayTripCard({
@@ -50,17 +61,25 @@ export default function PayTripCard({
   canAct?: () => boolean;
 }) {
   const { appText } = useLang();
+  const { user } = useAuth();
   const generation = getSessionGeneration();
-  const owner = `${generation}:${kind}:${id}`;
+  const userId = user?.id;
+  const createdAt = user?.created_at;
+  const account = useMemo(
+    () => bookingCommandOwner(userId === undefined ? null : { id: userId, created_at: createdAt }, generation),
+    [userId, createdAt, generation],
+  );
+  const owner = `${generation}:${kind}:${id}:${kind === "order" ? account?.namespace ?? "" : ""}`;
   const currentOwner = useRef(owner);
   currentOwner.current = owner;
   const mounted = useRef(false);
   const operation = useRef<{ owner: string; controller: AbortController } | null>(null);
   const heldOwner = useRef<string | null>(null);
-  const initial: PaymentAttempt = { owner, phase: "ready", busy: null, error: null };
+  const openPhase = kind === "order" ? "loading" : "ready";
+  const initial: PaymentAttempt = { owner, phase: openPhase, busy: null, error: null };
   const [attempt, setAttempt] = useState(initial);
   const view = attempt.owner === owner ? attempt : initial;
-  const { phase, busy, error, linkUnavailable } = view;
+  const { phase, busy, error, linkUnavailable, storageUnavailable } = view;
   const current = () => mounted.current && currentOwner.current === owner &&
     getSessionGeneration() === generation && canAct?.() !== false;
 
@@ -71,6 +90,22 @@ export default function PayTripCard({
       if (operation.current?.owner === owner) operation.current.controller.abort();
     };
   }, [owner]);
+
+  useEffect(() => {
+    if (kind !== "order") return;
+    let active = true;
+    async function restore() {
+      try {
+        if (!account) throw new Error("Missing taxi payment owner");
+        const waiting = await hasTaxiPaymentHold(account, id);
+        if (active && current()) setAttempt({ owner, phase: waiting ? "waiting" : "ready", busy: null, error: null });
+      } catch {
+        if (active && current()) setAttempt({ owner, phase: "waiting", busy: null, error: null, storageUnavailable: true });
+      }
+    }
+    void restore();
+    return () => { active = false; };
+  }, [account, id, kind, owner, canAct]);
 
   function start(method: PaymentAttempt["busy"]) {
     if (!current() || operation.current?.owner === owner) return null;
@@ -104,17 +139,30 @@ export default function PayTripCard({
     try {
       if (kind === "order") {
         const receipt = await fetchTaxiReceipt(id, controller.signal);
-        if (current() && receipt.order_id === id && receipt.role === "passenger" && receipt.paid === true) markPaid();
+        if (!current() || receipt.order_id !== id || receipt.role !== "passenger") return;
+        if (receipt.paid === true) {
+          if (account) void recordPaidTaxiReceipt(account, id).catch(() => {});
+          markPaid();
+        } else if (account) {
+          const waiting = await hasTaxiPaymentHold(account, id);
+          if (!current()) return;
+          if (!waiting) {
+            heldOwner.current = null;
+            setAttempt({ owner, phase: "ready", busy: null, error: null });
+          } else if (storageUnavailable) {
+            setAttempt({ ...view, storageUnavailable: false, busy: null, error: null });
+          }
+        }
       } else {
         const receipt = await fetchReceipt(id, controller.signal);
         if (current() && receipt.booking_id === id && receipt.role === "passenger" && receipt.paid === true) markPaid();
       }
     } catch (e) {
       if (current() && !controller.signal.aborted) {
-        waitForReceipt(
-          appText("Квитанцию не удалось проверить. Попробуй ещё раз.", "Квитанцияны тикшереп булманы. Ҡабатлап ҡара."),
-          linkUnavailable
-        );
+        setAttempt({
+          ...view, busy: null,
+          error: appText("Квитанцию не удалось проверить. Попробуй ещё раз.", "Квитанцияны тикшереп булманы. Ҡабатлап ҡара."),
+        });
       }
     } finally {
       finish(controller);
@@ -129,13 +177,36 @@ export default function PayTripCard({
   }, [owner, phase]);
 
   async function pay(method: PayMethodKey) {
-    if (heldOwner.current === owner || (kind === "booking" && method !== "cash")) return;
+    if (phase !== "ready" || heldOwner.current === owner || (kind === "booking" && method !== "cash")) return;
     const controller = start(method);
     if (!controller) return;
     const returnPath = window.location.pathname;
+    let hold: Awaited<ReturnType<typeof reserveTaxiPaymentHold>> = null;
+    let needsReconciliation = false;
     try {
-      const r: PayTripResult =
-        kind === "booking" ? await payBooking(id, method) : await payInstantOrder(id, method);
+      let r: PayTripResult;
+      if (kind === "order") {
+        if (!account) throw new Error("Missing taxi payment owner");
+        const reservation = await reserveTaxiPaymentHold(account, id);
+        hold = reservation;
+        if (!current()) return;
+        if (!reservation) {
+          waitForReceipt();
+          return;
+        }
+        r = await payInstantOrder(id, method, {
+          owner: account, signal: controller.signal,
+          allowAttempt: async () => {
+            if (!current() || controller.signal.aborted) return false;
+            const stillReserved = await ownsTaxiPaymentHold(account, reservation);
+            needsReconciliation = stillReserved && current() && !controller.signal.aborted &&
+              window.location.pathname === returnPath;
+            return needsReconciliation;
+          },
+        });
+      } else {
+        r = await payBooking(id, method);
+      }
       if (!current()) return;
       if (r.status === "paid" || r.status === "succeeded") {
         markPaid();
@@ -150,22 +221,42 @@ export default function PayTripCard({
         waitForReceipt(null, method !== "cash" && r.status === "pending");
       }
     } catch (e) {
+      // Only exact refusals known to precede a payment may release an already dispatched command.
+      if (e instanceof ApiError && (e.status === 401 ||
+          (e.status === 409 && e.code === "taxi_payment_not_started") ||
+          (e.status === 503 && e.code === "taxi_cashless_unavailable"))) {
+        needsReconciliation = false;
+      }
       if (!current()) return;
-      const uncertain = !(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500;
-      if (method !== "cash" && uncertain) {
-        waitForReceipt(appText(
+      if (needsReconciliation) {
+        const unavailable = method === "card" && e instanceof ApiError && e.status === 503;
+        waitForReceipt(unavailable ? appText(
           "Оплата картой сейчас недоступна для повторной попытки.",
           "Карта менән түләү хәҙер мөмкин түгел, тәүҙә торошон тикшерәбеҙ."
-        ));
+        ) : null);
+      } else if (e instanceof ApiError && e.code === "command_scope_changed") {
+        waitForReceipt();
+      } else if (kind === "order" && !hold) {
+        setAttempt({ owner, phase: "waiting", busy: null, error: null, storageUnavailable: true });
       } else {
-        setAttempt({ owner, phase: "ready", busy: null, error: e instanceof ApiError && e.message
+        setAttempt({ owner, phase: "ready", busy: method, error: e instanceof ApiError && e.message
           ? e.message : appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.") });
       }
     } finally {
+      if (account && hold && !needsReconciliation) {
+        try {
+          await releaseTaxiPaymentHold(account, hold);
+        } catch {
+          if (current()) setAttempt({ owner, phase: "waiting", busy: null, error: null, storageUnavailable: true });
+        }
+      }
       finish(controller);
     }
   }
 
+  if (phase === "loading") {
+    return <section className="pay-trip" role="status">{appText("Проверяем…", "Тикшерәбеҙ…")}</section>;
+  }
   if (phase === "paid") {
     return (
       <div className="consents__status ok" style={{ marginTop: 14 }}>
@@ -183,12 +274,19 @@ export default function PayTripCard({
           </p>
         )}
         <p className="pay-trip__note">
-          {appText("Проверим статус по квитанции. Пока не плати повторно.", "Торошон квитанция буйынса тикшерәбеҙ. Әлегә ҡабат түләмә.")}
+          {storageUnavailable
+            ? appText("Не удалось проверить предыдущую попытку оплаты на этом устройстве.", "Был ҡоролмала алдағы түләүҙе тикшереп булманы.")
+            : appText("Проверим статус по квитанции. Пока не плати повторно.", "Торошон квитанция буйынса тикшерәбеҙ. Әлегә ҡабат түләмә.")}
         </p>
         {error && <p className="auth__error" role="alert">{error}</p>}
         <button type="button" className="btn-soft" disabled={busy !== null} onClick={() => void checkReceipt()}>
           {busy === "check" ? appText("Проверяем…", "Тикшерәбеҙ…") : appText("Проверить по квитанции", "Квитанция буйынса тикшерергә")}
         </button>
+        {kind === "order" && (
+          <Link className="btn-ghost" style={{ display: "inline-flex", alignItems: "center" }} to="/support">
+            {appText("Написать в поддержку", "Ярҙәм хеҙмәтенә яҙырға")}
+          </Link>
+        )}
       </section>
     );
   }

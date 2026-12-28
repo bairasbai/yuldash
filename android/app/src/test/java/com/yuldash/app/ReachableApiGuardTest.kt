@@ -37,6 +37,16 @@ class ReachableApiGuardTest {
         "payBooking" to "RS-01/RS-08: онлайн-оплата попутки запрещена; сетевой договор оставлен для совместимости и отрицательных тестов до отдельного банковского проекта",
     )
 
+    // №251: экран вызывает одноразовые доменные команды. Прежние методы ApiClient
+    // оставлены, пока файл занят соседними задачами. Проверяем каждый новый вызов.
+    private val relocatedAdminCommands = mapOf(
+        "confirmPayment" to Regex("""\bAdminPaymentCommands\.decidePayment\([^)]*\bconfirm\s*=\s*true\s*\)"""),
+        "rejectPayment" to Regex("""\bAdminPaymentCommands\.decidePayment\([^)]*\bconfirm\s*=\s*false\s*\)"""),
+        "confirmDebt" to Regex("""\bAdminPaymentCommands\.decideDebt\([^)]*\bconfirm\s*=\s*true\s*\)"""),
+        "rejectDebt" to Regex("""\bAdminPaymentCommands\.decideDebt\([^)]*\bconfirm\s*=\s*false\s*\)"""),
+        "adminForgiveDebt" to Regex("""\bAdminPaymentCommands\.forgiveDebt\s*\("""),
+    )
+
     private fun sourceDir(): File? {
         var dir = File("").absoluteFile
         repeat(4) {
@@ -90,7 +100,9 @@ class ReachableApiGuardTest {
             !call.containsMatchIn(screens) && call.findAll(apiSource).count() <= 1
         }.toSet()
 
-        val newlyUnreachable = unreachable - knownUnreachable.keys
+        val adminScreen = File(dir, "AdminPaymentRequestsScreen.kt").readText()
+        val liveReplacements = relocatedAdminCommands.filterValues { it.containsMatchIn(adminScreen) }.keys
+        val newlyUnreachable = unreachable - knownUnreachable.keys - liveReplacements
         assertTrue(
             "Эти ручки приложение никому не даёт нажать — фича написана наполовину:\n" +
                 newlyUnreachable.joinToString("\n") { "  • $it" } +
@@ -109,7 +121,7 @@ class ReachableApiGuardTest {
             .filter { it.extension == "kt" && it.absolutePath != api.absolutePath }
             .joinToString("\n") { it.readText() }
 
-        val stale = knownUnreachable.keys.filter { name ->
+        val stale = (knownUnreachable.keys + relocatedAdminCommands.keys).filter { name ->
             val call = Regex("""\b${Regex.escape(name)}\s*\(""")
             name !in methods.keys || call.containsMatchIn(screens)
         }
