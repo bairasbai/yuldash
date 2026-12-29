@@ -22,7 +22,7 @@ internal object InTransitCancels {
     @Synchronized
     fun record(bookingId: Int, owner: Long, car: InTransitCar?, driverName: String) {
         val old = entries[bookingId]?.takeIf { it.owner == owner }
-        entries[bookingId] = Entry(owner, car?.takeIf { it.known } ?: old?.car, driverName.ifBlank { old?.driverName.orEmpty() })
+        entries[bookingId] = Entry(owner, car ?: old?.car, driverName.ifBlank { old?.driverName.orEmpty() })
     }
 
     @Synchronized

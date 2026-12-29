@@ -98,6 +98,7 @@ class CancelledInTransitTest {
     @Volatile private var reportSec = 3600
     @Volatile private var offline = false   // трасса без связи: каждое соединение рвётся
     @Volatile private var roleBody: String? = null   // ответ /role вместо обычного (пустой 200 — сбой прокси или сервера)
+    @Volatile private var detailsBody: String? = null
     @Volatile private var detailsGate: CountDownLatch? = null   // детали брони отвечают только после открытия
     @Volatile private var detailsAfterRole = false   // детали отвечают позже первого опроса /role
     @Volatile private var roleAfterDetails = false   // опрос /role отвечает позже первых деталей
@@ -152,7 +153,7 @@ class CancelledInTransitTest {
                         "/bookings/42/details" -> {
                             detailsGate?.await(10, TimeUnit.SECONDS)
                             if (detailsAfterRole) { responseOrderGate.await(10, TimeUnit.SECONDS); Thread.sleep(300) }
-                            detailsJson().also { detailsServed.countDown() }
+                            (detailsBody ?: detailsJson()).also { detailsServed.countDown() }
                                 .also { if (roleAfterDetails) responseOrderGate.countDown() }
                         }
                         "/bookings/42/messages" -> """{"items":[]}"""
@@ -644,6 +645,61 @@ class CancelledInTransitTest {
         waitForText("Поездку отменили в пути")
         waitForText("Оценить водителя")
         assertTrue(requests.contains("GET /bookings/42/details"))
+    }
+
+    @Test fun cancelledDetailsWithoutVehicleStopShowingTheCachedPlate() {
+        canRate = true
+        val pass = preparePassThroughHttp()
+        savePreparedPass(pass)
+        val cancelledRole = runBlocking { ApiClient.getTripState(42).getOrThrow() }
+        assertEquals("passenger", cancelledRole.role)
+        assertEquals("cancelled", cancelledRole.status)
+        assertTrue(OfflineTripSnapshots.terminal(42)?.inTransit == true)
+        InTransitCancels.record(42, ApiClient.queueSessionGeneration(), InTransitCar(pass.driverCar, pass.driverPlate), pass.driverName)
+        detailsBody = JSONObject(detailsJson())
+            .put("driver_car", "")
+            .put("driver_car_color", "")
+            .put("driver_plate", "")
+            .toString()
+        val response = CountDownLatch(1)
+        detailsGate = response
+        leaveOnSos = true
+        openTrip()
+        waitForText("Поездку отменили в пути")
+        waitForText(pass.driverPlate)
+        assertEquals(1L, detailsServed.count)
+        response.countDown()
+        waitForText("Оценить водителя")  // Состояние получено из нового ответа деталей отменённой брони.
+        compose.onAllNodesWithText(pass.driverPlate).assertCountEquals(0)
+
+        compose.onNodeWithText("SOS — нужна помощь").performScrollTo().performClick()
+        waitFor("не ушли на SOS") { !mounted.value }
+        offline = true
+        compose.runOnIdle { mounted.value = true }
+        waitForText("Поездку отменили в пути")
+        compose.onAllNodesWithText(pass.driverPlate).assertCountEquals(0)
+    }
+
+    @Test fun terminalDetailsOverrideTheOldPassportAndProcessMemory() {
+        val owner = ApiClient.queueSessionGeneration()
+        val details = parseBookingDetailsDto(JSONObject(detailsJson()))
+        val previous = inTransitCarOf(details)
+        val pass = TripPass.fromJson(JSONObject().put("booking_id", 42)
+            .put("driver_car", previous.car).put("driver_plate", previous.plate))
+        InTransitCancels.record(42, owner, previous, details.driverName)
+
+        val state = CancelledInTransitState(false)
+        InTransitCancels.restoreInto(42, owner, state)
+        assertEquals(previous, state.car)
+        state.accept(details.copy(driverCar = "", driverCarColor = "", driverPlate = ""))
+        state.keep(pass)
+        state.accept(details.copy(status = "confirmed"))
+        InTransitCancels.record(42, owner, state.car, state.driverName)
+
+        val reopened = CancelledInTransitState(false)
+        InTransitCancels.restoreInto(42, owner, reopened)
+        assertTrue(reopened.keepsScreen("passenger"))
+        assertEquals(InTransitCar("", ""), reopened.car)
     }
 
     @Test fun `оценка по-башкирски`() {

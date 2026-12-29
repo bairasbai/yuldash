@@ -105,6 +105,26 @@ await t.test("экран открыт «в пути» — отмена приш�
   assert.equal(stored.pass, undefined, "офлайн-паспорт с телефоном удаляется, как при любой отмене");
 });
 
+await t.test("отменённая бронь без данных машины не возвращает старый госномер", async () => {
+  session.clear();
+  const { h, at, tripStorage } = await openActiveTrip({ status: "onboard",
+    details: { driver_car: "Лада Веста", driver_car_color: "серая", driver_plate: "М555ОР102" } });
+  Object.assign(at.trip, TRIP_IN_TRANSIT);
+  Object.assign(at.details, IN_TRANSIT, { driver_car: "", driver_car_color: "", driver_plate: "" });
+  await tick(h);
+  assert.ok(card(h.tree), "помощь остаётся доступна");
+  assert.equal(card(h.tree).props.car, "");
+  assert.equal(card(h.tree).props.plate, "");
+  assert.ok(!JSON.stringify(h.tree).includes("М555ОР102"));
+  h.unmount();
+
+  const reopened = await openActiveTrip({ intercept: NO_NET, tripStorage });
+  assert.ok(ofType(reopened.h.tree, "OfflineCancellationHelp").length);
+  assert.ok(!JSON.stringify(reopened.h.tree).includes("Лада Веста"));
+  assert.ok(!JSON.stringify(reopened.h.tree).includes("М555ОР102"));
+  reopened.h.unmount();
+});
+
 await t.test("обычная отмена — как раньше: карточки нет, машина и номер стёрты", async () => {
   const { h } = await openActiveTrip({ status: "cancelled",
     details: { ...IN_TRANSIT, cancelled_in_transit: false }, trip: { ...TRIP_IN_TRANSIT, cancelled_in_transit: false } });

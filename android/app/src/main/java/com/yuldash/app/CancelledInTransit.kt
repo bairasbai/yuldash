@@ -104,7 +104,7 @@ internal class CancelledInTransitState(initial: Boolean) {
         private set
     var driverName by mutableStateOf("")
         private set
-    /** null — машину ещё не знаем: экран сам дочитает детали брони. */
+    /** null — данные ещё не прочитаны. Пустая машина означает, что сервер её не выдал. */
     var car by mutableStateOf<InTransitCar?>(null)
         private set
     /**
@@ -131,7 +131,12 @@ internal class CancelledInTransitState(initial: Boolean) {
     fun accept(d: BookingDetailsDto) {
         if (d.status == "cancelled" && d.cancelledInTransit) cancelled = true
         if (d.driverName.isNotBlank()) driverName = d.driverName
-        inTransitCarOf(d).takeIf { it.known }?.let { car = it }
+        val receivedCar = inTransitCarOf(d)
+        if (d.status == "cancelled" && d.role == "passenger") {
+            car = receivedCar
+        } else if (!cancelled && receivedCar.known) {
+            car = receivedCar
+        }
         if (d.status == "cancelled") { canRate = d.canRate; if (d.myStars in 1..5) myStars = d.myStars }
     }
 
@@ -343,8 +348,10 @@ internal fun CancelledInTransitScreen(
     // Запомнить на этот вход: вернулся с SOS или повернул экран без сети — экран помощи на месте.
     // SideEffect, а не LaunchedEffect: запись — в том же кадре, что экран помощи. Корутина эффекта стартует
     // кадром позже, и SOS, нажатый сразу, уводил с экрана раньше записи (CI PR207).
+    val car = state.car
+    val driverName = state.driverName
     SideEffect {
-        if (isCurrent()) InTransitCancels.record(bookingId, ownerGeneration, state.car, state.driverName)
+        if (isCurrent()) InTransitCancels.record(bookingId, ownerGeneration, car, driverName)
     }
     LaunchedEffect(state.reportSec) {
         val left = state.reportSec
@@ -361,7 +368,7 @@ internal fun CancelledInTransitScreen(
             verticalArrangement = Arrangement.spacedBy(CanonSpace.md),
         ) {
             CancelledInTransitHeader(Modifier.appearIn(0))
-            InTransitCarCard(state.car, carLoading, carFailed, onRetry = { if (!carLoading) retry++ }, modifier = Modifier.appearIn(1))
+            InTransitCarCard(car, carLoading, carFailed, onRetry = { if (!carLoading) retry++ }, modifier = Modifier.appearIn(1))
             AppButton(
                 appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"), onClick = onSos,
                 style = AppButtonStyle.Danger, icon = Icons.Default.Shield, modifier = Modifier.appearIn(2),
@@ -372,7 +379,7 @@ internal fun CancelledInTransitScreen(
                 ApiClient.roadsideHelp(bookingId, lat, lng, "", expectedGeneration = generation)
             }
             if (state.reportSec > 0 && state.driverId > 0) {
-                InTransitProblemReport(bookingId, state.driverId, state.driverName, ownerGeneration, Modifier.appearIn(3))
+                InTransitProblemReport(bookingId, state.driverId, driverName, ownerGeneration, Modifier.appearIn(3))
             }
             AgreedDetourReportButton(detourReport)
             // Оценка — ниже помощи и разбора (проверка плана 24.10.2026): сначала безопасность, потом звёзды.
