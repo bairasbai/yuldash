@@ -299,7 +299,7 @@ def dispatch_event(bind, event_id: int, *, now: datetime | None = None) -> list[
     return notices
 
 
-def _push_payload(bind, notice: DispatchNotice, entry: dict, now: datetime) -> tuple | None:
+def _push_payload(bind, notice: DispatchNotice, entry: dict, now: datetime) -> tuple[int, str, str, dict] | None:
     from .services import _is_quiet_hour, blocked_user_ids
 
     if _is_quiet_hour(now):
@@ -340,7 +340,10 @@ def push_items(bind, notices: Sequence[DispatchNotice], *, now: datetime | None 
         if payload is None:
             continue
 
-        def still_current(notice=notice, payload=payload):
-            return _push_payload(bind, notice, entry, now or utcnow()) == payload
+        def refresh_payload(notice=notice, user_id=payload[0]):
+            refreshed = _push_payload(bind, notice, entry, now or utcnow())
+            if refreshed is None or refreshed[0] != user_id:
+                return None
+            return refreshed[1:]
 
-        yield (*payload, still_current)
+        yield (*payload, None, refresh_payload)

@@ -58,9 +58,10 @@ def test_closed_boarding_is_not_a_match_and_does_not_spend_quota(client, user_fa
     attempted = []
 
     def capture(_session, item):
-        user_id, _title, _body, data, still_current = item
-        if user_id == passenger["id"] and still_current():
-            attempted.append(int(data["id"]))
+        user_id, *_initial, refresh_payload = item
+        current = refresh_payload()
+        if user_id == passenger["id"] and current is not None:
+            attempted.append(int(current[2]["id"]))
 
     monkeypatch.setattr(route_watch_worker, "send_push_item", capture)
     closed_id, closed_event_id = _publish(client, driver, depart_at)
@@ -136,9 +137,10 @@ def test_one_shot_retries_after_boarding_transaction(client, user_factory, monke
     attempts = []
 
     def capture(_session, item):
-        user_id, _title, _body, data, still_current = item
-        if user_id == passenger["id"] and still_current():
-            attempts.append(int(data["id"]))
+        user_id, *_initial, refresh_payload = item
+        current = refresh_payload()
+        if user_id == passenger["id"] and current is not None:
+            attempts.append(int(current[2]["id"]))
 
     monkeypatch.setattr(route_watch_worker, "send_push_item", capture)
     with Session(engine) as closing:
@@ -226,10 +228,10 @@ def test_closure_after_inbox_write_suppresses_stale_transport(
     if prepare_payload_first:
         item, = dispatch.push_items(engine, notices, now=current)
         check = item[-1]
-        assert check()
+        assert check() == item[1:4]
     _close(client, driver, ride_id)
     if check is not None:
-        assert not check()
+        assert check() is None
     assert list(dispatch.push_items(engine, notices, now=current)) == []
     assert _notice_state(watch_id, passenger["id"]) == prior_state
 
@@ -260,7 +262,7 @@ def test_series_partial_closure_after_inbox_commit_targets_open_rides(
     assert _notice_state(watch_id, passenger["id"]) == ([ride_ids[0]], current)
     item, = dispatch.push_items(engine, notices, now=current)
     assert item[0] == passenger["id"] and item[3]["id"] == str(ride_ids[0])
-    assert item[-1]()
+    assert item[-1]() == item[1:4]
 
     if closed_index is not None:
         if closed_index == 2:
@@ -274,9 +276,9 @@ def test_series_partial_closure_after_inbox_commit_targets_open_rides(
                 closed_ride.seats_left = 0
                 session.add(closed_ride)
                 session.commit()
-        assert not item[-1]()
         refreshed = list(dispatch.push_items(engine, notices, now=current))
         if closed_index == 2:
+            assert item[-1]() is None
             assert refreshed == []
         else:
             survivor = ride_ids[1 - closed_index]
@@ -284,7 +286,7 @@ def test_series_partial_closure_after_inbox_commit_targets_open_rides(
             assert new_item[0] == passenger["id"]
             assert new_item[1] in ("Появилась поездка", "Сәфәр барлыҡҡа килде")
             assert new_item[3] == {"type": "ride", "id": str(survivor)}
-            assert new_item[-1]()
+            assert item[-1]() == new_item[-1]() == new_item[1:4]
 
             # The surviving ride must still be visible to this subscriber.
             with Session(engine) as session:
@@ -292,7 +294,8 @@ def test_series_partial_closure_after_inbox_commit_targets_open_rides(
                 ride.only_trusted = True
                 session.add(ride)
                 session.commit()
-            assert not new_item[-1]()
+            assert item[-1]() is None
+            assert new_item[-1]() is None
             assert list(dispatch.push_items(engine, notices, now=current)) == []
 
         response = client.get("/notifications", headers=passenger["auth"])
@@ -306,3 +309,119 @@ def test_series_partial_closure_after_inbox_commit_targets_open_rides(
     assert [(row.ride_id, row.notification_id) for row in _notices(watch_id, ride_ids)] == [
         (row.ride_id, row.notification_id) for row in recorded
     ]
+
+
+
+@pytest.mark.parametrize("entrypoint", ["inline", "worker"])
+@pytest.mark.parametrize("change", ["first-web", "second-web", "all-closed", "first-web-error"])
+def test_series_delivery_uses_current_open_rides(client, user_factory, monkeypatch, entrypoint, change):
+    import json
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from firebase_admin import messaging
+    import pywebpush
+
+    from app.models import DeviceToken, User
+    from app.security import issue_tokens
+    from test_route_watch_dispatch import _group, _notices
+
+    driver, passenger = user_factory(role=UserRole.driver), user_factory()
+    user_id = passenger["id"]
+    now = utcnow()
+    watch_id = _watch(user_id, driver["id"], now)
+    use_ba = entrypoint == "inline"
+    own_tokens = {f"synthetic-l33-{watch_id}-{index}" for index in range(2)}
+    with Session(engine) as session:
+        user = session.get(User, user_id)
+        user.language = "ba" if use_ba else "ru"
+        session.add(user)
+        for token in own_tokens:
+            session.add(DeviceToken(user_id=user_id, token=token))
+        session.commit()
+
+    endpoints = {f"https://push.example/l33-{watch_id}-{index}" for index in range(2)}
+    for endpoint in sorted(endpoints):
+        with Session(engine) as session:
+            pair = issue_tokens(session, user_id)
+            session.commit()
+        response = client.post(
+            "/push/web/subscribe", headers={"Authorization": "Bearer " + pair["access_token"]},
+            json={"endpoint": endpoint, "session_bound": True,
+                  "keys": {"p256dh": "synthetic", "auth": "synthetic"}},
+        )
+        assert response.status_code == 200, response.text
+
+    events, ride_ids = _group(driver["id"], now, group=dispatch.GroupKey("series", uuid4().hex), size=2)
+    monkeypatch.setattr(services.settings, "vapid_public_key", "local-test")
+    monkeypatch.setattr(services.settings, "vapid_private_key", "local-test")
+    monkeypatch.setattr(services.settings, "firebase_credentials", "local-test")
+    monkeypatch.setattr(services, "_fcm_app", object())
+    web, fcm = [], []
+
+    def send_web(**kwargs):
+        if kwargs["subscription_info"]["endpoint"] not in endpoints:
+            return
+        web.append(json.loads(kwargs["data"]))
+        if len(web) != (2 if change == "second-web" else 1):
+            return
+        _close(client, driver, ride_ids[0])
+        if change == "all-closed":
+            _close(client, driver, ride_ids[1])
+        if change == "first-web-error":
+            raise RuntimeError("synthetic browser transport failure")
+
+    def send_fcm(messages):
+        fcm.extend((message.token, message.data) for message in messages if message.token in own_tokens)
+        return SimpleNamespace(responses=[SimpleNamespace(success=True, exception=None) for _ in messages])
+
+    monkeypatch.setattr(pywebpush, "webpush", send_web)
+    monkeypatch.setattr(messaging, "send_each", send_fcm)
+
+    if entrypoint == "inline":
+        class InlineThread:
+            def __init__(self, *, target, daemon):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+        monkeypatch.setattr(services, "threading", SimpleNamespace(Thread=InlineThread))
+        with Session(engine) as session:
+            assert services.notify_route_watchers(session, events[0]) == 1
+    else:
+        route_watch_worker.run_due(engine, now=now + timedelta(seconds=1))
+
+    recorded = _notices(watch_id, ride_ids)
+    assert [row.ride_id for row in recorded] == ride_ids
+    assert len({row.notification_id for row in recorded}) == 1
+    snapshot = _notice_state(watch_id, user_id)
+    assert snapshot[0] == [ride_ids[0]] and snapshot[1] is not None
+
+    first, survivor = ride_ids
+    assert [item["url"] for item in web] == (
+        [f"/rides/{first}"] if change == "all-closed"
+        else [f"/rides/{first}", f"/rides/{first if change == 'second-web' else survivor}"]
+    )
+    assert all(item["session_id"] and item["binding_id"] for item in web)
+    assert web[0]["tag"] == f"ride-{first}"
+    assert ("Һаҡланған рейстар: 2" if use_ba else "Сохранённых рейсов: 2") in web[0]["body"]
+    if change == "all-closed":
+        assert fcm == []
+    else:
+        route = _route(driver["id"])
+        body = f'{route["from_city"]} → {route["to_city"]}'
+        title = "Сәфәр барлыҡҡа килде" if use_ba else "Появилась поездка"
+        if change != "second-web":
+            assert web[-1]["title"] == title
+            assert web[-1]["body"] == body
+            assert web[-1]["tag"] == f"ride-{survivor}"
+        assert sorted(token for token, _ in fcm) == sorted(own_tokens)
+        assert all(data == {
+            "type": "ride", "id": str(survivor), "title": title, "body": body,
+            "recipient_user_id": str(user_id),
+        } for _, data in fcm)
+
+    for event in events:
+        assert dispatch.dispatch_event(engine, event, now=now + timedelta(days=1)) == []
+    assert _notice_state(watch_id, user_id) == snapshot
