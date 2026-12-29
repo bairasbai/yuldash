@@ -22,6 +22,7 @@ const useMemo=(make,deps)=>{const b=h.bucket,i=b.ri++,old=b.refs[i];
   if(!old||!deps.every((v,n)=>Object.is(v,old.deps[n]))) b.refs[i]={value:make(),deps};
   return b.refs[i].value;};
 const useEffect=fn=>h.bucket.effects.push(fn);
+const useLayoutEffect=fn=>h.bucket.layoutEffects.push(fn);
 const useLang=()=>({lang:h.lang,appText:(ru,ba)=>h.lang==='ru'?ru:ba}), useNavigate=()=>()=>{};
 const rememberedPayMethod=()=>'cash',useRouteWeather=()=>null,track=()=>{};
 const PAY_METHODS_OPEN=[{code:'cash',shortRu:'Наличные',shortBa:'Наличный'}];
@@ -30,7 +31,7 @@ const kopExactLabel=k=>(k/100)+" ₽",priceLabel=p=>p+' ₽',categoryLabel=cat=>
 const performance={now:()=>h.now};
 const useTaxiNearbyMap=()=>[];
 const instantEstimate=async body=>{h.estimates.push(body);return {price:300,eta_min:10,distance_km:5,price_locked_sec:120,pickup_eta_min:9,options:[{category:"standard",price:300,open:true,pickup_eta_min:2},{category:"comfort",price:400,open:true,pickup_eta_min:7}]}};
-const createInstantOrder=async body=>{h.orders.push(body);return {id:81,status:'searching'}};
+const createInstantOrder=async (body,beforePost)=>{beforePost();h.orders.push(body);return {id:81,status:'searching'}};
 const createScheduledOrder=async()=>({id:82});
 const fetchSavedPlaces=async()=>h.places,fetchRecentPlaces=async()=>[];
 const markSavedPlaceUsed=async id=>h.used.push(id),addRecentPlace=async p=>h.recent.push(p),geocode=(q,signal)=>h.geocode ? h.geocode(q,signal) : Promise.resolve({items:[]});
@@ -45,8 +46,16 @@ async function compile(text) {
   return import('data:text/javascript;base64,'+Buffer.from(result.code).toString('base64'));
 }
 const {ComposeView,PlacePicker}=await compile(views);
-const bucket=()=>({states:[],refs:[],si:0,ri:0,effects:[]});
-const render=(fn,props,b)=>{h.bucket=b;b.si=b.ri=0;b.effects=[];return fn(props)};
+const bucket=()=>({states:[],refs:[],si:0,ri:0,effects:[],layoutEffects:[]});
+const render=(fn,props,b)=>{
+  h.bucket=b;
+  b.si=b.ri=0;
+  b.effects=[];
+  b.layoutEffects=[];
+  const tree=fn(props);
+  for(const effect of b.layoutEffects) effect();
+  return tree;
+};
 // Дерево обходим и по слотам шторки (header/body/extra/footer/overlay/map) — форма заказа живёт
 // в TaxiSheet, а не в children.
 const SLOTS=['children','header','body','extra','footer','overlay','map'];

@@ -21,18 +21,23 @@
     подтверждённую жалобу — тот же приём, которым уже пытались снимать людей с линии
     тяжёлыми жалобами (волна 158).
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Queue
+from threading import Event
+from time import monotonic, sleep
 
 import pytest
-from sqlmodel import Session, select
+from sqlalchemy import text
+from sqlmodel import Session
 
 from app import carphoto as cp
 from app import car_class as cc
 from app import quality
 from app.config import settings
 from app.db import engine
-from app.models import (Booking, BookingStatus, CarPhotoCheck, DriverProfile, InstantOrder,
-                        InstantOrderStatus, Report, Ride, UserRole)
+from app.models import (CarPhotoCheck, DriverProfile, InstantOrder,
+                        InstantOrderStatus, Report, UserRole)
 from app.timeutil import utcnow
 
 
@@ -250,6 +255,129 @@ def test_a_dirty_salon_confirms_the_complaint(client, user_factory, контро
     assert "Мусор" in (жалоба.resolution or "")
 
 
+def test_photo_decision_can_retry_after_pause_failure(client, user_factory, контроль_включён, monkeypatch):
+    driver = user_factory("ВодительПовторФото", role=UserRole.driver)
+    passenger = user_factory("ПассажирПовторФото")
+    admin = user_factory("МодераторФото", role=UserRole.admin)
+    with _сессия() as session:
+        session.add(DriverProfile(user_id=driver["id"]))
+        session.commit()
+    monkeypatch.setattr(settings, "quality_pause_reports", 1)
+    monkeypatch.setattr(cp, "_push", lambda *args, **kwargs: None)
+    report = _жалоба(client, passenger, driver, order_id=_поездка(driver["id"], passenger["id"]))
+    assert report.status_code == 200
+    report_id = report.json()["id"]
+    check_id = _прислать_кадр(_требование(driver["id"]).id).id
+    assert client.post("/carphoto/submit", headers=driver["auth"],
+                       json={"mode": cp.TAXI, "kind": cp.COMPLAINT}).status_code == 200
+
+    notices = []
+
+    def record_report_decision(session, saved_report, confirmed):
+        assert _отчёт(saved_report.id).status == "resolved"
+        notices.append(("report", saved_report.id, confirmed))
+        raise RuntimeError("synthetic report notice failure after commit")
+
+    def record_pause(session, target_id):
+        with _сессия() as observer:
+            assert quality.taxi_pause_until(observer, target_id) is not None
+        notices.append(("pause", target_id, True))
+
+    def fail_pause(*args, **kwargs):
+        raise RuntimeError("synthetic photo pause failure")
+
+    monkeypatch.setattr(quality, "tell_report_decision", record_report_decision)
+    monkeypatch.setattr(quality, "tell_ladder_pause", record_pause)
+    path = f"/admin/carphoto/{check_id}/decide"
+    body = {"ok": False, "reason": "Грязный салон"}
+    with monkeypatch.context() as simulated_failure:
+        simulated_failure.setattr(quality, "apply_ladder_after_resolve", fail_pause)
+        with pytest.raises(RuntimeError, match="synthetic photo pause failure"):
+            client.post(path, headers=admin["auth"], json=body)
+    with _сессия() as session:
+        assert session.get(CarPhotoCheck, check_id).status == cp.REVIEW
+        assert quality.taxi_pause_until(session, driver["id"]) is None
+    assert _отчёт(report_id).status == "new"
+    assert notices == []
+
+    assert client.post(path, headers=admin["auth"], json=body).status_code == 200
+    assert client.post(path, headers=admin["auth"], json=body).status_code == 400
+    with _сессия() as session:
+        assert session.get(CarPhotoCheck, check_id).status == cp.FAILED
+        assert quality.taxi_pause_until(session, driver["id"]) is not None
+    assert _отчёт(report_id).status == "resolved"
+    assert notices == [("report", report_id, True), ("pause", driver["id"], True)]
+
+
+def test_expiration_keeps_failed_requirement_retryable(client, user_factory, контроль_включён, monkeypatch):
+    now = utcnow()
+    demands = []
+    for name in ("Сбой", "Следующий"):
+        driver = user_factory(f"Водитель{name}", role=UserRole.driver)
+        passenger = user_factory(f"Пассажир{name}")
+        report = _жалоба(client, passenger, driver, order_id=_поездка(driver["id"], passenger["id"]))
+        assert report.status_code == 200
+        check_id = _требование(driver["id"]).id
+        with _сессия() as session:
+            session.get(CarPhotoCheck, check_id).due_at = now - timedelta(minutes=1)
+            session.commit()
+        demands.append((driver["id"], report.json()["id"], check_id))
+    failed, next_check = demands
+    test_drivers = {failed[0], next_check[0]}
+    apply_ladder = quality.apply_ladder_after_resolve
+
+    def fail_first(session, target_id, *args, **kwargs):
+        if target_id == failed[0]:
+            session.flush()
+            raise RuntimeError("synthetic photo pause failure")
+        return apply_ladder(session, target_id, *args, **kwargs)
+
+    notices = []
+    monkeypatch.setattr(cp, "_push", lambda session, uid, *args: notices.append(uid))
+    with monkeypatch.context() as simulated_failure:
+        simulated_failure.setattr(quality, "apply_ladder_after_resolve", fail_first)
+        with _сессия() as session:
+            preview = cp.expire_demands(session, now=now, dry_run=True)
+            assert [uid for uid in preview if uid in test_drivers] == [failed[0], next_check[0]]
+            expired = cp.expire_demands(session, now=now)
+            assert [uid for uid in expired if uid in test_drivers] == [next_check[0]]
+    with _сессия() as session:
+        assert session.get(CarPhotoCheck, failed[2]).status == cp.WAITING
+        assert session.get(CarPhotoCheck, next_check[2]).status == cp.FAILED
+        expired = cp.expire_demands(session, now=now)
+        assert [uid for uid in expired if uid in test_drivers] == [failed[0]]
+    assert _отчёт(next_check[1]).status == "resolved"
+    assert _отчёт(failed[1]).status == "resolved"
+    assert [uid for uid in notices if uid in test_drivers] == [next_check[0], failed[0]]
+
+
+def test_expiration_preserves_an_already_rejected_report(client, user_factory, контроль_включён, monkeypatch):
+    driver = user_factory("ВодительОтклонённаяЖалоба", role=UserRole.driver)
+    passenger = user_factory("ПассажирОтклонённаяЖалоба")
+    admin = user_factory("МодераторРешилРаньше", role=UserRole.admin)
+    response = _жалоба(client, passenger, driver, order_id=_поездка(driver["id"], passenger["id"]))
+    assert response.status_code == 200
+    report_id = response.json()["id"]
+    check_id = _требование(driver["id"]).id
+    now = utcnow()
+    with _сессия() as session:
+        session.get(CarPhotoCheck, check_id).due_at = now - timedelta(minutes=1)
+        session.commit()
+
+    notices = []
+    monkeypatch.setattr(cp, "_push", lambda session, uid, *args: notices.append(uid))
+    with _сессия() as session:
+        cached_report = session.get(Report, report_id)
+        assert cached_report.status == "new"
+        assert client.post(f"/admin/reports/{report_id}/reject",
+                           headers=admin["auth"], json={}).status_code == 200
+        assert driver["id"] in cp.expire_demands(session, now=now)
+        assert cached_report.status == "rejected"
+        assert session.get(CarPhotoCheck, check_id).status == cp.FAILED
+    assert _отчёт(report_id).status == "rejected"
+    assert driver["id"] not in notices
+
+
 def test_silence_for_a_day_counts_as_confirmed(client, user_factory, контроль_включён):
     """Сутки прошли, фото нет — жалоба засчитана. Единственное место, где молчание стоит."""
     d = user_factory("ВодительМолчит", role=UserRole.driver)
@@ -284,6 +412,62 @@ def test_a_demand_answered_in_time_is_not_expired(client, user_factory, конт
         s.commit()
         cp.expire_demands(s)
     assert _отчёт(r.json()["id"]).status == "new", "жалобу засчитали, хотя фото пришло вовремя"
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires a verified PostgreSQL row wait")
+def test_photo_submission_wins_over_waiting_expiration(client, user_factory, контроль_включён, monkeypatch):
+    driver = user_factory("ВодительОтправкаФото", role=UserRole.driver)
+    passenger = user_factory("ПассажирОтправкаФото")
+    result = _жалоба(client, passenger, driver, order_id=_поездка(driver["id"], passenger["id"]))
+    assert result.status_code == 200
+    check_id = _прислать_кадр(_требование(driver["id"]).id).id
+    now = utcnow()
+    with _сессия() as session:
+        session.get(CarPhotoCheck, check_id).due_at = now - timedelta(minutes=1)
+        session.commit()
+
+    submit_started = Queue()
+    expiry_started = Queue()
+    allow_submit = Event()
+    submit = cp.submit
+
+    def hold_photo_submission(session, check, *, now=None):
+        submit_started.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+        assert allow_submit.wait(timeout=10)
+        return submit(session, check, now=now)
+
+    def expire():
+        with _сессия() as session:
+            expiry_started.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            return cp.expire_demands(session, now=now)
+
+    monkeypatch.setattr(cp, "submit", hold_photo_submission)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        submitted = pool.submit(client.post, "/carphoto/submit", headers=driver["auth"],
+                                json={"mode": cp.TAXI, "kind": cp.COMPLAINT})
+        waited = False
+        try:
+            submit_pid = submit_started.get(timeout=5)
+            expired = pool.submit(expire)
+            expiry_pid = expiry_started.get(timeout=5)
+            deadline = monotonic() + 5
+            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+                while monotonic() < deadline and not expired.done():
+                    blockers = observer.execute(
+                        text("SELECT pg_blocking_pids(:pid)"), {"pid": expiry_pid},
+                    ).scalar_one()
+                    if submit_pid in blockers:
+                        waited = True
+                        break
+                    sleep(0.02)
+        finally:
+            allow_submit.set()
+        assert submitted.result(timeout=8).status_code == 200
+        assert driver["id"] not in expired.result(timeout=8)
+    assert waited
+    with _сессия() as session:
+        assert session.get(CarPhotoCheck, check_id).status == cp.REVIEW
+    assert _отчёт(result.json()["id"]).status == "new"
 
 
 def test_three_confirmed_complaints_pause_the_taxi(client, user_factory, контроль_включён):
