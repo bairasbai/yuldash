@@ -1466,6 +1466,21 @@ def driver_rating(session: Session, driver_id: int) -> tuple[float, int]:
     return _rating_from_rows(taxi + pooling)
 
 
+def refresh_driver_rating(session: Session, driver_id: int, *, reset_empty: bool) -> tuple[float, int]:
+    """Пересчитать балл после захвата профиля. Транзакцию завершает вызывающий код."""
+    # Отзывы за разные поездки имеют разные замки. Если считать до ожидания
+    # профиля, запоздалый отзыв затрёт среднее, уже учитывающее второго пассажира.
+    profile = session.exec(
+        select(DriverProfile).where(DriverProfile.user_id == driver_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).first()
+    avg, count = driver_rating(session, driver_id)
+    if profile and (count or reset_empty):
+        profile.rating = round(avg, 1) if count else 5.0
+        session.add(profile)
+    return avg, count
+
+
 def passenger_rating(session: Session, passenger_id: int) -> tuple[float, int]:
     """Балл человека КАК ПАССАЖИРА: только оценки за поездки, в которых он ехал.
 
