@@ -22,6 +22,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -257,6 +258,8 @@ class TaxiTripAdaptiveInstrumentedTest {
         val previousMotion = CanonMotion.enabled
         val ru = language == AppLanguage.Ru
         val heading = if (ru) "В пути · 23 мин" else "Юлда · 23 мин"
+        val arrival = if (ru) "Приедем около" else "Яҡынса"
+        val recenter = if (ru) "Камера следует за машиной" else "Камера машина артынан бара"
         val navigator = if (ru) "Открыть голосовой навигатор" else "Тауышлы навигаторҙы асыу"
         val finish = if (ru) "Завершить поездку" else "Сәфәрҙе тамамлау"
         val screenshot = "${if (ru) "ru" else "ba"}-${if (dark) "dark" else "light"}"
@@ -283,6 +286,7 @@ class TaxiTripAdaptiveInstrumentedTest {
                 }
             }
             assertDriverLabelFits(heading)
+            assertDriverHeaderClear(arrival, recenter)
             val finishButton = composeRule.onNodeWithText(finish)
             finishButton.assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
             assertDriverLabelFits(finish)
@@ -294,6 +298,7 @@ class TaxiTripAdaptiveInstrumentedTest {
             navigationButton.performTouchInput { click() }
             composeRule.onNodeWithTag("taxiSheetDragArea").performTouchInput { swipeUp(durationMillis = 700) }
             composeRule.onNodeWithText(order.fromText).performScrollTo().assertIsDisplayed()
+            assertDriverHeaderClear(arrival, recenter)
             finishButton.assertIsDisplayed().assertIsEnabled()
             captureDriverMatrix("$screenshot-full")
             finishButton.performTouchInput { click() }
@@ -306,18 +311,26 @@ class TaxiTripAdaptiveInstrumentedTest {
         }
     }
 
-    private fun assertDriverLabelFits(label: String) {
+    private fun assertDriverHeaderClear(arrival: String, recenter: String) {
+        val mapButton = composeRule.onNodeWithContentDescription(recenter).assertIsDisplayed().assertIsEnabled()
+        val header = composeRule.onNodeWithTag("taxiSheetDragArea").assertIsDisplayed()
+        assertTrue("the map button must stay above the driver sheet",
+            mapButton.fetchSemanticsNode().boundsInRoot.bottom <= header.fetchSemanticsNode().boundsInRoot.top)
+        assertDriverLabelFits(arrival, substring = true)
+    }
+
+    private fun assertDriverLabelFits(label: String, substring: Boolean = false) {
         val layouts = mutableListOf<TextLayoutResult>()
-        composeRule.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText(label, substring = substring, useUnmergedTree = true).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val layout = layouts.single()
         assertFalse("$label is clipped vertically", layout.didOverflowHeight)
-        assertEquals(label.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
     }
 
     private fun captureDriverMatrix(state: String) {
         val prefix = InstrumentationRegistry.getArguments().getString("taxiDriverCapture") ?: return
-        require(prefix.matches(Regex("(?:normal|reduced)-(?:320|640)")))
+        require(prefix.matches(Regex("(?:normal|reduced)-(?:320|640|short-320)")))
         composeRule.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
