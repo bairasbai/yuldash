@@ -36,9 +36,13 @@ upstream yuldash_api {
 # }
 
 # --- (3) как проксировать: заменить в @api адрес на upstream ---
+# До конфигураций server один раз подключить в http nginx-yuldash-request-log.conf.example.
+# Для site и HTTP-редиректа выбрать yuldash_safe в server. Явный access_log внутри
+# @api подставляет тот же формат для запросов, которые завершаются там.
 # Внутри location @api { ... } (см. текущий конфиг) меняем proxy_pass:
 #
 #   location @api {
+#       access_log /var/log/nginx/yuldash-access.log yuldash_safe;
 #       proxy_pass http://yuldash_api;              # было: http://127.0.0.1:8000
 #       proxy_http_version 1.1;
 #       proxy_set_header Host $host;
