@@ -315,7 +315,7 @@ internal fun BookingScreen(
     onConfirmBaggageRide: ((BookingBaggageConsent, minor: Boolean, guardianName: String, guardianPhone: String) -> Unit)? = null,
     onConfirmRoadwayRide: ((RoadwayBookingConsent) -> Unit)? = null, roadwayPicker: RoadwayPinMapPicker = defaultRoadwayPinMapPicker,
     onConfirmRide: (payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
-        travelerName: String?, expectedBookingMode: String?) -> Unit
+        travelerName: String?, expectedBookingMode: String?, minorAccompanied: Boolean) -> Unit
 ) {
     // Бронировать нечего: экран открылся без поездки. Демо-поездку вместо настоящей
     // не подставляем — молча возвращаемся назад.
@@ -501,6 +501,11 @@ internal fun BookingScreen(
     val canCreateBooking = bookingId == null && !displayRide.boardingClosed && segmentSeats > 0
     val canRepeatOriginal = bookingId == null && recovery?.preparedRetry != null
     val forAnotherDetourBlocked = bookingId == null && !canRepeatOriginal && forAnother && routeDetour
+    var minorAccompanied by remember(ride.id, detailsSession, minorPassenger, forAnother, travelerName) { mutableStateOf(false) }
+    val accompaniedMinorSeats = hasAccompaniedMinorSeats(selectedSeats,
+        baggageSeats.takeIf { !forAnother && displayRide.travelerCountAvailable },
+        ride.directBookingPolicyV52 && largeBaggage)
+    val minorReady = !minorPassenger || (!displayRide.noMinors && (onGuestBooking != null || minorAccompanied) && accompaniedMinorSeats)
     val requiredContactsReady = onGuestBooking != null || !minorPassenger ||
         (guardianName.isNotBlank() && guardianPhone.isNotBlank())
     val travelerReady = !forAnother || (!ride.womenOnly &&
@@ -518,7 +523,7 @@ internal fun BookingScreen(
         bookingBaggageTerms(displayRide, selectedSeats, pickupStop, dropoffStop, meetPickup, meetDropoff, routeDetour, payMethod),
         detailsSession,
         canOffer = bookingId == null && onGuestBooking == null && onConfirmBaggageRide != null && ride.directBookingPolicyV52 && largeBaggage,
-        eligible = !forAnother && !boardingAssistance && baggageSeats == 0,
+        eligible = !forAnother && !boardingAssistance && baggageSeats == 0 && !minorPassenger,
         segmentReady = segmentReady(displayRide, pickupStop, dropoffStop),
         enabled = !bookingBusy, isCurrent = ::isBookingDisplayCurrent, currentPayMethod = ::currentPayMethod, stillEligible = { !forAnother },
     )
@@ -563,7 +568,7 @@ internal fun BookingScreen(
         else (canCreateBooking && timingForm.status == BookingTimingStatus.Ready &&
             requiredContactsReady && travelerReady && !forAnotherDetourBlocked &&
             (recovery?.retry == true || childRestraint?.ready(restraintTravelerLimit, baggageFareForm.selected) != false) &&
-            (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
+            minorReady && (forAnother || baggageSeats == 0 || displayRide.travelerCountAvailable) &&
             (!boardingAssistance || displayRide.boardingAssistanceAvailable || recovery?.retry == true) &&
             (!baggageFareForm.selected || baggageFareForm.consent != null && bookingMode == "manual") &&
             canBookSeats(segmentSeats, selectedSeats, bookingBusy) && segmentReady(ride, pickupStop, dropoffStop)))
@@ -656,6 +661,7 @@ internal fun BookingScreen(
                                 guardianPhone.trim(),
                                 normalizedBookingTravelerName(travelerName).takeIf { forAnother },
                                 bookingMode,
+                                minorAccompanied,
                             )
                         }
                     },
@@ -960,7 +966,7 @@ internal fun BookingScreen(
                     }
                 }
                 item {
-                    if (!ride.noMinors) {
+                    if (!displayRide.noMinors) {
                         MinorPassengerBlock(
                             checked = minorPassenger,
                             guardianName = guardianName,
@@ -969,13 +975,17 @@ internal fun BookingScreen(
                             onName = { guardianName = it },
                             onPhone = { guardianPhone = it },
                             showContacts = onGuestBooking == null,
+                            accompanied = minorAccompanied,
+                            onAccompanied = { minorAccompanied = it },
+                            accompaniedSeats = accompaniedMinorSeats,
+                            editable = !bookingBusy,
                         )
                     } else {
                         InfoCard(
-                            title = appText("Водитель берёт только 18+", "Йөрөтөүсе тик 18+ ала"),
+                            title = appText("Только 18+", "Тик 18+"),
                             text = appText(
-                                "Этот водитель не везёт пассажиров младше 18 без взрослого. Поищи другую поездку — их много.",
-                                "Был йөрөтөүсе 18-ҙән кесе юлсыларҙы оло кешеһеҙ йөрөтмәй. Башҡа сәфәр эҙлә — улар күп.",
+                                "В этой поездке все пассажиры должны быть не младше 18 лет.",
+                                "Был сәфәрҙә бөтә юлсыларға ла 18 йәш тулған булырға тейеш.",
                             ),
                             icon = Icons.Default.EscalatorWarning,
                         )
@@ -3160,6 +3170,10 @@ internal fun MinorPassengerBlock(
     onPhone: (String) -> Unit,
     modifier: Modifier = Modifier,
     showContacts: Boolean = true,
+    accompanied: Boolean = false,
+    onAccompanied: (Boolean) -> Unit = {},
+    accompaniedSeats: Boolean = true,
+    editable: Boolean = true,
 ) {
     Surface(modifier = modifier.fillMaxWidth(), color = CanonSurface, shape = CanonCardShape, border = BorderStroke(1.dp, CanonBorder)) {
         Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -3169,6 +3183,16 @@ internal fun MinorPassengerBlock(
                 appText("Водитель увидит это до подтверждения", "Йөрөтөүсе быны раҫлауға тиклем күрер"),
                 checked,
             ) { onChecked(it) }
+            if (checked) {
+                if (showContacts) ManualBookingToggle(
+                    appText("Взрослый едет вместе с подростком", "Оло кеше үҫмер менән бергә бара"),
+                    accompanied, editable, onAccompanied,
+                )
+                if (!accompaniedSeats) Text(
+                    appText("Нужны два пассажирских места.", "Юлсылар өсөн ике урын кәрәк."),
+                    color = CanonMuted, style = CanonCaption, modifier = Modifier.padding(horizontal = CanonSpace.md),
+                )
+            }
             AnimatedVisibility(visible = checked && showContacts) {
                 Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -3207,8 +3231,8 @@ internal fun GuestBookingReviewDialog(review: GuestBookingReview, onReview: () -
             "Маршрут үҙгәрҙе. Туҡталыштарҙы һәм урындар һанын тикшер.") else null,
         if (review.frontUnavailable) appText("Переднее место недоступно. Продолжай, если подходит место сзади.",
             "Алғы урын буш түгел. Арттағы урын тура килһә, дауам ит.") else null,
-        if (review.minorsUnavailable) appText("Водитель берёт только 18+. Продолжай, если поедет взрослый.",
-            "Йөрөтөүсе тик 18+ ала. Оло кеше барһа, дауам ит.") else null,
+        if (review.minorsUnavailable) appText("Только 18+. Продолжай, если все пассажиры взрослые.",
+            "Тик 18+. Бөтә юлсылар ҙа оло кеше булһа, дауам ит.") else null,
         if (review.termsChanged) appText("Проверь актуальные условия поездки.", "Сәфәрҙең хәҙерге шарттарын тикшер.") else null,
         if (review.payMethodUnavailable) appText("Водитель изменил способы оплаты.", "Йөрөтөүсе түләү ысулдарын үҙгәртте.") else null,
     )

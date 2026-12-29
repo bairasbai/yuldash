@@ -1474,8 +1474,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     }
                 }
                 val bookingFormKey = if (displayedBookingId == null) displayedRide?.id else displayedRide
-                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?, RoadwayBookingConsent?) -> Unit =
-                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge, roadwayPin ->
+                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?, RoadwayBookingConsent?, Boolean) -> Unit =
+                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge, roadwayPin, minorAccompanied ->
                         val (pickupStop, dropoffStop) = meetingDraft.pickup to meetingDraft.dropoff
                         val (meetPickup, meetDropoff) = meetingDraft.meeting to meetingDraft.alighting
                         fun canSubmitShownTerms() = isDisplayedBookingCurrent() && baggageSurcharge?.matches(displayedRide,
@@ -1513,6 +1513,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                                             roadwayPin, ::canSubmitShownTerms,
                                             childRestraintMode = childRestraint.mode.takeUnless { recovery.retry },
                                             childRestraintRequest = childRestraint.request.takeUnless { recovery.retry },
+                                            minorAccompanied = minorAccompanied,
                                         ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
                                         if (!isDisplayedBookingCurrent()) return@launch
                                         ApiClient.runIfCurrentSession(displayedSession) {
@@ -1592,11 +1593,11 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                         }
                     } else null,
                     onConfirmBaggageRide = { consent, minor, guardianName, guardianPhone ->
-                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent, null)
+                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent, null, false)
                     },
-                    onConfirmRoadwayRide = { consent -> submitBooking(consent.payMethod, null, false, "", "", null, consent.mode, null, consent) },
-                    onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode ->
-                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null, null)
+                    onConfirmRoadwayRide = { consent -> submitBooking(consent.payMethod, null, false, "", "", null, consent.mode, null, consent, false) },
+                    onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, minorAccompanied ->
+                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null, null, minorAccompanied)
                     },
                 )
                 }

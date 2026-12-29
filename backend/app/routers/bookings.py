@@ -9,7 +9,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -63,7 +63,7 @@ from ..services import (booking_and_ride_for_user, geocode_city, haversine_km, i
                         lock_booking_and_ride_for_user, notify_map_changed, push_notification,
                         send_recorded_notification, stage_notification, user_rating)
 from ..rating_service import booking_rating_open, rating_allowed_now
-from ..request_traveler import normalize_traveler_name
+from ..request_traveler import normalize_traveler_name, require_minor_accompaniment
 from .. import timeutil
 from ..timeutil import utcnow
 from ..trust_service import INSIDER_LEVEL, trust_level
@@ -366,10 +366,9 @@ class BookIn(BaseModel):
     # Способ по умолчанию — «договоримся»; сумма по умолчанию — из цены поездки.
     pay_method: Optional[PayMethod] = None
     pay_amount: Optional[int] = None
-    # Едет несовершеннолетний. Отмечает тот, кто бронирует (сам подросток или родитель за него).
-    # Взрослый обязателен: имя + телефон — это и есть запись согласия, и водителю есть кому
-    # позвонить. Дефолты держат старые клиенты: не прислали — бронь обычная, как раньше.
+    # Контакт взрослого и подтверждение, что он едет вместе с подростком, заполняются отдельно.
     minor_passenger: bool = False
+    minor_accompanied: StrictBool = False
     minor_guardian_name: str = Field("", max_length=120)
     minor_guardian_phone: str = Field("", max_length=32)
     # «Хочу переднее место». Одна живая такая бронь на поездку — держит индекс в базе.
@@ -1073,6 +1072,17 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     if existing:
         repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight, surcharge_rubles=surcharge_rubles)
         return _booking_result(session, repeat, ride, user.id, keyed)
+    if body.minor_passenger:
+        if ride.no_minors:
+            raise herr(*idempotency.TRAVELER_NO_MINORS, code="booking_traveler_no_minors")
+        passenger_count = body.traveler_count
+        if passenger_count is None:
+            passenger_count = 0 if body.large_baggage else body.seats
+        if isinstance(body, BookingWithChildRestraintIn) and body.child_restraint_request is not None:
+            count = body.child_restraint_request
+            if count.seats + count.boosters >= passenger_count:
+                passenger_count = 0
+        require_minor_accompaniment(body.minor_accompanied, passenger_count)
     if body.route_detour:
         # В старом запросе модерация могла освободить замок и изменить найденную бронь.
         rideshare_detour.require_new_passenger_detour(body.traveler_name)
@@ -1147,18 +1157,10 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
             if retry is not None:
                 return _booking_result(session, retry, ride, user.id, keyed)
             raise herr(409, *FRONT_SEAT_TAKEN, code="front_seat_taken" if keyed else None)
-    # Несовершеннолетний пассажир: взрослый обязателен и назван поимённо. Это не бюрократия —
-    # без имени и телефона взрослого никто не отвечает за ребёнка в дороге, а водитель узнаёт
-    # о подростке только когда тот сядет в машину. Проверяем ДО списания мест.
+    # Водителю нужен контакт сопровождающего. Проверяем до записи брони.
     guardian_name = (body.minor_guardian_name or "").strip()
     guardian_phone = (body.minor_guardian_phone or "").strip()
     if body.minor_passenger:
-        if ride.no_minors:
-            raise herr(
-                409,
-                "Водитель не берёт пассажиров младше 18 без сопровождения взрослого. Поищи другую поездку.",
-                "Водитель 18-ҙән кесе юлсыларҙы оло кеше оҙатыуынан башҡа алмай. Башҡа сәфәр эҙлә.",
-            )
         if not guardian_name or not guardian_phone:
             raise herr(
                 400,

@@ -264,6 +264,7 @@ export interface RequestTravelerSelection {
   for_another: boolean;
   traveler_name?: string;
   minor_passenger: boolean;
+  minor_accompanied?: true;
   minor_guardian_name?: string;
   minor_guardian_phone?: string;
 }

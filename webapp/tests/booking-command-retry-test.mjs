@@ -264,7 +264,7 @@ console.log("PASS public booking replays its saved segment and never replaces th
 for (const [privateInput, route] of [
   [{ meeting: { lat: 52.3, lng: 58.6, note: "test point" } }, publicRoute],
   [{ alighting: { note: "test dropoff" } }, publicRoute],
-  [{ minor_passenger: true, minor_guardian_name: "Test adult", minor_guardian_phone: "+79990300000" }, publicRoute],
+  [{ minor_passenger: true, minor_accompanied: true, minor_guardian_name: "Test adult", minor_guardian_phone: "+79990300000" }, publicRoute],
   [{ future_field: null }, publicRoute],
   [{}, ["Сибай", "Ургаза", "Баймак", "Акъяр"]],
   [{}, undefined],
@@ -276,7 +276,7 @@ for (const [privateInput, route] of [
   const saved = await restarted.readBookingCommand(ownerA(), body.ride_id);
   assert.equal(saved.publicSelection, undefined);
   assert.equal(await restarted.restorePublicBookingInput(saved), undefined);
-  assert.doesNotMatch(JSON.stringify(saved), /meeting|alighting|future_field|Test adult|79990300000/);
+  assert.doesNotMatch(JSON.stringify(saved), /meeting|alighting|future_field|minor_accompanied|Test adult|79990300000/);
 }
 console.log("PASS private fields, unknown fields and unverified route selections are kept out of recovery storage");
 

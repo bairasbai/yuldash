@@ -34,6 +34,9 @@ internal fun bookingRideIdOrNotify(ride: Ride?, context: Context, language: AppL
 internal fun existingBookingIdOf(e: Throwable): Int? =
     (e as? ApiException)?.takeIf { it.status == 409 }?.detail?.optInt("booking_id", 0)?.takeIf { it > 0 }
 
+internal fun hasAccompaniedMinorSeats(seats: Int, baggageSeats: Int?, largeBaggage: Boolean): Boolean =
+    if (baggageSeats != null) seats - baggageSeats >= 2 else seats >= 2 && !largeBaggage
+
 // Booking terms captured by the visible form must survive an account-safe exact retry.
 internal suspend fun submitDisplayedBooking(
     ride: Ride, rideId: Int, generation: Long,
@@ -44,9 +47,16 @@ internal suspend fun submitDisplayedBooking(
     expectedBookingMode: String?, baggageSurcharge: BookingBaggageConsent?, roadwayPin: RoadwayBookingConsent?, canSend: () -> Boolean,
     childRestraintMode: BookingChildRestraintMode? = null,
     childRestraintRequest: ChildRestraintCount? = null,
+    minorAccompanied: Boolean = false,
     onPrepared: (String, String) -> Unit,
 ): Result<BookingCreatedDto> {
     if (original != null) return BookingCommandApi.repeatPrepared(rideId, original.wireBody, generation, original.key)
+    val explicitBaggageSeats = baggageSeats.takeIf { travelerName == null && ride.travelerCountAvailable }
+    if (minor && (ride.noMinors || !minorAccompanied ||
+            !hasAccompaniedMinorSeats(seats, explicitBaggageSeats.takeUnless { baggageSurcharge != null },
+                ride.directBookingPolicyV52 && largeBaggage))) {
+        return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
+    }
     val expectedPrice = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price
     val expectedCodriverVersion = ride.codriverCrewVersion.takeIf { ride.codriver != null }
     if (roadwayPin != null) {
@@ -90,5 +100,6 @@ internal suspend fun submitDisplayedBooking(
         publishedRoute = routePlaces(ride),
         childRestraintMode = childRestraintMode,
         childRestraintRequest = childRestraintRequest,
+        minorAccompanied = minorAccompanied,
     )
 }
