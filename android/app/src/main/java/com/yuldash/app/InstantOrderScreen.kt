@@ -7534,7 +7534,7 @@ private fun OrderDestinationRow(
             ) {
                 Text(
                     appText("≈ $tripMin мин в пути", "≈ $tripMin мин юлда"),
-                    style = CanonCaption, color = CanonMuted, maxLines = 1,
+                    style = CanonCaption, color = CanonMuted, maxLines = 2,
                 )
             }
         }

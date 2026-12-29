@@ -196,6 +196,7 @@ class TaxiPassengerEntryParityTest {
         val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(scheduled))
         val order = if (ru) "Заказать на $time" else "$time-ға заказ итеү"
         assertOrderReady(order)
+        assertTextFits(if (ru) "≈ 12 мин в пути" else "≈ 12 мин юлда", lines = 2)
         assertTextFits(if (ru) "Договоримся" else "Килешәбеҙ", lines = 1)
         assertTextFits(order, lines = 2)
         val paymentAction = hasContentDescription(if (ru) "Способ оплаты" else "Түләү ысулы") and hasClickAction()
@@ -212,6 +213,8 @@ class TaxiPassengerEntryParityTest {
         text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val layout = layouts.single()
         assertTrue("$label: ${layout.lineCount} lines", layout.lineCount in 1..lines)
+        assertFalse("$label: height ${layout.size.height}", layout.didOverflowHeight)
+        assertEquals("$label: full text is visible", label.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
         for (line in 0 until layout.lineCount) {
             assertFalse("$label: ellipsis on line $line, ${layout.layoutInput.constraints}", layout.isLineEllipsized(line))
             val glyphs = layout.getLineRight(line) - layout.getLineLeft(line)
