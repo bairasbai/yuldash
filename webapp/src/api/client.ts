@@ -1,4 +1,5 @@
 import { getLanguage } from "../i18n/languagePreference";
+import { API_BASE as configuredApiBase } from "./base";
 export { initializeSessionStorage, reconcileSession } from "../utils/sessionCredentials";
 import { SESSION_LOGOUT_TOKEN } from "../utils/sessionRecord";
 import type { TripPassOwner } from "../utils/tripPass";
@@ -14,9 +15,7 @@ import { sessionMutation, assertSessionPermit, storageFenceEnabled, storageFence
 //  База: import.meta.env.VITE_API_BASE, дефолт https://yulbash.ru
 // ================================================================
 
-export const API_BASE = (
-  import.meta.env.VITE_API_BASE ?? "https://yulbash.ru"
-).replace(/\/+$/, "");
+export const API_BASE = configuredApiBase;
 
 
 // A committed intent survives a lost response/reload. IndexedDB serializes

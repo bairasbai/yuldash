@@ -71,6 +71,7 @@ import { driverRideRemains, rideShareTerminal } from "../utils/driverRideShare";
 import { requestRidingFocus, rideShareHandoff } from "../utils/rideShareStore";
 import { sosPath } from "../utils/sosLink";
 import { readOfflineTrip } from "../utils/offlineTripPass";
+import { subscribeTripPassChanges } from "../utils/tripPassStore";
 import { useStoredTripData } from "../utils/useStoredTripData";
 import OfflineTripPass from "../components/OfflineTripPass";
 import { OfflineCancellationHelp } from "../components/OfflineTripFallback";
@@ -190,12 +191,15 @@ export default function ActiveTripScreen() {
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [details, setDetails] = useState<BookingDetails | null>(null);
   const [trip, setTrip] = useState<TripState | null>(null);
+  const [accessRefused, setAccessRefused] = useState(false);
   const [detourScope, setDetourScope] = useState<{ bookingId: number; driverId: number; options?: DetourReference[] } | null>(null);
   const detourRequested = useRef(0);
   const detourApplied = useRef(0);
   const [code, setCode] = useState<{ value: string; revision?: string | null; undoReceipt?: string | null } | null>(null);
   const readPass = useCallback(() => readOfflineTrip(bookingId), [bookingId]);
   const savedTrip = useStoredTripData(true, readPass, false);
+  const accessRevision = savedTrip?.accessRevision;
+  const needsFreshAccess = details !== null && accessRevision !== undefined && details.accessRevision !== accessRevision;
   const detailsLifetime = useRef<AbortController | null>(null);
   const [driverLoc, setDriverLoc] = useState<GeoPoint | null>(null);
   const [fallbackPendingDetails, setFallbackPendingDetails] = useState<{ bookingId: number; kind: DetourKind; version: number }>();
@@ -243,6 +247,46 @@ export default function ActiveTripScreen() {
   const inTransitRef = useRef(false);
   const rawDetailsRef = useRef<BookingDetails | null>(null);
   const inTransitDetailsAskedRef = useRef(false);
+
+  const clearBookingAccess = useCallback(() => {
+    detailsRequest.current++;
+    boardingSeqRef.current++;
+    detailsSyncBusyRef.current = null;
+    detailsStatusRef.current = null;
+    rawDetailsRef.current = null;
+    tripRef.current = null;
+    boardingSnapshotRef.current = null;
+    inTransitRef.current = false;
+    inTransitDetailsAskedRef.current = false;
+    setDetails(null);
+    setTrip(null);
+    setDetourScope(null);
+    setCode(null);
+    setDriverLoc(null);
+    setAccessRefused(true);
+    setStatus("error");
+  }, []);
+
+  const handleBookingAccessError = useCallback((error: unknown, signal?: AbortSignal) => {
+    if (!(error instanceof ApiError) || error.status !== 403) return false;
+    if (!signal?.aborted && currentBookingIdRef.current === bookingId && getSessionGeneration() === sessionGeneration) {
+      clearBookingAccess();
+    }
+    return true;
+  }, [bookingId, clearBookingAccess, sessionGeneration]);
+
+  useEffect(() => {
+    const current = rawDetailsRef.current;
+    if (accessRevision !== undefined && current?.booking_id === bookingId && current.accessRevision !== accessRevision) {
+      clearBookingAccess();
+    }
+  }, [accessRevision, bookingId, clearBookingAccess]);
+
+  useEffect(() => subscribeTripPassChanges(refusal => {
+    if (refusal?.bookingId !== bookingId || refusal.userId !== user?.id || refusal.generation !== sessionGeneration ||
+        getSessionGeneration() !== sessionGeneration || refusal.accessRevision === rawDetailsRef.current?.accessRevision) return;
+    clearBookingAccess();
+  }), [bookingId, clearBookingAccess, sessionGeneration, user?.id]);
 
   /** `inTransit` — сервер сказал `cancelled_in_transit`: машина и госномер на экране остаются. */
   const applyCancelledState = useCallback((inTransit = false) => {
@@ -322,14 +366,16 @@ export default function ActiveTripScreen() {
         .then((d) => {
           if (request !== detailsRequest.current || boardingSeq !== boardingSeqRef.current || currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration) return;
           applyBookingDetails(d);
+          setAccessRefused(false);
           setStatus("ready");
         })
         .catch((e) => {
+          if (handleBookingAccessError(e, signal)) return;
           if (request !== detailsRequest.current || signal?.aborted || e?.name === "AbortError" || boardingSeq !== boardingSeqRef.current || getSessionGeneration() !== sessionGeneration) return;
           setStatus("error");
         });
     },
-    [applyBookingDetails, bookingId, sessionGeneration]
+    [applyBookingDetails, bookingId, handleBookingAccessError, sessionGeneration]
   );
 
   /** Фоновая сверка не переводит весь экран в loading и не скрывает старые данные при ошибке. */
@@ -339,21 +385,23 @@ export default function ActiveTripScreen() {
     const request = ++detailsRequest.current;
     detailsSyncBusyRef.current = request;
     lastDetailsAtRef.current = Date.now();
+    const signal = detailsLifetime.current?.signal;
     try {
-      const fresh = await fetchBookingDetails(bookingId, detailsLifetime.current?.signal, true);
+      const fresh = await fetchBookingDetails(bookingId, signal, true);
       if (request !== detailsRequest.current || currentBookingIdRef.current !== bookingId || getSessionGeneration() !== sessionGeneration || boardingSeq !== boardingSeqRef.current) return;
       applyBookingDetails(fresh);
       return rawDetailsRef.current === fresh;
-    } catch {
-      /* Оставляем последний честный снимок; следующий редкий тик повторит. */
+    } catch (error) {
+      handleBookingAccessError(error, signal);
     } finally {
       if (detailsSyncBusyRef.current === request) detailsSyncBusyRef.current = null;
     }
-  }, [applyBookingDetails, bookingId, sessionGeneration]);
+  }, [applyBookingDetails, bookingId, handleBookingAccessError, sessionGeneration]);
 
   useEffect(() => {
     const lifetime = new AbortController();
     detailsLifetime.current = lifetime;
+    setAccessRefused(false);
     setDetourScope(null);
     tripRef.current = null;
     boardingSnapshotRef.current = null;
@@ -431,10 +479,10 @@ export default function ActiveTripScreen() {
         }
         return true;
       })
-      .catch(() => {
-        /* сеть моргнула — попробуем в следующий тик */
+      .catch((error) => {
+        handleBookingAccessError(error, signal);
       });
-  }, [acceptBoardingSnapshot, applyCancelledState, bookingId, syncBookingDetails, sessionGeneration]);
+  }, [acceptBoardingSnapshot, applyCancelledState, bookingId, handleBookingAccessError, syncBookingDetails, sessionGeneration]);
 
   useEffect(() => {
     if (status === "ready") tickTrip();
@@ -848,6 +896,14 @@ export default function ActiveTripScreen() {
   });
 
   if (sessionGeneration !== getSessionGeneration()) return null;
+  if (accessRefused || needsFreshAccess) {
+    return (
+      <>
+        <SubHeader title={appText("Поездка", "Сәфәр")} onBack={() => navigate(-1)} />
+        {status === "loading" ? <LoadingList count={2} /> : <ErrorState onRetry={() => load()} />}
+      </>
+    );
+  }
   if (passengerCancellation.junctionProtected ||
       (passengerCancellation.junctionReadUnverified && (details?.route_detour === true || savedTrip?.status === "held"))) {
     return (

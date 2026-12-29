@@ -67,12 +67,12 @@ export default function OfflineTripPass({ pass }: { pass: TripPass | null }) {
       </div>
       <p className="act-card__text">
         {appText(
-          "Это снимок поездки с последнего раза, когда была сеть. Номер машины и код посадки в нём настоящие — сверяй смело.",
-          "Был сәфәрҙең селтәр булған сағындағы күренеше. Машина номеры ла, ултырыу коды ла ысын — тикшерә бир."
+          "Когда появится связь, проверь статус поездки.",
+          "Бәйләнеш булғас, сәфәрҙең хәлен тикшер."
         )}
       </p>
 
-      <div className="info-list" style={{ marginTop: 0 }}>
+      <div className="info-list offline-trip-pass-list" style={{ marginTop: 0 }}>
         <div className="info-row">
           <span className="info-row__k">{appText("Рейс водителя", "Йөрөтөүсенең сәфәре")}</span>
           <span className="info-row__v">

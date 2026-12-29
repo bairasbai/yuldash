@@ -1,5 +1,7 @@
 package com.yuldash.app.data
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URI
 import java.security.MessageDigest
 import java.time.Instant
@@ -52,6 +54,13 @@ internal data class HistoricalTripSummary(
 internal object OfflineTripSnapshotPolicy {
     const val MAX_AGE_MS = 6 * 3_600_000L
     const val COLD_GRANT_SCHEMA = 1
+    const val BOARDED_COLD_GRANT_SCHEMA = 2
+}
+
+internal fun passportBoardingCodeMatches(status: String, code: String): Boolean = when (status) {
+    "confirmed" -> code.isNotBlank()
+    "onboard" -> code.isEmpty()
+    else -> false
 }
 
 internal data class ColdTripPassportGrant(
@@ -68,12 +77,21 @@ internal data class ColdTripPassportGrant(
     val grantStamp: SnapshotClock,
     val schema: Int = OfflineTripSnapshotPolicy.COLD_GRANT_SCHEMA,
 ) {
+    val fromBoardedDetails: Boolean get() = schema == OfflineTripSnapshotPolicy.BOARDED_COLD_GRANT_SCHEMA
+
+    private val validTickets: Boolean
+        get() = when (schema) {
+            OfflineTripSnapshotPolicy.COLD_GRANT_SCHEMA -> codeTicket.sequence > detailsTicket.sequence
+            OfflineTripSnapshotPolicy.BOARDED_COLD_GRANT_SCHEMA -> codeTicket == detailsTicket
+            else -> false
+        }
+
     val valid: Boolean
-        get() = schema == OfflineTripSnapshotPolicy.COLD_GRANT_SCHEMA && ownerId > 0 &&
+        get() = validTickets && ownerId > 0 &&
             snapshotOrigin(origin) == origin && runCatching { UUID.fromString(scope).toString() == scope }.getOrDefault(false) &&
             bookingId > 0 && rideId > 0 && snapshotCandidate.matches(Regex("blocked:[0-9a-f]{64}")) &&
             sourcePrivateFingerprint.matches(Regex("[0-9a-f]{64}")) && tripPassSha256.matches(Regex("[0-9a-f]{64}")) &&
-            detailsTicket.sequence > 0 && codeTicket.sequence > detailsTicket.sequence &&
+            detailsTicket.sequence > 0 &&
             detailsTicket.process == codeTicket.process && grantStamp.valid &&
             runCatching { UUID.fromString(detailsTicket.process).toString() == detailsTicket.process }.getOrDefault(false)
 }
@@ -175,6 +193,18 @@ internal data class OfflineTripSnapshot(
     }
 }
 
+/** Journal holds a candidate hash, never its personal projection. */
+internal fun offlineSnapshotProof(value: OfflineTripSnapshot): String {
+    fun clockArray(clock: SnapshotClock?) = clock?.let { JSONArray(listOf(it.boot, it.wall, it.before, it.after)) } ?: JSONObject.NULL
+    val route = value.route?.let { JSONArray(listOf(it.from, it.to, it.departAt, it.pickup, it.dropoff, it.hasStops)) } ?: JSONObject.NULL
+    val candidate = JSONArray(listOf(value.owner.namespace, value.bookingId, value.rideId, value.state.role,
+        value.state.status, value.state.phase, value.state.maxOnboard, value.state.corrected, route,
+        clockArray(value.payloadStamp), clockArray(value.stateStamp), value.ticketProcess, value.stateTicket, value.payloadTicket))
+    // Keep the existing proof for records whose state and route share the same process.
+    if (value.payloadProcess != value.ticketProcess) candidate.put(value.payloadProcess)
+    return "blocked:" + snapshotHash(candidate.toString())
+}
+
 /** Original GET provenance. A final fresh 200 and fallback eligibility are DIFFERENT facts. */
 internal class SnapshotReadTrace(private val onAccessDenied: suspend (Int) -> Unit = {}) {
     private var saw401 = false
@@ -221,6 +251,17 @@ internal data class SnapshotReadResult<T>(
     val result: Result<T>, val fallbackAllowed: Boolean, val ticket: SnapshotTicket?,
     val acceptedRole: AcceptedRoleRead? = null,
 )
+/** Disk methods report confirmed commits. A false result may have changed dirty memory. */
+internal interface SnapshotDisk {
+    val canReadPayload: Boolean get() = true
+    fun read(namespace: String): String?
+    fun write(namespace: String, value: String): Boolean
+    fun barrier(key: String): String?
+    fun setBarrier(key: String, value: String?): Boolean
+    fun retire(namespace: String): Boolean
+    fun purgeExcept(namespace: String?): Boolean = true
+}
+
 internal enum class SnapshotPersistence { COMMITTED, UNCHANGED, DURABLY_BLOCKED, NOT_DURABLE, STALE }
 
 internal fun snapshotState(role: String, status: String, phase: String?, undo: BoardingUndoTerms): SnapshotState =

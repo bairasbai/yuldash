@@ -1,4 +1,5 @@
-import type { TripPassOwner, TripPassRecord } from "./tripPass";
+import { API_BASE } from "../api/base";
+import { positiveTripId, type TripPassOwner, type TripPassRecord } from "./tripPass";
 
 const DATABASE = "yuldash-trip-passes-v1";
 export const TRIP_STORE = "sessions";
@@ -8,16 +9,35 @@ const CHANNEL = "yuldash-trip-pass-changes";
 type TripRecords = ReadonlyMap<number, TripPassRecord>;
 type OwnedRow = { ownerId: number; trips: Map<number, TripPassRecord>; closedRides: Set<number> };
 type SessionRow = OwnedRow | { revoked: true };
-type Edit<Result> = { result: Result; row?: SessionRow };
+type Edit<Result> = { result: Result; row?: SessionRow; notify?: boolean };
 
-const listeners = new Set<() => void>();
+type TripPassAccessRefusal = TripPassOwner & {
+  kind: "access-refused";
+  bookingId: number;
+  apiBase: string;
+  accessRevision: string;
+};
+
+const listeners = new Set<(refusal?: TripPassAccessRefusal) => void>();
 let channel: BroadcastChannel | null = null;
 
-export function subscribeTripPassChanges(listener: () => void): () => void {
+function notifyTripPassChanges(value: unknown): void {
+  const refusal = value && typeof value === "object" && "kind" in value && value.kind === "access-refused" &&
+    "apiBase" in value && value.apiBase === API_BASE &&
+    "bookingId" in value && positiveTripId(value.bookingId) && "userId" in value && positiveTripId(value.userId) &&
+    "generation" in value && typeof value.generation === "string" &&
+    "accessRevision" in value && typeof value.accessRevision === "string"
+    ? value as TripPassAccessRefusal : undefined;
+  listeners.forEach(notify => {
+    try { notify(refusal); } catch { /* Rendering cannot change the result of a storage operation. */ }
+  });
+}
+
+export function subscribeTripPassChanges(listener: (refusal?: TripPassAccessRefusal) => void): () => void {
   listeners.add(listener);
   if (!channel && typeof window !== "undefined" && typeof window.BroadcastChannel === "function") {
     channel = new window.BroadcastChannel(CHANNEL);
-    channel.onmessage = () => listeners.forEach(notify => notify());
+    channel.onmessage = event => notifyTripPassChanges(event.data);
   }
   return () => {
     listeners.delete(listener);
@@ -28,18 +48,16 @@ export function subscribeTripPassChanges(listener: () => void): () => void {
   };
 }
 
-export function publishTripPassChange(): void {
-  listeners.forEach(notify => {
-    try { notify(); } catch { /* Rendering cannot change a committed write. */ }
-  });
+export function publishTripPassChange(refusal?: TripPassAccessRefusal): void {
+  notifyTripPassChanges(refusal);
   try {
     if (channel) {
-      channel.postMessage(null);
+      channel.postMessage(refusal ?? null);
     } else if (typeof window !== "undefined" && typeof window.BroadcastChannel === "function") {
       const sender = new window.BroadcastChannel(CHANNEL);
-      try { sender.postMessage(null); } finally { sender.close(); }
+      try { sender.postMessage(refusal ?? null); } finally { sender.close(); }
     }
-  } catch { /* The next focus or navigation reads the durable state directly. */ }
+  } catch { /* Other tabs can still refresh on focus or navigation. */ }
 }
 
 export function openTripDatabase(): Promise<IDBDatabase> {
@@ -100,7 +118,7 @@ async function access<Result>(
           result = update.result;
           if (update.row !== undefined) {
             store.put(update.row, generation);
-            changed = true;
+            changed = update.notify !== false;
           }
         } catch (error) {
           tx.abort();
@@ -131,6 +149,7 @@ export function editTripRecords<Result>(
     result: Result;
     trips?: Map<number, TripPassRecord>;
     closedRides?: Set<number>;
+    notify?: boolean;
   },
   denied: Result,
 ): Promise<Result> {
@@ -139,7 +158,7 @@ export function editTripRecords<Result>(
     if (!previous) return { result: denied };
     const update = edit(previous.trips, previous.closedRides);
     if (!update.trips && !update.closedRides) return { result: update.result };
-    return { result: update.result, row: { ownerId: owner.userId,
+    return { result: update.result, notify: update.notify, row: { ownerId: owner.userId,
       trips: update.trips ?? previous.trips, closedRides: update.closedRides ?? previous.closedRides } };
   });
 }

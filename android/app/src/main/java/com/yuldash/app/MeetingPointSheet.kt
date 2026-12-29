@@ -47,6 +47,7 @@ internal fun MeetingPointSheet(
     error: String? = null,
     detourFallback: String? = null,
     isCurrent: () -> Boolean = { true },
+    allowSubmit: Boolean = true,
 ) {
     var lat by rememberMeetingInput(city, detourFallback == null) { mutableStateOf(initial?.lat) }
     var lng by rememberMeetingInput(city, detourFallback == null) { mutableStateOf(initial?.lng) }
@@ -131,17 +132,18 @@ internal fun MeetingPointSheet(
             )
             AnimatedVisibility(visible = detourFallback == null && (lat != null || landmarkId != null || note.isNotBlank())) {
                 TextButton(
-                    onClick = { onDone(MeetingPointInput(clear = true)) }, enabled = !busy,
+                    onClick = { if (allowSubmit && isCurrent()) onDone(MeetingPointInput(clear = true)) },
+                    enabled = !busy && allowSubmit,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text(appText("Убрать место", "Урынды алып ташлау"), color = CanonMuted) }
             }
             AppButton(
                 text = if (detourFallback == null) appText("Готово", "Әҙер")
                 else appText("Предложить заезд", "Өҫтәмә инеү тәҡдим итеү"),
-                enabled = !busy && (detourFallback == null || landmarkId != null || (lat != null && lng != null)),
+                enabled = !busy && allowSubmit && (detourFallback == null || landmarkId != null || (lat != null && lng != null)),
                 loading = busy,
                 onClick = {
-                    if (isCurrent()) {
+                    if (allowSubmit && isCurrent()) {
                         onDone(MeetingPointInput(lat = lat, lng = lng, note = note.trim(),
                                                  landmarkId = landmarkId, landmarkTitle = landmarkTitle))
                     }

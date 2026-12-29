@@ -3,20 +3,23 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { IDBFactory } from "fake-indexeddb";
 
-const built = await build({
-  stdin: {
-    contents: `export * from "./src/api/client"; export * from "./src/api/bookings";
-      export * from "./src/api/bookingDecisions"; export * from "./src/utils/bookingCommandStore";
-      export * from "./src/utils/offlineTripPass"; export * from "./src/utils/tripPassStore";`,
-    resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts",
-  },
-  bundle: true, write: false, platform: "node", format: "esm",
-  define: { "import.meta.env": JSON.stringify({ VITE_API_BASE: "https://trip-storage.test" }) },
-});
-const bundle = "data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64");
+const bundleFor = async (apiBase) => {
+  const built = await build({
+    stdin: {
+      contents: `export * from "./src/api/client"; export * from "./src/api/bookings";
+        export * from "./src/api/bookingDecisions"; export * from "./src/utils/bookingCommandStore";
+        export * from "./src/utils/offlineTripPass"; export * from "./src/utils/tripPassStore";`,
+      resolveDir: fileURLToPath(new URL("../", import.meta.url)), loader: "ts",
+    },
+    bundle: true, write: false, platform: "node", format: "esm",
+    define: { "import.meta.env": JSON.stringify({ VITE_API_BASE: apiBase }) },
+  });
+  return "data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64");
+};
+const bundle = await bundleFor("https://trip-storage.test");
 let instance = 0;
-const fresh = async () => {
-  const api = await import(bundle + "#" + ++instance);
+const fresh = async (source = bundle) => {
+  const api = await import(source + "#" + ++instance);
   await api.initializeSessionStorage();
   return api;
 };
@@ -30,6 +33,12 @@ const snapshot = {
   bookingId: booking, rideId, fromCity: "Уфа", toCity: "Сибай", departAt: "2026-10-24T12:00:00Z",
   driverName: "QA", driverCar: "QA", driverPlate: "QA001", driverPhone: "QA synthetic",
   pickup: "QA point", pickupStop: "Ургаза", dropoffStop: "Бурибай", rideHasStops: true, price: 300, seats: 1, payMethod: "sbp",
+};
+const liveDetails = {
+  booking_id: booking, ride_id: rideId, role: "passenger", status: "confirmed", contact_unlocked: true,
+  from_city: snapshot.fromCity, to_city: snapshot.toCity, depart_at: snapshot.departAt,
+  driver_name: snapshot.driverName, driver_car: snapshot.driverCar, driver_plate: snapshot.driverPlate,
+  driver_phone: snapshot.driverPhone, pickup: snapshot.pickup, price: snapshot.price, seats: snapshot.seats,
 };
 const defer = () => {
   let resolve;
@@ -46,12 +55,14 @@ function reset() {
   };
   installSession(7, "A");
   globalThis.localStorage = {
+    get length() { return values.size; },
+    key: index => [...values.keys()][index] ?? null,
     getItem: key => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, String(value)),
     removeItem: key => values.delete(key),
   };
   const factory = new IDBFactory();
-  const h = { values, installSession, durability: [], abortNextWrite: false, pause: null, denyRead: false };
+  const h = { values, installSession, durability: [], abortNextWrite: false, pause: null, denyRead: false, beforePassWrite: null };
   globalThis.indexedDB = {
     open(name, ...args) {
       const request = factory.open(name, ...args);
@@ -61,6 +72,11 @@ function reset() {
         const start = db.transaction.bind(db);
         db.transaction = (...args) => {
           if (args[0] === "sessions" && h.denyRead) throw new Error("trip storage unavailable");
+          if (args[0] === "sessions" && args[1] === "readwrite" && h.beforePassWrite) {
+            const beforeWrite = h.beforePassWrite;
+            h.beforePassWrite = null;
+            beforeWrite();
+          }
           const tx = start(...args);
           const mode = args[1];
           if (mode === "readwrite") h.durability.push(args[2]?.durability);
@@ -107,6 +123,225 @@ async function test(name, run) {
   count++;
 }
 
+for (const [endpoint, fetchBooking] of [
+  ["details", api => api.fetchBookingDetails(booking, signal(), true)],
+  ["role", api => api.fetchTripState(booking, signal())],
+]) {
+  await test("403 from booking " + endpoint + " removes the saved passport across reloads", async api => {
+    await save(api);
+    await save(api, owner, { ...snapshot, bookingId: booking + 1, rideId: rideId + 1 });
+    assert.equal((await state(api)).pass.boardingCode, "4931");
+    globalThis.fetch = async (url, init) => {
+      assert.equal(url, "https://trip-storage.test/bookings/" + booking + "/" + endpoint);
+      assert.equal(init.method, "GET");
+      return reply({ detail: { ru: "Нет доступа к этой брони", ba: "Был урын һаҡлауға инеү юҡ" } }, 403);
+    };
+    const tab = await fresh(), notified = defer();
+    globalThis.window = { BroadcastChannel };
+    const unsubscribe = tab.subscribeTripPassChanges(notified.resolve);
+    let timeout;
+    try {
+      await assert.rejects(fetchBooking(api), { name: "ApiError", status: 403 });
+      await Promise.race([notified.promise, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error("Other tab missed server revocation")), 2000);
+      })]);
+      assert.equal((await state(tab)).pass, null);
+    } finally {
+      clearTimeout(timeout);
+      unsubscribe();
+      delete globalThis.window;
+    }
+    const reload = await fresh();
+    assert.equal((await state(reload)).pass, null, "The revoked booking must not expose its saved passport");
+    assert.equal(typeof (await state(reload)).accessRevision, "string");
+    assert.equal((await raw(reload)).pass, undefined);
+    assert.equal((await state(reload, booking + 1)).pass.boardingCode, "4931");
+  });
+
+  await test("network failure, 503 and an ambiguous 404 from booking " + endpoint + " keep the passport and its deadline", async api => {
+    await save(api);
+    const before = await state(api);
+    for (const status of [0, 503, 404]) {
+      globalThis.fetch = async () => {
+        if (status === 0) throw new Error("Synthetic network loss");
+        return reply({ detail: "Not Found" }, status);
+      };
+      await assert.rejects(fetchBooking(api), { name: "ApiError", status });
+      const after = await state(await fresh());
+      assert.equal(after.pass.copyId, before.pass.copyId);
+      assert.equal(after.pass.boardingCode, "4931");
+      assert.equal(after.expiresAt, before.expiresAt);
+    }
+  });
+}
+
+await test("an earlier details response cannot expose or save details after a role refusal", async api => {
+  await save(api);
+  const otherTab = await fresh();
+  const sent = defer(), release = defer();
+  globalThis.fetch = async url => {
+    if (url.endsWith("/details")) {
+      sent.resolve();
+      return release.promise;
+    }
+    assert.equal(url, "https://trip-storage.test/bookings/" + booking + "/role");
+    return reply({}, 403);
+  };
+  const earlier = otherTab.fetchBookingDetails(booking, signal(), true);
+  await sent.promise;
+  try {
+    await assert.rejects(api.fetchTripState(booking), { status: 403 });
+  } finally {
+    release.resolve(reply({ ...liveDetails, status: "onboard", onboard_at: boardA, paused_points: ["pickup"] }));
+    await assert.rejects(earlier, { name: "AbortError" });
+  }
+  const revoked = await state(await fresh());
+  assert.equal(revoked.pass, null);
+  assert.equal(revoked.status, "confirmed", "The superseded details did not change the stored boarding state");
+  assert.equal((await raw(api)).pausedMeetingPoints?.length ?? 0, 0);
+
+  globalThis.fetch = async () => reply(liveDetails);
+  const checked = await api.fetchBookingDetails(booking, undefined, true);
+  assert.equal(checked.accessRevision, revoked.accessRevision);
+  const renewed = await state(await fresh());
+  assert.equal(renewed.pass.driverPhone, liveDetails.driver_phone);
+  assert.equal(renewed.pass.boardingCode, "");
+});
+
+await test("a delayed refusal takes precedence over a success already displayed for the same login", async api => {
+  await save(api);
+  const sent = defer(), denied = defer();
+  globalThis.fetch = async url => {
+    if (url.endsWith("/role")) {
+      sent.resolve();
+      return denied.promise;
+    }
+    return reply(liveDetails);
+  };
+  const earlier = api.fetchTripState(booking);
+  await sent.promise;
+  try {
+    const checked = await api.fetchBookingDetails(booking, undefined, true);
+    assert.equal(checked.driver_phone, snapshot.driverPhone);
+  } finally {
+    denied.resolve(reply({}, 403));
+    await assert.rejects(earlier, { status: 403 });
+  }
+  assert.equal((await state(await fresh())).pass, null);
+});
+
+await test("an older bookings list cannot change the stage after a refusal", async api => {
+  await save(api);
+  const otherTab = await fresh(), sent = defer(), release = defer();
+  globalThis.fetch = async url => {
+    if (url.endsWith("/bookings/mine")) {
+      sent.resolve();
+      return release.promise;
+    }
+    assert.equal(url, "https://trip-storage.test/bookings/" + booking + "/role");
+    return reply({}, 403);
+  };
+  const earlier = otherTab.fetchMyBookings();
+  await sent.promise;
+  try {
+    await assert.rejects(api.fetchTripState(booking), { status: 403 });
+  } finally {
+    release.resolve(reply([{ id: booking, ...boarding(boardA) }]));
+    await earlier;
+  }
+  assert.equal((await state(otherTab)).status, "confirmed");
+
+  globalThis.fetch = async () => reply(liveDetails);
+  await otherTab.fetchBookingDetails(booking, undefined, true);
+  assert.equal((await state(otherTab)).pass.driverPhone, liveDetails.driver_phone);
+  globalThis.fetch = async () => reply({ code: "1245" });
+  await otherTab.fetchBoardingCode(booking);
+  assert.equal((await state(otherTab)).pass.boardingCode, "1245");
+
+  globalThis.fetch = async () => reply([{ id: booking, ...boarding(boardA) }]);
+  await otherTab.fetchMyBookings();
+  assert.equal((await state(otherTab)).status, "onboard");
+  assert.equal((await state(otherTab)).pass.boardingCode, "");
+  globalThis.fetch = async () => reply([{ id: booking, status: "done" }]);
+  await otherTab.fetchMyBookings();
+  assert.equal((await state(otherTab)).status, "terminal");
+  assert.equal((await state(otherTab)).pass, null);
+});
+
+await test("a late refusal from an old login cannot revoke the same booking in a new login", async api => {
+  await save(api);
+  const sent = defer(), denied = defer();
+  globalThis.fetch = async () => {
+    sent.resolve();
+    return denied.promise;
+  };
+  const earlier = api.fetchTripState(booking);
+  await sent.promise;
+  const tab = await fresh();
+  try {
+    const generation = await tab.setSession(token(8), "refresh-B");
+    await save(tab, { userId: 8, generation }, { ...snapshot, driverName: "QA B" });
+  } finally {
+    denied.resolve(reply({}, 403));
+    await assert.rejects(earlier, { status: 409 });
+  }
+  const after = await state(await fresh());
+  assert.equal(after.pass.ownerId, 8);
+  assert.equal(after.pass.driverName, "QA B");
+});
+
+for (const cached of [false, true]) {
+  const situation = cached ? "with a saved passport" : "before the first save";
+  await test("a failed revocation write still supersedes the earlier response " + situation, async (api, h) => {
+    if (cached) await save(api);
+    await save(api, owner, { ...snapshot, bookingId: booking + 1, rideId: rideId + 1 });
+    const otherTab = await fresh(), sent = defer(), release = defer();
+    globalThis.fetch = async url => {
+      if (url.endsWith("/details")) {
+        sent.resolve();
+        return release.promise;
+      }
+      assert.equal(url, "https://trip-storage.test/bookings/" + booking + "/role");
+      h.abortNextWrite = true;
+      return reply({}, 403);
+    };
+    const earlier = otherTab.fetchBookingDetails(booking, signal(), true);
+    await sent.promise;
+    try {
+      await assert.rejects(api.fetchTripState(booking), { status: 403 });
+      assert.equal(h.abortNextWrite, false);
+      if (!cached) {
+        const differentApi = await fresh(await bundleFor("https://other-trip-storage.test"));
+        assert.equal((await differentApi.readTripPassStamp(owner, booking))?.accessRevision, undefined);
+      }
+    } finally {
+      release.resolve(reply({ ...liveDetails, status: "onboard", onboard_at: boardA, paused_points: ["pickup"] }));
+      await assert.rejects(earlier, { name: "AbortError" });
+    }
+
+    const reload = await fresh(), revoked = await state(reload);
+    assert.equal(revoked.pass, null);
+    assert.equal(revoked.status, "confirmed");
+    assert.equal(typeof revoked.accessRevision, "string");
+    assert.equal((await raw(reload))?.pausedMeetingPoints?.length ?? 0, 0);
+    assert.equal((await raw(reload))?.pass, undefined);
+    assert.equal((await state(reload, booking + 1)).pass.boardingCode, "4931");
+
+    globalThis.fetch = async () => reply({ ...liveDetails, driver_plate: "QA fresh" });
+    const checked = await reload.fetchBookingDetails(booking, undefined, true);
+    assert.equal(checked.accessRevision, revoked.accessRevision);
+    const renewed = await state(await fresh());
+    assert.equal(renewed.pass.driverPlate, "QA fresh");
+    assert.equal(renewed.pass.boardingCode, "");
+
+    globalThis.fetch = async () => reply({}, 403);
+    await assert.rejects(reload.fetchTripState(booking), { status: 403 });
+    const refusedAgain = await state(await fresh());
+    assert.equal(refusedAgain.pass, null);
+    assert.notEqual(refusedAgain.accessRevision, revoked.accessRevision, "The committed refusal supersedes the fallback");
+  });
+}
+
 await test("legacy ownership pair is ignored and a fresh authenticated pass survives a reload", async (api, h) => {
   h.values.set("yuldash.tripPass.42", JSON.stringify({ ...snapshot, ownerId: 7, sessionGeneration: "A", ownershipId: "old", boardingCode: "0000", savedAt: Date.now() }));
   h.values.set("yuldash.tripPass.42.owner", JSON.stringify({ ownerId: 7, generation: "A", ownershipId: "old" }));
@@ -151,11 +386,14 @@ await test("the six-hour deadline follows the authenticated details, not later p
     now++;
     await reload.saveTripPassCode(owner, booking, revision, "too-late");
     await reload.saveTripPassPayment(owner, booking, revision, "sbp", 999);
-    assert.equal((await raw(reload)).pass.boardingCode, "1294");
-    assert.equal((await raw(reload)).pass.price, 450);
+    assert.equal((await raw(reload)).pass, undefined);
     assert.equal((await state(reload)).pass, null);
 
     await reload.observeTripPass(owner, booking, active, revision, snapshot);
+    assert.equal((await state(reload)).pass, null);
+    const renewedRevision = await reload.readTripPassRevision(owner, booking);
+    assert.notEqual(renewedRevision, revision);
+    await reload.observeTripPass(owner, booking, active, renewedRevision, snapshot);
     const renewed = await state(reload);
     assert.equal(renewed.pass.savedAt, now);
     assert.equal(renewed.pass.boardingCode, "");
@@ -164,6 +402,244 @@ await test("the six-hour deadline follows the authenticated details, not later p
     assert.equal((await state(reload)).pass.boardingCode, "6973");
     assert.equal((await state(reload)).expiresAt, renewed.expiresAt);
   } finally {
+    Date.now = realNow;
+  }
+});
+
+await test("a rollback invalidates only the observed copy and rejects an in-flight older response", async api => {
+  const realNow = Date.now;
+  const start = realNow();
+  let now = start;
+  Date.now = () => now;
+  try {
+    await save(api);
+    const other = { ...snapshot, bookingId: booking + 1, rideId: rideId + 1 };
+    await save(api, owner, other);
+    now = start + 1000;
+    const stale = await api.readTripPassRevision(owner, booking);
+    assert.equal((await state(api)).pass?.boardingCode, "4931");
+    now = start + 500;
+    const reload = await fresh();
+    assert.equal((await state(reload)).pass, null);
+    assert.equal((await state(reload, other.bookingId)).pass?.boardingCode, "4931");
+    assert.equal((await raw(reload)).pass, undefined);
+    await reload.observeTripPass(owner, booking, active, stale, snapshot);
+    await reload.saveTripPassCode(owner, booking, stale, "old-code");
+    assert.equal((await state(reload)).pass, null);
+    await save(api, owner, other);
+    assert.equal((await state(reload)).pass, null);
+    await save(reload);
+    assert.equal((await state(reload)).pass?.boardingCode, "4931");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+await test("expired copies stay closed when the wall clock returns inside the window", async api => {
+  const realNow = Date.now;
+  const start = realNow();
+  const sixHours = 6 * 3_600_000;
+  let now = start;
+  Date.now = () => now;
+  try {
+    await save(api);
+    now += sixHours;
+    assert.deepEqual((await api.listOfflineTripOptions()).trips, []);
+    now--;
+    const reload = await fresh();
+    assert.equal((await state(reload)).pass, null);
+    assert.deepEqual((await reload.listOfflineTripOptions()).trips, []);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+await test("a copy belongs to the full API base even when the browser storage stays the same", async api => {
+  await save(api);
+  const previousRevision = await api.readTripPassRevision(owner, booking);
+  const cancelledBooking = booking + 1;
+  await api.finishTripPass(owner, cancelledBooking);
+  const other = await fresh(await bundleFor("https://trip-storage.test/api-second"));
+  assert.deepEqual(other.getAccountSession(), api.getAccountSession());
+  assert.equal((await state(other)).pass, null);
+  assert.deepEqual((await other.listOfflineTripOptions()).trips, []);
+  await other.observeTripPass(owner, booking, active, previousRevision, snapshot);
+  assert.equal((await state(other)).pass, null);
+  await save(other);
+  assert.equal((await state(other)).pass?.boardingCode, "4931");
+  assert.equal((await state(other, cancelledBooking)).status, "terminal");
+  assert.equal((await state(api)).pass, null);
+});
+
+await test("an unbound stored copy needs a new authenticated read", async api => {
+  await save(api);
+  await api.editTripRecords(owner, () => true, rows => {
+    const original = rows.get(booking);
+    const { apiBase, ...legacyCopy } = original.pass;
+    assert.equal(apiBase, api.API_BASE);
+    assert.ok(original.clockCheckedAt > 0);
+    return { result: true, trips: new Map(rows).set(booking, { ...original, pass: legacyCopy }) };
+  }, false);
+  const reload = await fresh();
+  assert.equal((await state(reload)).pass, null);
+  assert.deepEqual((await reload.listOfflineTripOptions()).trips, []);
+  await save(reload);
+  assert.equal((await state(reload)).pass?.boardingCode, "4931");
+});
+
+await test("clock observations notify other readers only when the stored copy closes", async api => {
+  const realNow = Date.now;
+  const start = realNow();
+  let now = start;
+  let changes = 0;
+  Date.now = () => now;
+  let stop;
+  try {
+    await save(api);
+    stop = api.subscribeTripPassChanges(() => changes++);
+    now++;
+    assert.ok((await state(api)).pass);
+    now++;
+    assert.equal((await api.listOfflineTripOptions()).trips.length, 1);
+    assert.equal(changes, 0);
+    now = start + 6 * 3_600_000;
+    assert.equal((await state(api)).pass, null);
+    assert.equal(changes, 1);
+    assert.equal((await state(api)).pass, null);
+    assert.equal(changes, 1);
+  } finally {
+    stop?.();
+    Date.now = realNow;
+  }
+});
+
+await test("a clock rollback between the snapshot transaction and rendering hides the copy", async (api, h) => {
+  const realNow = Date.now;
+  const start = realNow();
+  let now = start;
+  Date.now = () => now;
+  const gate = defer(), completed = defer();
+  try {
+    await save(api);
+    now = start + 1000;
+    h.pause = { mode: "readwrite", gate, completed };
+    const reading = state(api);
+    await completed.promise;
+    now = start + 500;
+    gate.resolve();
+    assert.equal((await reading).pass, null);
+    now = start + 1500;
+    assert.equal((await raw(api)).pass, undefined);
+    assert.equal((await state(await fresh())).pass, null);
+  } finally {
+    gate.resolve();
+    Date.now = realNow;
+  }
+});
+
+await test("a clock rollback between reading and writing detaches only the observed copy", async (api, h) => {
+  const realNow = Date.now;
+  const start = realNow();
+  let now = start;
+  Date.now = () => now;
+  try {
+    await save(api);
+    const other = { ...snapshot, bookingId: booking + 1 };
+    await save(api, owner, other);
+    now = start + 1000;
+    h.beforePassWrite = () => { now = start + 500; };
+    assert.equal((await state(api)).pass, null);
+    now = start + 1500;
+    const reload = await fresh();
+    assert.equal((await raw(reload)).pass, undefined);
+    assert.equal((await state(reload)).pass, null);
+    assert.equal((await state(reload, other.bookingId)).pass?.boardingCode, "4931");
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+await test("an expiry observed after the snapshot transaction survives a later clock rollback", async (api, h) => {
+  const realNow = Date.now;
+  const start = realNow();
+  const age = 6 * 3_600_000;
+  let now = start;
+  Date.now = () => now;
+  const gate = defer(), completed = defer();
+  try {
+    await save(api);
+    now = start + age - 1;
+    h.pause = { mode: "readwrite", gate, completed };
+    const reading = api.listOfflineTripOptions();
+    await completed.promise;
+    now = start + age;
+    gate.resolve();
+    assert.deepEqual((await reading).trips, []);
+    now = start + age - 1;
+    assert.equal((await raw(api)).pass, undefined);
+    assert.equal((await state(await fresh())).pass, null);
+  } finally {
+    gate.resolve();
+    Date.now = realNow;
+  }
+});
+
+await test("a rejected older snapshot does not remove a replacement written by another tab", async (api, h) => {
+  const realNow = Date.now;
+  const start = realNow();
+  let now = start;
+  Date.now = () => now;
+  const gate = defer(), completed = defer();
+  try {
+    await save(api);
+    now = start + 1000;
+    h.pause = { mode: "readwrite", gate, completed };
+    const reading = state(api);
+    await completed.promise;
+    now = start + 1500;
+    const other = await fresh();
+    await save(other, owner, { ...snapshot, driverName: "QA fresh" });
+    now = start + 500;
+    gate.resolve();
+    assert.equal((await reading).pass, null);
+    now = start + 1600;
+    assert.equal((await state(other)).pass?.driverName, "QA fresh");
+  } finally {
+    gate.resolve();
+    Date.now = realNow;
+  }
+});
+
+await test("failure of the observed invalidation write cannot reopen the copy after reload", async (api, h) => {
+  const realNow = Date.now;
+  const start = realNow();
+  let now = start;
+  Date.now = () => now;
+  const gate = defer(), completed = defer();
+  try {
+    await save(api);
+    const originalId = (await raw(api)).pass.copyId;
+    now = start + 1000;
+    h.pause = { mode: "readwrite", gate, completed };
+    const reading = state(api);
+    await completed.promise;
+    now = start + 500;
+    h.abortNextWrite = true;
+    gate.resolve();
+    const denied = await reading;
+    assert.equal(denied.status, "storage-unavailable");
+    assert.equal(denied.pass, null);
+    assert.equal((await raw(api)).pass.copyId, originalId);
+
+    now = start + 1500;
+    const reload = await fresh();
+    assert.equal((await state(reload)).pass, null);
+    assert.equal((await raw(reload)).pass, undefined);
+    await save(reload);
+    assert.notEqual((await raw(reload)).pass.copyId, originalId);
+    assert.equal((await state(reload)).pass?.boardingCode, "4931");
+  } finally {
+    gate.resolve();
     Date.now = realNow;
   }
 });
@@ -415,18 +891,27 @@ await test("session credentials are published only after the old generation is d
 });
 
 await test("a read captured before an account switch cannot return the old pass", async (api, h) => {
-  await save(api);
   const gate = defer(), completed = defer();
-  h.pause = { mode: "readonly", gate, completed };
-  const reading = state(api);
-  await completed.promise;
-  const other = await fresh();
-  const generation = await other.setSession(token(8), "refresh-B");
-  gate.resolve();
-  assert.equal(await reading, null);
-  const actor = { userId: 8, generation };
-  await save(api, actor, { ...snapshot, driverName: "QA B" });
-  assert.equal((await state(api)).pass.driverName, "QA B");
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  try {
+    await save(api);
+    now++;
+    h.pause = { mode: "readwrite", gate, completed };
+    const reading = state(api);
+    await completed.promise;
+    const other = await fresh();
+    const generation = await other.setSession(token(8), "refresh-B");
+    gate.resolve();
+    assert.equal(await reading, null);
+    const actor = { userId: 8, generation };
+    await save(api, actor, { ...snapshot, driverName: "QA B" });
+    assert.equal((await state(api)).pass.driverName, "QA B");
+  } finally {
+    gate.resolve();
+    Date.now = realNow;
+  }
 });
 
 await test("a failed database read has no localStorage fallback", async (api, h) => {

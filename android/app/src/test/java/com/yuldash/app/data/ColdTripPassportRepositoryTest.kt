@@ -24,8 +24,8 @@ class ColdTripPassportRepositoryTest {
         val pass: TripPass,
     )
 
-    private fun pass(marker: String): TripPass = TripPass.fromJson(JSONObject()
-        .put("booking_id", 11).put("boarding_code", "CODE-$marker").put("driver_name", "PRIVATE-$marker")
+    private fun pass(marker: String, code: String = ""): TripPass = TripPass.fromJson(JSONObject()
+        .put("booking_id", 11).put("boarding_code", code).put("driver_name", "PRIVATE-$marker")
         .put("driver_phone", "+70000000000").put("meet_note", "PRIVATE-POINT-$marker"))
 
     private fun candidate(pass: TripPass): TripPassSecureCandidate {
@@ -33,28 +33,35 @@ class ColdTripPassportRepositoryTest {
         return TripPassSecureCandidate(pass.bookingId, raw, pass, snapshotHash(raw))
     }
 
-    private fun prepare(f: SnapshotCoreFixture, marker: String): Prepared {
+    private fun prepare(
+        f: SnapshotCoreFixture, marker: String, state: SnapshotState = SnapshotCoreFixture.ONBOARD,
+    ): Prepared {
         val fingerprint = snapshotHash("current-private-projection:$marker")
         val details = f.gate.beginRead(11, SnapshotAuthorityKind.DETAILS)!!
-        val base = requireNotNull(f.gate.acceptRead(f.proof(details), SnapshotCoreFixture.ONBOARD,
+        val base = requireNotNull(f.gate.acceptRead(f.proof(details), state,
             22, SnapshotCoreFixture.ROUTE, contactUnlocked = true, privateFingerprint = fingerprint))
-        val code = f.gate.beginRead(11, SnapshotAuthorityKind.DETAILS)!!
-        val permit = requireNotNull(f.gate.acceptPassengerCode(f.proof(code), base, fingerprint))
-        val pass = pass(marker)
+        val confirmed = state.status == "confirmed"
+        val permit = if (confirmed) {
+            val code = f.gate.beginRead(11, SnapshotAuthorityKind.DETAILS)!!
+            requireNotNull(f.gate.acceptPassengerCode(f.proof(code), base, fingerprint))
+        } else base
+        val pass = pass(marker, if (confirmed) "CODE-$marker" else "")
         return Prepared(permit, details.ticket,
             TripPassCommitReceipt(11, fingerprint, candidate(pass).payloadSha256), pass)
     }
 
-    private suspend fun save(f: SnapshotCoreFixture, marker: String = "A"): Prepared {
-        val prepared = prepare(f, marker)
+    private suspend fun save(
+        f: SnapshotCoreFixture, marker: String = "A", state: SnapshotState = SnapshotCoreFixture.ONBOARD,
+    ): Prepared {
+        val prepared = prepare(f, marker, state)
         assertEquals(SnapshotPersistence.COMMITTED, f.repo.beginColdSave(prepared.permit,
-            SnapshotCoreFixture.ONBOARD, 22, SnapshotCoreFixture.ROUTE,
+            state, 22, SnapshotCoreFixture.ROUTE,
             "blocked:" + snapshotHash("cold-save:$marker:${prepared.detailsTicket.sequence}")))
         assertEquals(SnapshotPersistence.COMMITTED, f.repo.observe(prepared.permit.ticket, 11,
-            SnapshotCoreFixture.ONBOARD, 22, SnapshotCoreFixture.ROUTE,
+            state, 22, SnapshotCoreFixture.ROUTE,
             permit = prepared.permit, coldSave = true))
         assertEquals(SnapshotPersistence.COMMITTED, f.repo.commitColdGrant(prepared.permit,
-            prepared.detailsTicket, prepared.receipt, SnapshotCoreFixture.ONBOARD, 22, SnapshotCoreFixture.ROUTE))
+            prepared.detailsTicket, prepared.receipt, state, 22, SnapshotCoreFixture.ROUTE))
         return prepared
     }
 
@@ -68,6 +75,9 @@ class ColdTripPassportRepositoryTest {
         val prepared = save(f)
         val cold = SnapshotCoreFixture(f.disk, f.owner)
         val restored = requireNotNull(load(cold, prepared.pass))
+        assertEquals("", restored.pass.boardingCode)
+        assertEquals(2, restored.grant.schema)
+        assertEquals(restored.grant.detailsTicket, restored.grant.codeTicket)
         assertTrue(cold.gate.allowsCold(restored))
         assertFalse(cold.gate.allowsPrivate(cold.owner, 11, restored.grant.sourcePrivateFingerprint))
         assertFalse(cold.gate.allowsSnapshot(cold.owner, 11, restored.snapshot.state, 22, restored.snapshot.route))
@@ -78,6 +88,88 @@ class ColdTripPassportRepositoryTest {
         }
         val nextGeneration = SnapshotCoreFixture(f.disk, f.owner.copy(generation = 2))
         assertNotNull(load(nextGeneration, prepared.pass))
+    }
+
+    private fun storeLegacyOnboard(f: SnapshotCoreFixture, current: ColdTripPassport): TripPassSecureCandidate {
+        val old = candidate(current.pass.copy(boardingCode = "CODE-USED"))
+        val document = JSONObject(f.disk.read(f.owner.namespace)!!)
+        val grant = document.getJSONObject("records").getJSONObject("11").getJSONObject("cold_grant")
+        grant.put("schema", 1).put("trippass_sha256", old.payloadSha256)
+        grant.getJSONObject("details_ticket").put("sequence", current.grant.codeTicket.sequence - 1)
+        assertTrue(f.disk.write(f.owner.namespace, document.toString()))
+        return old
+    }
+
+    @Test fun legacyOnboardRestoreRemovesUsedCodeWithoutExtendingPassport() = runBlocking {
+        val f = fixture()
+        requireNotNull(f.gate.ticket())
+        val prepared = save(f)
+        val current = requireNotNull(load(SnapshotCoreFixture(f.disk, f.owner), prepared.pass))
+        val old = storeLegacyOnboard(f, current)
+        val clean = candidate(current.pass)
+        val cold = SnapshotCoreFixture(f.disk, f.owner).apply { now = SnapshotClock(3, 2000, 2000, 2000) }
+        val restore = requireNotNull(cold.gate.beginColdRestore(cold.owner, 11))
+        var scrubCalls = 0
+
+        val migrated = requireNotNull(cold.repo.loadCold(cold.owner, 11, old, restore) { used ->
+            assertEquals(old, used)
+            scrubCalls++
+            clean
+        })
+
+        assertEquals(1, scrubCalls)
+        assertEquals(current.pass, migrated.pass)
+        assertEquals(current.snapshot, migrated.snapshot)
+        assertEquals(current.remaining(cold.now), migrated.remaining(cold.now))
+        assertEquals(current.grant.copy(
+            schema = 1,
+            detailsTicket = current.grant.detailsTicket.copy(sequence = current.grant.codeTicket.sequence - 1),
+        ), migrated.grant)
+        val reopened = SnapshotCoreFixture(f.disk, f.owner).apply { now = cold.now }
+        assertEquals(migrated, load(reopened, clean.pass))
+        val replay = SnapshotCoreFixture(f.disk, f.owner).apply { now = cold.now }
+        val replayRestore = requireNotNull(replay.gate.beginColdRestore(replay.owner, 11))
+        assertNull(replay.repo.loadCold(replay.owner, 11, old, replayRestore) {
+            fail("The stale candidate must never reach the scrub callback")
+            null
+        })
+    }
+
+    @Test fun legacyOnboardRestoreFailsClosedWhenUsedCodeCannotBeRemoved() = runBlocking {
+        val f = fixture()
+        requireNotNull(f.gate.ticket())
+        val prepared = save(f)
+        val current = requireNotNull(load(SnapshotCoreFixture(f.disk, f.owner), prepared.pass))
+        val old = storeLegacyOnboard(f, current)
+        val cold = SnapshotCoreFixture(f.disk, f.owner)
+        val restore = requireNotNull(cold.gate.beginColdRestore(cold.owner, 11))
+        var scrubCalls = 0
+
+        assertNull(cold.repo.loadCold(cold.owner, 11, old, restore) {
+            scrubCalls++
+            null
+        })
+
+        assertEquals(1, scrubCalls)
+        assertNull(load(SnapshotCoreFixture(f.disk, f.owner), old.pass))
+    }
+
+    @Test fun confirmedPassportStillRestoresCodeWithSeparateDetailsAndCodeTickets() = runBlocking {
+        val f = fixture()
+        val prepared = save(f, state = SnapshotState("passenger", "confirmed"))
+        val cold = SnapshotCoreFixture(f.disk, f.owner)
+        val restore = requireNotNull(cold.gate.beginColdRestore(cold.owner, 11))
+        val restored = requireNotNull(cold.repo.loadCold(cold.owner, 11, candidate(prepared.pass), restore) {
+            fail("A confirmed booking must retain its boarding code")
+            null
+        })
+
+        assertEquals("confirmed", restored.snapshot.state.status)
+        assertEquals("CODE-A", restored.pass.boardingCode)
+        assertEquals(1, restored.grant.schema)
+        assertEquals(prepared.detailsTicket, restored.grant.detailsTicket)
+        assertEquals(prepared.permit.ticket, restored.grant.codeTicket)
+        assertTrue(restored.grant.codeTicket.sequence > restored.grant.detailsTicket.sequence)
     }
 
     @Test fun shortfallHoldHidesThePassportBeforeAnOlderWriterFinishes() = runBlocking {
@@ -164,7 +256,7 @@ class ColdTripPassportRepositoryTest {
         assertEquals(fresh.permit.ticket.sequence, restored.snapshot.payloadTicket)
         assertEquals(fresh.permit.ticket.process, restored.snapshot.payloadProcess)
         assertFalse(savedRecord().has("payload_process"))
-        assertEquals(fresh.pass.boardingCode, restored.pass.boardingCode)
+        assertEquals("", restored.pass.boardingCode)
     }
 
     @Test fun addingForeignPayloadProcessCannotReuseAColdGrant() = runBlocking {
@@ -196,7 +288,7 @@ class ColdTripPassportRepositoryTest {
             { it.put("ride", 23) },
             { it.put("snapshot_candidate", "blocked:" + snapshotHash("wrong-candidate")) },
             { it.put("trippass_sha256", snapshotHash("wrong-raw")) },
-            { it.put("schema", 2) },
+            { it.put("schema", 3) },
             { it.put("unexpected", true) },
             { it.getJSONObject("code_ticket").put("sequence", 0) },
         )
@@ -292,7 +384,7 @@ class ColdTripPassportRepositoryTest {
         assertNull(f.repo.loadCold(f.owner, 11, candidate(prepared.pass), restore))
     }
 
-    @Test fun rolePollBeforeGrantKeepsCurrentCodeButNewDetailsRevokeIt() = runBlocking {
+    @Test fun rolePollBeforeGrantKeepsCurrentPermitButNewDetailsRevokeIt() = runBlocking {
         for (replaced in listOf(false, true)) {
             val f = fixture()
             val prepared = prepare(f, "before-grant")
@@ -395,6 +487,78 @@ class ColdTripPassportRepositoryTest {
         val otherBoot = SnapshotCoreFixture(f.disk, f.owner)
         otherBoot.now = SnapshotClock(4, 1000, 1000, 1000)
         assertNull(load(otherBoot, prepared.pass))
+    }
+
+    @Test fun warmLoadExpirySurvivesWallRollbackAndAllowsFreshOnlinePassport() = runBlocking {
+        assertExpirySurvivesWallRollback { expired ->
+            assertNull(expired.repo.load(expired.owner, 11))
+        }
+    }
+
+    @Test fun historicalExpirySurvivesWallRollbackAndAllowsFreshOnlinePassport() = runBlocking {
+        assertExpirySurvivesWallRollback { expired ->
+            assertTrue(expired.repo.historical(expired.owner).isEmpty())
+        }
+    }
+
+    private suspend fun assertExpirySurvivesWallRollback(
+        readAtExpiry: suspend (SnapshotCoreFixture) -> Unit,
+    ) {
+        val original = fixture()
+        val saved = save(original, "before-expiry")
+        val snapshotCandidate = original.repo.historical(original.owner).single().candidate
+        val captured = original.now
+        val oneHour = 3_600_000L
+        val atExpiry = SnapshotCoreFixture(original.disk, original.owner)
+        atExpiry.now = captured.copy(wall = captured.wall + OfflineTripSnapshotPolicy.MAX_AGE_MS,
+            before = captured.before + oneHour, after = captured.after + oneHour)
+        readAtExpiry(atExpiry)
+        assertTrue("The read must observe expiry for this stored candidate",
+            atExpiry.gate.candidateDenied(atExpiry.owner, 11, snapshotCandidate))
+
+        val rolledBack = SnapshotCoreFixture(original.disk, original.owner)
+        rolledBack.now = captured.copy(wall = captured.wall + oneHour,
+            before = atExpiry.now.before + 1, after = atExpiry.now.after + 1)
+        assertNull("Restart and wall rollback must not restore the expired payload", load(rolledBack, saved.pass))
+        assertNotNull(rolledBack.disk.barrier(rolledBack.owner.barrier("cold-booking", 11)))
+
+        val fresh = save(rolledBack, "fresh-online-details")
+        val afterRefresh = SnapshotCoreFixture(original.disk, original.owner).apply { now = rolledBack.now }
+        assertNull(load(afterRefresh, saved.pass))
+        assertEquals(fresh.pass, requireNotNull(load(afterRefresh, fresh.pass)).pass)
+    }
+
+    @Test fun warmLoadPersistsExpiryAlreadyMarkedInMemory() = runBlocking {
+        val f = fixture()
+        val passport = save(f)
+        val observed = f.repo.historical(f.owner).single()
+        val savedAt = f.now
+        f.now = savedAt.copy(wall = savedAt.wall + OfflineTripSnapshotPolicy.MAX_AGE_MS)
+        assertTrue(f.gate.expireCandidate(f.owner, observed.bookingId, observed.candidate))
+        f.now = savedAt.copy(wall = savedAt.wall + 1, before = savedAt.before + 1, after = savedAt.after + 1)
+
+        assertNull(f.repo.load(f.owner, observed.bookingId))
+        assertNotNull(f.disk.barrier(f.owner.barrier("cold-booking", observed.bookingId)))
+        val restarted = SnapshotCoreFixture(f.disk, f.owner).apply { now = f.now }
+        assertNull(load(restarted, passport.pass))
+    }
+
+    @Test fun delayedHistoricalExpiryCannotRevokeReplacedGrant() = runBlocking {
+        val f = fixture()
+        val oldPassport = save(f, "old")
+        val observed = f.repo.historical(f.owner).single()
+        val savedAt = f.now
+        f.now = savedAt.copy(wall = savedAt.wall + OfflineTripSnapshotPolicy.MAX_AGE_MS)
+        assertTrue(f.gate.expireCandidate(f.owner, observed.bookingId, observed.candidate))
+        assertEquals(SnapshotPersistence.COMMITTED, f.repo.persistObservedExpiry(observed))
+        f.now = savedAt.copy(wall = savedAt.wall + 1, before = savedAt.before + 1, after = savedAt.after + 1)
+        assertNull(load(SnapshotCoreFixture(f.disk, f.owner).apply { now = f.now }, oldPassport.pass))
+
+        val freshPassport = save(f, "fresh")
+        assertTrue(f.gate.candidateDenied(f.owner, observed.bookingId, observed.candidate))
+        assertEquals(SnapshotPersistence.STALE, f.repo.persistObservedExpiry(observed))
+        val restarted = SnapshotCoreFixture(f.disk, f.owner).apply { now = f.now }
+        assertEquals(freshPassport.pass, requireNotNull(load(restarted, freshPassport.pass)).pass)
     }
 
     @Test fun payloadBarrierGrantAndClearFailuresNeverExposePartialPair() = runBlocking {

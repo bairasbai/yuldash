@@ -50,7 +50,7 @@ export async function checkPwaStand(site, expectedApi, suppliedApi, backend, dat
 
 // Register both policies before creating the probe page. Service workers must be blocked
 // in the context, because requests handled by a worker do not reach HTTP routing.
-export async function verifyPwaClient(ctx, { web, api, ws, runId }, external) {
+export async function verifyPwaClient(ctx, { web, api, ws, runId }, external, { withoutApi = false } = {}) {
   let authorized = false;
   await ctx.routeWebSocket((url) => ["ws:", "wss:"].includes(url.protocol), (socket) => {
     const origin = new URL(socket.url()).origin;
@@ -68,6 +68,7 @@ export async function verifyPwaClient(ctx, { web, api, ws, runId }, external) {
       external.push(origin);
       return route.abort();
     }
+    if (withoutApi && (origin !== web || !read)) return route.abort();
     if (!authorized && !(origin === web && read) &&
         !(origin === api && pathname === featuresPath && request.method() === "GET")) return route.abort();
     if (!authorized && origin === api && request.headers().authorization) return route.abort();
@@ -83,6 +84,7 @@ export async function verifyPwaClient(ctx, { web, api, ws, runId }, external) {
     }
   });
 
+  if (withoutApi) return;
   const page = await ctx.newPage();
   try {
     const probe = await ctx.newCDPSession(page);

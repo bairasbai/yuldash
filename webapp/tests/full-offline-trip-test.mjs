@@ -292,7 +292,7 @@ await test("F07 logout clears legacy snapshots and preserves device language", a
   assert.equal(await api.readTripRecords(owner, () => true), null);
 });
 
-for (const lang of ["ru", "ba"]) await test("F07 offline card renders original code and vehicle " + lang, async () => {
+for (const lang of ["ru", "ba"]) await test("F07 offline card shows the code only before boarding " + lang, async () => {
   h.lang = lang;
   await save();
   const pass = childPass(await viewOf(Fallback));
@@ -301,6 +301,18 @@ for (const lang of ["ru", "ba"]) await test("F07 offline card renders original c
   assert(text(view.tree).includes("QA001"));
   assert(text(view.tree).includes("4931"));
   assert(text(view.tree).includes(snapshot.pickup));
+
+  await api.observeTripPass(owner, id, {
+    status: "onboard", role: "passenger", onboard_at: new Date().toISOString(),
+  }, await api.readTripPassRevision(owner, id));
+  const boarded = childPass(await viewOf(Fallback));
+  assert(boarded);
+  const boardedText = text((await viewOf(PassCard, { pass: boarded })).tree);
+  assert(boardedText.includes("QA001"));
+  assert(!boardedText.includes("4931"));
+  assert(!boardedText.toLowerCase().includes(lang === "ba" ? "ултырыу коды" : "код посадки"));
+  assert(boardedText.includes(lang === "ba" ? "Бәйләнеш булғас, сәфәрҙең хәлен тикшер."
+    : "Когда появится связь, проверь статус поездки."));
 });
 
 for (const lang of ["ru", "ba"]) await test("офлайн-паспорт показывает сохранённый ориентир и убирает его после чтения паузы: " + lang, async () => {

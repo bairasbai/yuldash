@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -298,20 +299,65 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         assertEquals("Retained meeting submission must not make an outgoing-screen POST", 1, meetingPosts().size)
     }
 
+    @Test fun meetingEditorAcceptsNewInputAfterEquivalentDetailsReplaceTheProof(): Unit = runBlocking {
+        handler = { request ->
+            if (request.method == "POST" && request.path == "/bookings/11/meeting-point") MockResponse().setBody("{}")
+            else confirmedResponse(request)
+        }
+        warm()
+        val initial = requireNotNull(currentTripPrivateDetails(11))
+        val rendered = mutableStateOf(initial, referentialEqualityPolicy())
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                PassengerMeetingPoints(rendered.value, onChanged = {})
+            }
+        }
+        compose.onNodeWithText("Изменить место посадки").performClick()
+        awaitUi { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        val note = compose.onNode(hasSetTextAction())
+        note.performTextReplacement("before-refresh")
+        note.assertTextContains("before-refresh")
+
+        val refreshed = ApiClient.getBookingDetails(11).getOrThrow()
+        assertEquals(initial, refreshed)
+        assertNotSame(initial, refreshed)
+        assertSame(refreshed, currentTripPrivateDetails(11))
+        compose.runOnIdle { rendered.value = refreshed }
+        compose.waitForIdle()
+
+        note.assertTextContains("before-refresh")
+        note.performTextReplacement("after-refresh")
+        note.assertTextContains("after-refresh")
+        assertTrue(meetingPosts().isEmpty())
+        compose.onNodeWithText("Готово").performClick()
+        awaitUi { meetingPosts().size == 1 }
+        val proposal = JSONObject(meetingPosts().single().body.clone().readUtf8())
+        assertEquals(refreshed.meetingVersion, proposal.getInt("base_version"))
+        assertEquals("after-refresh", proposal.getJSONObject("point").getString("note"))
+    }
+
     @Test fun staleMeetingPointConflictFetchesNewDetailsAndRetriesOnlyWithTheirVersion(): Unit = runBlocking {
         compose.mainClock.autoAdvance = true
         val conflict = AtomicBoolean(false)
         val posts = AtomicInteger()
+        val firstPost = CountDownLatch(1)
+        val sendConflict = CountDownLatch(1)
+        val conflictSelected = CountDownLatch(1)
         val freshGet = CountDownLatch(1)
+        val sendFreshDetails = CountDownLatch(1)
         handler = { request -> when {
             request.method == "POST" && request.path == "/bookings/11/meeting-point" -> {
                 if (posts.incrementAndGet() == 1) {
+                    firstPost.countDown()
+                    check(sendConflict.await(20, TimeUnit.SECONDS)) { "The test did not release the held 409" }
                     conflict.set(true)
+                    conflictSelected.countDown()
                     MockResponse().setResponseCode(409).setBody("{\"detail\":{\"code\":\"meeting_point_stale\",\"ru\":\"QA stale version\",\"ba\":\"QA stale version\"}}")
                 } else MockResponse().setBody("{}")
             }
             request.path == "/bookings/11/details" && conflict.get() -> {
                 freshGet.countDown()
+                check(sendFreshDetails.await(20, TimeUnit.SECONDS)) { "The test did not release fresh details" }
                 MockResponse().setBody(detailsJson(status = "confirmed", marker = "server-version-B").apply {
                     remove("onboard_at"); put("meeting_version", 3)
                 }.toString())
@@ -325,11 +371,33 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         compose.runOnIdle { edit() }
         awaitUi { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasSetTextAction()).performTextReplacement("keep-my-conflict-draft")
-        compose.onNodeWithText("Готово").performClick()
-        awaitUi { meetingPosts().size == 1 && compose.onAllNodesWithText("QA stale version").fetchSemanticsNodes().isNotEmpty() }
+        val beforeRefresh = requireNotNull(currentTripPrivateDetails(11))
+        try {
+            compose.onNodeWithText("Готово").performClick()
+            assertTrue(firstPost.await(5, TimeUnit.SECONDS))
+            // Replace the proof and release the held response before advancing a Compose frame.
+            compose.mainClock.autoAdvance = false
+            try {
+                val frameTime = compose.mainClock.currentTime
+                val equal = ApiClient.getBookingDetails(11).getOrThrow()
+                assertEquals(beforeRefresh, equal)
+                assertNotSame(beforeRefresh, equal)
+                assertSame(equal, currentTripPrivateDetails(11))
+                sendConflict.countDown()
+                assertTrue("The server did not select the held 409", conflictSelected.await(5, TimeUnit.SECONDS))
+                assertEquals(frameTime, compose.mainClock.currentTime)
+            } finally {
+                compose.mainClock.autoAdvance = true
+            }
+            awaitUi { meetingPosts().size == 1 && compose.onAllNodesWithText("QA stale version").fetchSemanticsNodes().isNotEmpty() }
+            assertTrue("The 409 must request fresh details", freshGet.await(5, TimeUnit.SECONDS))
+            assertEquals("No resend while the refresh is held", 1, meetingPosts().size)
+        } finally {
+            sendConflict.countDown()
+            sendFreshDetails.countDown()
+        }
         assertEquals(2, JSONObject(meetingPosts().single().body.clone().readUtf8()).getInt("base_version"))
         drainActions()
-        assertTrue("meeting_point_stale must perform a fresh GET instead of reusing initialProjection", freshGet.await(2, TimeUnit.SECONDS))
         awaitUi { OfflineTripSnapshots.projection(11)?.details?.meetingVersion == 3 }
         assertEquals("server-version-B", OfflineTripSnapshots.projection(11)?.details?.meetNote)
         compose.onNode(hasSetTextAction()).assertTextContains("keep-my-conflict-draft")

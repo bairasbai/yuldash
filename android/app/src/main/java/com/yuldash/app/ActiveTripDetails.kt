@@ -107,9 +107,12 @@ internal class ActiveTripDetailsState(private val bookingId: Int?, private val o
         reloadTick++
     }
     fun privateRecoveryCommitted(details: BookingDetailsDto, isCurrent: () -> Boolean, role: String, status: String) {
-        if (!privateRecoveryPending || !isCurrent() || !ApiClient.isCurrentSession(owner) || loading || needsReload || failure != null) return
+        val boardedPassenger = role == "passenger" && status == "onboard"
+        if ((!privateRecoveryPending && !boardedPassenger) || !isCurrent() || !ApiClient.isCurrentSession(owner) ||
+            loading || needsReload || failure != null) return
         if (details.bookingId != bookingId || details.role != role || details.status != status ||
             status !in CONTACT_STATUSES || currentTripPrivateDetails(bookingId) !== details) return
+        if (boardedPassenger) privateWasReady = true
         privateRecoveryPending = false
     }
 

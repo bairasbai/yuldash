@@ -11,14 +11,18 @@ const { chromium } = require("C:/Users/Bayra/AppData/Local/npm-cache/_npx/381cec
 export const CHROMIUM = "C:/Users/Bayra/AppData/Local/ms-playwright/chromium-1181/chrome-win/chrome.exe";
 export const PWA = "http://127.0.0.1:4173";
 export const PROFILE_ROOT = join(dirname(DB_PATH), "pwa-profiles");
+const verifiedProfiles = new Set();
 
-export async function openProfile(name, { width = 390, height = 844, dark = false, fresh = false, headless = true, fontScale = 1 } = {}) {
+export async function openProfile(name, {
+  width = 390, height = 844, dark = false, fresh = false, headless = true, fontScale = 1, withoutApi = false,
+} = {}) {
   const stand = await checkPwaStand(PWA, "http://127.0.0.1:8000", process.env.VITE_API_BASE, API, DB_PATH);
   if (!/^[A-Za-z0-9_-]+$/.test(name ?? "")) throw new Error("Invalid test profile name");
   // Account data is reused only within the same stand, which never allows registration of workers.
   const profiles = join(PROFILE_ROOT, stand.runId);
   mkdirSync(profiles, { recursive: true });
   const dir = fresh ? mkdtempSync(join(profiles, name + "-")) : join(profiles, name);
+  if (withoutApi && !verifiedProfiles.has(dir)) throw new Error("The offline profile was not verified on this stand");
   const ctx = await chromium.launchPersistentContext(dir, {
     executablePath: CHROMIUM, headless, viewport: { width, height }, deviceScaleFactor: 2,
     colorScheme: dark ? "dark" : "light", locale: "ru-RU", timezoneId: "Asia/Yekaterinburg",
@@ -26,7 +30,8 @@ export async function openProfile(name, { width = 390, height = 844, dark = fals
   });
   const external = [];
   try {
-    await verifyPwaClient(ctx, stand, external);
+    await verifyPwaClient(ctx, stand, external, { withoutApi });
+    if (!withoutApi) verifiedProfiles.add(dir);
   } catch (error) {
     await ctx.close();
     throw error;

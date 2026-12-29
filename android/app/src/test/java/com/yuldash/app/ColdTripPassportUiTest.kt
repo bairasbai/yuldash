@@ -69,13 +69,14 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
     }
 
     @Before fun installStores() {
+        tripStatus = "confirmed"
         TripPassStore.initStores(passPlain, passSecure)
     }
 
     private suspend fun saveCold(restart: Boolean = true): ColdTripPassport {
         OfflineTripSnapshots.init(context)
-        ApiClient.getBookingDetails(11).getOrThrow()
-        ApiClient.getBoardingCode(11).getOrThrow()
+        val details = ApiClient.getBookingDetails(11).getOrThrow()
+        if (details.status == "confirmed") ApiClient.getBoardingCode(11).getOrThrow()
         val pass = requireNotNull(OfflineTripSnapshots.privatePass(11))
         assertEquals(SnapshotPersistence.COMMITTED, OfflineTripSnapshots.saveColdPassport(context, pass,
             expectedGeneration = ApiClient.queueSessionGeneration()))
@@ -137,6 +138,20 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
         show("200 ₽ · Наличными")
     }
 
+    @Test fun boardedPassportKeepsRouteAndCarWithoutShowingConsumedCode() {
+        tripStatus = "onboard"
+        val saved = runBlocking { saveCold() }
+        server.shutdown()
+        val lifecycleOwner = TestOwner()
+        mount(saved, AppLanguage.Ru, true, lifecycleOwner)
+        show("Паспорт поездки")
+        show("QA-plate")
+        compose.onNodeWithText("Код посадки", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("4821", useUnmergedTree = true).assertDoesNotExist()
+        assertTrue(requests.none { it.path?.endsWith("/boarding-code") == true })
+        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.DESTROYED }
+    }
+
     private fun journey(language: AppLanguage, dark: Boolean) {
         val saved = runBlocking { saveCold() }
         server.shutdown()
@@ -161,7 +176,7 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
 
     @Test fun coldPassportIsReadOnlyInBashkirLight() = journey(AppLanguage.Ba, false)
 
-    private fun usePausedPickupResponse(status: String = "onboard", beforeReply: () -> Unit = {}) {
+    private fun usePausedPickupResponse(status: String = tripStatus, beforeReply: () -> Unit = {}) {
         handler = { request ->
             if (request.path == "/bookings/11/details") {
                 beforeReply()
@@ -377,7 +392,7 @@ internal class ColdTripPassportUiTest : SnapshotWiringFixture() {
             OfflineTripSnapshots.version.collectAsState().value
             val codeRevision = OfflineTripSnapshots.projection(11)?.codeProof?.request?.ticket?.sequence
             rememberActiveTripOfflinePass(11, ApiClient.queueSessionGeneration(), "4821", null, "passenger",
-                latest.value, "onboard", codeRevision) { OfflineTripSnapshots.allowsLive(11) }
+                latest.value, "confirmed", codeRevision) { OfflineTripSnapshots.allowsLive(11) }
         }
         runBlocking {
             val next = ApiClient.getBookingDetails(11).getOrThrow()

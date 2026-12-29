@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { checkPwaStand } from "./lib/pwa-preflight.mjs";
+import { checkPwaStand, verifyPwaClient } from "./lib/pwa-preflight.mjs";
 
 test("checks one fresh stand and refuses wrong, unready or unverified backends", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "yuldash-preflight-"));
@@ -78,4 +78,38 @@ test("checks one fresh stand and refuses wrong, unready or unverified backends",
   redirect = other + "/outside";
   await assert.rejects(preflight(), /fetch failed/);
   assert.equal(otherHits, previousHits);
+});
+
+test("an offline restart blocks the API and WebSocket before any navigation in the profile", async () => {
+  const stand = { web: "http://127.0.0.1:4173", api: "http://127.0.0.1:8000", ws: "ws://127.0.0.1:8000" };
+  let httpHandler;
+  let socketHandler;
+  const ctx = {
+    route: async (_match, handler) => { httpHandler = handler; },
+    routeWebSocket: async (_match, handler) => { socketHandler = handler; },
+    newPage: async () => assert.fail("offline restart must not open an online preflight page"),
+  };
+  await verifyPwaClient(ctx, stand, [], { withoutApi: true });
+
+  async function request(url, method = "GET") {
+    const events = [];
+    await httpHandler({
+      request: () => ({ url: () => url, method: () => method }),
+      abort: async () => { events.push("abort"); },
+      fetch: async () => { events.push("fetch"); return { status: () => 200 }; },
+      fulfill: async () => { events.push("fulfill"); },
+    });
+    return events;
+  }
+  assert.deepEqual(await request(stand.api + "/config/features"), ["abort"]);
+  assert.deepEqual(await request(stand.api + "/me"), ["abort"]);
+  assert.deepEqual(await request(stand.web + "/"), ["fetch", "fulfill"]);
+  assert.deepEqual(await request(stand.web + "/", "POST"), ["abort"]);
+  const sockets = [];
+  await socketHandler({
+    url: () => stand.ws + "/ws/bookings/7",
+    close: async () => { sockets.push("close"); },
+    connectToServer: () => { sockets.push("connected"); },
+  });
+  assert.deepEqual(sockets, ["close"]);
 });

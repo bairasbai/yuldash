@@ -8,9 +8,10 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-function send(port, path, { method = "GET", key, body, signal } = {}) {
+function send(port, path, { method = "GET", key, body, signal, userAgent } = {}) {
   return new Promise((resolve, reject) => {
     const headers = key ? { "Idempotency-Key": key } : {};
+    if (userAgent) headers["User-Agent"] = userAgent;
     const req = http.request({ hostname: "127.0.0.1", port, path, method, agent: false, headers, signal }, res => {
       let raw = "";
       res.setEncoding("utf8");
@@ -125,6 +126,26 @@ test("wire faults mark when a write can reach the API", { timeout: 15_000 }, asy
     assert.equal((await send(controlPort, "/fault", { method: "POST", body: { mode: "clear" } })).status, 200);
     assert.equal((await send(dataPort, path, { method: "POST", key: "retry" })).status, 200);
     assert.equal(requests.filter(key => key === "retry").length, 1);
+  });
+
+  await t.test("a passenger-list retry leaves the other client and private-read rules alone", async () => {
+    const configure = async body => {
+      assert.equal((await send(controlPort, "/fault", { method: "POST", body })).status, 200);
+    };
+    await configure({ mode: "before-forward", client: "android", method: "GET", path: "^/bookings/mine$",
+      untilClear: true, tag: "list-retry" });
+    await configure({ mode: "before-forward", client: "android", method: "GET", path: "^/bookings/42/details$",
+      untilClear: true, tag: "list-private" });
+    try {
+      assert.equal((await send(dataPort, "/bookings/mine", { userAgent: "Mozilla Chrome" })).status, 200);
+      await assert.rejects(send(dataPort, "/bookings/mine", { userAgent: "okhttp" }), { code: "ECONNRESET" });
+      await configure({ mode: "clear", tag: "list-retry" });
+      assert.equal((await send(dataPort, "/bookings/mine", { userAgent: "okhttp" })).status, 200);
+      await assert.rejects(send(dataPort, "/bookings/42/details", { userAgent: "okhttp" }), { code: "ECONNRESET" });
+    } finally {
+      await configure({ mode: "clear", tag: "list-private" });
+      await configure({ mode: "clear", tag: "list-retry" });
+    }
   });
 
   await t.test("only the synthetic publication key and body digest survive both sends", async () => {

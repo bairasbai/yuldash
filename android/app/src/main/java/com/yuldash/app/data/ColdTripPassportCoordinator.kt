@@ -3,6 +3,7 @@ package com.yuldash.app.data
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -52,27 +53,28 @@ internal class ColdTripPassportCoordinator(
         val projection = readProjection(pass.bookingId) ?: return null
         val owner = projection.owner
         val permit = projection.permit ?: return null
-        val codeProof = projection.codeProof ?: return null
+        val boarded = projection.details.status == "onboard"
+        val authorityProof = if (boarded) projection.proof else projection.codeProof ?: return null
         val detailsTicket = projection.proof.request.ticket
-        val codeTicket = codeProof.request.ticket
+        val authorityTicket = authorityProof.request.ticket
         val route = SnapshotRoute(projection.details.fromCity, projection.details.toCity, projection.details.departAt,
             projection.details.pickupStop, projection.details.dropoffStop, projection.details.rideHasStops)
         if (!OfflineTripSnapshots.cacheEnabled(owner) || OfflineTripSnapshots.coldPassport.privateCommandHeld(owner, pass.bookingId) ||
             projection.details.role != "passenger" ||
-            projection.details.status !in setOf("confirmed", "onboard") || pass.boardingCode.isBlank() ||
+            !passportBoardingCodeMatches(projection.details.status, pass.boardingCode) ||
             privateTripFingerprint(projection.details, pass) != projection.fingerprint ||
-            !OfflineTripSnapshots.privateDetails(projection.details) || !proofCurrent(projection.proof) || !proofCurrent(codeProof) ||
+            !OfflineTripSnapshots.privateDetails(projection.details) || !proofCurrent(projection.proof) || !proofCurrent(authorityProof) ||
             projection.proof.request.kind != SnapshotAuthorityKind.DETAILS ||
-            codeProof.request.kind != SnapshotAuthorityKind.DETAILS || codeProof.owner != owner ||
-            codeProof.request.bookingId != pass.bookingId || codeProof.request.epoch != projection.proof.request.epoch ||
-            permit.kind != SnapshotAuthorityKind.DETAILS || permit.ticket != codeTicket ||
-            permit.fingerprint != projection.fingerprint || detailsTicket.process != codeTicket.process ||
-            detailsTicket.sequence >= codeTicket.sequence || permit.inputRide != projection.details.rideId ||
+            authorityProof.request.kind != SnapshotAuthorityKind.DETAILS || authorityProof.owner != owner ||
+            authorityProof.request.bookingId != pass.bookingId || authorityProof.request.epoch != projection.proof.request.epoch ||
+            permit.kind != SnapshotAuthorityKind.DETAILS || permit.ticket != authorityTicket ||
+            permit.fingerprint != projection.fingerprint || detailsTicket.process != authorityTicket.process ||
+            (!boarded && detailsTicket.sequence >= authorityTicket.sequence) || permit.inputRide != projection.details.rideId ||
             permit.inputRoute != route || !route.valid) return null
         val state = permit.input ?: return null
         val rideId = projection.details.rideId.takeIf { it > 0 } ?: return null
         val rawHash = snapshotHash(pass.toJson().toString())
-        val barrier = "blocked:" + snapshotHash("cold-save\n$detailsTicket\n$codeTicket\n${projection.fingerprint}\n$rawHash")
+        val barrier = "blocked:" + snapshotHash("cold-save\n$detailsTicket\n$authorityTicket\n${projection.fingerprint}\n$rawHash")
         return ColdSavePreparation(owner, projection, permit, state, rideId, route, detailsTicket, barrier)
     }
 
@@ -125,8 +127,79 @@ internal class ColdTripPassportCoordinator(
             val store = repo(owner) ?: return@withLock null
             val restore = OfflineTripSnapshots.gate.beginColdRestore(owner, bookingId) ?: return@withLock null
             val candidate = TripPassStore.readSecureCandidate(context, owner, bookingId) ?: return@withLock null
-            store.loadCold(owner, bookingId, candidate, restore)?.takeIf { navigation?.isOpen != false }
+            store.loadCold(owner, bookingId, candidate, restore) {
+                TripPassStore.scrubUsedBoardingCode(context, owner, it)
+            }?.takeIf { navigation?.isOpen != false }
         }
+    }
+
+    suspend fun observePassengerBookings(ticket: SnapshotTicket?, bookings: List<BookingMineDto>) {
+        if (ticket == null || bookings.none { it.status == "onboard" && it.id > 0 && it.rideId > 0 }) return
+        withContext(Dispatchers.IO + NonCancellable) {
+            val gates = OfflineTripSnapshots.gate
+            val owner = ticket.owner
+            for (booking in bookings) {
+                if (booking.status != "onboard" || booking.id <= 0 || booking.rideId <= 0) continue
+                val boarding = SnapshotState("passenger", "onboard", onboardAt = snapshotEpoch(booking.onboardAt)?.toString())
+                diskAccess.withLock {
+                    if (!gates.current(ticket)) return@withLock
+                    val store = repo(owner)
+                    val persisted = store?.observe(ticket, booking.id, boarding, booking.rideId, fromPassengerList = true)
+                    if (store == null && !OfflineTripSnapshots.cacheEnabled(owner)) {
+                        gates.acceptListedBoarding(ticket, booking.id, booking.rideId, boarding, stored = null)
+                    }
+                    fun stillCurrent() = gates.listedBoardingCurrent(ticket, booking.id) ||
+                        (persisted == SnapshotPersistence.UNCHANGED && boarding.onboardAt != null &&
+                            gates.sameListedBoardingCurrent(ticket, booking.id, booking.rideId, boarding))
+                    if (stillCurrent()) {
+                        if (gates.listedBoardingCurrent(ticket, booking.id)) changed()
+                        scrubConsumedBoardingCode(owner, booking.id, ::stillCurrent)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun clearConsumedBoardingCode(
+        owner: SnapshotOwner, bookingId: Int, stillCurrent: () -> Boolean,
+    ): Unit = withContext(Dispatchers.IO + NonCancellable) {
+        diskAccess.withLock { scrubConsumedBoardingCode(owner, bookingId, stillCurrent) }
+    }
+
+    private suspend fun scrubConsumedBoardingCode(
+        owner: SnapshotOwner, bookingId: Int, stillCurrent: () -> Boolean,
+    ) {
+        if (!OfflineTripSnapshots.cacheEnabled(owner) || !stillCurrent()) return
+        val context = app() ?: return
+        val candidate = TripPassStore.readSecureCandidate(context, owner, bookingId) ?: return
+        if (candidate.pass.boardingCode.isEmpty()) return
+        val restore = OfflineTripSnapshots.gate.beginColdRestore(owner, bookingId)
+        val migrated = restore?.let { request ->
+            repo(owner)?.loadCold(owner, bookingId, candidate, request) {
+                if (stillCurrent()) TripPassStore.scrubUsedBoardingCode(context, owner, it) else null
+            }
+        }
+        if (migrated?.snapshot?.state?.status != "onboard" && stillCurrent()) {
+            // Without an onboard grant to rebind, a fresh details read is required for the cold copy.
+            TripPassStore.scrubUsedBoardingCode(context, owner, candidate)
+        }
+    }
+
+    fun canDrawHistorical(
+        value: HistoricalTripSummary,
+        persistExpiry: suspend (Long, HistoricalTripSummary) -> SnapshotPersistence,
+    ): Boolean {
+        val gate = OfflineTripSnapshots.gate
+        if (!OfflineTripSnapshots.cacheEnabled(value.owner) ||
+            !gate.allowsHistorical(value.owner, value.bookingId, value.rideId, value.candidate)) return false
+        val now = OfflineTripSnapshots.clock() ?: return false
+        if (value.remaining(now) != null) return true
+        if (gate.expireCandidate(value.owner, value.bookingId, value.candidate)) {
+            val epoch = storageEpoch()
+            changed()
+            jobs.launch { persistExpiry(epoch, value) }
+        }
+        return false
     }
 
     fun canDrawCold(value: ColdTripPassport): Boolean {
@@ -137,7 +210,8 @@ internal class ColdTripPassportCoordinator(
             grant.origin != owner.origin || grant.scope != owner.scope ||
             grant.bookingId != value.snapshot.bookingId || grant.rideId != value.snapshot.rideId ||
             value.snapshot.state.role != "passenger" || value.pass.bookingId != value.snapshot.bookingId ||
-            value.pass.boardingCode.isBlank() || grant.tripPassSha256 != snapshotHash(value.pass.toJson().toString())) {
+            !passportBoardingCodeMatches(value.snapshot.state.status, value.pass.boardingCode) ||
+            grant.tripPassSha256 != snapshotHash(value.pass.toJson().toString())) {
             return false
         }
         val now = OfflineTripSnapshots.clock()
