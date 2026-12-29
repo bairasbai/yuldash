@@ -6,6 +6,7 @@ import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -296,6 +297,43 @@ internal class OfflineTripRestoreWiringTest : SnapshotWiringFixture() {
         assertTrue(OfflineTripSnapshots.allowsLive(11))
         assertEquals("Retained call/map callbacks must use the parent's current route predicate", emptyList<String?>(), started)
         assertEquals("Retained meeting submission must not make an outgoing-screen POST", 1, meetingPosts().size)
+    }
+
+    @Test fun meetingEditorAcceptsNewInputAfterEquivalentDetailsReplaceTheProof(): Unit = runBlocking {
+        handler = { request ->
+            if (request.method == "POST" && request.path == "/bookings/11/meeting-point") MockResponse().setBody("{}")
+            else confirmedResponse(request)
+        }
+        warm()
+        val initial = requireNotNull(currentTripPrivateDetails(11))
+        val rendered = mutableStateOf(initial, referentialEqualityPolicy())
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                PassengerMeetingPoints(rendered.value, onChanged = {})
+            }
+        }
+        compose.onNodeWithText("Изменить место посадки").performClick()
+        awaitUi { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        val note = compose.onNode(hasSetTextAction())
+        note.performTextReplacement("before-refresh")
+        note.assertTextContains("before-refresh")
+
+        val refreshed = ApiClient.getBookingDetails(11).getOrThrow()
+        assertEquals(initial, refreshed)
+        assertNotSame(initial, refreshed)
+        assertSame(refreshed, currentTripPrivateDetails(11))
+        compose.runOnIdle { rendered.value = refreshed }
+        compose.waitForIdle()
+
+        note.assertTextContains("before-refresh")
+        note.performTextReplacement("after-refresh")
+        note.assertTextContains("after-refresh")
+        assertTrue(meetingPosts().isEmpty())
+        compose.onNodeWithText("Готово").performClick()
+        awaitUi { meetingPosts().size == 1 }
+        val proposal = JSONObject(meetingPosts().single().body.clone().readUtf8())
+        assertEquals(refreshed.meetingVersion, proposal.getInt("base_version"))
+        assertEquals("after-refresh", proposal.getJSONObject("point").getString("note"))
     }
 
     @Test fun staleMeetingPointConflictFetchesNewDetailsAndRetriesOnlyWithTheirVersion(): Unit = runBlocking {
