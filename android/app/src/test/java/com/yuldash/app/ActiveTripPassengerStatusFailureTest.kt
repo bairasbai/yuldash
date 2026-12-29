@@ -29,6 +29,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -46,6 +47,7 @@ class ActiveTripPassengerStatusFailureTest {
     private val posted = CopyOnWriteArrayList<String>()
     private val keys = CopyOnWriteArrayList<String>()
     private val checked = CopyOnWriteArrayList<String>()
+    private val requests = CopyOnWriteArrayList<String>()
     private lateinit var server: MockWebServer
     @Volatile private var responseCode = 200
     @Volatile private var bookingStatus = "onboard"
@@ -63,6 +65,7 @@ class ActiveTripPassengerStatusFailureTest {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path
+                    requests += "${request.method} ${request.requestUrl?.encodedPath}"
                     if (path == "/bookings/42/commands/v1/trip-status") {
                         keys += requireNotNull(request.getHeader("Idempotency-Key"))
                         posted += request.body.readUtf8()
@@ -100,9 +103,10 @@ class ActiveTripPassengerStatusFailureTest {
                     return MockResponse().setBody(body).setHeader("Content-Type", "application/json")
                 }
             }
-            start()
+            // GET /me uses a single connection attempt. Match the fixture's bind address on every worker.
+            start(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0)
         }
-        TripPassAuthorityFixture.installSession(server.url("/").toString().trimEnd('/'))
+        TripPassAuthorityFixture.installSession("http://127.0.0.1:${server.port}")
         ApiClient.testTimeoutMs = 1000
     }
 
@@ -124,7 +128,12 @@ class ActiveTripPassengerStatusFailureTest {
                     onBack = {}, onTripEnd = {}, onSos = {})
             }
         }
-        waitFor(ready)
+        try {
+            waitFor(ready)
+        } catch (failure: ComposeTimeoutException) {
+            val live = OfflineTripSnapshots.allowsLive(42)
+            throw AssertionError("Missing '$ready' on trip opening (live=$live, requests=${requests.takeLast(16)})", failure)
+        }
     }
 
     private fun settle() {
