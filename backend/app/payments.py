@@ -156,12 +156,12 @@ def _matches_created_payment(info: dict, request: dict) -> bool:
 
 
 def fetch_payment(provider_id: str) -> dict:
-    """Получить статус, metadata и ссылку платежа с прежним контрактом dev/mock."""
+    """Получить статус и ссылку, сохраняя прежние транспортные ошибки и dev/mock."""
     if not _yookassa_live():
         if not _fake_success_allowed():
             raise PaymentsUnavailable(f"онлайн-оплата недоступна (PAYMENTS_PROVIDER={settings.payments_provider!r})")
         return {"status": "succeeded", "metadata": {}, "confirmation_url": ""}
-    info = fetch_yookassa_payment(provider_id)
+    info = _read_yookassa_payment(provider_id)
     if info.get("id") not in (None, provider_id) or (settings.is_prod and info.get("id") != provider_id):
         raise PaymentsUnavailable("ЮKassa returned another payment")
     return {
@@ -177,15 +177,20 @@ def fetch_yookassa_payment(provider_id: str) -> dict:
         raise PaymentsUnavailable("Сверка реального платежа ЮKassa недоступна")
     import httpx
     try:
-        response = httpx.get(
-            f"{YOOKASSA_API}/{provider_id}",
-            auth=(settings.yookassa_shop_id, settings.yookassa_secret_key),
-            timeout=15,
-        )
-        response.raise_for_status()
-        data = response.json()
+        return _read_yookassa_payment(provider_id)
     except (httpx.HTTPError, ValueError):
         raise PaymentsUnavailable("Не удалось получить данные платежа ЮKassa") from None
+
+
+def _read_yookassa_payment(provider_id: str) -> dict:
+    import httpx
+    response = httpx.get(
+        f"{YOOKASSA_API}/{provider_id}",
+        auth=(settings.yookassa_shop_id, settings.yookassa_secret_key),
+        timeout=15,
+    )
+    response.raise_for_status()
+    data = response.json()
     if not isinstance(data, dict):
         raise PaymentsUnavailable("Не удалось получить данные платежа ЮKassa")
 
