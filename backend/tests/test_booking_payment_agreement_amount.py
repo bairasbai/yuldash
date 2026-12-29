@@ -4,7 +4,6 @@
 ни один вызов не должен до него доходить; Payment и начисления не появляются.
 """
 from datetime import timedelta, timezone
-import json
 
 import pytest
 from sqlmodel import Session, select
@@ -203,8 +202,6 @@ def test_explicit_zero_agreement_cannot_charge_the_original_positive_price(clien
     _complete(client, driver, booking_id)
     _receipt(client, passenger, booking_id, 0, False)
     response = client.post(f"/bookings/{booking_id}/pay", headers=passenger["auth"], json={"method": "card"})
-    print("QA_BOOKING_ZERO " + json.dumps({"http": response.status_code, "provider": captured_provider,
-                                         "financial_rows": _rows(booking_id)}, sort_keys=True))
     assert response.status_code == 503, "online booking payment is always locked"
     assert captured_provider == []
     assert _rows(booking_id) == {"paid": False, "payments": [], "ledger": []}

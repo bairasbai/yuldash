@@ -22,32 +22,33 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 
+from fastapi.testclient import TestClient
 from offer_consent_support import accept_displayed_offer
 from sqlmodel import Session, select
 
 from app.db import engine
+from app.main import app
 from app.models import InviteCode, ParcelDelivery, Trust, UserRole
 
 
 def _together(fn, items: list) -> list:
     """Все участники жмут кнопку в один момент: барьер держит потоки до последнего."""
-    out: list = []
-    lock = threading.Lock()
     barrier = threading.Barrier(len(items))
 
     def run(item):
-        barrier.wait()
-        r = fn(item)
-        with lock:
-            out.append(r)
+        with closing(TestClient(app)) as requester:
+            barrier.wait(timeout=10)
+            return fn(requester, item)
 
-    threads = [threading.Thread(target=run, args=(i,)) for i in items]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    return out
+    with ThreadPoolExecutor(max_workers=len(items)) as workers:
+        try:
+            replies = [workers.submit(run, item) for item in items]
+            return [reply.result(timeout=30) for reply in replies]
+        finally:
+            barrier.abort()
 
 
 # ─────────────────────────── посылка: один курьер ───────────────────────────
@@ -68,7 +69,7 @@ def test_посылку_не_забирают_два_курьера(client, user
     couriers = [user_factory("Курьер1"), user_factory("Курьер2")]
 
     codes = _together(
-        lambda c: client.post(f"/parcels/{parcel_id}/accept", headers=c["auth"], json={}).status_code,
+        lambda requester, c: requester.post(f"/parcels/{parcel_id}/accept", headers=c["auth"], json={}).status_code,
         couriers,
     )
 
@@ -125,7 +126,7 @@ def test_последнее_использование_кода_достаётс
     guests = [user_factory("Гость1"), user_factory("Гость2")]
 
     codes = _together(
-        lambda g: client.post("/invites/redeem", headers=g["auth"], json={"code": code}).status_code,
+        lambda requester, g: requester.post("/invites/redeem", headers=g["auth"], json={"code": code}).status_code,
         guests,
     )
 
@@ -152,7 +153,7 @@ def test_один_refresh_нельзя_обменять_дважды(client, use
         refresh = issue_tokens(s, u["id"])["refresh_token"]
 
     codes = _together(
-        lambda _: client.post("/auth/refresh", json={"refresh_token": refresh}).status_code,
+        lambda requester, _: requester.post("/auth/refresh", json={"refresh_token": refresh}).status_code,
         [1, 2],
     )
 
@@ -186,7 +187,7 @@ def test_заявку_нельзя_закрыть_двумя_откликами(
         resp_ids.append(rr.json()["id"])
 
     codes = _together(
-        lambda rid: accept_displayed_offer(client, rid, pax["auth"]).status_code,
+        lambda requester, rid: accept_displayed_offer(requester, rid, pax["auth"]).status_code,
         resp_ids,
     )
 
@@ -217,7 +218,7 @@ def test_последний_промокод_достаётся_одному(cli
 
     guests = [user_factory("Гость-A"), user_factory("Гость-B")]
     codes = _together(
-        lambda g: client.post("/promo/apply", headers=g["auth"], json={"code": "RACE1"}).status_code,
+        lambda requester, g: requester.post("/promo/apply", headers=g["auth"], json={"code": "RACE1"}).status_code,
         guests,
     )
 

@@ -3,9 +3,11 @@
 HTTP двух сторон; SQLite проверяет условные записи, PostgreSQL — также настоящую гонку ответов.
 """
 import importlib.util
+from contextlib import closing
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import update
 from sqlmodel import Session
 
@@ -275,18 +277,20 @@ def test_migration_preserves_old_boarding_and_is_idempotent(tmp_path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     db = create_engine(f"sqlite:///{tmp_path / 'old-booking.db'}")
-    with db.begin() as conn:
-        conn.execute(text("CREATE TABLE booking (id INTEGER PRIMARY KEY, status VARCHAR, onboard_at DATETIME)"))
-        conn.execute(text("INSERT INTO booking VALUES (1, 'onboard', '2026-10-24 12:00:00')"))
-        module.op = Operations(MigrationContext.configure(conn))
-        module.upgrade()
-        module.upgrade()
-        assert {"boarding_undo_request_id", "boarding_undo_requested_at", "boarding_undo_answer"} <= {
-            x["name"] for x in inspect(conn).get_columns("booking")}
-        row = conn.execute(text("SELECT * FROM booking")).mappings().one()
-        assert row["status"] == "onboard" and row["onboard_at"] == "2026-10-24 12:00:00"
-        assert row["boarding_undo_request_id"] is None and row["boarding_undo_answer"] is None
-    db.dispose()
+    try:
+        with db.begin() as conn:
+            conn.execute(text("CREATE TABLE booking (id INTEGER PRIMARY KEY, status VARCHAR, onboard_at DATETIME)"))
+            conn.execute(text("INSERT INTO booking VALUES (1, 'onboard', '2026-10-24 12:00:00')"))
+            module.op = Operations(MigrationContext.configure(conn))
+            module.upgrade()
+            module.upgrade()
+            assert {"boarding_undo_request_id", "boarding_undo_requested_at", "boarding_undo_answer"} <= {
+                x["name"] for x in inspect(conn).get_columns("booking")}
+            row = conn.execute(text("SELECT * FROM booking")).mappings().one()
+            assert row["status"] == "onboard" and row["onboard_at"] == "2026-10-24 12:00:00"
+            assert row["boarding_undo_request_id"] is None and row["boarding_undo_answer"] is None
+    finally:
+        db.dispose()
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="real PostgreSQL row locks")
@@ -332,30 +336,37 @@ def test_undo_answer_rechecks_expiry_after_waiting_for_ride_lock(client, user_fa
         if locking_ride or writing_answer:
             waiting.put(cursor.connection.get_backend_pid())
 
-    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as holder:
-        holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
-        holder.exec(select(Ride.id).where(Ride.id == rid).with_for_update()).one()
-        holder.exec(select(Booking.id).where(Booking.id == bid).with_for_update()).one()
-        event.listen(engine, "before_cursor_execute", observe)
-        try:
-            response = pool.submit(_answer, client, pax, bid, token)
-            contender_pid = waiting.get(timeout=5)
-            deadline = monotonic() + 5
-            while monotonic() < deadline:
-                blockers = holder.execute(
-                    text("SELECT pg_blocking_pids(:pid)"), {"pid": contender_pid},
-                ).scalar_one()
-                if holder_pid in blockers:
-                    break
-                assert not response.done()
-                sleep(0.02)
-            else:
-                pytest.fail("Passenger answer did not wait on the locked trip")
-            now = mark + routes.BOARDING_UNDO_WINDOW
-        finally:
-            holder.rollback()
+    try:
+        with (
+            closing(TestClient(client.app)) as requester,
+            ThreadPoolExecutor(max_workers=1) as pool,
+            Session(engine) as holder,
+        ):
+            holder_pid = holder.execute(text("SELECT pg_backend_pid()")).scalar_one()
+            holder.exec(select(Ride.id).where(Ride.id == rid).with_for_update()).one()
+            holder.exec(select(Booking.id).where(Booking.id == bid).with_for_update()).one()
+            event.listen(engine, "before_cursor_execute", observe)
+            try:
+                response = pool.submit(_answer, requester, pax, bid, token)
+                contender_pid = waiting.get(timeout=5)
+                deadline = monotonic() + 5
+                while monotonic() < deadline:
+                    blockers = holder.execute(
+                        text("SELECT pg_blocking_pids(:pid)"), {"pid": contender_pid},
+                    ).scalar_one()
+                    if holder_pid in blockers:
+                        break
+                    assert not response.done()
+                    sleep(0.02)
+                else:
+                    pytest.fail("Passenger answer did not wait on the locked trip")
+                now = mark + routes.BOARDING_UNDO_WINDOW
+            finally:
+                holder.rollback()
+            result = response.result(timeout=10)
+    finally:
+        if event.contains(engine, "before_cursor_execute", observe):
             event.remove(engine, "before_cursor_execute", observe)
-        result = response.result(timeout=10)
 
     assert result.status_code == 409, result.text
     booking = _booking(bid)
@@ -388,11 +399,18 @@ def test_concurrent_request_and_answers_are_single_use_on_pg(client, user_factor
 
     event.listen(engine, "before_cursor_execute", together)
     try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
+        with (
+            closing(TestClient(client.app)) as first,
+            closing(TestClient(client.app)) as second,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
             if answers is None:
-                jobs = [pool.submit(_request, client, drv, bid) for _ in range(2)]
+                jobs = [pool.submit(_request, requester, drv, bid) for requester in (first, second)]
             else:
-                jobs = [pool.submit(_answer, client, pax, bid, token, choice) for choice in answers]
+                jobs = [
+                    pool.submit(_answer, requester, pax, bid, token, choice)
+                    for requester, choice in zip((first, second), answers, strict=True)
+                ]
             result = [job.result(timeout=20) for job in jobs]
     finally:
         event.remove(engine, "before_cursor_execute", together)

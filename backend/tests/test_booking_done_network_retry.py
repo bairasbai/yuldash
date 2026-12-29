@@ -5,10 +5,12 @@ HTTP проходит настоящий ASGI/SQL-стек. В одном тес
 Внешний FCM заменён приёмником; PostgreSQL-гонки используют отдельные HTTP-сессии.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Barrier, Event
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
 from app.config import settings
@@ -76,8 +78,8 @@ def test_lost_done_reply_retry_keeps_one_transition_and_one_notification(
         reply = real_transport(request)
         if not dropped and request.url.path == f"/bookings/{booking['id']}/driver-status":
             dropped = True
-            assert reply.status_code == 200
             reply.close()
+            assert reply.status_code == 200
             raise httpx.ReadError("Synthetic reply lost after server commit", request=request)
         return reply
 
@@ -157,8 +159,13 @@ def test_concurrent_preloaded_done_requests_commit_one_transition_and_notificati
         return result
 
     monkeypatch.setattr(bookings_mod, "booking_and_ride_for_user", both_read_before_write)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        pending = [pool.submit(_done, client, driver, booking["id"]) for _ in range(2)]
+    # Separate transports reuse the app lifecycle owned by the session fixture.
+    with (
+        closing(TestClient(client.app)) as first,
+        closing(TestClient(client.app)) as second,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        pending = [pool.submit(_done, requester, driver, booking["id"]) for requester in (first, second)]
         replies = [future.result(timeout=20) for future in pending]
     assert [reply.status_code for reply in replies] == [200, 200]
     assert all(reply.json() == {"ok": True, "status": "done"} for reply in replies)
@@ -185,8 +192,8 @@ def test_done_that_read_before_cancel_cannot_restore_cancelled_booking(
         return result
 
     monkeypatch.setattr(bookings_mod, "booking_and_ride_for_user", hold_preloaded_done)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(_done, client, driver, booking["id"])
+    with closing(TestClient(client.app)) as requester, ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(_done, requester, driver, booking["id"])
         try:
             assert read.wait(timeout=10), "done request did not preload the booking"
             cancelled = client.post(f"/bookings/{booking['id']}/cancel", headers=passenger["auth"],
