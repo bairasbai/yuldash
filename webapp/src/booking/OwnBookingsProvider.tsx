@@ -5,17 +5,23 @@ import { getSessionGeneration } from "../api/client";
 import { fetchMyBookings } from "../api/bookings";
 import { isLiveOwnBooking, type OwnSeatBooking } from "../utils/ownBookings";
 
+type OwnBookingsResult =
+  | { status: "ready"; bookings: Map<number, OwnSeatBooking> }
+  | { status: "error" };
+
 interface OwnBookingsState {
-  generation: string;
-  userId: number;
-  bookings: Map<number, OwnSeatBooking>;
+  owner: string;
+  pathname: string;
+  result: OwnBookingsResult;
 }
 interface OwnBookingsContext {
-  state: OwnBookingsState | null;
+  owner: string | null;
+  result: OwnBookingsResult | null;
   refresh: () => void;
 }
 const Context = createContext<OwnBookingsContext | null>(null);
 const noop = () => {};
+const DIRECT_RIDE_BOOKINGS_TIMEOUT_MS = 10_000;
 
 /** One private read for the feed/sheet, shared by every card on that page. */
 export function OwnBookingsProvider({ children }: { children: ReactNode }) {
@@ -29,8 +35,9 @@ export function OwnBookingsProvider({ children }: { children: ReactNode }) {
   const requestVersion = useRef(0);
   const [state, setState] = useState<OwnBookingsState | null>(null);
   const [revision, setRevision] = useState(0);
-  const seatPage = ["/map", "/rides/feed", "/clinics", "/my-requests"].includes(pathname.replace(/\/+$/, "")) ||
-    /^\/rides\/\d+\/?$/.test(pathname) || /^\/requests\/\d+\/responses\/?$/.test(pathname);
+  const directRide = /^\/rides\/\d+\/?$/.test(pathname);
+  const seatPage = directRide || ["/map", "/rides/feed", "/clinics", "/my-requests"].includes(pathname.replace(/\/+$/, "")) ||
+    /^\/requests\/\d+\/responses\/?$/.test(pathname);
 
   const refresh = useCallback(() => {
     // A completed mutation from A must never invalidate or fetch B's bookings.
@@ -47,14 +54,24 @@ export function OwnBookingsProvider({ children }: { children: ReactNode }) {
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && requestVersion.current === version &&
       ownerRef.current === owner && generation === getSessionGeneration();
+    const fail = () => {
+      if (current()) setState({ owner, pathname, result: { status: "error" } });
+    };
+    const timeout = directRide ? setTimeout(() => {
+      fail();
+      controller.abort();
+    }, DIRECT_RIDE_BOOKINGS_TIMEOUT_MS) : undefined;
     fetchMyBookings(controller.signal).then(rows => {
       if (!current()) return;
       const bookings = new Map<number, OwnSeatBooking>();
       rows.forEach(row => { if (isLiveOwnBooking(row)) bookings.set(row.ride_id, row); });
-      setState({ generation, userId, bookings });
-    }).catch(() => { if (current()) setState(null); });
-    return () => controller.abort();
-  }, [seatPage, pathname, owner, generation, userId, revision]);
+      setState({ owner, pathname, result: { status: "ready", bookings } });
+    }).catch(fail).finally(() => clearTimeout(timeout));
+    return () => {
+      clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [seatPage, directRide, pathname, owner, generation, userId, revision]);
 
   useEffect(() => {
     if (!seatPage || owner === null || typeof window === "undefined") return;
@@ -66,16 +83,26 @@ export function OwnBookingsProvider({ children }: { children: ReactNode }) {
     };
   }, [seatPage, owner, refresh]);
 
-  const currentState = owner !== null && state?.generation === generation && state.userId === userId ? state : null;
-  return <Context.Provider value={{ state: currentState, refresh }}>{children}</Context.Provider>;
+  const activeOwner = seatPage ? owner : null;
+  const result = activeOwner !== null && state?.owner === activeOwner && state.pathname === pathname ? state.result : null;
+  return <Context.Provider value={{ owner: activeOwner, result, refresh }}>{children}</Context.Provider>;
+}
+
+export function useOwnBookingQuery(rideId: number) {
+  const context = useContext(Context);
+  const { isAuthed, user } = useAuth();
+  const owner = isAuthed && user ? `${getSessionGeneration()}:${user.id}` : null;
+  const current = owner !== null && context?.owner === owner ? context : null;
+  const result = current?.result;
+  return {
+    booking: result?.status === "ready" ? result.bookings.get(rideId) ?? null : null,
+    status: result?.status ?? (current ? "loading" : "idle"),
+    retry: current?.refresh ?? noop,
+  } as const;
 }
 
 export function useOwnBooking(rideId: number): OwnSeatBooking | null {
-  const context = useContext(Context);
-  const { isAuthed, user } = useAuth();
-  const state = context?.state;
-  if (!isAuthed || !state || user?.id !== state.userId || state.generation !== getSessionGeneration()) return null;
-  return state.bookings.get(rideId) ?? null;
+  return useOwnBookingQuery(rideId).booking;
 }
 
 export function useRefreshOwnBookings(): () => void {
