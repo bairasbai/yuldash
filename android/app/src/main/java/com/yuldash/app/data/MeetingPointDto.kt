@@ -2,6 +2,9 @@ package com.yuldash.app.data
 
 import org.json.JSONObject
 
+internal fun isValidMeetingPin(lat: Double, lng: Double): Boolean =
+    isValidGeoPoint(lat, lng) && (lat != 0.0 || lng != 0.0)
+
 /** RS-03 А: точное место встречи/высадки при брони — по желанию пассажира.
  *  Точка на карте (lat/lng) или курируемый ориентир (landmarkId) плюс короткое пояснение.
  *  clear=true — снять ранее указанное место. */
@@ -14,6 +17,8 @@ data class MeetingPointInput(
     val landmarkTitle: String = "",   // только для UI (подпись в строке); на сервер уходит landmarkId
 ) {
     val isEmpty: Boolean get() = lat == null && lng == null && note.isBlank() && landmarkId == null && !clear
+    internal val coordinatesValid: Boolean
+        get() = (lat == null && lng == null) || (lat != null && lng != null && isValidMeetingPin(lat, lng))
 
     fun toJson(): JSONObject = JSONObject().apply {
         if (lat != null) put("lat", lat)
@@ -26,7 +31,7 @@ data class MeetingPointInput(
 
 /** Состояние формы переживает смену конфигурации и смерть процесса (как остальная форма брони). */
 internal fun encodeMeetingPoint(v: MeetingPointInput?): String =
-    if (v == null) "0" else "1" + JSONObject().apply {
+    if (v == null || !v.coordinatesValid) "0" else "1" + JSONObject().apply {
         if (v.lat != null) put("lat", v.lat); if (v.lng != null) put("lng", v.lng)
         put("note", v.note); if (v.landmarkId != null) put("lid", v.landmarkId)
         if (v.clear) put("clear", true); put("lt", v.landmarkTitle)
@@ -43,7 +48,7 @@ internal fun decodeMeetingPoint(encoded: String): MeetingPointInput? {
             landmarkId = if (o.has("lid")) o.getInt("lid") else null,
             clear = o.optBoolean("clear"),
             landmarkTitle = o.optString("lt"),
-        )
+        ).takeIf { it.coordinatesValid }
     }.getOrNull()
 }
 

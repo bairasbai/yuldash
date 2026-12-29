@@ -340,6 +340,8 @@ private fun bookingCommandMessage(problem: CommandIntent.Problem, code: String? 
         "child_restraint_capacity_taken", "child_restraint_request_count" ->
             checkNotNull(childRestraintRejectionText(code))
         "guardian_phone_invalid" -> guardianPhoneBookingError()
+        "meeting_point_bad" -> appText("Точка на карте не распознана — поставь её ещё раз",
+            "Картаһалағы нөктә уҡылманы — тағы ҡуй")
         "booking_traveler_conflict" -> appText("У тебя уже есть бронь с другими данными пассажира.",
             "Һинең юлсы мәғлүмәттәре икенсе булған бронең бар.")
         "booking_traveler_women_only" -> appText("В поездку «Только женщины» можно бронировать место только для себя.",

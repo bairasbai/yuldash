@@ -2,9 +2,16 @@ package com.yuldash.app.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /** Найденный адрес: подпись + координаты. */
 data class GeoHit(val title: String, val lat: Double, val lon: Double)
+
+internal fun isValidGeoPoint(lat: Double, lng: Double): Boolean =
+    lat in -90.0..90.0 && lng in -180.0..180.0
+
+private fun JSONObject.geocodeTitle(): String? =
+    optNullableString("title")?.takeIf { opt("title") is String }
 
 /**
  * Поиск адресов для полей «Откуда/Куда».
@@ -34,14 +41,17 @@ object GeocoderClient {
         // авторизацию требует: подсказки адреса не работали НИГДЕ — ни в такси, ни в посылках,
         // ни в «моих адресах». Человек вводил правильный адрес и получал «не нашли»
         // (аудит 2026-08-07).
-        ApiClient.geocode(q, expectedGeneration = expectedGeneration).map { obj ->
-            val items = obj.optJSONArray("items") ?: return@map emptyList<GeoHit>()
+        ApiClient.geocode(q, expectedGeneration = expectedGeneration).mapCatching { obj ->
+            val items = obj.getJSONArray("items")
             val hits = (0 until items.length()).mapNotNull { i ->
-                val o = items.getJSONObject(i)
-                val title = o.optString("title")
-                val lat = o.optDouble("lat").takeIf { !it.isNaN() } ?: return@mapNotNull null
-                val lon = o.optDouble("lon").takeIf { !it.isNaN() } ?: return@mapNotNull null
-                if (title.isBlank()) null else GeoHit(title, lat, lon)
+                val o = items.optJSONObject(i) ?: return@mapNotNull null
+                val title = o.geocodeTitle() ?: return@mapNotNull null
+                val lat = o.optDouble("lat")
+                val lon = o.optDouble("lon")
+                if (isValidGeoPoint(lat, lon)) GeoHit(title, lat, lon) else null
+            }
+            check(items.length() == 0 || hits.isNotEmpty()) {
+                "Geocoding response contains no valid locations"
             }
             synchronized(cache) { cache[q] = hits }
             hits
@@ -62,8 +72,9 @@ object GeocoderClient {
      * Сеть в деревне пропадает, а уехать человеку надо сейчас.
      */
     suspend fun addressAt(lat: Double, lng: Double): String = withContext(Dispatchers.IO) {
+        if (!isValidGeoPoint(lat, lng)) return@withContext ""
         ApiClient.geocodeReverse(lat, lng)
-            .map { it.optString("title") }
+            .map { it.geocodeTitle().orEmpty() }
             .getOrDefault("")
     }
 }

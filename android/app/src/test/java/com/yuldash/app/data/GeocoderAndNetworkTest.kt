@@ -49,6 +49,70 @@ class GeocoderAndNetworkTest {
 
     private fun json(body: String) = MockResponse().setResponseCode(200).setBody(body)
 
+    @Test
+    fun mixedGeocoderResponseKeepsOnlyValidPoints() = runBlocking {
+        server.enqueue(json("""{"items":[
+            null, 17, {"title":"далеко","lat":91.0,"lon":58.6},
+            {"title":"бесконечность","lat":52.0,"lon":"Infinity"},
+            {"title":null,"lat":52.0,"lon":58.6},
+            {"title":"граница","lat":90.0,"lon":-180.0}
+        ]}"""))
+        val result = GeocoderClient.suggestResult("синтетические координаты")
+        assertEquals(listOf(GeoHit("граница", 90.0, -180.0)), result.getOrThrow())
+        assertTrue(server.takeRequest(1, TimeUnit.SECONDS)?.path?.startsWith("/geocode?q=") == true)
+    }
+
+    @Test
+    fun malformedGeocodingEnvelopeIsAFailure() = runBlocking {
+        server.enqueue(json("""{"items":"broken"}"""))
+        assertTrue(GeocoderClient.suggestResult("синтетический битый ответ").isFailure)
+    }
+
+    @Test
+    fun unusableGeocoderResultsAreNotCachedAsAnEmptySearch() = runBlocking {
+        val query = "синтетический повтор подсказок"
+        server.enqueue(json("""{"items":[null,{"title":"за границей","lat":91.0,"lon":58.6}]}"""))
+        assertTrue(GeocoderClient.suggestResult(query).isFailure)
+
+        server.enqueue(json("""{"items":[{"title":"Сибай","lat":52.0,"lon":58.6}]}"""))
+        assertEquals(listOf(GeoHit("Сибай", 52.0, 58.6)), GeocoderClient.suggestResult(query).getOrThrow())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun emptyGeocoderResultsAreASuccess() = runBlocking {
+        server.enqueue(json("""{"items":[]}"""))
+        assertEquals(emptyList<GeoHit>(), GeocoderClient.suggestResult("синтетический пустой поиск").getOrThrow())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun invalidReverseGeocodingPointDoesNotReachTheServer() = runBlocking {
+        server.enqueue(json("""{"title":"лишний запрос"}"""))
+        assertEquals("", GeocoderClient.addressAt(91.0, 58.6))
+        assertNull(server.takeRequest(200, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun nonTextReverseGeocodingTitleRemainsEmpty() = runBlocking {
+        server.enqueue(json("""{"title":42}"""))
+        assertEquals("", GeocoderClient.addressAt(52.0, 58.6))
+        assertTrue(server.takeRequest(1, TimeUnit.SECONDS)?.path?.startsWith("/geocode/reverse?") == true)
+    }
+
+    @Test
+    fun malformedMeetingProposalsFailBeforeAnyRequest() = runBlocking {
+        val owner = ApiClient.queueSessionGeneration()
+        val partial = MeetingPointInput(lat = 52.7, note = "ворота")
+        val nonFinite = MeetingPointInput(lat = 52.7, lng = Double.POSITIVE_INFINITY)
+        server.enqueue(json("""{"ok":true}"""))
+        val checks = listOf(partial, nonFinite).map { point ->
+            MeetingPointApi.propose(1, "pickup", point, 2, null, owner, null)
+        }
+        assertTrue(checks.all { it.exceptionOrNull() is IllegalArgumentException })
+        assertNull(server.takeRequest(200, TimeUnit.MILLISECONDS))
+    }
+
     // ---------- Подсказки адресов ----------
 
     @Test
