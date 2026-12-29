@@ -202,6 +202,35 @@ class TaxiTripAdaptiveInstrumentedTest {
         composeRule.runOnIdle { assertEquals(1, navigatorRequests) }
     }
 
+    @Test
+    fun onboardDriver_opensExternalNavigatorAfterScrollingTheSheet() {
+        var navigatorRequests = 0
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                TaxiDriverOnboardNavigator(
+                    order = previewOrder().copy(status = "onboard"),
+                    locationFix = null,
+                    busy = false,
+                    actionError = null,
+                    onBack = {},
+                    onChat = {},
+                    onCall = {},
+                    onSafety = {},
+                    onOpenExternalNavigator = { navigatorRequests++ },
+                    onFinish = {},
+                    mapContent = { modifier -> Box(modifier) },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Открыть голосовой навигатор")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performTouchInput { click() }
+        composeRule.runOnIdle { assertEquals(1, navigatorRequests) }
+    }
+
     @Composable
     private fun previewMap(modifier: androidx.compose.ui.Modifier) {
         InstantRouteMap(
