@@ -92,6 +92,34 @@ def test_requisite_stores_only_last4(client, user_factory):
         assert _TEST_PAN not in blob
 
 
+@pytest.mark.parametrize(
+    "requisite",
+    [
+        {"card_last4": "1"},
+        {"card_last4": "12"},
+        {"card_last4": "123"},
+        {"card_last4": "12x3"},
+        {"card_number": "12345678901", "card_last4": "0987"},
+    ],
+)
+def test_requisite_rejects_short_card_input_without_overwriting_saved_details(client, user_factory, requisite):
+    drv = user_factory("PoShortReqDrv", role=UserRole.driver)
+    saved = client.post("/wallet/payout/requisite", headers=drv["auth"], json={
+        "card_last4": "0456", "payout_token": "old-widget-fixture",
+    })
+    assert saved.status_code == 200
+    assert saved.json()["card_last4"] == "0456"
+
+    rejected = client.post("/wallet/payout/requisite", headers=drv["auth"], json={
+        **requisite, "payout_token": "new-widget-fixture",
+    })
+    assert rejected.status_code == 400
+    with Session(engine) as session:
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).one()
+        assert profile.payout_card_last4 == "0456"
+        assert profile.payout_token == "old-widget-fixture"
+
+
 # ============================ Вывод пишет ledger −сумма и уменьшает баланс ============================
 def test_payout_writes_payout_entry_and_reduces_balance(client, user_factory, payouts_on):
     drv = user_factory("PoOkDrv", role=UserRole.driver)

@@ -1,13 +1,17 @@
 "use client";
 
 import Image from "next/image";
+import { useId } from "react";
 import { useLang } from "./lang";
-import { SOCIAL, LEGAL } from "./config";
+import { SOCIAL, LEGAL, legalHref } from "./config";
 import { KuraiBloom } from "./Ornament";
+import { analyticsEnabled, openAnalyticsSettings, useAnalyticsChoice } from "./analytics";
 
 export function Footer() {
-  const { tr } = useLang();
+  const { lang, tr } = useLang();
+  const analyticsChoice = useAnalyticsChoice();
   const year = new Date().getFullYear();
+  const headingId = useId();
 
   return (
     <footer className="relative border-t border-white/10 px-6 pb-10 pt-14">
@@ -25,8 +29,8 @@ export function Footer() {
           </div>
 
           {/* Разделы */}
-          <nav className="text-sm">
-            <h3 className="mb-4 font-display font-bold text-white/80">{tr("foot_nav")}</h3>
+          <nav aria-labelledby={`${headingId}-sections`} className="text-sm">
+            <h3 id={`${headingId}-sections`} className="mb-4 font-display font-bold text-white/80">{tr("foot_nav")}</h3>
             <ul className="space-y-2.5 text-white/55">
               <li><a href="#features" className="transition-colors hover:text-white">{tr("nav_features")}</a></li>
               <li><a href="#how" className="transition-colors hover:text-white">{tr("hero_cta2")}</a></li>
@@ -38,20 +42,31 @@ export function Footer() {
           </nav>
 
           {/* Документы */}
-          <nav className="text-sm">
-            <h3 className="mb-4 font-display font-bold text-white/80">{tr("foot_legal")}</h3>
+          <nav aria-labelledby={`${headingId}-documents`} className="text-sm">
+            <h3 id={`${headingId}-documents`} className="mb-4 font-display font-bold text-white/80">{tr("foot_legal")}</h3>
             <ul className="space-y-2.5 text-white/55">
               <li><a href="/safety" className="transition-colors hover:text-white">{tr("nav_trust")}</a></li>
               <li><a href="/help" className="transition-colors hover:text-white">{tr("foot_help")}</a></li>
-              <li><a href={LEGAL.privacy} className="transition-colors hover:text-white">{tr("foot_privacy")}</a></li>
-              <li><a href={LEGAL.terms} className="transition-colors hover:text-white">{tr("foot_terms")}</a></li>
-              <li><a href={LEGAL.deleteAccount} className="transition-colors hover:text-white">{tr("foot_delete")}</a></li>
+              <li><a href={legalHref(LEGAL.privacy, lang)} className="transition-colors hover:text-white">{tr("foot_privacy")}</a></li>
+              <li><a href={legalHref(LEGAL.terms, lang)} className="transition-colors hover:text-white">{tr("foot_terms")}</a></li>
+              <li><a href={legalHref(LEGAL.deleteAccount, lang)} className="transition-colors hover:text-white">{tr("foot_delete")}</a></li>
+              {analyticsEnabled && analyticsChoice !== undefined && (
+                <li>
+                  <button
+                    type="button"
+                    className="min-h-12 transition-colors hover:text-white"
+                    onClick={(event) => openAnalyticsSettings(event.currentTarget)}
+                  >
+                    {tr("cookie_title")}
+                  </button>
+                </li>
+              )}
             </ul>
           </nav>
 
           {/* Создатель */}
-          <nav className="text-sm">
-            <h3 className="mb-4 font-display font-bold text-white/80">{tr("foot_contacts")}</h3>
+          <nav aria-labelledby={`${headingId}-contact`} className="text-sm">
+            <h3 id={`${headingId}-contact`} className="mb-4 font-display font-bold text-white/80">{tr("foot_contacts")}</h3>
             <p className="mb-3 font-display font-bold text-white">Байрас Байбулов</p>
             <ul className="space-y-2.5 text-white/55">
               <li>

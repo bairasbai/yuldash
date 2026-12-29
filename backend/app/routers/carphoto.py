@@ -54,13 +54,13 @@ def _kind(raw: Optional[str]) -> str:
 
 
 def _open_check(session: Session, user_id: int, mode: str,
-                kind: str = cp.PERIODIC) -> CarPhotoCheck:
+                kind: str = cp.PERIODIC, *, lock_complaint: bool = False) -> CarPhotoCheck:
     """Открытый контроль человека — или honest 404, если его сейчас нет."""
     if not cp.enabled(mode):
         raise herr(403, "Фотоконтроль пока не включён", "Фотоконтроль әлегә ҡабыҙылмаған")
     if kind == cp.COMPLAINT:
         # Требование по жалобе не заводится по запросу человека: его открывает жалоба.
-        проверка = cp.current_complaint(session, user_id, mode)
+        проверка = cp.current_complaint(session, user_id, mode, for_update=lock_complaint)
     else:
         проверка = cp.ensure(session, user_id, mode)
     if проверка is None or проверка.status != cp.WAITING:
@@ -129,7 +129,7 @@ def submit_carphoto(body: SubmitIn, user: User = Depends(current_user),
                     session: Session = Depends(get_session)):
     """Отправить набор кадров. Принято сразу или ушло человеку на просмотр."""
     mode, kind = _mode(body.mode), _kind(body.kind)
-    проверка = _open_check(session, user.id, mode, kind)
+    проверка = _open_check(session, user.id, mode, kind, lock_complaint=True)
     итог = cp.submit(session, проверка)
     if not итог["ok"]:
         raise herr(400, "Не все кадры готовы", "Бөтә кадрҙар ҙа әҙер түгел")
@@ -192,7 +192,7 @@ class DecideIn(BaseModel):
 def admin_decide(check_id: int, body: DecideIn, user: User = Depends(require_telegram_admin),
                  session: Session = Depends(get_session)):
     """Решение человека: принято или переснять. Водителю уходит объяснение, а не «отказано»."""
-    строка = session.get(CarPhotoCheck, check_id)
+    строка = session.get(CarPhotoCheck, check_id, with_for_update=True, populate_existing=True)
     if строка is None:
         raise herr(404, "Контроль не найден", "Контроль табылманы")
     if строка.status != cp.REVIEW:

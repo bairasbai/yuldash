@@ -27,8 +27,16 @@ async function run(lang, scenario) {
   globalThis.__taxiQuote = {
     ApiError: QuoteError,
     estimate: input => new Promise((resolve, reject) => requests.push({ input, resolve, reject })),
-    order: async body => (orders.push(body), { id: 8 }),
-    schedule: async body => (scheduled.push(body), { id: 9 }),
+    order: async (body, beforePost) => {
+      beforePost();
+      orders.push(body);
+      return { id: 8 };
+    },
+    schedule: async (body, beforePost) => {
+      beforePost();
+      scheduled.push(body);
+      return { id: 9 };
+    },
   };
   try {
     const screen = await bundleComponent(screenPath, {
@@ -50,8 +58,8 @@ async function run(lang, scenario) {
           export const acknowledgeTaxiAttempt = () => {};
           export class TaxiAttemptUnknown extends Error {}
           export const instantEstimate = input => globalThis.__taxiQuote.estimate(input);
-          export const createInstantOrder = body => globalThis.__taxiQuote.order(body);
-          export const createScheduledOrder = body => globalThis.__taxiQuote.schedule(body);
+          export const createInstantOrder = (body, beforePost) => globalThis.__taxiQuote.order(body, beforePost);
+          export const createScheduledOrder = (body, beforePost) => globalThis.__taxiQuote.schedule(body, beforePost);
           export const fetchNearbyDrivers = async () => ({ drivers: [] });
           export const ACTIVE_PASSENGER_STATUSES = [];
           export const fetchTaxiAvailability = unexpected, fetchMyOrders = unexpected,
@@ -97,8 +105,8 @@ for (const lang of ["ru", "ba"]) {
     run(lang, async ({ view, sheet, cta, requests, orders }) => {
       const h = globalThis.__taxiQuote;
       const send = h.order;
-      h.order = async body => {
-        await send(body);
+      h.order = async (body, beforePost) => {
+        await send(body, beforePost);
         throw Object.assign(new h.ApiError(), { status: 409, code: "price_changed" });
       };
       requests[0].resolve(quote(390, { ...pickup, price_with_discount: 290, promo_discount_kop: 10000 }));
@@ -335,6 +343,53 @@ await checks.test("При ошибке расчёта можно повтори�
     assert.equal(cta().props.disabled, false);
   }));
 
+await checks.test("Изменение адреса в ожидании отправки требует подтвердить новый расчёт", () =>
+  run("ru", async ({ view, cta, update, requests, orders }) => {
+    requests[0].resolve(quote(310));
+    await view.settle();
+
+    let resume;
+    const send = globalThis.__taxiQuote.order;
+    globalThis.__taxiQuote.order = async (...args) => {
+      await new Promise(resolve => { resume = resolve; });
+      return send(...args);
+    };
+    const pending = cta().props.onClick();
+    assert.equal(typeof resume, "function");
+
+    view.props.to = b;
+    update();
+    requests[1].resolve(quote(470));
+    await view.settle();
+    resume();
+    await pending;
+    await view.settle();
+    assert.deepEqual(orders, []);
+    assert.match(text(cta()), /470/);
+
+    globalThis.__taxiQuote.order = send;
+    await cta().props.onClick();
+    assert.equal(orders.length, 1);
+    assert.equal(orders[0].to_text, b.text);
+    assert.equal(orders[0].max_price_kop, 47000);
+  }));
+
+await checks.test("Истёкшая в пути цена сразу требует повторить расчёт", () =>
+  run("ba", async ({ view, cta, buttons, requests, orders }) => {
+    const realNow = Date.now;
+    const late = realNow() + 3000;
+    Date.now = () => late;
+    try {
+      requests[0].resolve(quote(310, { price_locked_sec: 1 }));
+      await view.settle();
+      assert.equal(cta().props.disabled, true);
+      assert.ok(buttons().some(button => text(button) === "Ҡабат иҫәпләү"));
+      assert.deepEqual(orders, []);
+    } finally {
+      Date.now = realNow;
+    }
+  }));
+
 await checks.test("Предзаказ ждёт расчёт именно на выбранное время", () =>
   run("ru", async ({ view, sheet, buttons, cta, update, blocked, requests, orders, scheduled }) => {
     requests[0].resolve(quote(415));
@@ -363,6 +418,43 @@ await checks.test("Предзаказ ждёт расчёт именно на в
     assert.equal(scheduled[0].max_price_kop, 45600);
     assert.equal(scheduled[0].scheduled_at, last.input.scheduled_at);
     assert.equal(last.input.scheduled_at, new Date("2030-03-01T19:30").toISOString());
+  }));
+
+await checks.test("Пропущенное время предзаказа отменяет отправку после ожидания", () =>
+  run("ru", async ({ view, sheet, buttons, cta, update, requests, scheduled }) => {
+    const h = globalThis.__taxiQuote;
+    requests[0].resolve(quote(400));
+    await view.settle();
+    buttons().find(button => text(button).trim() === "На время").props.onClick();
+    update();
+    const field = () => ofType(sheet().extra, "input").find(node => node.props.type === "datetime-local");
+    const selectedTime = "2030-04-01T18:30";
+    field().props.onChange({ target: { value: selectedTime } });
+    update();
+    requests.at(-1).resolve(quote(420));
+    await view.settle();
+    assert.equal(cta().props.disabled, false);
+
+    let resume;
+    const send = h.schedule;
+    h.schedule = async (...args) => {
+      await new Promise(resolve => { resume = resolve; });
+      return send(...args);
+    };
+    const actualNow = Date.now;
+    try {
+      const pending = cta().props.onClick();
+      assert.equal(typeof resume, "function");
+      Date.now = () => new Date(selectedTime).getTime() + 1;
+      resume();
+      await pending;
+      await view.settle();
+      assert.deepEqual(scheduled, []);
+      assert.equal(field().props.value, "");
+      assert.equal(cta().props.disabled, true);
+    } finally {
+      Date.now = actualNow;
+    }
   }));
 
 await checks.test("Повторный расчёт не сбрасывает выбранную обратную поездку", () =>

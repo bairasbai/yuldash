@@ -8,6 +8,12 @@
 #  пути к сертификатам, затем: nginx -t && systemctl reload nginx
 # ================================================================
 
+# Пример включается из http. Формат отдельный, чтобы настройка PWA не зависела
+# от установки фрагмента API. Состав полей сверяет test_nginx_access_log_privacy.
+log_format yuldash_pwa_safe escape=json
+    '{"time":"$time_iso8601","request_id":"$request_id","status":"$status",'
+    '"body_bytes":"$body_bytes_sent","duration_seconds":"$request_time"}';
+
 # HTTP → HTTPS редирект (+ проверка Let's Encrypt по HTTP — иначе продление сертификата
 # упрётся в редирект). Каталог /var/www/letsencrypt создаёт server-setup.sh; он живёт
 # отдельно от dist/, который deploy.sh подменяет целиком.
@@ -15,6 +21,8 @@ server {
     listen 80;
     listen [::]:80;
     server_name app.yulbash.ru;
+    access_log /var/log/nginx/yuldash-pwa-access.log yuldash_pwa_safe;
+
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/letsencrypt;
         default_type "text/plain";
@@ -28,6 +36,7 @@ server {
     listen 443 ssl http2;
     listen [::]:443 ssl http2;
     server_name app.yulbash.ru;
+    access_log /var/log/nginx/yuldash-pwa-access.log yuldash_pwa_safe;
 
     # --- TLS (Let's Encrypt / certbot) ---
     ssl_certificate     /etc/letsencrypt/live/app.yulbash.ru/fullchain.pem;

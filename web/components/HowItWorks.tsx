@@ -1,12 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { AnimatePresence, m } from "framer-motion";
 import { useLang, type DictKey } from "./lang";
 import { Reveal } from "./Reveal";
 import { OrnamentKicker } from "./Ornament";
 import { useDownload } from "./DownloadProvider";
-import { ReactNode } from "react";
 
 const IconSearch = (
   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -53,6 +52,9 @@ const driverSteps: Step[] = [
 
 export function HowItWorks() {
   const { tr } = useLang();
+  const id = useId();
+  const headingId = `${id}-heading`;
+  const panelId = `${id}-steps`;
   const { request } = useDownload();
   const [tab, setTab] = useState<"pass" | "driver">("pass");
   const steps = tab === "pass" ? passengerSteps : driverSteps;
@@ -62,7 +64,7 @@ export function HowItWorks() {
       <div className="mx-auto max-w-6xl">
         <Reveal className="mx-auto max-w-2xl text-center">
           <OrnamentKicker />
-          <h2 className="font-display text-4xl font-extrabold tracking-tight sm:text-5xl">
+          <h2 id={headingId} className="font-display text-4xl font-extrabold tracking-tight sm:text-5xl">
             {tr("how_title")}
           </h2>
           <p className="mt-4 text-lg text-white/60">{tr("how_sub")}</p>
@@ -70,12 +72,15 @@ export function HowItWorks() {
 
         {/* переключатель пассажир / водитель */}
         <Reveal className="mt-10 flex justify-center">
-          <div className="relative flex rounded-full border border-white/10 bg-white/5 p-1 text-sm font-semibold">
+          <div role="group" aria-labelledby={headingId} className="relative flex rounded-full border border-white/10 bg-white/5 p-1 text-sm font-semibold">
             {([["pass", "how_tab_pass"], ["driver", "how_tab_driver"]] as const).map(([key, label]) => (
               <button
                 key={key}
+                type="button"
+                aria-pressed={tab === key}
+                aria-controls={panelId}
                 onClick={() => setTab(key)}
-                className="relative z-10 rounded-full px-6 py-2.5 transition-colors"
+                className="relative z-10 rounded-full px-6 py-2.5 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-green-glow"
               >
                 {tab === key && (
                   <m.span
@@ -90,7 +95,7 @@ export function HowItWorks() {
           </div>
         </Reveal>
 
-        <div className="relative mt-14 min-h-[220px]">
+        <div id={panelId} role="region" aria-labelledby={headingId} className="relative mt-14 min-h-[220px]">
           {/* соединительная линия (десктоп) */}
           <div className="pointer-events-none absolute left-0 right-0 top-7 hidden h-px bg-gradient-to-r from-transparent via-green-bright/30 to-transparent md:block" />
 
