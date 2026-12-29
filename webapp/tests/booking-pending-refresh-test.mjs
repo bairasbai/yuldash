@@ -204,4 +204,17 @@ for (const status of ["done", "cancelled"]) {
     const s = await open(status); assert.equal(h.timers.size, 0); assert.equal(h.calls.length, 1); s.unmount();
   });
 }
+await t.test("a malformed booking link shows retry instead of leaving a loading skeleton", async () => {
+  const s = await open("confirmed");
+  try {
+    const calls = h.calls.length;
+    h.id = "bad-id";
+    s.render();
+    await s.settle();
+    assert.equal(h.calls.length, calls, "An invalid booking ID must not reach the API");
+    assert.equal(ofType(s.tree, "ErrorState").length, 1);
+    assert.equal(ofType(s.tree, "LoadingList").length, 0);
+    assert(!all(s.tree).some(n => n.props.href === "tel:synthetic-phone"));
+  } finally { s.unmount(); }
+});
 t.done();

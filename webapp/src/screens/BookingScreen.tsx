@@ -83,7 +83,7 @@ export default function BookingScreen() {
   const activeLoad = useRef<AbortController | null>(null);
   const latest = useRef({ bookingId, status, d, cancelling: false });
 
-  const currentScope = useCallback(() => latest.current.bookingId === bookingId &&
+  const currentScope = useCallback(() => Object.is(latest.current.bookingId, bookingId) &&
     generation === getSessionGeneration() && ownerId === getAccountSession()?.userId,
   [bookingId, generation, ownerId]);
 
