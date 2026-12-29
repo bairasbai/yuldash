@@ -1592,8 +1592,9 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             vm.openGuestBookingLogin(draft, displayedSession) { destinationAfterLogin = null }
                         }
                     } else null,
-                    onConfirmBaggageRide = { consent, minor, guardianName, guardianPhone ->
-                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent, null, false)
+                    onConfirmBaggageRide = { consent, minor, guardianName, guardianPhone, minorAccompanied ->
+                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone,
+                            null, "manual", consent, null, minorAccompanied)
                     },
                     onConfirmRoadwayRide = { consent -> submitBooking(consent.payMethod, null, false, "", "", null, consent.mode, null, consent, false) },
                     onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, minorAccompanied ->

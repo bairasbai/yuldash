@@ -170,8 +170,12 @@ def test_combined_request_is_rejected_when_the_detour_fare_is_unavailable(
         assert session.exec(select(Booking.id).where(Booking.ride_id == payload["ride_id"])).first() is None
 
 
-def test_legacy_wire_route_cannot_spend_the_surcharge_create_key(client, trip):
+@pytest.mark.parametrize("accompanied_minor", [False, True])
+def test_legacy_wire_route_cannot_spend_the_surcharge_create_key(client, trip, accompanied_minor):
     driver, passenger, payload = trip
+    if accompanied_minor:
+        payload.update(minor_passenger=True, minor_accompanied=True, minor_guardian_name="Тест Взрослый",
+                       minor_guardian_phone="+12025550118")
     headers = _key(passenger)
     ride_id = payload["ride_id"]
 

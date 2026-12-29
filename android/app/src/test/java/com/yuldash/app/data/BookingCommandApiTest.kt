@@ -269,6 +269,15 @@ class BookingCommandApiTest {
         assertTrue(payload(true, true).getBoolean("minor_accompanied"))
     }
 
+    @Test fun accompanyingAdultNeedsASeatWithoutAChildRestraint() {
+        val twoRestraints = ChildRestraintCount(seats = 1, boosters = 1)
+        assertTrue(com.yuldash.app.minorNeedsAdultSeat(2, null, twoRestraints))
+        assertTrue(com.yuldash.app.minorNeedsAdultSeat(3, 1, twoRestraints))
+        assertFalse(com.yuldash.app.minorNeedsAdultSeat(3, 0, twoRestraints))
+        assertFalse(com.yuldash.app.minorNeedsAdultSeat(2, null, ChildRestraintCount(seats = 0, boosters = 1)))
+        assertFalse(com.yuldash.app.minorNeedsAdultSeat(2, null, null))
+    }
+
     @Test fun preparedRetryReusesItsBodyAndCannotAttachAnotherFormToTheKey() = runBlocking {
         var prepared: PreparedBookingRequest? = null
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
