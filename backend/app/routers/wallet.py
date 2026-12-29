@@ -397,7 +397,7 @@ def save_payout_requisite(body: PayoutRequisiteIn, user: User = Depends(current_
     """Сохранить карту для выплат. Храним ТОЛЬКО последние 4 цифры + токен провайдера — НЕ полный номер."""
     digits = "".join(c for c in body.card_number if c.isdigit())
     last4 = (digits[-4:] if len(digits) >= 4 else "") or "".join(c for c in body.card_last4 if c.isdigit())[-4:]
-    if not last4 or (digits and len(digits) < 12):
+    if len(last4) != 4 or (digits and len(digits) < 12):
         raise herr(400, "Проверь номер карты для вывода", "Сығарыу өсөн карта номерын тикшер")
     dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == user.id)).first()
     if not dp:

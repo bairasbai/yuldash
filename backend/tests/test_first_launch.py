@@ -14,24 +14,25 @@
 """
 from __future__ import annotations
 
-import inspect
-
 import pytest
+from fastapi import APIRouter, Depends, Query
+from fastapi.routing import APIRoute
 
 from app.main import app
 from app.models import UserRole
+from app.security import current_user, current_user_optional
+from test_api import _ride
 
-# Ручки, которые новичку законно отвечают отказом, с причиной. Каждая строка — обдуманное
-# исключение: «нет прав» и «нет объекта» это нормальные ответы, а не поломка.
-_OK_TO_REFUSE = {
-    "/driver/debt", "/driver/earnings",        # деньги таксиста — только одобренному таксисту
-    "/instant/workday", "/instant/driver/offer",
-    "/courier/available", "/courier/me", "/courier/earnings", "/courier/application",
-    "/courier/priority",         # приоритет курьера — только курьеру, как и всё остальное в режиме
-    "/wallet", "/wallet/payout/requisite",
-    "/ads/stats",                # статистика рекламы — только рекламодателю
-    "/instant/demand",           # спрос виден водителю на линии (иначе это карта чужого спроса)
-    "/taxi/application",         # заявки таксиста ещё нет → 404, приложение это понимает
+# Явные ответы для вошедшего новичка без специальных полномочий или заявки.
+_FRESH_USER_REFUSALS = {
+    "/ads/stats": 403,
+    "/courier/available": 403,
+    "/courier/earnings": 403,
+    "/courier/me": 403,
+    "/courier/priority": 403,
+    "/driver/bank-recipient": 403,
+    "/instant/demand": 403,
+    "/taxi/application": 404,
 }
 
 
@@ -46,73 +47,98 @@ def _walk(routes, prefix: str = ""):
             yield from _walk(original.routes, prefix + (getattr(ctx, "prefix", "") or ""))
 
 
+def _dependencies(node):
+    yield node
+    for dependency in node.dependencies:
+        yield from _dependencies(dependency)
+
+
 def _personal_lists() -> list[str]:
-    """GET-адреса без номера в пути, требующие входа — то есть «мои» списки и экраны."""
-    seen: set[str] = set()
-    out: list[str] = []
+    """Личные GET, которые можно вызвать с одной авторизацией и без иных входных данных."""
+    paths: set[str] = set()
     for path, route in _walk(app.routes):
-        bare = path[len("/api/v1"):] if path.startswith("/api/v1") else path
-        if bare in seen or bare.startswith("/admin") or "{" in bare:
+        if not isinstance(route, APIRoute) or "GET" not in route.methods:
             continue
-        if "GET" not in (getattr(route, "methods", None) or set()):
+        bare = path.removeprefix("/api/v1")
+        if bare.startswith("/admin") or "{" in bare:
             continue
-        seen.add(bare)
-        endpoint = getattr(route, "endpoint", None)
-        if endpoint is None:
+        dependencies = list(_dependencies(route.dependant))
+        if not any(node.call is current_user for node in dependencies):
             continue
-        try:
-            src = inspect.getsource(endpoint)
-        except (OSError, TypeError):
+        if any(
+            field.field_info.is_required()
+            for node in dependencies
+            for field in node.query_params + node.header_params + node.cookie_params + node.body_params
+        ):
             continue
-        if "current_user" not in src:      # публичная витрина — не про первый запуск
-            continue
-        # Ручки с ОБЯЗАТЕЛЬНЫМИ параметрами запроса (координаты, номер заявки) — это не
-        # «мой список», а расчёт по входным данным. Звать их без параметров бессмысленно:
-        # 422 будет означать «тест позвал неправильно», а не «экран сломался у новичка».
-        try:
-            sig = inspect.signature(endpoint)
-        except (ValueError, TypeError):
-            continue
-        required = [
-            name for name, prm in sig.parameters.items()
-            if prm.default is inspect.Parameter.empty and name not in ("request", "background")
-        ]
-        if required:
-            continue
-        out.append(bare)
-    return sorted(out)
+        paths.add(bare)
+    return sorted(paths)
 
 
 PERSONAL = _personal_lists()
 
 
-def test_личные_списки_вообще_нашлись():
-    assert len(PERSONAL) >= 10, f"Нашли всего {len(PERSONAL)} личных адресов — разбор сломался"
+def test_отбор_личных_экранов_учитывает_дерево_зависимостей(monkeypatch):
+    router = APIRouter()
+    strict_user = current_user
+
+    def verified_session(user=Depends(strict_user)):
+        return user
+
+    def needs_query(value: str = Query(...)):
+        return value
+
+    @router.get("/alias")
+    def alias(user=Depends(strict_user)):
+        return None
+
+    @router.get("/wrapped")
+    def wrapped(user=Depends(verified_session)):
+        return None
+
+    @router.get("/optional")
+    def optional(user=Depends(current_user_optional)):
+        return None
+
+    @router.get("/needs-query")
+    def required_query(value: str = Query(...), user=Depends(current_user)):
+        return None
+
+    @router.get("/needs-nested-query", dependencies=[Depends(needs_query)])
+    def nested_query(user=Depends(current_user)):
+        return None
+
+    monkeypatch.setattr(app.router, "routes", router.routes)
+    assert _personal_lists() == ["/alias", "/wrapped"]
+
+
+def test_основные_личные_экраны_остались_защищёнными():
+    required = {
+        "/bookings/mine", "/requests/mine", "/notifications", "/me",
+        "/driver/rides", "/driver/status", *_FRESH_USER_REFUSALS,
+    }
+    missing = required - set(PERSONAL)
+    assert not missing, f"Пропали личные GET: {sorted(missing)}"
 
 
 @pytest.mark.parametrize("path", PERSONAL, ids=lambda p: p)
 def test_новичку_личный_экран_не_ломается(client, user_factory, path):
-    """У человека нет ничего. Список обязан ответить успешно (пусто) либо честным отказом
-    из заранее объяснённого списка — но не ошибкой сервера."""
+    """Для каждого личного экрана различаем успешный ответ и конкретный отказ."""
     newbie = user_factory("FirstLaunch")
     r = client.get(path, headers=newbie["auth"])
-    assert r.status_code < 500, (
-        f"{path} упал на человеке без данных: {r.status_code} {r.text[:200]}"
-    )
-    if path in _OK_TO_REFUSE:
-        return
-    assert r.status_code == 200, (
-        f"{path} ответил новичку {r.status_code} — на первом запуске это читается как "
-        f"«приложение сломано». Тело: {r.text[:200]}"
-    )
+    expected = _FRESH_USER_REFUSALS.get(path, 200)
+    assert r.status_code == expected, f"{path}: ожидался {expected}, получен {r.status_code} {r.text[:200]}"
 
 
-def test_главные_ленты_новичку_отвечают_пустотой_а_не_ошибкой(client, user_factory):
-    """Отдельно и явно — экраны, которые человек видит в первую минуту."""
+def test_уведомления_пусты_и_профиль_принадлежит_новичку(client, user_factory):
     newbie = user_factory("FirstLaunchMain")
-    for path in ("/bookings/mine", "/requests/mine", "/notifications", "/me"):
-        r = client.get(path, headers=newbie["auth"])
-        assert r.status_code == 200, f"{path}: {r.status_code} {r.text[:200]}"
+    notifications = client.get("/notifications", headers=newbie["auth"])
+    assert notifications.status_code == 200
+    assert notifications.json() == {"unread": 0, "items": []}
+
+    profile = client.get("/me", headers=newbie["auth"])
+    assert profile.status_code == 200
+    assert profile.json()["id"] == newbie["id"]
 
 
 def test_новичок_водитель_тоже_не_ломается(client, user_factory):
@@ -120,15 +146,28 @@ def test_новичок_водитель_тоже_не_ломается(client, 
     driver = user_factory("FirstLaunchDrv", role=UserRole.driver, taxi_approved=False)
     for path in ("/driver/rides", "/driver/status", "/notifications"):
         r = client.get(path, headers=driver["auth"])
-        assert r.status_code < 500, f"{path} упал у нового водителя: {r.status_code} {r.text[:200]}"
+        assert r.status_code == 200, f"{path} у нового водителя: {r.status_code} {r.text[:200]}"
 
 
 def test_у_новичка_нет_чужих_данных(client, user_factory):
-    """Контроль здравого смысла: пустой список должен быть действительно пустым, а не чужим."""
+    """Проверяем пустые личные списки при существующих записях другого пассажира."""
+    owner = user_factory("FirstLaunchOtherPassenger")
+    driver = user_factory("FirstLaunchOtherDriver", role=UserRole.driver)
+    ride_id = _ride(client, driver, comment="Проверка первого запуска")
+    booking = client.post("/bookings", headers=owner["auth"], json={"ride_id": ride_id, "seats": 1})
+    assert booking.status_code == 200, booking.text
+    request = client.post("/requests", headers=owner["auth"], json={
+        "from_city": "Учалы", "to_city": "Магнитогорск", "seats": 1,
+    })
+    assert request.status_code == 200, request.text
+
     newbie = user_factory("FirstLaunchClean")
-    for path in ("/bookings/mine", "/requests/mine"):
-        r = client.get(path, headers=newbie["auth"])
-        assert r.status_code == 200, r.text
-        data = r.json()
-        items = data.get("items", data) if isinstance(data, dict) else data
-        assert items == [] or len(items) == 0, f"{path} показал новичку чужое: {str(items)[:200]}"
+    for path, created in (("/bookings/mine", booking), ("/requests/mine", request)):
+        mine = client.get(path, headers=owner["auth"])
+        assert mine.status_code == 200, mine.text
+        assert any(item["id"] == created.json()["id"] for item in mine.json())
+
+        new_session = client.get(path, headers=newbie["auth"])
+        assert new_session.status_code == 200, new_session.text
+        assert new_session.json() == [], f"{path}: ожидался пустой список"
+        assert client.get(path).status_code == 401

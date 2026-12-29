@@ -104,6 +104,8 @@ server {
     listen 80;
     listen [::]:80;
     server_name app.yulbash.ru;
+    access_log off;
+
     location ^~ /.well-known/acme-challenge/ {
         root /var/www/letsencrypt;
         default_type "text/plain";

@@ -132,13 +132,7 @@ def _resolve_share(session: Session, token: str) -> TripShare:
     if not token or len(token) < 16:   # короткий/пустой токен даже не ищем (анти-перебор)
         raise herr(404, "Ссылка не найдена", "Һылтанма табылманы")
     share = session.exec(select(TripShare).where(TripShare.token == token)).first()
-    if not share:
-        raise herr(404, "Ссылка не найдена", "Һылтанма табылманы")
-    deadline, now = share.expires_at, utcnow()
-    expired = (deadline is None or deadline <= now) if share.order_id is not None else (
-        deadline is not None and deadline < now
-    )
-    if expired:
+    if share is None or share.expires_at is None or share.expires_at <= utcnow():
         raise herr(404, "Ссылка не найдена", "Һылтанма табылманы")
     return share
 
