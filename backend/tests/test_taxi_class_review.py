@@ -23,7 +23,7 @@ def version(client, case):
 
 
 @pytest.mark.parametrize("body", [None, {}, {"car_class": "economy"}, {"car_ac": True}])
-def test_old_approval_cannot_grant_classes(client, pending, body):
+def test_old_approval_is_refused_and_fresh_approval_grants_economy(client, pending, body):
     d, admin, app_id = pending
     assert profile(d).car_classes_available == "economy"
     assert read_card(client, admin, app_id)["class_review_supported"] is True
@@ -35,7 +35,11 @@ def test_old_approval_cannot_grant_classes(client, pending, body):
         s.add(old)
         s.commit()
     r = client.post(f"/admin/taxi-applications/{app_id}/approve", headers=admin["auth"], json=body)
-    assert r.status_code == 200
+    assert r.status_code == 409
+    assert read_card(client, admin, app_id)["status"] == "pending"
+    assert profile(d).car_class == "business"
+    fresh = version(client, pending)
+    assert approve(client, pending, review_version=fresh, **(body or {})).status_code == 200
     p = profile(d)
     assert p.car_class == p.car_classes_available == "economy"
     assert not p.car_premium_verified
@@ -79,7 +83,8 @@ def test_approved_edit_is_not_another_admission(client, pending, monkeypatch):
     assert approve(client, pending, review_version=v, confirmed_classes=[]).status_code == 409
     admitted_at = read_card(client, admin, app_id)["reviewed_at"]
     current = version(client, pending)
-    assert approve(client, pending).status_code == 200
+    assert approve(client, pending).status_code == 409
+    assert approve(client, pending, review_version=current).status_code == 200
     assert version(client, pending) == current
     assert approve(client, pending, review_version=current, confirmed_classes=[]).status_code == 200
     assert profile(d).car_class == profile(d).car_classes_available == "economy"
