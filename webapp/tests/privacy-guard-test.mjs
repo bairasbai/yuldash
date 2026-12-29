@@ -131,5 +131,6 @@ check(
   mute.join(", ")
 );
 
+if (bad === 0) await import("./taxi-presence-publication-test.mjs");
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);

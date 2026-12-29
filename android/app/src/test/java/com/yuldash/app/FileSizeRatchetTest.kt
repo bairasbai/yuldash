@@ -39,7 +39,7 @@ class FileSizeRatchetTest {
         "AccessibilityScreens.kt" to 2020,   // 13.10.2026: +1 — импорт withResumed для того же фикса микрофона
         "TaxiTripScreen.kt" to 1629,
         "FairnessScreens.kt" to 1612,   // 14.10.2026: +1 — initialType у FileIncidentDialog (разбор «Пассажир не вышел» сразу с типом)
-        "LoginScreen.kt" to 1330,
+        "LoginScreen.kt" to 1241,
         "TaxiDocsScreens.kt" to 1200,
         "SosVerifyScreens.kt" to 1111,   // 23.10.2026: −20 — карточки итога сигнала уехали в SosSignalResult.kt; −135 — место для SOS (свежесть, разрешение, GPS) уехало в SosLocation.kt; потолок опущен
         "CreateRideScreen.kt" to 1173,   // 31.10.2026: +6 — RS-02 В: проводка цен остановок после честного выноса (хранилище/редактор/деление по расстоянию — CreateRideStops.kt); 14.10.2026: +9 — состояние и проводка опций мест (карточка — SeatOptions.kt)

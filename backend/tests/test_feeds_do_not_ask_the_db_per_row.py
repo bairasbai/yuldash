@@ -13,8 +13,10 @@
 """
 from __future__ import annotations
 
+from contextvars import Context, ContextVar
+
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlmodel import Session
 
 from app.db import engine
@@ -28,23 +30,37 @@ ALLOWED_GROWTH = 3
 
 
 class _Counter:
-    """Считает обращения к базе за время запроса."""
+    """Считает SQL текущего запроса, включая работу в воркере ASGI."""
 
     def __init__(self) -> None:
         self.n = 0
+        self._active = ContextVar("count_request_sql", default=False)
 
     def __enter__(self):
         @event.listens_for(engine, "before_cursor_execute")
         def _hook(conn, cursor, statement, params, context, executemany):
-            self.n += 1
+            if self._active.get():
+                self.n += 1
 
         self._hook = _hook
         self.n = 0
+        self._token = self._active.set(True)
         return self
 
     def __exit__(self, *exc):
-        event.remove(engine, "before_cursor_execute", self._hook)
-        return False
+        try:
+            event.remove(engine, "before_cursor_execute", self._hook)
+        finally:
+            self._active.reset(self._token)
+
+
+def test_счётчик_не_включает_sql_из_другого_контекста():
+    with engine.connect() as connection, _Counter() as counter:
+        statement = text("SELECT 1")
+        Context().run(connection.execute, statement)
+        assert counter.n == 0
+        connection.execute(statement)
+        assert counter.n == 1
 
 
 def _cost(client, url: str, who=None) -> tuple[int, int]:
@@ -54,6 +70,7 @@ def _cost(client, url: str, who=None) -> tuple[int, int]:
         r = client.get(url, headers=headers)
         assert r.status_code == 200, r.text
         body = r.json()
+    assert c.n > 0, f"{url}: замер не увидел запросов приложения"
     if isinstance(body, list):
         rows = len(body)
     elif isinstance(body, dict) and isinstance(body.get("items"), list):
@@ -135,9 +152,11 @@ def test_список_переписок_не_растёт_по_диалогам
         r = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id, "seats": 1})
         assert r.status_code == 200, r.text
         booking_id = r.json()["id"]
-        client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"])
-        client.post(f"/bookings/{booking_id}/messages", headers=passenger["auth"],
-                    json={"text": f"еду {i}"})
+        confirmed = client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"])
+        assert confirmed.status_code == 200, confirmed.text
+        message = client.post(f"/bookings/{booking_id}/messages", headers=passenger["auth"],
+                              json={"text": f"еду {i}"})
+        assert message.status_code == 200, message.text
         if i == 0:
             baseline = _cost(client, "/conversations", driver)
 

@@ -46,6 +46,89 @@ class BookingCommandApiTest {
     private fun generation() = ApiClient.queueSessionGeneration()
     private suspend fun slot() = BookingCommandApi.savedBookingCommands(generation()).getOrThrow().single()
 
+    @Test fun coldLookupOnlyReturnsAnActiveBookingForTheRequestedRide() = runBlocking {
+        server.enqueue(MockResponse().setBody("""[
+            {"id":40,"ride_id":73,"status":"cancelled"},
+            {"id":41,"ride_id":74,"status":"confirmed"},
+            {"id":42,"ride_id":73,"status":"confirmed"},
+            {"id":43,"ride_id":73,"status":"done"}
+        ]""".trimIndent()))
+        val active = BookingCommandApi.findActiveBooking(73, generation()).getOrThrow()
+        assertEquals(BookingCreatedDto(42, "confirmed"), active)
+        assertEquals("/me", request().path)
+        val lookup = request()
+        assertEquals("GET", lookup.method)
+        assertEquals("/bookings/mine", lookup.path)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun incompleteBookingLookupBlocksSubmissionUntilTheReadCanBeRetried() = runBlocking {
+        server.enqueue(MockResponse().setHeader("X-Yuldash-Partial", "1").setBody("[]"))
+        val state = BookingRecoveryState(generation(), 73)
+        state.refresh { true }
+        assertTrue(state.lookupFailed)
+        assertFalse(state.canSubmit)
+        assertNull(state.knownBooking)
+        assertEquals("/me", request().path)
+        assertEquals("/bookings/mine", request().path)
+
+        val invalidResponses = listOf(
+            MockResponse().setHeader("X-Yuldash-Partial", "1").setBody("""{"items":[]}"""),
+            MockResponse().setBody("""{"items":null}"""),
+            MockResponse().setBody("""[{"id":42,"ride_id":73}]"""),
+            MockResponse().setBody("""[{"id":42,"status":"confirmed"}]"""),
+            MockResponse().setBody("""[{"id":42,"ride_id":73.5,"status":"confirmed"}]"""),
+            MockResponse().setBody("""[{"id":42.5,"ride_id":73,"status":"confirmed"}]"""),
+            MockResponse().setBody("""[{"id":42,"ride_id":73,"status":"unexpected"}]"""),
+        )
+        invalidResponses.forEach { reply ->
+            server.enqueue(reply)
+            state.refresh { true }
+            assertTrue(state.lookupFailed)
+            assertFalse(state.canSubmit)
+            assertEquals("/bookings/mine", request().path)
+        }
+
+        server.enqueue(MockResponse().setBody("""[
+            {"id":40,"ride_id":73,"status":"cancelled"},
+            {"id":41,"ride_id":73,"status":"done"}
+        ]""".trimIndent()))
+        state.refresh { true }
+        assertFalse(state.lookupFailed)
+        assertTrue(state.canSubmit)
+        assertNull(state.knownBooking)
+        assertEquals("/bookings/mine", request().path)
+        assertEquals(3 + invalidResponses.size, server.requestCount)
+    }
+
+    @Test fun activeBookingLookupCannotFinishForAReplacedAccount() = runBlocking {
+        assertTrue(BookingCommandApi.savedBookingCommands(generation()).getOrThrow().isEmpty())
+        assertEquals("/me", request().path)
+        val captured = generation()
+        val release = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path != "/bookings/mine") return MockResponse().setResponseCode(500)
+                check(release.await(5, TimeUnit.SECONDS))
+                return MockResponse().setBody("""[{"id":42,"ride_id":73,"status":"confirmed"}]""")
+            }
+        }
+        val result = async(Dispatchers.IO) { BookingCommandApi.findActiveBooking(73, captured) }
+        try {
+            assertEquals("/bookings/mine", request().path)
+            ApiClient.saveToken(other)
+        } finally { release.countDown() }
+        assertTrue(result.await().isFailure)
+        assertEquals(other, ApiClient.currentToken())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun malformedPreparedRetryReturnsFailureWithoutSending() = runBlocking {
+        val result = BookingCommandApi.repeatPrepared(73, "{", generation(), "synthetic")
+        assertEquals(CommandIntent.Problem.Storage, (result.exceptionOrNull() as CommandIntent.Failure).problem)
+        assertEquals(0, server.requestCount)
+    }
+
     @Test fun forAnotherDoesNotSendBookingToAnOldServer() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(404))
         val failure = ApiClient.bookWithStatus(73, 1, travelerName = "Айгөл").exceptionOrNull() as CommandIntent.Failure

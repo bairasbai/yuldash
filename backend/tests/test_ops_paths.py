@@ -172,7 +172,11 @@ def test_сводка_уходит_один_раз_в_сутки(client, monkeyp
 
     sent = []
     monkeypatch.setattr(settings, "daily_digest_enabled", True, raising=False)
-    monkeypatch.setattr(digest, "daily_digest", lambda s, d: sent.append(d))
+    def accept(text):
+        sent.append(text)
+        return digest.AdminTelegramDelivery.ACCEPTED
+
+    monkeypatch.setattr(digest, "notify_admin_telegram_result", accept)
     monkeypatch.setattr(digest, "_memo_sent_day", None, raising=False)
     # Время в базе — UTC, а порог часа считается по местному (Уфа = UTC+5).
     # 17:00 UTC = 22:00 в Сибае: день кончился, итоги подводить пора.
@@ -212,7 +216,7 @@ def test_чужой_воркер_уже_отправил_сводку(client, mo
 
     sent = []
     monkeypatch.setattr(settings, "daily_digest_enabled", True, raising=False)
-    monkeypatch.setattr(digest, "daily_digest", lambda s, d: sent.append(d))
+    monkeypatch.setattr(digest, "notify_admin_telegram_result", sent.append)
     monkeypatch.setattr(digest, "_memo_sent_day", None, raising=False)
     day = date(2026, 8, 3)
     with Session(engine) as s:

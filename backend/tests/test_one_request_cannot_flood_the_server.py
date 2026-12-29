@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 
 import pytest
 
@@ -37,6 +38,29 @@ def test_непомерный_запрос_отбивается_сразу(clien
         "десяток таких параллельно поднимает память сервера втрое и подвешивает его"
     )
     assert "ru" in r.text and "ba" in r.text, f"отказ не на двух языках: {r.text[:120]}"
+
+
+
+@pytest.mark.parametrize("prefix", ["/size-check", "/upload/size-check"])
+def test_отказ_по_размеру_не_записывает_адрес(client, caplog, prefix):
+    marker = "synthetic-path-value"
+    path = f"{prefix}/{marker}"
+    limit = _limit_for(path)
+    size = limit + 1
+    with caplog.at_level(logging.WARNING, logger="yuldash"):
+        response = client.post(path, headers={"Content-Length": str(size)})
+
+    assert response.status_code == 413
+    assert set(response.json()["detail"]) == {"ru", "ba"}
+    records = [
+        record for record in caplog.records
+        if record.name == "yuldash" and record.msg.startswith("[BODY]")
+    ]
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelno == logging.WARNING
+    assert marker not in record.getMessage()
+    assert record.args == (size, limit)
 
 
 def test_обычный_вход_работает(client):

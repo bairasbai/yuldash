@@ -53,7 +53,10 @@ class FileStatusCliTest(unittest.TestCase):
         self.git("commit", "--quiet", "-m", "base")
 
     def git(self, *args):
-        return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout
+        result = subprocess.run(
+            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True, timeout=15
+        )
+        return result.stdout
 
     def put(self, path, data):
         target = self.root / path
@@ -65,9 +68,11 @@ class FileStatusCliTest(unittest.TestCase):
         env = {**os.environ, "AUDIT_PYTHON": sys.executable}
         env.pop("DATABASE_URL", None)
         proc = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args],
-                              capture_output=True, text=True, encoding="utf-8", env=env)
+                              capture_output=True, text=True, encoding="utf-8", env=env, timeout=60)
         if ok:
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        else:
+            self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         return proc
 
     def registry(self):

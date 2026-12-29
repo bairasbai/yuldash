@@ -46,7 +46,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -129,8 +128,6 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Phone
-import androidx.compose.material.icons.filled.PhoneLocked
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Pin
 import androidx.compose.material.icons.filled.QuestionMark
@@ -163,7 +160,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -182,6 +178,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -395,6 +392,11 @@ internal fun LoginScreen(
     }
 }
 
+// В этих слотах остаются только пустые значения. Если Android вернул старый
+// ввод, форма начинает с безопасного значения и не показывает прежний текст.
+private val LoginPrivateTextSaver = Saver<String, String>(save = { "" }, restore = { "" })
+private val LoginSmsStepSaver = Saver<Int, Int>(save = { 0 }, restore = { 0 })
+
 // «Умная» обёртка формы входа: держит стейт (step/phone/code/name/loading/error/tgMode/needPhone),
 // ходит в ApiClient и открывает Telegram. Весь рендер — в чистом [LoginFormContent], который покрыт
 // тестами на JVM (Robolectric). Поведение 1:1 с прежней монолитной версией.
@@ -405,28 +407,52 @@ private fun LoginFormCard(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    // rememberSaveable: переживают смерть процесса. Главный кейс — юзер уходит в Telegram за кодом,
-    // ОС выгружает приложение; на возврате он остаётся на вводе кода (tgMode/tgRequestId/code), а не в начале входа.
-    var step by rememberSaveable { mutableStateOf(0) }            // 0 — ввод телефона, 1 — ввод кода
-    var phone by rememberSaveable { mutableStateOf("") }
-    var code by rememberSaveable { mutableStateOf("") }
+    // После восстановления SMS начинается с пустого номера. Telegram остаётся
+    // на вводе нового текста кода для текущего запроса (tgMode/tgRequestId).
+    var step by rememberSaveable(stateSaver = LoginSmsStepSaver) { mutableStateOf(0) }
+    var phone by rememberSaveable(stateSaver = LoginPrivateTextSaver) { mutableStateOf("") }
+    var code by rememberSaveable(stateSaver = LoginPrivateTextSaver) { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var methodsNotice by remember { mutableStateOf<String?>(null) }
+    var attemptRevision by remember { mutableIntStateOf(0) }
     var showPhone by rememberSaveable { mutableStateOf(false) }
     var tgMode by rememberSaveable { mutableStateOf(false) }      // true — ждём ввод кода из Telegram
     var tgRequestId by rememberSaveable { mutableStateOf("") }
-    var nameInput by rememberSaveable { mutableStateOf("") }       // имя при регистрации (необязательно)
+    var nameInput by rememberSaveable(stateSaver = LoginPrivateTextSaver) { mutableStateOf("") }
     var needPhone by rememberSaveable { mutableStateOf(false) }   // сервер требует номер (403 phone_required)
     var freshCodeRequired by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val errMethodsRefresh = appTextFor(currentLanguage, "Не получилось обновить способы входа. Проверь интернет и повтори.",
         "Инеү ысулдарын яңыртып булманы. Интернетты тикшер ҙә ҡабатла.")
+    fun resetInput() {
+        attemptRevision++
+        step = 0
+        code = ""
+        nameInput = ""
+        error = null
+    }
+
+    fun resetTelegramDetails() {
+        tgMode = false
+        tgRequestId = ""
+        needPhone = false
+        freshCodeRequired = false
+    }
+
     val methodsState = rememberLoginMethodsState(
-        onTelegramRemoved = { tgMode = false; needPhone = false },
-        onSmsRemoved = { showPhone = false; step = 0 },
+        onTelegramRemoved = {
+            resetTelegramDetails()
+            if (!showPhone) resetInput()
+        },
+        onSmsRemoved = {
+            if (showPhone) {
+                showPhone = false
+                resetInput()
+            }
+        },
     )
-    // Текст собирается при отрисовке, а не в момент сбоя: смена языка переводит и уже показанный баннер.
-    val shownError = error ?: (if (methodsState.error) errMethodsRefresh else null)
+    val shownError = error ?: methodsNotice ?: (if (methodsState.error) errMethodsRefresh else null)
 
     // Строки ошибок считаем здесь (в @Composable-контексте с currentLanguage) — колбэки получают готовый текст.
     val errEnterTgCode = appTextFor(currentLanguage, "Введи код из Telegram", "Telegram кодын индер")
@@ -447,12 +473,17 @@ private fun LoginFormCard(
     val errVerify = appTextFor(currentLanguage, "Не удалось проверить код. Попробуй ещё раз.", "Кодты тикшереп булманы. Тағы бер тапҡыр ҡара.")
     val errSaveLogin = appTextFor(currentLanguage, "Не удалось сохранить вход на телефоне. Получи новый код и попробуй ещё раз.", "Телефонда инеүҙе һаҡлап булманы. Яңы код ал да тағы инеп ҡара.")
 
+    fun clearAttempt() {
+        methodsNotice = null
+        resetInput()
+    }
+
     fun disabledMethod(e: Throwable): Boolean {
         if (!loginMethodDisabled(e)) return false
-        needPhone = false
-        error = serverSaid(e, errVerify)
-        tgMode = false
+        resetTelegramDetails()
         showPhone = false
+        resetInput()
+        methodsNotice = serverSaid(e, errVerify)
         methodsState.retry()
         return true
     }
@@ -477,25 +508,30 @@ private fun LoginFormCard(
         methods = methodsState.methods,
         methodsLoading = methodsState.loading,
         onMethodsRetry = methodsState.retry,
-        onErrorRetry = if (error == null && methodsState.error) methodsState.retry else null,
+        onErrorRetry = if (error == null && (methodsNotice != null || methodsState.error)) methodsState.retry else null,
         onPhoneChange = { phone = it; error = null },
         onCodeChange = { code = sanitizeLoginCodeInput(it); error = null },
         onNameChange = { nameInput = it.take(120) },
         // Главный вход через Telegram (экран выбора). Гард двойного тапа: `if (loading) return`.
         onTelegramStart = {
             if (!loading && "telegram" in methodsState.methods && TelegramLoginBot.name.isNotBlank()) {
-                    loading = true; error = null
+                    showPhone = false
+                    resetTelegramDetails()
+                    clearAttempt()
+                    loading = true
+                    val revision = attemptRevision
                     scope.launch {
-                        ApiClient.tgStart()
-                            .onSuccess { req ->
-                                loading = false
+                        val result = ApiClient.tgStart()
+                        loading = false
+                        if (revision != attemptRevision) return@launch
+                        result.onSuccess { req ->
                                 tgRequestId = req
                                 freshCodeRequired = false
                                 code = ""
                                 tgMode = true
                                 openTelegram("https://t.me/${TelegramLoginBot.name}?start=$req")
                             }
-                            .onFailure { loading = false; if (!disabledMethod(it)) error = errTgStart }
+                            .onFailure { if (!disabledMethod(it)) error = errTgStart }
                     }
             }
         },
@@ -505,6 +541,7 @@ private fun LoginFormCard(
                 if (freshCodeRequired) { error = errSaveLogin }
                 else if (!isLoginCodeValid(code)) { error = errEnterTgCode } else {
                     loading = true; error = null
+                    val revision = attemptRevision
                     scope.launch {
                         ApiClient.tgVerifySession(tgRequestId, code.trim())
                             .onSuccess { generation ->
@@ -515,6 +552,7 @@ private fun LoginFormCard(
                             }
                             .onFailure { e ->
                                 loading = false
+                                if (revision != attemptRevision) return@onFailure
                                 if (e is SessionPersistenceException) {
                                     needPhone = false
                                     freshCodeRequired = true
@@ -543,33 +581,45 @@ private fun LoginFormCard(
                 openTelegram("https://t.me/${TelegramLoginBot.name}")
             } else if (!loading) {
                 loading = true; error = null
+                val revision = attemptRevision
                 scope.launch {
-                    ApiClient.tgStart()
-                        .onSuccess { req ->
-                            loading = false
+                    val result = ApiClient.tgStart()
+                    loading = false
+                    if (revision != attemptRevision) return@launch
+                    result.onSuccess { req ->
                             tgRequestId = req
                             freshCodeRequired = false
                             code = ""
                             openTelegram("https://t.me/${TelegramLoginBot.name}?start=$req")
                         }
-                        .onFailure { loading = false; if (!disabledMethod(it)) error = errTgStart }
+                        .onFailure { if (!disabledMethod(it)) error = errTgStart }
                 }
             }
         },
-        onBackFromTg = { tgMode = false; code = ""; error = null; freshCodeRequired = false },
-        onToggleSmsForm = { showPhone = !showPhone },
-        onChangePhone = { step = 0; code = ""; error = null },
+        onBackFromTg = {
+            resetTelegramDetails()
+            clearAttempt()
+        },
+        onToggleSmsForm = {
+            showPhone = !showPhone
+            clearAttempt()
+        },
+        onChangePhone = ::clearAttempt,
         // SMS-кнопка «Получить код» / «Войти». Гарды двойного тапа и пустых полей — как в прежнем onClick.
         onSmsPrimary = {
             if (!loading && "sms" in methodsState.methods) {
                 error = null
+                methodsNotice = null
+                val revision = attemptRevision
                 if (step == 0) {
                     if (!isLoginPhoneValid(phone)) { error = errEnterPhone } else {
                         loading = true
                         scope.launch {
-                            ApiClient.requestCode(phone.trim())
-                                .onSuccess { loading = false; step = 1 }
-                                .onFailure { loading = false; if (!disabledMethod(it)) error = loginRequestErrorText(it, errSendFail) }
+                            val result = ApiClient.requestCode(phone.trim())
+                            loading = false
+                            if (revision != attemptRevision) return@launch
+                            result.onSuccess { step = 1 }
+                                .onFailure { if (!disabledMethod(it)) error = loginRequestErrorText(it, errSendFail) }
                         }
                     }
                 } else {
@@ -580,6 +630,7 @@ private fun LoginFormCard(
                                 .onSuccess { generation -> loading = false; onContinue(generation) }
                                 .onFailure { e ->
                                     loading = false
+                                    if (revision != attemptRevision) return@onFailure
                                     if (!disabledMethod(e)) error = when {
                                         e is SessionPersistenceException -> errSaveLogin
                                         e is ApiException && e.status == 400 -> errBadCode
@@ -748,6 +799,7 @@ internal fun LoginFormContent(
                 }
                 TextButton(
                     onClick = onBackFromTg,
+                    enabled = !loading,
                     modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp),
                 ) {
                     Text(appTextFor(currentLanguage, "Назад", "Кире"), color = CanonMuted, fontSize = LoginCaption)
@@ -833,7 +885,7 @@ internal fun LoginFormContent(
 
 /** Подпись под кнопкой на время запроса: видно, что процесс идёт, а не «кнопка сломалась». */
 @Composable
-private fun LoginLoadingHint(visible: Boolean, text: String) {
+internal fun LoginLoadingHint(visible: Boolean, text: String) {
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(tween(CanonMotion.QUICK)) + expandVertically(tween(CanonMotion.NORMAL, easing = EaseOutExpo)),
@@ -841,132 +893,6 @@ private fun LoginLoadingHint(visible: Boolean, text: String) {
     ) {
         Text(text, color = CanonMuted, fontSize = LoginCaption, lineHeight = 20.sp, textAlign = TextAlign.Center)
     }
-}
-
-/**
- * SMS-форма входа видна, когда этот способ разрешён сервером. Чистый рендер на
- * колбэках — вынесен из [LoginFormContent] в `ColumnScope`-extension, чтобы элементы раскладывались
- * в тот же родительский Column (тот же `spacedBy(16.dp)`, вёрстка 1:1). `internal` → тестируется на
- * JVM (Robolectric) НАПРЯМУЮ, минуя build-флаг, который в unit-сборке всегда false. Логика 1:1 с прежним
- * инлайн-блоком: разделитель, тумблер SMS-формы, поля телефона/имени/кода по [step], ошибка, primary-кнопка
- * (disabled при [loading] — гард двойного тапа; пустое поле ловит колбэк [onSmsPrimary]).
- */
-@Composable
-internal fun ColumnScope.LoginSmsSection(
-    currentLanguage: AppLanguage,
-    step: Int,
-    phone: String,
-    code: String,
-    name: String,
-    loading: Boolean,
-    error: String?,
-    showPhone: Boolean,
-    onPhoneChange: (String) -> Unit,
-    onCodeChange: (String) -> Unit,
-    onNameChange: (String) -> Unit,
-    onToggleSmsForm: () -> Unit,
-    onChangePhone: () -> Unit,
-    onSmsPrimary: () -> Unit,
-    showDivider: Boolean = true,
-) {
-    if (showDivider) LoginDivider(currentLanguage)
-    OutlinedButton(
-        onClick = onToggleSmsForm,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
-        shape = CanonItemShape,
-        border = BorderStroke(1.dp, CanonGreen2),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = CanonGreen2)
-    ) {
-        Icon(Icons.Default.Phone, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(24.dp))
-        Spacer(Modifier.width(16.dp))
-        Text(appTextFor(currentLanguage, "Войти по номеру телефона", "Телефон номеры аша инеү"), color = CanonGreen2, fontSize = LoginBody, lineHeight = 23.sp, fontWeight = FontWeight.Bold)
-    }
-    if (showPhone) {
-        Text(
-            text = if (step == 0) appTextFor(currentLanguage, "Номер будет скрыт до подтверждения брони.", "Телефон номеры бронь раҫланғанға тиклем йәшерелә.")
-            else appTextFor(currentLanguage, "Код отправлен на $phone", "Код $phone номерыңа ебәрелде"),
-            color = CanonMuted,
-            fontSize = LoginBody,
-            lineHeight = 23.sp
-        )
-        if (step == 0) {
-            OutlinedTextField(
-                value = phone,
-                onValueChange = onPhoneChange,
-                placeholder = { Text(appTextFor(currentLanguage, "Номер телефона", "Телефон номеры"), fontSize = LoginBody) },
-                leadingIcon = {
-                    Icon(Icons.Default.PhoneLocked, contentDescription = null, tint = CanonMuted)
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                textStyle = TextStyle(fontSize = LoginBody, color = CanonText),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 64.dp),
-                singleLine = true,
-                shape = CanonItemShape
-            )
-        } else {
-            OutlinedTextField(
-                value = name,
-                onValueChange = onNameChange,
-                placeholder = { Text(appTextFor(currentLanguage, "Твоё имя (необязательно)", "Исемең (мотлаҡ түгел)"), fontSize = LoginBody) },
-                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = CanonMuted) },
-                textStyle = TextStyle(fontSize = LoginBody, color = CanonText),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
-                singleLine = true,
-                shape = CanonItemShape
-            )
-            OutlinedTextField(
-                value = code,
-                onValueChange = onCodeChange,
-                placeholder = { Text(appTextFor(currentLanguage, "Код из SMS", "SMS коды"), fontSize = LoginBody) },
-                leadingIcon = {
-                    Icon(Icons.Default.Lock, contentDescription = null, tint = CanonMuted)
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                textStyle = TextStyle(fontSize = LoginTitle, fontWeight = FontWeight.Bold, letterSpacing = 6.sp, color = CanonText),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 72.dp),
-                singleLine = true,
-                shape = CanonItemShape
-            )
-            TextButton(onClick = onChangePhone, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(appTextFor(currentLanguage, "Изменить номер", "Номерҙы үҙгәртеү"), color = CanonGreen2, fontSize = LoginBody)
-            }
-        }
-        // Та же карточка ошибки, что и в Telegram-потоке: текст + «что делать» + «Повторить».
-        LoginErrorBanner(
-            currentLanguage = currentLanguage,
-            text = error,
-            onRetry = onSmsPrimary,
-        )
-        Button(
-            onClick = onSmsPrimary,
-            enabled = !loading,   // гард двойного тапа; пустое поле ловит колбэк (показывает ошибку) — поведение 1:1
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 64.dp)
-                .testTag(TAG_LOGIN_SMS_PRIMARY_BTN),
-            shape = CanonItemShape,
-            colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2)
-        ) {
-            if (loading) {
-                CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
-            } else {
-                Text(
-                    text = if (step == 0) appTextFor(currentLanguage, "Получить код", "Код алыу") else appTextFor(currentLanguage, "Войти", "Инеү"),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = LoginBody
-                )
-            }
-        }
-        LoginLoadingHint(
-            visible = loading,
-            text = if (step == 0) appTextFor(currentLanguage, "Отправляем код…", "Код ебәрәбеҙ…")
-            else appTextFor(currentLanguage, "Проверяем код…", "Кодты тикшерәбеҙ…"),
-        )
-    }   // конец if (showPhone)
 }
 
 @Composable

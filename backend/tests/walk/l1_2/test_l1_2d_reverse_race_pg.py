@@ -42,7 +42,7 @@ class _HoldsCommit(Session):
         super().commit()
 
 
-def _race(first, second):
+def _race(first, second, *, blocked_query="%commissiondebt%"):
     """`first(session)` пишет и держит коммит; `second()` пишет тот же долг и должна встать за лок."""
     holds, may_commit, first_pid, first_err = threading.Event(), threading.Event(), {}, {}
 
@@ -77,8 +77,8 @@ def _race(first, second):
         while time.monotonic() < deadline and t2.is_alive():
             rows = observer.execute(text(
                 "SELECT pg_blocking_pids(pid) AS blockers FROM pg_stat_activity "
-                "WHERE lower(query) LIKE '%commissiondebt%' AND wait_event_type = 'Lock'"
-            )).mappings().all()
+                "WHERE lower(query) LIKE :blocked_query AND wait_event_type = 'Lock'"
+            ), {"blocked_query": blocked_query}).mappings().all()
             if any(first_pid["pid"] in r["blockers"] for r in rows):
                 confirmed = True
                 break

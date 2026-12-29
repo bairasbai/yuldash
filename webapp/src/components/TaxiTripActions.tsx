@@ -25,7 +25,6 @@ import {
   imComing,
   previewDestination,
   previewWaypoints,
-  setPaymentMethod,
   setWaypoints,
   waitForDriver,
   isPassengerOrderSnapshot,
@@ -38,6 +37,7 @@ import { roadsideHelpOrder, winterCheckOrder, winterCheckOrderOk } from "../api/
 import { geocode } from "../api/discovery";
 import { serverMs } from "../utils/serverTime";
 import { taxiRequest } from "../utils/taxiRequest";
+import { useTaxiPaymentChange } from "../utils/useTaxiPaymentChange";
 import {
   forgetWinterCheck,
   rememberWinterCheck,
@@ -555,29 +555,25 @@ const PAY_LABELS: Record<PaymentMethod, { ru: string; ba: string }> = {
 function PayMethod({ order, onDone }: { order: InstantOrder; onDone: () => void }) {
   const { appText } = useLang();
   const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useBusy();
-  const [note, setNote] = useState("");
-  const current = (order.payment_method || "negotiate") as PaymentMethod;
+  const payment = useTaxiPaymentChange(order.id, order);
+  const current = payment.current;
+  const busy = payment.sending !== null;
 
-  async function pick(m: PaymentMethod) {
-    if (busy || m === current) {
+  async function pick(method: PaymentMethod) {
+    if (method === current && !busy && !payment.uncertain) {
       setOpen(false);
       return;
     }
-    setBusy(true);
-    setNote("");
-    try {
-      await setPaymentMethod(order.id, m);
+    if (await payment.choose(method) && payment.canApply()) {
       setOpen(false);
       onDone();
-    } catch (e) {
-      setNote(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не сохранилось. Попробуй ещё раз.", "Һаҡланманы. Тағы ҡабатла.")
-      );
-    } finally {
-      setBusy(false);
+    }
+  }
+
+  async function verify() {
+    if (await payment.verify() && payment.canApply()) {
+      setOpen(false);
+      onDone();
     }
   }
 
@@ -586,10 +582,9 @@ function PayMethod({ order, onDone }: { order: InstantOrder; onDone: () => void 
       <>
         <button type="button" className="btn-soft trip-btn" onClick={() => setOpen(true)}>
           <IconWallet size={18} />{" "}
-          {appText(
-            `Расчёт: ${PAY_LABELS[current]?.ru ?? PAY_LABELS.negotiate.ru}`,
-            `Түләү: ${PAY_LABELS[current]?.ba ?? PAY_LABELS.negotiate.ba}`
-          )}
+          {current
+            ? appText(`Расчёт: ${PAY_LABELS[current].ru}`, `Түләү: ${PAY_LABELS[current].ba}`)
+            : appText("Расчёт: уточнить", "Түләү: асыҡларға")}
         </button>
         {order.payment_ack_overdue && (
           <div className="notice notice--warn" role="status">
@@ -620,15 +615,28 @@ function PayMethod({ order, onDone }: { order: InstantOrder; onDone: () => void 
           type="button"
           className={m === current ? "btn-primary" : "btn-soft"}
           style={{ width: "100%", marginBottom: 8 }}
-          disabled={busy}
+          disabled={busy || payment.uncertain}
+          aria-pressed={m === current}
           onClick={() => void pick(m)}
         >
           {appText(PAY_LABELS[m].ru, PAY_LABELS[m].ba)}
         </button>
       ))}
-      {note && (
-        <div className="notice" role="status">
-          {note}
+      {payment.uncertain && (
+        <>
+          <div className="notice notice--warn" role="alert">
+            {appText("Способ оплаты мог измениться. Проверь заказ.", "Түләү ысулы үҙгәргән булыуы мөмкин. Заказды тикшер.")}
+          </div>
+          <button type="button" className="btn-primary trip-btn" onClick={() => void verify()} disabled={payment.checking}>
+            {payment.checking
+              ? appText("Проверяем заказ…", "Заказды тикшерәбеҙ…")
+              : appText("Проверить способ оплаты", "Түләү ысулын тикшерергә")}
+          </button>
+        </>
+      )}
+      {payment.rejected && (
+        <div className="notice" role="alert">
+          {payment.message ?? appText("Не получилось изменить способ оплаты", "Түләү ысулын үҙгәртеп булманы")}
         </div>
       )}
       <button type="button" className="btn-ghost" onClick={() => setOpen(false)} disabled={busy}>
@@ -1059,7 +1067,7 @@ export default function TaxiTripActions({
 
       {(onboard || enRoute) && <ChangeDestination key={"to" + routeKey} order={order} onDone={onChanged} />}
       {(onboard || enRoute) && <Stops key={"stops" + routeKey} order={order} onDone={onChanged} />}
-      <PayMethod order={order} onDone={onChanged} />
+      <PayMethod key={order.id} order={order} onDone={onChanged} />
       {onboard && <RoadsideButton orderId={order.id} />}
     </div>
   );

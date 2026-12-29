@@ -38,8 +38,14 @@ def tg(monkeypatch):
     monkeypatch.setattr(family_router, "send_text", lambda phone, text: None)
     monkeypatch.setattr(services, "notify_admin_telegram", lambda text, reply_markup=None: caught.append(text) or True)
     monkeypatch.setattr(account, "_run_in_background", lambda fn: fn())
-    account._duty_pinged.clear()
+    monkeypatch.setattr(account, "_duty_pinged", {})
     return caught
+
+
+def _book_seat(client, passenger, ride_id):
+    response = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id, "seats": 1})
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
 
 
 # ═══════════════════════ 1. Предел 30 дней ═══════════════════════
@@ -48,10 +54,11 @@ def _in_transit_with_review(client, user_factory, tag, *, days_ago):
     """Водитель, пассажир в машине, водитель снял бронь; пассажир открыл спор. Отмена — `days_ago` дней назад."""
     driver = user_factory(f"Предел {tag} водитель", role=UserRole.driver)
     pax = user_factory(f"Предел {tag} пассажир")
-    ride = client.post("/rides", headers=driver["auth"], json={
-        "from_city": "Сибай", "to_city": "Уфа", "price": 500, "seats_total": 3,
-        "depart_at": (utcnow() + timedelta(minutes=10)).isoformat() + "+00:00"}).json()
-    bid = client.post("/bookings", headers=pax["auth"], json={"ride_id": ride["id"], "seats": 1}).json()["id"]
+    ride_id = _ride(
+        client, driver, from_city="Сибай", to_city="Уфа", price=500,
+        depart_at=(utcnow() + timedelta(minutes=10)).isoformat() + "+00:00",
+    )
+    bid = _book_seat(client, pax, ride_id)
     assert client.post(f"/bookings/{bid}/confirm", headers=driver["auth"]).status_code == 200
     assert client.post(f"/bookings/{bid}/driver-status", headers=driver["auth"], json={"status": "boarded"}).status_code == 200
     assert client.post(f"/bookings/{bid}/cancel", headers=driver["auth"], json={"reason": "other"}).status_code == 200
@@ -63,11 +70,11 @@ def _in_transit_with_review(client, user_factory, tag, *, days_ago):
         s.add(Incident(booking_id=bid, reporter_id=pax["id"], respondent_id=driver["id"], type="unsafe",
                        reporter_role="passenger"))
         s.commit()
-    return driver, pax, ride, bid
+    return driver, pax, bid
 
 
 def test_разбор_держит_удаление_до_30_дней_и_называет_крайний_срок(client, user_factory, tg):
-    driver, pax, ride, bid = _in_transit_with_review(client, user_factory, "10дней", days_ago=10)
+    driver, pax, bid = _in_transit_with_review(client, user_factory, "10дней", days_ago=10)
     r = client.post("/me/delete", headers=driver["auth"])
     assert r.status_code == 409, r.text
     d = r.json()["detail"]
@@ -83,7 +90,7 @@ def test_разбор_держит_удаление_до_30_дней_и_назы
 
 
 def test_после_30_дней_открытый_разбор_не_держит_а_дежурный_узнаёт(client, user_factory, tg):
-    driver, pax, ride, bid = _in_transit_with_review(client, user_factory, "31день", days_ago=31)
+    driver, pax, bid = _in_transit_with_review(client, user_factory, "31день", days_ago=31)
     r = client.post("/me/delete", headers=driver["auth"])
     assert r.status_code == 200, r.text
     with Session(engine) as s:
@@ -98,12 +105,13 @@ def test_после_30_дней_открытый_разбор_не_держит_
 
 def test_старый_разбор_не_держит_а_свежий_держит(client, user_factory, tg):
     """Две отмены в пути у одного водителя: разбор по старой (за пределом) не держит, по свежей — держит."""
-    driver, pax, ride, old_bid = _in_transit_with_review(client, user_factory, "две", days_ago=40)
+    driver, pax, old_bid = _in_transit_with_review(client, user_factory, "две", days_ago=40)
     pax2 = user_factory("Предел две пассажир-2")
-    ride2 = client.post("/rides", headers=driver["auth"], json={
-        "from_city": "Уфа", "to_city": "Сибай", "price": 500, "seats_total": 3,
-        "depart_at": (utcnow() + timedelta(minutes=20)).isoformat() + "+00:00"}).json()
-    bid2 = client.post("/bookings", headers=pax2["auth"], json={"ride_id": ride2["id"], "seats": 1}).json()["id"]
+    ride2_id = _ride(
+        client, driver, from_city="Уфа", to_city="Сибай", price=500,
+        depart_at=(utcnow() + timedelta(minutes=20)).isoformat() + "+00:00",
+    )
+    bid2 = _book_seat(client, pax2, ride2_id)
     assert client.post(f"/bookings/{bid2}/confirm", headers=driver["auth"]).status_code == 200
     assert client.post(f"/bookings/{bid2}/driver-status", headers=driver["auth"], json={"status": "boarded"}).status_code == 200
     assert client.post(f"/bookings/{bid2}/cancel", headers=driver["auth"], json={"reason": "other"}).status_code == 200
@@ -133,17 +141,18 @@ def test_старый_разбор_не_держит_а_свежий_держи�
 def test_не_позже_считается_по_всем_отменам_в_пути(client, user_factory, tg):
     """Спор по старой отмене (предел через минуту) и свежая отмена без разбора: «не позже» — по свежей,
     по ней жалобу ещё могут подать (итоговая приёмка 24.10)."""
-    driver, pax, ride, old_bid = _in_transit_with_review(client, user_factory, "непозже", days_ago=30)
+    driver, pax, old_bid = _in_transit_with_review(client, user_factory, "непозже", days_ago=30)
     with Session(engine) as s:   # предел старой — через минуту
         b = s.get(Booking, old_bid)
         b.cancelled_at = utcnow() - timedelta(days=30) + timedelta(minutes=1)
         s.add(b)
         s.commit()
     pax2 = user_factory("Предел непозже пассажир-2")
-    ride2 = client.post("/rides", headers=driver["auth"], json={
-        "from_city": "Уфа", "to_city": "Сибай", "price": 500, "seats_total": 3,
-        "depart_at": (utcnow() + timedelta(minutes=20)).isoformat() + "+00:00"}).json()
-    bid2 = client.post("/bookings", headers=pax2["auth"], json={"ride_id": ride2["id"], "seats": 1}).json()["id"]
+    ride2_id = _ride(
+        client, driver, from_city="Уфа", to_city="Сибай", price=500,
+        depart_at=(utcnow() + timedelta(minutes=20)).isoformat() + "+00:00",
+    )
+    bid2 = _book_seat(client, pax2, ride2_id)
     assert client.post(f"/bookings/{bid2}/confirm", headers=driver["auth"]).status_code == 200
     assert client.post(f"/bookings/{bid2}/driver-status", headers=driver["auth"], json={"status": "boarded"}).status_code == 200
     assert client.post(f"/bookings/{bid2}/cancel", headers=driver["auth"], json={"reason": "other"}).status_code == 200
@@ -155,7 +164,7 @@ def test_не_позже_считается_по_всем_отменам_в_пу
 
 
 def test_минимум_шесть_часов_остаётся(client, user_factory, tg):
-    driver, pax, ride, bid = _in_transit_with_review(client, user_factory, "6ч", days_ago=0)
+    driver, pax, bid = _in_transit_with_review(client, user_factory, "6ч", days_ago=0)
     with Session(engine) as s:   # разбор закрыт, но окно 6 ч ещё идёт
         for inc in s.exec(select(Incident).where(Incident.booking_id == bid)).all():
             inc.status = "closed"
@@ -213,8 +222,9 @@ def разбор(client, user_factory):
     жалобщик = user_factory("БустПауза жалобщик")
     админ = user_factory("БустПауза админ", role=UserRole.admin)
     прошлый = _ride(client, водитель, comment="поездка с жалобой")
-    bid = client.post("/bookings", headers=жалобщик["auth"], json={"ride_id": прошлый, "seats": 1}).json()["id"]
-    client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    bid = _book_seat(client, жалобщик, прошлый)
+    confirmed = client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    assert confirmed.status_code == 200, confirmed.text
     return водитель, жалобщик, админ, bid
 
 

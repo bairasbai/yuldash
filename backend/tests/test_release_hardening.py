@@ -205,6 +205,7 @@ def test_instantorder_parcel_cleanup_financial_safe(client, user_factory):
     с долгом/рейтингом — остаются (финансы и репутацию бережём)."""
     from app import cleanup
     from app.models import Rating
+    from app.parcel_reassignment import ParcelCourierRelease
     uid = user_factory("CleanupOrders", role=UserRole.driver)["id"]
     old = utcnow() - timedelta(days=200)
     with Session(engine) as s:
@@ -218,6 +219,12 @@ def test_instantorder_parcel_cleanup_financial_safe(client, user_factory):
                                 commission_paid=True, created_at=old)
         s.add(p_del); s.add(p_keep); s.commit(); s.refresh(p_del); s.refresh(p_keep)
         s.add(Rating(parcel_id=p_keep.id, rater_id=uid, ratee_id=uid, stars=5))    # оценка → доставку бережём
+        for parcel in (p_del, p_keep):
+            s.add(ParcelCourierRelease(
+                parcel_id=parcel.id, source="legacy", released_at=old,
+                service_price_kop=9000, pickup_fee_kop=600, pickup_km=1.0,
+                waiting_sender_kop=0, waiting_receiver_kop=0,
+            ))
         s.commit()
         odel, okeep, pdel, pkeep = o_del.id, o_keep.id, p_del.id, p_keep.id
     cleanup.main()   # реальная чистка
@@ -226,3 +233,7 @@ def test_instantorder_parcel_cleanup_financial_safe(client, user_factory):
         assert s.get(InstantOrder, okeep) is not None    # с долгом — сохранён
         assert s.get(ParcelDelivery, pdel) is None       # без детей — вычищен
         assert s.get(ParcelDelivery, pkeep) is not None  # с оценкой — сохранён
+        archives = s.exec(select(ParcelCourierRelease.parcel_id).where(
+            ParcelCourierRelease.parcel_id.in_([pdel, pkeep]),
+        )).all()
+        assert archives == [pkeep]

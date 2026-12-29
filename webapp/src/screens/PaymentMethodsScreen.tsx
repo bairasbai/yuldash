@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { setPaymentMethod, type PaymentMethod } from "../api/instant";
+import type { PaymentMethod } from "../api/instant";
+import { useTaxiPaymentChange } from "../utils/useTaxiPaymentChange";
 import {
   PAY_METHODS_OPEN,
   PAY_METHODS_SOON,
@@ -32,49 +33,22 @@ export default function PaymentMethodsScreen() {
   const requestedOrderId = Number(search.get("orderId"));
   const queryOrderId = Number.isSafeInteger(requestedOrderId) && requestedOrderId > 0 ? requestedOrderId : 0;
   const orderId = queryOrderId || activeOrder?.id || 0;
-  const activeMethod = activeOrder?.payment_method;
-  const [current, setCurrent] = useState<PaymentMethod>(() =>
-    activeMethod === "cash" || activeMethod === "sbp" || activeMethod === "negotiate"
-      ? activeMethod
-      : rememberedPayMethod()
-  );
-  const [busy, setBusy] = useState<PaymentMethod | null>(null);
-  const [failed, setFailed] = useState<PaymentMethod | null>(null);
+  const payment = useTaxiPaymentChange(orderId, activeOrder?.id === orderId ? activeOrder : null);
+  const [localMethod, setLocalMethod] = useState<PaymentMethod>(rememberedPayMethod);
   const [wanted, setWanted] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (activeOrder?.id !== orderId) return;
-    if (activeMethod === "cash" || activeMethod === "sbp" || activeMethod === "negotiate") {
-      setCurrent(activeMethod);
-    }
-  }, [activeMethod, activeOrder?.id, orderId]);
+  const current = orderId ? payment.current : localMethod;
 
   async function choose(method: PaymentMethod) {
-    if (busy) return;
-    setFailed(null);
-    if (!orderId) {
-      rememberPayMethod(method);
-      setCurrent(method);
-      return;
-    }
-    setBusy(method);
-    try {
-      await setPaymentMethod(orderId, method);
-      rememberPayMethod(method);
-      setCurrent(method);
-    } catch {
-      setFailed(method);
-    } finally {
-      setBusy(null);
-    }
+    if (!payment.canApply()) return;
+    if (orderId && (!await payment.choose(method) || !payment.canApply())) return;
+    rememberPayMethod(method);
+    setLocalMethod(method);
   }
 
   function requestSoon(code: string) {
     setWanted(code);
     track(code === "card" ? "pay_wanted_card" : "pay_wanted_corporate");
   }
-
-  const failedLabel = PAY_METHODS_OPEN.find((method) => method.code === failed);
 
   return (
     <>
@@ -91,14 +65,14 @@ export default function PaymentMethodsScreen() {
         <div className="pay-methods-card">
           {PAY_METHODS_OPEN.map((method) => {
             const selected = current === method.code;
-            const loading = busy === method.code;
+            const loading = payment.sending === method.code;
             const subtitle = SUBTITLES[method.code];
             return (
               <button
                 key={method.code}
                 type="button"
                 className={"pay-method-row" + (selected ? " is-selected" : "")}
-                disabled={busy !== null}
+                disabled={payment.sending !== null || payment.uncertain}
                 onClick={() => choose(method.code)}
                 aria-pressed={selected}
               >
@@ -116,21 +90,31 @@ export default function PaymentMethodsScreen() {
         </div>
       </section>
 
-      {failed && failedLabel && (
+      {(payment.uncertain || payment.rejected) && (
         <section className="pay-method-failed" role="alert">
           <div>
-            <strong>{appText("Водитель об этом не знает", "Йөрөтөүсе быны белмәй")}</strong>
+            <strong>
+              {payment.uncertain
+                ? appText("Не удалось подтвердить изменение", "Үҙгәреште раҫлап булманы")
+                : appText("Не получилось изменить способ оплаты", "Түләү ысулын үҙгәртеп булманы")}
+            </strong>
             <p>
-              {appText(
-                `«${failedLabel.ru}» не дошло до сервера. Он ждёт прежнего расчёта.`,
-                `«${failedLabel.ba}» серверға барып етмәне. Ул элекке иҫәпләшеүҙе көтә.`
-              )}
+              {payment.uncertain
+                ? appText(
+                    "Способ оплаты мог измениться. Проверь заказ.",
+                    "Түләү ысулы үҙгәргән булыуы мөмкин. Заказды тикшер."
+                  )
+                : payment.message ?? appText("Выбери способ оплаты ещё раз.", "Түләү ысулын тағы бер тапҡыр һайла.")}
             </p>
           </div>
-          <button type="button" className="btn-soft" onClick={() => choose(failed)}>
-            {appText("Повторить", "Ҡабатларға")}
-          </button>
         </section>
+      )}
+      {payment.uncertain && (
+        <button type="button" className="btn-primary trip-btn" disabled={payment.checking} onClick={() => void payment.verify()}>
+          {payment.checking
+            ? appText("Проверяем заказ…", "Заказды тикшерәбеҙ…")
+            : appText("Проверить способ оплаты", "Түләү ысулын тикшерергә")}
+        </button>
       )}
 
       {current === "sbp" && (

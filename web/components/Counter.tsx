@@ -1,7 +1,7 @@
 "use client";
 
+import { usePrefersReducedMotion } from "./useIsMobile";
 import { useEffect, useRef, useState } from "react";
-import { useReducedMotion } from "framer-motion";
 import { useRevealOnce } from "./useRevealOnce";
 
 // Счётчик с count-up при появлении (0 → value). Уважает reduced-m.
@@ -18,7 +18,7 @@ export function Counter({
 }) {
   const ref = useRef<HTMLSpanElement>(null);
   const inView = useRevealOnce(ref, { margin: "-60px" });
-  const reduce = useReducedMotion();
+  const reduce = usePrefersReducedMotion();
   const [val, setVal] = useState(0);
 
   useEffect(() => {

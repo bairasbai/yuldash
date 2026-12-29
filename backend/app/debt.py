@@ -20,7 +20,7 @@
 from datetime import date, datetime, timedelta
 from typing import Optional
 
-from sqlalchemy import func, update
+from sqlalchemy import func, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -192,6 +192,10 @@ def _promo_comp_kop(session: Session, order_ids: list) -> int:
 WRITTEN_OFF_PREFIX = "Списан"
 
 
+def _fee_is_written_off(debt: CommissionDebt) -> bool:
+    return debt.status == DebtStatus.paid and (debt.note or "").startswith(WRITTEN_OFF_PREFIX)
+
+
 def fee_charged_kop(d: Optional[CommissionDebt]) -> int:
     """Сколько комиссии по этому долгу реально осталось на водителе, копейки.
 
@@ -205,7 +209,7 @@ def fee_charged_kop(d: Optional[CommissionDebt]) -> int:
     не долгом, а записью fee в кошельке. Спрятать её — значит завысить заработок."""
     if d is None:
         return 0
-    if d.status == DebtStatus.paid and (d.note or "").startswith(WRITTEN_OFF_PREFIX):
+    if _fee_is_written_off(d):
         return 0
     return max(int(d.amount_kop or 0), 0)
 
@@ -475,6 +479,9 @@ def driver_rides(session: Session, driver_id: int, limit: int = 100) -> dict:
             total_price += price_rub
             total_fee += fee_kop
             total_net += net_kop
+        fee_status = "none"
+        if d is not None:
+            fee_status = "void" if _fee_is_written_off(d) else getattr(d.status, "value", d.status)
         rides.append({
             "order_id": o.id,
             "done_at": o.done_at,
@@ -487,8 +494,7 @@ def driver_rides(session: Session, driver_id: int, limit: int = 100) -> dict:
             "paid": bool(o.paid),
             "unpaid_confirmed": не_заплатили,     # разбор признал: денег не было (волна 190)
             "payment_method": o.payment_method or "",
-            "fee_status": (d.status.value if d and hasattr(d.status, "value") else
-                           (d.status if d else "none")),
+            "fee_status": fee_status,
         })
     return {"rides": rides, "total_price": total_price, "total_fee_kop": total_fee,
             "total_net_kop": total_net}
@@ -912,6 +918,10 @@ def taxi_debt_snapshot_ids(payment) -> Optional[tuple[int, ...]]:
     return values
 
 
+def _lock_debt_driver(session: Session, driver_id: int) -> None:
+    session.exec(select(User).where(User.id == driver_id).with_for_update(key_share=True)).one_or_none()
+
+
 def settle_debt_from_wallet(session: Session, driver_id: Optional[int],
                             now: Optional[datetime] = None, *, commit: bool = True) -> int:
     """Погасить долг по комиссии тем, что уже лежит у водителя в кошельке. Возврат — копейки.
@@ -957,7 +967,7 @@ def settle_debt_from_wallet(session: Session, driver_id: Optional[int],
     # На SQLite `FOR UPDATE` — пустышка, и сценарием это правило не закрепить (он сериализует
     # запись сам). Поэтому в тестах проверяется ДОГОВОР: замок взят и взят ДО чтения баланса
     # (`tests/test_wallet_is_not_charged_twice.py`).
-    session.exec(select(User).where(User.id == driver_id).with_for_update(key_share=True)).one_or_none()
+    _lock_debt_driver(session, driver_id)
     balance = driver_balance(session, driver_id)
     if balance <= 0:
         return 0
@@ -1048,13 +1058,15 @@ def _unpaid(session: Session, driver_id: int) -> list[CommissionDebt]:
     ).all()
 
 
-def _pending(session: Session, driver_id: int) -> list[CommissionDebt]:
-    return session.exec(
-        select(CommissionDebt).where(
-            CommissionDebt.driver_id == driver_id,
-            CommissionDebt.status == DebtStatus.pending,
-        )
-    ).all()
+def _pending(session: Session, driver_id: int, *, lock: bool = False) -> list[CommissionDebt]:
+    statement = select(CommissionDebt).where(
+        CommissionDebt.driver_id == driver_id,
+        CommissionDebt.status == DebtStatus.pending,
+    )
+    if lock:
+        statement = statement.order_by(CommissionDebt.id).with_for_update()
+        statement = statement.execution_options(populate_existing=True)
+    return session.exec(statement).all()
 
 
 # Сколько дней «слово» водителя («Я оплатил») снимает блокировку такси БЕЗ подтверждения
@@ -1261,6 +1273,7 @@ def declare_paid(session: Session, driver_id: int) -> int:
     «простить» админа, он снова становился pending — висел на подтверждении, а «Отклонить»
     возвращал его в неоплаченные, и водитель платил второй раз. Двойной тап заодно тратил
     обещание дважды. Закрытое в этом окне в заявку не попадает; закрыто всё → DebtAlreadySettled."""
+    _lock_debt_driver(session, driver_id)
     ids = [d.id for d in _unpaid(session, driver_id)]
     if not ids:
         return 0
@@ -1320,6 +1333,51 @@ class DebtAlreadySettled(Exception):
     перевод по СБП, а потом оплатил тот же долг картой. Подтверждать или отклонять тут нечего,
     и админ должен это УВИДЕТЬ: деньги за эти долги пришли дважды (leaf-1.2c). Водителю —
     заявлять нечего, долг уже оплачен (leaf-1.2d)."""
+
+
+class DebtGroupChanged(Exception):
+    """Список долгов для подтверждения списания устарел."""
+
+
+def pending_forgiveness_group(
+    session: Session, debt_id: int, *, lock: bool = False,
+) -> tuple[int, list[CommissionDebt]]:
+    driver_id = session.exec(select(CommissionDebt.driver_id).where(CommissionDebt.id == debt_id)).first()
+    if driver_id is None:
+        raise DebtGroupChanged()
+    if lock:
+        # Тот же замок, что при заявлении: новые pending ждут завершения списания.
+        _lock_debt_driver(session, driver_id)
+    batch = sorted(_pending(session, driver_id, lock=lock), key=lambda debt: debt.id)
+    if not batch or batch[-1].id != debt_id:
+        raise DebtGroupChanged()
+    return driver_id, batch
+
+
+def admin_forgive_group(
+    session: Session, debt_id: int, expected_ids: list[int], expected_kop: int, reason: str,
+) -> int:
+    driver_id, batch = pending_forgiveness_group(session, debt_id, lock=True)
+    ids = [debt.id for debt in batch]
+    if ids != sorted(expected_ids) or sum(debt.amount_kop for debt in batch) != expected_kop:
+        raise DebtGroupChanged()
+    forgiven = session.execute(
+        update(CommissionDebt)
+        .where(
+            CommissionDebt.driver_id == driver_id,
+            CommissionDebt.status == DebtStatus.pending,
+            tuple_(CommissionDebt.id, CommissionDebt.amount_kop).in_(
+                [(debt.id, debt.amount_kop) for debt in batch]
+            ),
+        )
+        .values(status=DebtStatus.paid, confirmed_at=utcnow(), note=f"Списан админом: {reason}"[:300])
+        .returning(CommissionDebt.id)
+    ).scalars().all()
+    if sorted(forgiven) != ids:
+        session.rollback()
+        raise DebtGroupChanged()
+    session.commit()
+    return driver_id
 
 
 def _nothing_pending(debt: CommissionDebt) -> int:

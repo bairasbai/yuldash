@@ -104,15 +104,15 @@ function ClassRow({
   };
   const on = row.enabled && row.available;
 
-  /** Что написать под названием. Порядок важнее полноты: сначала то, что человек может сделать. */
+  /** Порядок причин задаёт каталог. */
   function subtitle() {
     if (!row.available) {
-      const codes = row.missing.slice(0, 2);
+      const codes = row.missing;
       if (codes.length === 0) return appText("Ждёт подтверждения модератора", "Модератор раҫлауын көтә");
       return codes
         .map((c) => {
-          const m = MISSING_TEXT[c];
-          return m ? appText(m.ru, m.ba) : c;
+          const reason = Object.prototype.hasOwnProperty.call(MISSING_TEXT, c) ? MISSING_TEXT[c] : undefined;
+          return reason ? appText(reason.ru, reason.ba) : appText("уточни требования у поддержки", "талаптарҙы ярҙам хеҙмәтенән асыҡла");
         })
         .join(" · ");
     }

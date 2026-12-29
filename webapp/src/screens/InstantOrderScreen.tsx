@@ -526,7 +526,13 @@ export function ComposeView({
   const [geoNote, setGeoNote] = useState("");
   const [category, setCategory] = useState<TaxiCategory>(draft?.category ?? "standard");
   const [quote, setQuote] = useState<{
-    input: EstimateInput; result: EstimateResult | null;
+    input: EstimateInput;
+    result: EstimateResult | null;
+    prices: ReadonlyMap<string, number> | null;
+  } | null>(null);
+  const [lastCatalog, setLastCatalog] = useState<{
+    route: EstimateInput;
+    prices: ReadonlyMap<string, number>;
   } | null>(null);
   const [quoteRetry, setQuoteRetry] = useState(0);
   const [changedQuote, setChangedQuote] = useState<EstimateInput | null>(null);
@@ -591,7 +597,7 @@ export function ComposeView({
   // поэтому старый ответ не виден даже до запуска эффекта (включая A → B → A).
   const scheduledMs = when === "later" && schedAt ? Date.parse(schedAt) : NaN;
   const scheduledAt = Number.isFinite(scheduledMs) && scheduledMs > Date.now() ? new Date(scheduledMs).toISOString() : undefined;
-  const quoteInput = useMemo<EstimateInput | null>(() => {
+  const quoteRoute = useMemo<EstimateInput | null>(() => {
     if (!from || !to || (when === "later" && !scheduledAt)) return null;
     return {
       from_lat: from.lat,
@@ -601,12 +607,27 @@ export function ComposeView({
       from_text: from.text,
       to_text: to.text,
       category,
-      ...(options.length ? { options } : {}),
       ...(stops.length ? { waypoints: stops.map(({ lat, lng, text }) => ({ lat, lng, text })) } : {}),
       ...(roundTrip ? { round_trip: true, return_wait_min: returnWaitMin } : {}),
       ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
     };
-  }, [from, to, category, options, stops, roundTrip, returnWaitMin, when, scheduledAt]);
+  }, [from, to, category, stops, roundTrip, returnWaitMin, when, scheduledAt, ownerGeneration]);
+  const quoteInput = useMemo<EstimateInput | null>(() => quoteRoute && {
+    ...quoteRoute,
+    ...(options.length ? { options } : {}),
+  }, [quoteRoute, options]);
+
+  useEffect(() => {
+    if (!scheduledAt || typeof window === "undefined") return;
+    let timer: number;
+    const expire = () => {
+      const remaining = scheduledMs - Date.now();
+      if (remaining <= 0) setSchedAt((current) => current === schedAt ? "" : current);
+      else timer = window.setTimeout(expire, Math.min(remaining, 2_147_483_647));
+    };
+    expire();
+    return () => window.clearTimeout(timer);
+  }, [scheduledAt, scheduledMs, schedAt]);
   const [pickupObservation, setPickupObservation] = useState<{
     input: typeof quoteInput;
     started: ReturnType<typeof startPickupObservation>;
@@ -636,32 +657,39 @@ export function ComposeView({
   }, [pickupObservation]);
 
 
-  const currentQuote = quote?.input === quoteInput ? quote : null;
+  const currentOwner = ownerGeneration === undefined || getSessionGeneration() === ownerGeneration;
+  const currentQuote = currentOwner && quote?.input === quoteInput ? quote : null;
   const estimate = currentQuote?.result ?? null;
   const payable = estimate?.price_with_discount ?? estimate?.price;
-  const estimating = !!quoteInput && !currentQuote;
+  const estimating = currentOwner && !!quoteInput && !currentQuote;
+  const optionPrices = estimate ? currentQuote?.prices ?? null
+    : currentOwner && lastCatalog?.route === quoteRoute ? lastCatalog.prices : null;
+  const canAddOption = !!optionPrices && (estimating || !!estimate);
 
   useEffect(() => {
-    if (!quoteInput) return;
+    if (!quoteInput || !quoteRoute || !currentOwner) return;
     let alive = true;
+    const stillCurrent = () => alive && (ownerGeneration === undefined || getSessionGeneration() === ownerGeneration);
     setError(null);
     const pickupStarted = startPickupObservation();
     instantEstimate(quoteInput)
       .then((result) => {
-        if (!alive) return;
+        if (!stillCurrent()) return;
         const amount = result?.price_with_discount ?? result?.price;
         if (!result || !Number.isSafeInteger(result.price) || !Number.isSafeInteger(amount)
           || amount < 0 || amount > result.price || !Number.isSafeInteger(amount * 100)
           || ((result.promo_discount_kop ?? 0) > 0 && result.price_with_discount == null)) {
           throw new Error("Missing taxi estimate price");
         }
-        setQuote({ input: quoteInput, result });
+        const prices = taxiOptionPrices(result.option_catalog);
+        setQuote({ input: quoteInput, result, prices });
+        setLastCatalog(prices ? { route: quoteRoute, prices } : null);
         setPickupObservation(result.options?.some(o => classPickupMinutes(o) !== null)
           ? { input: quoteInput, started: pickupStarted } : null);
       })
       .catch((e) => {
-        if (!alive) return;
-        setQuote({ input: quoteInput, result: null });
+        if (!stillCurrent()) return;
+        setQuote({ input: quoteInput, result: null, prices: null });
         setError(
           e instanceof ApiError && e.status === 404
             ? appText("Оценка появится после обновления сервиса.", "Баһалау яңыртыуҙан һуң күренәсәк.")
@@ -691,7 +719,9 @@ export function ComposeView({
 
   // «Подача уточняется» может быть частью успешного ответа; отсутствие цены — нет.
   const classClosed = (cat: TaxiCategory) => estimate?.options?.some(o => o.category === cat && o.open === false);
-  const canOrder = !!estimate && !classClosed(category) && !busy && (!roundTrip || estimate.round_trip_available === true);
+  const unavailableOption = !!estimate && options.some((code) => !currentQuote?.prices?.has(code));
+  const canOrder = !!estimate && !classClosed(category) && !busy && !unavailableOption
+    && (!roundTrip || estimate.round_trip_available === true);
 
   async function order() {
     if (!canOrder || !quoteInput || payable == null || submitting.current) return;
@@ -1092,14 +1122,17 @@ export function ComposeView({
       {to && (
         <TaxiOptions
           selected={options}
-          prices={Object.fromEntries(
-            (estimate?.option_catalog ?? []).map((o) => [o.code, o.price])
-          )}
-          onToggle={(code) =>
-            setOptions((prev) =>
-              prev.includes(code) ? prev.filter((x) => x !== code) : [...prev, code]
-            )
-          }
+          prices={optionPrices}
+          estimating={estimating}
+          canAdd={canAddOption}
+          busy={busy}
+          onToggle={(code) => {
+            if (busy || (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration)) return;
+            setOptions((previous) => {
+              if (previous.includes(code)) return previous.filter((item) => item !== code);
+              return canAddOption && optionPrices?.has(code) ? [...previous, code] : previous;
+            });
+          }}
         />
       )}
       {/* Чем рассчитаемся — до заказа, а не на высадке. Водитель увидит выбор сразу. */}
@@ -1274,6 +1307,10 @@ export function ComposeView({
                   "Хаҡ үҙгәрҙе. Яңы сумманы тикшер ҙә «Заказ итеү»гә тағы баҫ.")}
               </div>}
               {error && <div className="auth__error" role="alert">{error}</div>}
+              {unavailableOption && <div className="auth__error" role="status">
+                {appText("Сними недоступную опцию в разделе «Что нужно в салоне».",
+                  "Мөмкин булмаған өҫтәмәне «Салонда нимә кәрәк» бүлегендә алып ташла.")}
+              </div>}
               {currentQuote?.result === null && (
                 <button type="button" className="btn-soft" onClick={() => {
                   setQuote(null);
@@ -1320,6 +1357,19 @@ export function ComposeView({
       />
     </>
   );
+}
+
+function taxiOptionPrices(catalog: EstimateResult["option_catalog"]): ReadonlyMap<string, number> | null {
+  if (!Array.isArray(catalog)) return null;
+  const prices = new Map<string, number>();
+  for (const item of catalog) {
+    if (!item || typeof item.code !== "string" || !item.code.trim() || prices.has(item.code)
+      || !Number.isSafeInteger(item.price) || item.price < 0 || !Number.isSafeInteger(item.price * 100)) {
+      return null;
+    }
+    prices.set(item.code, item.price);
+  }
+  return prices;
 }
 
 // ----------------------------- Выбор точки Б -----------------------------
