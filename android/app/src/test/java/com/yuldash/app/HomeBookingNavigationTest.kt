@@ -116,7 +116,7 @@ class HomeBookingNavigationTest {
                     if (passengerId == 12) {
                         if (path.startsWith("/bookings/42/") || path.startsWith("/trips/42/"))
                             return json("{}", 403)
-                        if (path == "/bookings/mine") return json("""{"items":[]}""")
+                        if (path == "/bookings/mine") return json("[]")
                     }
                     val isCreate = request.method == "POST" && path == createPath
                     val isCancel = request.method == "POST" && path == cancelPath
@@ -143,8 +143,9 @@ class HomeBookingNavigationTest {
                                 .put("ride_id", rideId).put("passenger_id", passengerId).put("status", status).toString()
                         }
                         path == "/bookings/46/details" -> """{"booking_id":46,"ride_id":9,"role":"passenger","status":"pending","from_city":"Баймак","to_city":"Сибай","depart_at":"2030-01-03T10:00:00+03:00","seats":1,"price":350,"contact_unlocked":false}"""
-                        path == "/bookings/mine" && accepted -> """{"items":[{"id":44,"ride_id":8,"status":"confirmed","seats":1,"price":900,"from_city":"Новый пункт А","to_city":"Новый пункт Б","driver_name":"Новый водитель"}]}"""
-                        path == "/bookings/mine" && existing -> """{"items":[{"id":42,"ride_id":7,"status":"$status","seats":1,"price":750,"from_city":"Пункт А","to_city":"Пункт Б","driver_name":"Тестовый водитель"}]}"""
+                        path == "/bookings/mine" && accepted -> """[{"id":44,"ride_id":8,"status":"confirmed","seats":1,"price":900,"from_city":"Новый пункт А","to_city":"Новый пункт Б","driver_name":"Новый водитель"}]"""
+                        path == "/bookings/mine" && existing -> """[{"id":42,"ride_id":7,"status":"$status","seats":1,"price":750,"from_city":"Пункт А","to_city":"Пункт Б","driver_name":"Тестовый водитель"}]"""
+                        path == "/bookings/mine" -> "[]"
                         path == "/requests/mine" && withResponses -> """{"items":[{"id":43,"from_city":"Новый пункт А","to_city":"Новый пункт Б","seats":1,"max_price":900,"status":"active","category":"regular"}]}"""
                         path == "/requests/43/responses" -> {
                             val response = JSONObject("""{"id":61,"driver_id":10,"driver_name":"Новый водитель","price":900,"current_price":900,"last_offer_by":"driver"}""")

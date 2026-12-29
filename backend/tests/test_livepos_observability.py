@@ -14,6 +14,9 @@
 """
 from __future__ import annotations
 
+from collections import Counter
+from types import SimpleNamespace
+
 import fakeredis
 import pytest
 
@@ -90,6 +93,44 @@ def test_сломанный_redis_не_роняет_поток(monkeypatch):
 def test_битые_данные_в_кэше_не_роняют_страницу(redis_on):
     redis_on.set("livepos:order:9", "это не json")
     assert livepos.livepos_get("order", 9) is None
+
+
+def test_cache_failure_diagnostics_are_aggregate_limited_and_private(monkeypatch, caplog):
+    class BrokenCache:
+        def fail(self, *args, **kwargs):
+            raise RuntimeError("fixture-cache-payload")
+
+        get = mget = set = delete = fail
+
+    clock = [10.0]
+    monkeypatch.setattr(livepos, "_redis", BrokenCache)
+    monkeypatch.setattr(livepos, "monotonic", lambda: clock[0], raising=False)
+    monkeypatch.setattr(livepos, "_next_failure_log", 0.0, raising=False)
+    monkeypatch.setattr(livepos, "_failure_counts", Counter(), raising=False)
+    session = SimpleNamespace(exec=lambda _query: SimpleNamespace(all=lambda: [98765]))
+    ride = SimpleNamespace(id=43210)
+
+    assert livepos.livepos_get("booking", 98765) is None
+    clock[0] = 69.0
+    livepos.livepos_set("booking", 98765, 0.0, 0.0)
+    livepos.livepos_clear("booking", 98765)
+    assert livepos.driver_points_for_ride(session, ride) == []
+    assert len(caplog.messages) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(livepos, "_redis", lambda: None)
+        assert livepos.livepos_get("booking", 98765) is None
+        assert livepos.driver_points_for_ride(session, ride) == []
+        livepos.livepos_set("booking", 98765, 0.0, 0.0)
+        livepos.livepos_clear("booking", 98765)
+    assert len(caplog.messages) == 1
+    clock[0] = 70.0
+    assert livepos.livepos_get("booking", 98765) is None
+
+    assert caplog.messages == [
+        "[LIVEPOS] cache failures reads=1 writes=0 deletes=0",
+        "[LIVEPOS] cache failures reads=2 writes=1 deletes=1",
+    ]
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 # ---------- Наблюдаемость ----------

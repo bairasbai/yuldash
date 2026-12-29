@@ -761,8 +761,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     Text(if (rideLinkUnavailable)
                         appText("Поездка удалена или доступ к ней закрыт.", "Сәфәр юйылған йәки уға инеү рөхсәте юҡ.")
                     else appText("Проверь сеть и попробуй снова.", "Селтәрҙе тикшереп ҡабатла."))
-                    if (linkRecovery?.slot != null || linkRecovery?.problem != null) {
-                        BookingRecoveryActions(checkNotNull(linkRecovery), busy = bookingInFlight,
+                    if (linkRecovery != null && linkRecovery.hasRecoveryDetails) {
+                        BookingRecoveryActions(linkRecovery, busy = bookingInFlight,
                             isCurrent = ::isPublicRecoveryCurrent, onOpen = { booking ->
                                 if (isPublicRecoveryCurrent()) {
                                     closeDisplayedFailure()

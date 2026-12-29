@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import timedelta
 
 import pytest
@@ -83,21 +85,26 @@ def _trip(client, user_factory, tag):
     return driver, pax, ride, bid
 
 
+def _separate_request(call, *, raise_server_exceptions=True):
+    with closing(TestClient(app, raise_server_exceptions=raise_server_exceptions)) as requester:
+        return call(requester)
+
+
 def _together(*calls):
     """Все запросы стартуют в один момент: барьер держит потоки до последнего."""
-    out = [None] * len(calls)
     barrier = threading.Barrier(len(calls))
 
-    def run(i, fn):
-        barrier.wait(timeout=10)
-        out[i] = fn()
+    def run(call):
+        with closing(TestClient(app)) as requester:
+            barrier.wait(timeout=10)
+            return call(requester)
 
-    threads = [threading.Thread(target=run, args=(i, fn)) for i, fn in enumerate(calls)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(30)
-    return out
+    with ThreadPoolExecutor(max_workers=len(calls)) as workers:
+        try:
+            replies = [workers.submit(run, call) for call in calls]
+            return [reply.result(timeout=30) for reply in replies]
+        finally:
+            barrier.abort()
 
 
 def _clear(spies):
@@ -110,8 +117,8 @@ def test_снять_поездку_и_сел_в_одну_секунду(client, 
     driver, pax, ride, bid = _trip(client, user_factory, f"сел{attempt}")
     _clear(spies)
     cancel, board = _together(
-        lambda: client.post(f"/rides/{ride['id']}/cancel", headers=driver["auth"]),
-        lambda: client.post(f"/bookings/{bid}/driver-status", headers=driver["auth"], json={"status": "boarded"}),
+        lambda requester: requester.post(f"/rides/{ride['id']}/cancel", headers=driver["auth"]),
+        lambda requester: requester.post(f"/bookings/{bid}/driver-status", headers=driver["auth"], json={"status": "boarded"}),
     )
     assert cancel.status_code == 200, cancel.text
     assert board.status_code in (200, 409), board.text
@@ -139,8 +146,8 @@ def test_снять_поездку_и_отменить_бронь_в_пути_р
                        json={"status": "boarded"}).status_code == 200
     _clear(spies)
     r1, r2 = _together(
-        lambda: client.post(f"/rides/{ride['id']}/cancel", headers=driver["auth"]),
-        lambda: client.post(f"/bookings/{bid}/cancel", headers=driver["auth"], json={"reason": "other"}),
+        lambda requester: requester.post(f"/rides/{ride['id']}/cancel", headers=driver["auth"]),
+        lambda requester: requester.post(f"/bookings/{bid}/cancel", headers=driver["auth"], json={"reason": "other"}),
     )
     assert r1.status_code == 200 and r2.status_code == 200, (r1.text, r2.text)
     titles = [t for u, t in spies["pushes"] if u == pax["id"]]
@@ -164,14 +171,16 @@ def test_медленный_шлюз_смс_не_переставляет_соо
             spies["sms"].append((phone, text))
 
     monkeypatch.setattr(family_router, "send_text", slow_gateway)
-    out = {}
-    board = threading.Thread(target=lambda: out.update(r=client.post(
-        f"/bookings/{bid}/driver-status", headers=driver["auth"], json={"status": "boarded"})))
-    board.start()
-    assert sending_sat.wait(10), "«сел в машину» так и не начали отправлять"
-    cancel = client.post(f"/rides/{ride['id']}/cancel", headers=driver["auth"])
-    board.join(30)
-    assert out["r"].status_code == 200 and cancel.status_code == 200, (out["r"].text, cancel.text)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        boarding = worker.submit(
+            _separate_request, lambda requester: requester.post(
+                f"/bookings/{bid}/driver-status", headers=driver["auth"], json={"status": "boarded"},
+            ),
+        )
+        assert sending_sat.wait(10), "«сел в машину» так и не начали отправлять"
+        cancel = client.post(f"/rides/{ride['id']}/cancel", headers=driver["auth"])
+        board = boarding.result(timeout=30)
+    assert board.status_code == 200 and cancel.status_code == 200, (board.text, cancel.text)
     to_mama = [t for p, t in spies["sms"] if p == MAMA]
     assert len(to_mama) == 2 and "сел в машину" in to_mama[0] and "отменили в пути" in to_mama[1], to_mama
 
@@ -201,14 +210,16 @@ def test_двойное_доехал_при_медленном_шлюзе_одн
 
     monkeypatch.setattr(family_router, "send_text", slow_gateway)
     arrived = {"status": "arrived"}
-    out = {}
-    first = threading.Thread(target=lambda: out.update(r=client.post(
-        f"/bookings/{bid}/trip-status", headers=pax["auth"], json=arrived)))
-    first.start()
-    assert sending.wait(10), "«доехал» так и не начали отправлять"
-    second = client.post(f"/bookings/{bid}/trip-status", headers=pax["auth"], json=arrived)
-    first.join(30)
-    assert out["r"].status_code == 200 and second.status_code == 200, (out["r"].text, second.text)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        arriving = worker.submit(
+            _separate_request, lambda requester: requester.post(
+                f"/bookings/{bid}/trip-status", headers=pax["auth"], json=arrived,
+            ),
+        )
+        assert sending.wait(10), "«доехал» так и не начали отправлять"
+        second = client.post(f"/bookings/{bid}/trip-status", headers=pax["auth"], json=arrived)
+        first = arriving.result(timeout=30)
+    assert first.status_code == 200 and second.status_code == 200, (first.text, second.text)
     assert len([t for p, t in spies["sms"] if p == MAMA and "доехал" in t]) == 1, spies["sms"]
 
 
@@ -228,32 +239,42 @@ def test_снять_поездку_пока_отзывают_ссылку_сес
     bid2 = client.post("/bookings", headers=other["auth"], json={"ride_id": ride["id"], "seats": 1}).json()["id"]
     assert client.post(f"/bookings/{bid2}/confirm", headers=driver["auth"]).status_code == 200
     _clear(spies)
-    api = TestClient(app, raise_server_exceptions=False)     # 500 — ответом, а не исключением теста
-    state = {"thread": None, "tid": None, "revoke": None}
+    pending_revoke = None
+    cancel_thread = None
+    revoked = None
 
     def slow_gateway(phone, text):
+        nonlocal pending_revoke, cancel_thread
         with spies["lock"]:
             spies["sms"].append((phone, text))
-        if "отменили в пути" in text and state["thread"] is None:
-            state["tid"] = threading.get_ident()
-            revoke = threading.Thread(target=lambda: state.update(revoke=api.delete(
-                f"/bookings/{bid}/share/{sister_share}", headers=pax["auth"])))
-            state["thread"] = revoke
-            revoke.start()
-            time.sleep(0.5)                                    # отзыв упирается в замок строки
+        if "отменили в пути" in text and pending_revoke is None:
+            cancel_thread = threading.get_ident()
+            pending_revoke = worker.submit(
+                _separate_request, lambda requester: requester.delete(
+                    f"/bookings/{bid}/share/{sister_share}", headers=pax["auth"],
+                ), raise_server_exceptions=False,
+            )
+            time.sleep(0.5)  # Отзыв ждёт блокировку строки.
 
     def after_commit(_session):
-        if state["thread"] and threading.get_ident() == state["tid"]:
-            revoke, state["thread"] = state["thread"], False
-            revoke.join(10)                                    # замок отпущен — строка удалена
+        nonlocal revoked
+        if pending_revoke is not None and revoked is None and threading.get_ident() == cancel_thread:
+            revoked = pending_revoke.result(timeout=10)
 
-    monkeypatch.setattr(family_router, "send_text", slow_gateway)
-    event.listen(Session, "after_commit", after_commit)
-    try:
-        cancel = api.post(f"/rides/{ride['id']}/cancel", headers=driver["auth"])
-    finally:
-        event.remove(Session, "after_commit", after_commit)
-    assert state["thread"] is False and state["revoke"].status_code == 200, state
+    with monkeypatch.context() as patch:
+        patch.setattr(family_router, "send_text", slow_gateway)
+        event.listen(Session, "after_commit", after_commit)
+        try:
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                cancel = _separate_request(
+                    lambda requester: requester.post(f"/rides/{ride['id']}/cancel", headers=driver["auth"]),
+                    raise_server_exceptions=False,
+                )
+                if pending_revoke is not None:
+                    pending_revoke.result(timeout=30)
+        finally:
+            event.remove(Session, "after_commit", after_commit)
+    assert revoked is not None and revoked.status_code == 200, revoked
     assert cancel.status_code == 200, cancel.text
     assert len(spies["tg"]) == 1, spies["tg"]
     titles = {}

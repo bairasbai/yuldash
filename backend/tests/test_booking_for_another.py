@@ -70,7 +70,9 @@ def test_new_booking_for_another_with_detour_leaves_no_booking_or_payment(client
     detail = result.json()["detail"]
     assert detail["code"] == "booking_traveler_detour_unavailable"
     assert detail["ru"] and detail["ba"] and TRAVELER not in result.text
-    assert post(client, owner, ride_id, path, key, **fields).json() == result.json()
+    replay = post(client, owner, ride_id, path, key, **fields)
+    assert replay.status_code == result.status_code, replay.text
+    assert replay.json() == result.json()
     assert bookings_and_seats(ride_id) == (0, 3)
     with Session(engine) as session:
         assert session.exec(select(Payment.id).where(Payment.user_id == owner["id"])).first() is None
@@ -97,12 +99,18 @@ def test_saved_booking_for_another_with_detour_replays_after_guard(client, scene
     assert bookings_and_seats(ride_id) == before
     if key is not None:
         receipt = client.get(f"/command-intents/{key}", headers=owner["auth"])
-        assert receipt.json()["state"] == "applied" and receipt.json()["current"]["id"] == first.json()["id"]
+        recorded = _success_json(receipt)
+        assert recorded["state"] == "applied" and recorded["current"]["id"] == first.json()["id"]
         changed = post(client, owner, ride_id, path, key, traveler_name="Другой пассажир", route_detour=True)
         assert changed.status_code == 409 and changed.json()["detail"]["code"] == "idempotency_key_reused"
         known = post(client, owner, ride_id, path, "cmd1_" + uuid4().hex, **fields)
         assert known.status_code == 200 and known.json()["id"] == first.json()["id"]
         assert bookings_and_seats(ride_id) == before
+
+
+def _success_json(response):
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 def details(client, booking_id, user):
@@ -111,8 +119,11 @@ def details(client, booking_id, user):
 
 def driver_row(client, booking_id, driver):
     result = client.get("/driver/bookings", headers=driver["auth"])
+    rows = _success_json(result)
     assert result.headers["Cache-Control"] == "no-store"
-    return next(row for row in result.json() if row["booking_id"] == booking_id)
+    row = next((item for item in rows if item.get("booking_id") == booking_id), None)
+    assert row is not None, "Бронь отсутствует в списке водителя"
+    return row
 
 
 def test_driver_keeps_booker_label_without_account_name(client, scene):
@@ -156,15 +167,17 @@ def test_private_name_has_its_own_field_and_window(client, scene):
         assert own.json()["traveler_name"] == TRAVELER
         assert own.json()["traveler_name_remaining_ms"] == 30000
         assert own.json()["passenger_name"] == "Тест Заказчик"
-        assert client.get(completed_path, headers=user["auth"]).json()["traveler_name"] is None
+        assert _success_json(client.get(completed_path, headers=user["auth"]))["traveler_name"] is None
     assert driver_row(client, booking_id, driver)["traveler_name"] == TRAVELER
     assert details(client, booking_id, stranger).status_code == 403
     assert client.get(completed_path, headers=stranger["auth"]).status_code == 403
-    assert TRAVELER not in client.get("/driver/bookings", headers=stranger["auth"]).text
-    assert TRAVELER not in client.get(f"/rides/{ride_id}").text
-    assert TRAVELER not in client.get("/bookings/mine", headers=owner["auth"]).text
-    assert TRAVELER not in client.get("/notifications", headers=driver["auth"]).text
-    assert TRAVELER not in client.get("/me/export", headers=owner["auth"]).text
+    for path, viewer in (
+        ("/driver/bookings", stranger), (f"/rides/{ride_id}", None), ("/bookings/mine", owner),
+        ("/notifications", driver), ("/me/export", owner),
+    ):
+        response = client.get(path, headers=viewer["auth"] if viewer else None)
+        assert response.status_code == 200, response.text
+        assert TRAVELER not in response.text
 
     # Exercise the existing server visibility predicate on each persisted stage.
     with Session(engine) as session:
@@ -172,10 +185,10 @@ def test_private_name_has_its_own_field_and_window(client, scene):
         booking.status = BookingStatus.done
         session.commit()
     for user in (driver, owner):
-        assert details(client, booking_id, user).json()["traveler_name"] == TRAVELER
+        assert _success_json(details(client, booking_id, user))["traveler_name"] == TRAVELER
         completed = client.get(completed_path, headers=user["auth"])
         assert completed.headers["Cache-Control"] == "no-store"
-        assert completed.json() == {
+        assert _success_json(completed) == {
             "booking_id": booking_id, "role": "driver" if user is driver else "passenger",
             "traveler_name": TRAVELER, "traveler_name_remaining_ms": 30000,
         }
@@ -183,9 +196,9 @@ def test_private_name_has_its_own_field_and_window(client, scene):
         assert receipt.status_code == 200 and TRAVELER not in receipt.text
     set_ride_flags(ride_id, depart_at=utcnow()-timedelta(days=10))
     for user in (driver, owner):
-        data = details(client, booking_id, user).json()
+        data = _success_json(details(client, booking_id, user))
         assert data["traveler_name"] is None and data["traveler_name_remaining_ms"] is None
-        completed = client.get(completed_path, headers=user["auth"]).json()
+        completed = _success_json(client.get(completed_path, headers=user["auth"]))
         assert completed["traveler_name"] is None and completed["traveler_name_remaining_ms"] is None
     assert driver_row(client, booking_id, driver)["traveler_name"] is None
 
@@ -198,8 +211,8 @@ def test_cancel_releases_seat_and_hides_name(client, scene):
     result = client.post(f"/bookings/{booking_id}/cancel", headers=owner["auth"])
     assert result.status_code == 200 and TRAVELER not in result.text
     assert bookings_and_seats(ride_id) == (1, 3)
-    assert details(client, booking_id, owner).json()["traveler_name"] is None
-    assert details(client, booking_id, driver).json()["traveler_name"] is None
+    assert _success_json(details(client, booking_id, owner))["traveler_name"] is None
+    assert _success_json(details(client, booking_id, driver))["traveler_name"] is None
     assert driver_row(client, booking_id, driver)["traveler_name"] is None
 
 
@@ -299,7 +312,7 @@ def test_women_only_refuses_booking_for_other_even_for_female_owner(client, scen
     result = post(client, owner, ride_id, path, key, traveler_name=TRAVELER)
     assert result.status_code == 409 and result.json()["detail"]["code"] == "booking_traveler_women_only"
     if key is not None:
-        stored = client.get(f"/command-intents/{key}", headers=owner["auth"]).json()
+        stored = _success_json(client.get(f"/command-intents/{key}", headers=owner["auth"]))
         assert stored["state"] == "rejected" and stored["result_code"] == "booking_traveler_women_only"
     assert bookings_and_seats(ride_id) == (0, 3)
     assert post(client, owner, ride_id).status_code == 200
@@ -330,10 +343,10 @@ def test_minor_needs_responsible_adult_and_ride_must_allow_minors(client, scene)
     created = post(client, owner, ride_id, traveler_name=TRAVELER, **GUARDIAN)
     assert created.status_code == 200, created.text
     booking_id = created.json()["id"]
-    view = details(client, booking_id, driver).json()
+    view = _success_json(details(client, booking_id, driver))
     assert view["traveler_name"] == TRAVELER and view["minor_guardian_phone"] == "+12025550118"
     assert view["passenger_phone"] == ""
-    assert details(client, booking_id, owner).json()["minor_guardian_phone"] == ""
+    assert _success_json(details(client, booking_id, owner))["minor_guardian_phone"] == ""
 
 
 def test_existing_booking_does_not_change_traveler_or_adult_contact(client, scene):
@@ -358,7 +371,7 @@ def test_existing_booking_does_not_change_traveler_or_adult_contact(client, scen
 def test_rejected_repeat_points_only_to_original_active_booking(client, scene):
     _, owner, stranger, ride_id = scene
     existing = post(client, owner, ride_id)
-    booking_id = existing.json()["id"]
+    booking_id = _success_json(existing)["id"]
     key = "cmd1_"+uuid4().hex
     for _ in range(2):
         conflict = post(client, owner, ride_id, COMMAND, key, traveler_name=TRAVELER)
@@ -367,18 +380,18 @@ def test_rejected_repeat_points_only_to_original_active_booking(client, scene):
     intent = f"/command-intents/{key}"
     recovery = client.get(intent, headers=owner["auth"])
     assert recovery.headers["Cache-Control"] == "no-store"
-    rejected = recovery.json()
+    rejected = _success_json(recovery)
     assert (rejected["state"], rejected["result_code"], rejected["booking_id"]) == (
         "rejected", "booking_traveler_conflict", booking_id,
     )
-    assert client.get(intent, headers=stranger["auth"]).json()["state"] == "unseen"
+    assert _success_json(client.get(intent, headers=stranger["auth"]))["state"] == "unseen"
 
     assert client.post(f"/bookings/{booking_id}/cancel", headers=owner["auth"]).status_code == 200
     replacement = post(client, owner, ride_id)
     assert replacement.status_code == 200 and replacement.json()["id"] != booking_id
     conflict = post(client, owner, ride_id, COMMAND, key, traveler_name=TRAVELER)
     assert conflict.status_code == 409 and "booking_id" not in conflict.json()["detail"]
-    assert "booking_id" not in client.get(intent, headers=owner["auth"]).json()
+    assert "booking_id" not in _success_json(client.get(intent, headers=owner["auth"]))
     assert bookings_and_seats(ride_id) == (2, 2)
 
 
@@ -442,7 +455,7 @@ def test_applied_key_returns_same_booking_after_ride_changes_and_keeps_name_priv
 def test_capability_and_ordinary_booking_fingerprints_are_compatible(client, scene):
     _, owner, _, ride_id = scene
     capability = client.get("/bookings/capabilities")
-    assert capability.json() == {"traveler_name": True}
+    assert _success_json(capability) == {"traveler_name": True}
     assert capability.headers["Cache-Control"] == "no-store"
     missing = post(client, owner, ride_id, COMMAND, "cmd1_"+uuid4().hex)
     assert missing.status_code == 422 and bookings_and_seats(ride_id) == (0, 3)

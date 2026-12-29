@@ -5,10 +5,13 @@
 `POST /payments/yookassa/webhook` — уведомление ЮKassa: перепроверяем платёж и активируем.
 """
 from datetime import timedelta
+from urllib.parse import urlsplit
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
+from sqlalchemy.sql.expression import ColumnElement
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
 
@@ -18,7 +21,8 @@ from ..errors import herr
 from ..features import guard_rideshare
 from ..logs import admin_action, log
 from ..models import Ad, Payment, Ride, RideStatus, User
-from ..payments import BOOST_PLANS, BOOST_WEIGHT as _BOOST_WEIGHT, create_payment, fetch_payment, payments_closed
+from ..payments import BOOST_PLANS, BOOST_WEIGHT as _BOOST_WEIGHT
+from ..payments import create_payment, fetch_payment, fetch_yookassa_payment, matches_yookassa_payment, payments_closed
 from ..security import current_user, require_telegram_admin
 from ..services import notify_admin_telegram
 from ..timeutil import utcnow
@@ -33,6 +37,8 @@ router = APIRouter(tags=["payments"])
 # Сколько минут неоплаченный счёт на поднятие считается «тем же самым». Окно короткое: человек
 # либо платит по QR сразу, либо передумал. Дольше держать нельзя — цена тарифа может смениться.
 BOOST_PENDING_REUSE_MIN = 30
+_SERVICE_INVOICE_LOCK = 0x5955494E  # YUIN, reserved for first service invoice creation.
+_SERVICE_INVOICE_PURPOSES = ("boost", "donate", "support")
 
 # Деньги пришли, а применить их не к чему: наш платёж к этому моменту уже отменён (человек
 # заплатил наличными / админ отклонил), а ссылка ЮKassa жила и по ней заплатили. Отменить
@@ -71,8 +77,25 @@ def _handle_unclaimed_payment(session: Session, payment: Payment) -> None:
     body_ba = (f"Беҙ һинән {rub} һум түләү алдыҡ, ләкин уны ҡулланырға урын юҡ — был сәфәр "
                "башҡа юл менән түләнгән инде. Аҡсаны шул уҡ картаға ҡайтарабыҙ. "
                "3 эш көнө эсендә ҡайтмаһа, бында яҙ.")
+    subject = "Возврат лишней оплаты"
+    push_title = ("Вернём лишнюю оплату", "Артыҡ түләүҙе ҡайтарабыҙ")
+    push_body = (
+        f"Оплата {rub} ₽ пришла, когда поездка уже была оплачена. Деньги вернём на карту.",
+        f"{rub} һумлыҡ түләү сәфәр түләнгәндән һуң килде. Аҡсаны картаға ҡайтарабыҙ.",
+    )
+    admin_reason = "Заказ уже оплачен."
+    if payment.purpose == "boost":
+        subject = "Күтәртеү өсөн аҡсаны ҡайтарыу" if lang == "ba" else "Возврат за поднятие поездки"
+        push_title = ("Возврат за поднятие поездки", "Сәфәрҙе күтәртеү өсөн аҡсаны ҡайтарыу")
+        push_body = (
+            "Оплата пришла, когда поездку уже нельзя поднять. Поддержка проверит возврат.",
+            "Түләү килгәндә сәфәрҙе күтәртеп булмай ине. Ярҙәм хеҙмәте аҡса ҡайтарыуҙы тикшерер.",
+        )
+        body_ru, body_ba = push_body
+        admin_reason = "Оплату за поднятие нельзя применить к поездке."
+
     try:
-        ticket = SupportTicket(user_id=payment.user_id, subject="Возврат лишней оплаты")
+        ticket = SupportTicket(user_id=payment.user_id, subject=subject)
         session.add(ticket)
         session.commit()
         session.refresh(ticket)
@@ -86,17 +109,20 @@ def _handle_unclaimed_payment(session: Session, payment: Payment) -> None:
 
     push_notification(
         session, payment.user_id, "system",
-        "Вернём лишнюю оплату", "Артыҡ түләүҙе ҡайтарабыҙ",
-        f"Оплата {rub} ₽ пришла, когда поездка уже была оплачена. Деньги вернём на карту.",
-        f"{rub} һумлыҡ түләү сәфәр түләнгәндән һуң килде. Аҡсаны картаға ҡайтарабыҙ.",
+        *push_title, *push_body,
         ref_kind=("support" if ref_id else ""), ref_id=ref_id,
+    )
+    refund_action = (
+        "Проверь перевод и ответь человеку в поддержке."
+        if payment.method == "sbp_manual"
+        else "Верни в кабинете ЮKassa, потом ответь человеку в поддержке."
     )
     try:    # админу — best-effort; телефон не шлём (несрочное уведомление, волна 12)
         notify_admin_telegram(
             f"💸 Нужен ВОЗВРАТ: платёж #{payment.id} на {rub} ₽\n"
-            f"Пришёл по старой ссылке, применить не к чему (заказ уже оплачен).\n"
+            f"{admin_reason}\n"
             f"Плательщик: {(payer.name if payer else '—')} (id {payment.user_id})\n"
-            f"Верни в кабинете ЮKassa, потом ответь человеку в поддержке."
+            + refund_action
         )
     except Exception:  # noqa: BLE001
         pass
@@ -111,24 +137,72 @@ def boost_plans():
     ]
 
 
-def _reuse_fresh_pending(session: Session, user_id: int, purpose: str, amount_kop: int):
-    """Тот же неоплаченный счёт вместо нового, если человек нажал дважды.
-
-    У Boost такая защита стоит с волны 13 (аудит 2026-08-08): три тапа давали три счёта,
-    человек видел три QR на одну поездку, а админу прилетало три «поступил платёж».
-    У доната и поддержки её не было — тот же двойной тап делал два счёта на одну сумму.
-
-    Условия совпадения строгие: тот же человек, та же цель, та же сумма и счёт ещё свежий.
-    Другая сумма — осознанный выбор человека, ему нужен свой счёт.
-    """
+def _reuse_fresh_pending(
+    session: Session, method: str, amount_kop: int, *identity: ColumnElement[bool]
+) -> Payment | None:
+    """Reuse only fresh, compatible invoices. Any pending invoice may still settle."""
+    incompatible = Payment.method != method
+    if method == "sbp_manual":
+        incompatible = or_(incompatible, Payment.provider_id != "")
     fresh_since = utcnow() - timedelta(minutes=BOOST_PENDING_REUSE_MIN)
-    return session.exec(
-        select(Payment).where(
-            Payment.user_id == user_id, Payment.purpose == purpose,
-            Payment.amount_kop == amount_kop, Payment.status == "pending",
-            Payment.created_at >= fresh_since,
-        ).order_by(Payment.id.desc())
+    needs_review = or_(incompatible, Payment.amount_kop != amount_kop, Payment.created_at < fresh_since)
+    entry = session.exec(
+        select(Payment, needs_review.label("needs_review")).where(
+            *identity, Payment.status == "pending",
+        ).order_by(needs_review.desc(), Payment.id.desc()).limit(1)
     ).first()
+    if entry is None:
+        return None
+    payment, review_required = entry
+    if review_required:
+        raise herr(
+            409,
+            f"Платёж №{payment.id} ещё не подтверждён. Проверь его в банке или обратись в поддержку.",
+            f"№{payment.id} түләүе әле раҫланмаған. Уны банкта тикшер йәки ярҙам хеҙмәтенә мөрәжәғәт ит.",
+            code="prior_invoice_pending",
+        )
+    return payment
+
+
+def _reserve_service_invoice(
+    session: Session, draft: Payment, *identity: ColumnElement[bool]
+) -> tuple[Payment, bool]:
+    """Serialize the check and write. Release the reservation before contacting any provider."""
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(_SERVICE_INVOICE_LOCK, draft.user_id)))
+    elif dialect == "sqlite":
+        _begin_sqlite_invoice_write(session)
+    else:
+        raise RuntimeError("Unsupported service invoice database")
+
+    existing = _reuse_fresh_pending(
+        session, draft.method, draft.amount_kop,
+        Payment.user_id == draft.user_id, Payment.purpose == draft.purpose, *identity,
+    )
+    if existing is None:
+        session.add(draft)
+    session.commit()
+    return (draft, False) if existing is None else (existing, True)
+
+
+def _begin_sqlite_invoice_write(session: Session) -> None:
+    # Authentication may already have opened a read transaction.
+    session.rollback()
+    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def _lock_service_payment(session: Session, payment_id: int) -> Payment | None:
+    if session.get_bind().dialect.name == "sqlite":
+        _begin_sqlite_invoice_write(session)
+    return session.exec(
+        select(Payment).where(Payment.id == payment_id).with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+
+
+def _is_service_yookassa(payment: Payment) -> bool:
+    return payment.method == "yookassa" and payment.purpose in _SERVICE_INVOICE_PURPOSES
 
 
 def _start_yookassa(session: Session, payment: Payment, description: str, phone: str) -> dict:
@@ -309,34 +383,13 @@ def _activate_payment(session: Session, payment: Payment) -> None:
                     )
         _mark_succeeded(payment); session.add(payment); session.commit()
         return
-    # --- Аддитивные / прочие эффекты: succeeded ПЕРВЫМ (под тем же row-lock), потом эффект ---
-    # donate / support → только отметка succeeded (доход платформы, ledger не трогаем).
+    if payment.purpose == "boost" and not _apply_boost_to_active_ride(session, payment):
+        _handle_unclaimed_payment(session, payment)
+        return
+    # Сервис и статус сохраняем одной транзакцией. Донат и поддержка меняют только статус.
     _mark_succeeded(payment)
     session.add(payment)
-    if payment.purpose == "boost" and payment.ride_id is not None:
-        ride = session.get(Ride, payment.ride_id)
-        plan = BOOST_PLANS.get(payment.tier)
-        if ride and plan:
-            # Второй платёж ДОБАВЛЯЕТ к остатку, а не обрезает его (аудит 2026-08-08, волна 151).
-            #
-            # Раньше срок просто переписывался «сейчас + период». Проверено пробой: человек купил
-            # «День вверху» за 50 ₽ (24 часа), сразу докупил «Быстрое поднятие» за 20 ₽ (2 часа) —
-            # и остался с двумя часами вместо суток. Заплатил 70 ₽ и потерял 22 часа, которые
-            # уже оплатил.
-            #
-            # Рядом, в этом же обработчике, реклама и подписка бизнеса считают именно так —
-            # «период плюс остаток». У поднятия поездки этого просто забыли.
-            сейчас = utcnow()
-            основа = (ride.boosted_until
-                      if (ride.boosted_until and ride.boosted_until > сейчас) else сейчас)
-            ride.boosted_until = основа + timedelta(hours=plan[2])
-            # Уровень оставляем НАИБОЛЕЕ дорогой из действующих: человек, доплативший за более
-            # заметное место, не должен опуститься ниже из-за копеечной докупки.
-            текущий_вес = _BOOST_WEIGHT.get(ride.boost_tier or "", 0)
-            if _BOOST_WEIGHT.get(payment.tier, 0) >= текущий_вес:
-                ride.boost_tier = payment.tier
-            session.add(ride)
-    elif payment.purpose == "ad" and payment.ad_id is not None:
+    if payment.purpose == "ad" and payment.ad_id is not None:
         ad = session.get(Ad, payment.ad_id)
         if ad:
             # Оплата ВОЗВРАЩАЕТ в эфир только то, что оттуда не выгоняли (волна 125).
@@ -348,8 +401,10 @@ def _activate_payment(session: Session, payment: Payment) -> None:
             # ДРУГОЙ кнопкой — «приостановить» (`paused`), и её оплата спокойно возвращала
             # в ленту (аудит 2026-08-08, волна 145). Список «откуда можно поднять» теперь явный:
             # всё остальное оплата продлевает по сроку, но статуса не трогает.
-            if ad.status in _AD_PAYMENT_CAN_PUBLISH:
-                ad.status = "active"    # реклама публикуется после подтверждения оплаты
+            # A partner who resubmitted edited content still needs a moderation decision.
+            publishable = _AD_PAYMENT_CAN_PUBLISH if ad.owner_id is None else ("active", "expired")
+            if ad.status in publishable:
+                ad.status = "active"
             # Срок показа отсчитываем от ОПЛАТЫ (go-live), а не от одобрения модерацией:
             # партнёр получает полный оплаченный период, даже если оплатил не сразу
             # (и если окно от одобрения успело истечь — оплата даёт свежий период).
@@ -416,7 +471,27 @@ def _activate_payment(session: Session, payment: Payment) -> None:
     _tell_about_payment(session, payment, ok=True)
 
 
-def _sync_provider_status(session: Session, payment: Payment) -> tuple[Payment, dict | None]:
+def _apply_boost_to_active_ride(session: Session, payment: Payment) -> bool:
+    ride = session.exec(
+        select(Ride).where(Ride.id == payment.ride_id).with_for_update().execution_options(populate_existing=True)
+    ).one_or_none()
+    plan = BOOST_PLANS.get(payment.tier)
+    if ride is None or ride.status != RideStatus.active or ride.driver_id != payment.user_id or plan is None:
+        return False
+
+    now = utcnow()
+    # Докупка добавляет время к остатку и сохраняет более заметный действующий тариф.
+    starts_at = max(ride.boosted_until, now) if ride.boosted_until else now
+    ride.boosted_until = starts_at + timedelta(hours=plan[2])
+    if _BOOST_WEIGHT.get(payment.tier, 0) >= _BOOST_WEIGHT.get(ride.boost_tier or "", 0):
+        ride.boost_tier = payment.tier
+    session.add(ride)
+    return True
+
+
+def _sync_provider_status(
+    session: Session, payment: Payment, *, refresh_pending: bool = False,
+) -> tuple[Payment, dict | None]:
     """Сверить локальный платёж с достоверным статусом ЮKassa под блокировкой строки.
 
     Только два ответа провайдера меняют наши деньги: succeeded применяет платёж, canceled
@@ -424,34 +499,128 @@ def _sync_provider_status(session: Session, payment: Payment) -> tuple[Payment, 
     Внешний HTTP выполняем без DB-lock; строку блокируем и принудительно обновляем только перед
     terminal-переходом, чтобы polling и webhook не применили stale-состояние из identity map.
     """
-    if payment.status in ("succeeded", REFUND_DUE) or not payment.provider_id:
+    provider_id = payment.provider_id
+    after_sbp_switch = settings.payments_provider == "sbp_manual"
+    needs_evidence = _is_service_yookassa(payment) and (after_sbp_switch or settings.is_prod)
+    if (
+        payment.status in ("succeeded", REFUND_DUE)
+        or not provider_id
+        or (after_sbp_switch and not _is_service_yookassa(payment))
+    ):
         return payment, None
     try:
-        info = fetch_payment(payment.provider_id)
+        fetch = fetch_yookassa_payment if needs_evidence else fetch_payment
+        info = fetch(provider_id)
     except Exception:  # noqa: BLE001 — неизвестный исход: локальный статус сохраняем для ретрая
         return payment, None
 
+    if needs_evidence and (
+        not isinstance(info, dict)
+        or not matches_yookassa_payment(info, provider_id, payment.id, payment.amount_kop)
+    ):
+        return payment, None
+
     provider_status = (info or {}).get("status")
-    if provider_status not in ("succeeded", "canceled"):
+    terminal = provider_status in ("succeeded", "canceled")
+    if not terminal and not (refresh_pending and provider_status == "pending"):
         return payment, info
 
-    locked = session.exec(
-        select(Payment).where(Payment.id == payment.id).with_for_update()
-        .execution_options(populate_existing=True)
-    ).one_or_none()
-    if locked is None or locked.status in ("succeeded", REFUND_DUE):
-        return locked or payment, info
-    if provider_status == "succeeded":
-        if locked.status == "pending":
-            _activate_payment(session, locked)
-        else:
-            # Локально счёт уже закрыт, но деньги всё-таки пришли по старой ссылке.
-            _handle_unclaimed_payment(session, locked)
-    elif provider_status == "canceled" and locked.status == "pending":
-        locked.status = "canceled"
-        session.add(locked)
-        session.commit()
+    if _is_service_yookassa(payment):
+        locked = _lock_service_payment(session, payment.id)
+    else:
+        locked = session.exec(
+            select(Payment).where(Payment.id == payment.id).with_for_update()
+            .execution_options(populate_existing=True)
+        ).one_or_none()
+    if locked is None:
+        if refresh_pending:
+            raise _provider_payment_conflict()
+        return payment, None
+    if locked.status in ("succeeded", REFUND_DUE):
+        return locked, info
+    if locked.provider_id != provider_id or (
+        needs_evidence and (
+            not _is_service_yookassa(locked)
+            or not matches_yookassa_payment(info, provider_id, locked.id, locked.amount_kop)
+        )
+    ):
+        return locked, None
+    if terminal:
+        _apply_provider_terminal(session, locked, provider_status)
     return locked, info
+
+
+def _apply_provider_terminal(session: Session, payment: Payment, provider_status: str) -> None:
+    if provider_status == "succeeded":
+        if payment.status == "pending":
+            _activate_payment(session, payment)
+        else:
+            _handle_unclaimed_payment(session, payment)
+    elif provider_status == "canceled" and payment.status == "pending":
+        payment.status = "canceled"
+        session.add(payment)
+        session.commit()
+
+
+def _finish_service_payment_start(session: Session, payment_id: int, result: dict) -> dict:
+    payment = _lock_service_payment(session, payment_id)
+    provider_id = result["provider_id"]
+    if payment is None or not provider_id or payment.provider_id not in ("", provider_id):
+        raise _provider_payment_conflict()
+    if payment.status == "pending":
+        payment.provider_id = provider_id
+        session.add(payment)
+        if result["status"] in ("succeeded", "canceled"):
+            _apply_provider_terminal(session, payment, result["status"])
+        else:
+            session.commit()
+    return _service_payment_response(payment, result)
+
+
+def _service_payment_response(payment: Payment, provider_result: dict | None) -> dict:
+    if payment.status == "canceled":
+        raise herr(409, "ЮKassa отменила счёт. Можно оплатить заново.",
+                   "ЮKassa иҫәпте ғәмәлдән сығарҙы. Яңынан түләп була.", code="provider_invoice_canceled")
+    if payment.status == REFUND_DUE:
+        raise herr(409, "Оплата пришла. Поддержка проверит возврат.",
+                   "Түләү килде. Ярҙәм хеҙмәте аҡса ҡайтарыуҙы тикшерер.", code="provider_refund_due")
+    response = {"status": payment.status, "method": "yookassa", "payment_id": payment.id}
+    if payment.status == "pending":
+        confirmation_url = _service_confirmation_url((provider_result or {}).get("confirmation_url"))
+        if not confirmation_url:
+            raise herr(409, "Счёт ещё проверяется. Попробуй чуть позже.",
+                       "Иҫәп әле тикшерелә. Бер аҙҙан ҡабатлап ҡара.", code="prior_invoice_pending")
+        response["confirmation_url"] = confirmation_url
+    return response
+
+
+def _service_confirmation_url(value: object) -> str | None:
+    if not isinstance(value, str) or any(char.isspace() or ord(char) < 32 or char == "\\" for char in value):
+        return None
+    try:
+        parsed = urlsplit(value)
+        if parsed.scheme == "https" and parsed.hostname and parsed.username is None and parsed.password is None:
+            return value
+    except ValueError:
+        return None
+    return None
+
+
+def _start_or_resume_service_payment(session: Session, payment: Payment, description: str, phone: str) -> dict:
+    if payment.provider_id:
+        payment, info = _sync_provider_status(session, payment, refresh_pending=True)
+        return _service_payment_response(payment, info)
+    result = _start_yookassa(session, payment, description, phone)
+    return _finish_service_payment_start(session, payment.id, result)
+
+
+def _provider_payment_conflict():
+    return herr(
+        409,
+        "Состояние платежа изменилось или его не удалось подтвердить. Обнови данные.",
+        "Түләү торошо үҙгәрҙе йәки уны раҫлап булманы. Мәғлүмәтте яңырт.",
+        code="provider_payment_conflict",
+    )
 
 
 # Что человек получает за деньги — своими словами, для уведомления.
@@ -605,32 +774,16 @@ def boost_create(body: BoostIn, user: User = Depends(current_user), session: Ses
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
     title, amount_kop, _hours = plan
-    # Двойной тап / повтор после обрыва сети не должен плодить счета. Раньше каждый вызов
-    # создавал НОВЫЙ платёж: человек видел три разных QR на одну поездку и мог заплатить
-    # дважды (буст-то один), а админу прилетало три уведомления «поступил платёж»
-    # (аудит 2026-08-08, волна 13 — проверено: 3 тапа = 3 счёта и 3 пинга).
-    #
-    # Возвращаем тот же неоплаченный счёт, если он свежий и ровно за это: та же поездка,
-    # тот же тариф. Другой тариф — осознанный выбор человека, ему нужен новый счёт.
-    fresh_since = utcnow() - timedelta(minutes=BOOST_PENDING_REUSE_MIN)
-    payment = session.exec(
-        select(Payment).where(
-            Payment.user_id == user.id, Payment.purpose == "boost",
-            Payment.ride_id == ride.id, Payment.tier == body.tier,
-            Payment.status == "pending", Payment.created_at >= fresh_since,
-        ).order_by(Payment.id.desc())
-    ).first()
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="boost", ride_id=ride.id, tier=body.tier,
-                          amount_kop=amount_kop)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+    draft = Payment(user_id=user.id, purpose="boost", ride_id=ride.id, tier=body.tier,
+                    amount_kop=amount_kop, method=method)
+    payment, reused = _reserve_service_invoice(
+        session, draft, Payment.ride_id == draft.ride_id, Payment.tier == draft.tier,
+    )
 
     # СБП-перевод по номеру: платёж висит pending, активирует админ после получения денег.
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {
@@ -640,28 +793,11 @@ def boost_create(body: BoostIn, user: User = Depends(current_user), session: Ses
         }
 
     # mock/yookassa. user.phone реальный (current_user не пускает плейсхолдер) → на него ЮKassa шлёт чек.
-    if reused and payment.provider_id:
-        # Счёт у провайдера уже заведён — второй раз не создаём, отдаём ту же ссылку на оплату.
-        # Сеть/провайдер мог ответить ошибкой (в отличие от _sync_provider_status, этот путь
-        # раньше ничего не ловил и ронял весь запрос в 500) — неизвестный исход не страшнее
-        # повторного _start_yookassa с тем же Idempotence-Key ниже.
-        try:
-            existing = fetch_payment(payment.provider_id)
-        except Exception:  # noqa: BLE001
-            existing = None
-        if existing and existing.get("confirmation_url"):
-            return {"status": "pending", "method": "yookassa", "payment_id": payment.id,
-                    "confirmation_url": existing["confirmation_url"]}
-    res = _start_yookassa(session, payment, f"Юлдаш · {title}", user.phone)
-    payment.provider_id = res["provider_id"]
-    session.add(payment)
-    session.commit()
-
-    if res["status"] == "succeeded":          # mock/dev — оплачено сразу
-        _activate_payment(session, payment)
+    response = _start_or_resume_service_payment(session, payment, f"Юлдаш · {title}", user.phone)
+    if response["status"] == "succeeded":
         session.refresh(ride)
-        return {"status": "succeeded", "method": "yookassa", "payment_id": payment.id, "boosted_until": ride.boosted_until}
-    return {"status": "pending", "method": "yookassa", "payment_id": payment.id, "confirmation_url": res["confirmation_url"]}
+        response["boosted_until"] = ride.boosted_until
+    return response
 
 
 class DonateIn(BaseModel):
@@ -678,15 +814,11 @@ def donate_create(body: DonateIn, user: User = Depends(current_user), session: S
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
-    payment = _reuse_fresh_pending(session, user.id, "donate", amount * 100)
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="donate", amount_kop=amount * 100)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
+    draft = Payment(user_id=user.id, purpose="donate", amount_kop=amount * 100, method=method)
+    payment, reused = _reserve_service_invoice(session, draft, Payment.amount_kop == draft.amount_kop)
 
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {
@@ -695,14 +827,7 @@ def donate_create(body: DonateIn, user: User = Depends(current_user), session: S
             "payee": {"phone": settings.sbp_phone, "bank": settings.sbp_bank, "name": settings.sbp_name},
         }
 
-    res = _start_yookassa(session, payment, "Юлдаш · донат", user.phone)
-    payment.provider_id = res["provider_id"]
-    session.add(payment)
-    session.commit()
-    if res["status"] == "succeeded":          # mock/dev — оплачено сразу
-        _activate_payment(session, payment)     # для donate просто помечает succeeded (поездку не трогает)
-        return {"status": "succeeded", "method": "yookassa", "payment_id": payment.id}
-    return {"status": "pending", "method": "yookassa", "payment_id": payment.id, "confirmation_url": res["confirmation_url"]}
+    return _start_or_resume_service_payment(session, payment, "Юлдаш · донат", user.phone)
 
 
 # ----------------------------- «Поддержать Юлдаш» (добровольная поддержка платформы) -----------------------------
@@ -731,16 +856,12 @@ def support_donate(body: SupportDonateIn, user: User = Depends(current_user), se
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
-    payment = _reuse_fresh_pending(session, user.id, "support", amount_kop)
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="support", amount_kop=amount_kop)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
+    draft = Payment(user_id=user.id, purpose="support", amount_kop=amount_kop, method=method)
+    payment, reused = _reserve_service_invoice(session, draft, Payment.amount_kop == draft.amount_kop)
 
     # СБП-перевод по номеру: платёж висит pending, подтверждает админ после получения денег.
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {
@@ -749,21 +870,14 @@ def support_donate(body: SupportDonateIn, user: User = Depends(current_user), se
             "payee": {"phone": settings.sbp_phone, "bank": settings.sbp_bank, "name": settings.sbp_name},
         }
 
-    res = _start_yookassa(session, payment, "Юлдаш · поддержка платформы", user.phone)
-    payment.provider_id = res["provider_id"]
-    session.add(payment)
-    session.commit()
-    if res["status"] == "succeeded":          # mock/dev — оплачено сразу
-        _activate_payment(session, payment)     # purpose=support → просто succeeded, ledger не трогаем
-        return {"status": "succeeded", "method": "yookassa", "payment_id": payment.id}
-    return {"status": "pending", "method": "yookassa", "payment_id": payment.id, "confirmation_url": res["confirmation_url"]}
+    return _start_or_resume_service_payment(session, payment, "Юлдаш · поддержка платформы", user.phone)
 @router.get("/payments/{payment_id}/status")
 def payment_status(payment_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Статус СВОЕГО платежа — клиент поллит после возврата из браузера ЮKassa (ON_RESUME экрана).
 
     Подтверждение go-live не должно зависеть только от вебхука (он может задержаться/не дойти):
-    если платёж ещё pending и провайдер yookassa — сами перепроверяем статус по своему
-    provider_id (`fetch_payment`) и при успехе активируем (идемпотентно, как вебхук).
+    перепроверяем статус по сохранённому provider_id. Для сервисных счетов сверка
+    доступна и после перехода на ручной СБП.
     Владелец — только сам плательщик (чужой платёж → 404, не раскрываем существование)."""
     payment = session.get(Payment, payment_id)
     if not payment or payment.user_id != user.id:
@@ -771,8 +885,10 @@ def payment_status(payment_id: int, user: User = Depends(current_user), session:
     # Дверей к «деньги пришли» две: вебхук и вот эта перепроверка. Отменённый платёж раньше
     # сюда не заходил вовсе — то есть если вебхук не дошёл (а он может), поздняя оплата
     # оставалась незамеченной и по второму пути тоже (аудит 2026-08-12, волна 26).
-    if (payment.provider_id and settings.payments_provider == "yookassa"
-            and payment.status not in ("succeeded", REFUND_DUE)):
+    can_sync = settings.payments_provider == "yookassa" or (
+        settings.payments_provider == "sbp_manual" and _is_service_yookassa(payment)
+    )
+    if can_sync:
         payment, _ = _sync_provider_status(session, payment)
     boosted_until = None
     if payment.purpose == "boost" and payment.ride_id is not None:
@@ -827,7 +943,7 @@ def confirm_manual_payment(session: Session, payment_id: int) -> tuple[str, Paym
     жал ✅ по уже отменённому платежу и получал «Подтверждена оплата #N», хотя ничего не
     применилось (ревью 2026-10-12, P2); админка в том же случае честно отвечала 409.
 
-    Исход: not_found | already | closed | provider | failed | confirmed.
+    Исход: not_found | already | closed | provider | ad_invoice_conflict | failed | confirmed.
     """
     payment = session.get(Payment, payment_id, with_for_update=True, populate_existing=True)
     if not payment:
@@ -840,6 +956,11 @@ def confirm_manual_payment(session: Session, payment_id: int) -> tuple[str, Paym
     # после реального списания. Ручной confirm здесь = начисление без денег (фантом в ledger).
     if payment.provider_id or payment.method == "yookassa":
         return "provider", payment
+    if payment.purpose == "ad":
+        from .ads import can_confirm_ad_invoice
+
+        if payment.ad_id is None or not can_confirm_ad_invoice(session, payment):
+            return "ad_invoice_conflict", payment
     _activate_payment(session, payment)
     if payment.status != "succeeded":
         return "failed", payment
@@ -887,6 +1008,10 @@ def admin_confirm_payment(payment_id: int, user: User = Depends(require_telegram
                    "Был түләү инде ябылған. Исемлекте яңырт.")
     if outcome == "provider":
         raise herr(409, "Платёж у провайдера — подтвердится автоматически после оплаты", "Түләү провайдерҙа — түләгәс үҙе раҫлана")
+    if outcome == "ad_invoice_conflict":
+        raise herr(409, "Счёт рекламы расходится с условиями. Сверь перевод и заявки перед подтверждением.",
+                   "Реклама иҫәбе шарттарға тура килмәй. Раҫлар алдынан күсермәне һәм ғаризаларҙы тикшер.",
+                   code="ad_invoice_conflict")
     if outcome == "failed":
         raise herr(409, "Не удалось подтвердить платёж. Обнови список.",
                    "Түләүҙе раҫлап булманы. Исемлекте яңырт.")
@@ -911,6 +1036,69 @@ def admin_reject_payment(payment_id: int, user: User = Depends(require_telegram_
     return {"payment_id": payment.id, "status": payment.status}
 
 
+class YooKassaReconciliationIn(BaseModel):
+    provider_id: UUID
+
+
+def _can_reconcile_service_payment(payment: Payment, provider_id: str) -> bool:
+    return (
+        _is_service_yookassa(payment)
+        and payment.status == "pending"
+        and payment.provider_id in ("", provider_id)
+        and payment.created_at < utcnow() - timedelta(minutes=BOOST_PENDING_REUSE_MIN)
+    )
+
+
+def _recovered_status(payment: Payment, provider_id: str) -> bool:
+    return (
+        _is_service_yookassa(payment)
+        and payment.provider_id == provider_id
+        and payment.status in ("succeeded", "canceled", REFUND_DUE)
+    )
+
+
+@router.post("/admin/payments/{payment_id}/reconcile-yookassa")
+def admin_reconcile_yookassa(
+    payment_id: int, body: YooKassaReconciliationIn,
+    user: User = Depends(require_telegram_admin), session: Session = Depends(get_session),
+):
+    """Restore the link only from an authenticated, matching terminal provider response."""
+    payment = session.get(Payment, payment_id)
+    if payment is None:
+        raise herr(404, "Платёж не найден", "Түләү табылманы")
+    provider_id = str(body.provider_id)
+    if _recovered_status(payment, provider_id):
+        return {"payment_id": payment.id, "status": payment.status}
+    if not _can_reconcile_service_payment(payment, provider_id):
+        raise _provider_payment_conflict()
+    try:
+        info = fetch_yookassa_payment(provider_id)
+    except Exception:  # noqa: BLE001 — отсутствие подтверждения сохраняет исходную запись
+        raise herr(503, "Сверка с ЮKassa недоступна.", "ЮKassa менән сағыштырып тикшереп булмай.") from None
+    provider_status = info.get("status") if isinstance(info, dict) else None
+    if provider_status not in ("succeeded", "canceled"):
+        raise _provider_payment_conflict()
+
+    locked = _lock_service_payment(session, payment_id)
+    if locked is not None and _recovered_status(locked, provider_id):
+        return {"payment_id": locked.id, "status": locked.status}
+    if (
+        locked is None
+        or not _can_reconcile_service_payment(locked, provider_id)
+        or not matches_yookassa_payment(info, provider_id, payment_id, locked.amount_kop)
+        or session.exec(
+            select(Payment.id).where(Payment.provider_id == provider_id, Payment.id != payment_id)
+        ).first() is not None
+    ):
+        raise _provider_payment_conflict()
+
+    locked.provider_id = provider_id
+    session.add(locked)
+    _apply_provider_terminal(session, locked, provider_status)
+    admin_action(user.id, "payment.reconcile_yookassa", payment_id=locked.id, status=locked.status)
+    return {"payment_id": locked.id, "status": locked.status}
+
+
 @router.get("/admin/payments/summary")
 def admin_payments_summary(user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     """Сводка подтверждённых платежей (счётчик донатов/буста). Для админа."""
@@ -929,10 +1117,8 @@ def admin_payments_summary(user: User = Depends(require_telegram_admin), session
 @router.post("/payments/yookassa/webhook")
 async def yookassa_webhook(request: Request, session: Session = Depends(get_session)):
     """Уведомление ЮKassa. Телу НЕ доверяем — по id перепроверяем статус через API ЮKassa."""
-    # Вебхук релевантен ТОЛЬКО при активном yookassa. При mock/sbp_manual `fetch_payment`
-    # возвращает succeeded без похода наружу → поддельный POST мог бы активировать чужой
-    # pending-платёж (Boost/рекламу бесплатно). При sbp_manual платежи подтверждает админ в Telegram.
-    if settings.payments_provider != "yookassa":
+    # При ручном СБП синхронная часть сверяет только уже связанный сервисный счёт.
+    if settings.payments_provider not in {"yookassa", "sbp_manual"}:
         return {"ok": True}
     try:
         body = await request.json()

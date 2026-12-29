@@ -8,11 +8,14 @@
 `GET  /admin/debts`               — водители с долгом на подтверждении (pending), группировкой.
 `POST /admin/debts/{id}/confirm`  — подтвердить перевод → paid, блок такси снят.
 `POST /admin/debts/{id}/reject`   — деньги не пришли → долг обратно в unpaid.
+`GET/POST /admin/debts/{id}/forgive-group` — показать и списать точный состав группы.
 
 Права (анти-IDOR): свой долг водитель видит только по своему токену; админ-эндпоинты — только
 для роли admin. Блокируется ТОЛЬКО такси (instant); ПОПУТКА (Ride/Booking) не трогается.
 """
-from fastapi import APIRouter, Depends
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
@@ -229,6 +232,66 @@ def my_taxi_rides(limit: int = 100, user: User = Depends(current_user), session:
 
 class ForgiveIn(BaseModel):
     reason: str = Field("", max_length=300)
+
+
+class ForgiveGroupIn(BaseModel):
+    debt_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(min_length=1)
+    amount_kop: int = Field(ge=0, strict=True)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+def _forgiveness_group_changed():
+    return herr(
+        409, "Состав или сумма долгов изменились. Обнови список и подтверди списание снова.",
+        "Бурыстарҙың составы йәки суммаһы үҙгәрҙе. Исемлекте яңырт та һүндереүҙе ҡабат раҫла.",
+        code="debt_group_changed",
+    )
+
+
+@router.get("/admin/debts/{debt_id}/forgive-group")
+def preview_admin_forgive_group(
+    debt_id: int, response: Response,
+    _user: User = Depends(require_telegram_admin), session: Session = Depends(get_session),
+):
+    try:
+        _, batch = debt_mod.pending_forgiveness_group(session, debt_id)
+    except debt_mod.DebtGroupChanged:
+        raise _forgiveness_group_changed()
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "debt_id": debt_id,
+        "amount_kop": sum(debt.amount_kop for debt in batch),
+        "debts": [
+            {"debt_id": debt.id, "amount_kop": debt.amount_kop, "week": debt.week}
+            for debt in batch
+        ],
+    }
+
+
+@router.post("/admin/debts/{debt_id}/forgive-group")
+def admin_forgive_group(
+    debt_id: int, body: ForgiveGroupIn,
+    user: User = Depends(require_telegram_admin), session: Session = Depends(get_session),
+):
+    reason = body.reason.strip()
+    if not reason:
+        raise herr(422, "Укажи причину списания.", "Бурысты һүндереүҙең сәбәбен күрһәт.")
+    try:
+        driver_id = debt_mod.admin_forgive_group(session, debt_id, body.debt_ids, body.amount_kop, reason)
+    except debt_mod.DebtGroupChanged:
+        raise _forgiveness_group_changed()
+    ids = sorted(body.debt_ids)
+    admin_action(
+        user.id, "debt.forgive_group", debt_id=debt_id, driver=driver_id, debt_ids=ids, amount_kop=body.amount_kop,
+    )
+    push_notification(
+        session, driver_id, "money",
+        "Группа долгов списана", "Бурыстар төркөмө алып ташланды",
+        f"Комиссия по подтверждённой группе списана. Причина: {reason}",
+        f"Раҫланған төркөмдөң комиссияһы алып ташланды. Сәбәбе: {reason}",
+        ref_kind="debt", ref_id=debt_id,
+    )
+    return {"ok": True, "status": "paid", "debt_ids": ids, "forgiven_kop": body.amount_kop}
 
 
 def _forgive_already(user: User, debt: CommissionDebt) -> dict:

@@ -62,8 +62,8 @@ export default function LoginScreen() {
   const [smsName, setSmsName] = useState("");
   const [smsError, setSmsError] = useState<LoginError | null>(null);
 
-  const live = useRef({ login, navigate, from, returnState, guestBookingNonce, guestBooking });
-  live.current = { login, navigate, from, returnState, guestBookingNonce, guestBooking };
+  const live = useRef({ login, navigate, from, returnState, guestBookingNonce, guestBooking, smsOpen });
+  live.current = { login, navigate, from, returnState, guestBookingNonce, guestBooking, smsOpen };
   const flow = useRef<ReturnType<typeof createLoginFlow> | null>(null);
   useEffect(() => {
     guestRouteActive.current = { active: true, nonce: guestBookingNonce };
@@ -76,6 +76,18 @@ export default function LoginScreen() {
       });
     };
   }, [guestBookingNonce]);
+  const resetTelegramAttempt = useCallback(() => {
+    setStep("choose");
+    setRequestId("");
+    setCode("");
+    setName("");
+    setNeedPhone(false);
+  }, []);
+  const resetSmsFields = useCallback(() => {
+    setSmsStep("phone");
+    setSmsCode("");
+    setSmsName("");
+  }, []);
   const refreshMethods = useCallback(async () => {
     methodsRequest.current?.abort();
     const controller = new AbortController();
@@ -85,18 +97,28 @@ export default function LoginScreen() {
     try {
       const next = await fetchLoginMethods(controller.signal);
       if (controller.signal.aborted) return;
-      const removed = methodsRef.current.some((method) => !next.includes(method));
+      const previous = methodsRef.current;
+      const telegramRemoved = previous.includes("telegram") && !next.includes("telegram");
+      const smsRemoved = previous.includes("sms") && !next.includes("sms");
+      const activeMethodRemoved = live.current.smsOpen ? smsRemoved : telegramRemoved;
       methodsRef.current = next;
       setMethods(next);
-      if (removed) flow.current?.invalidate();
-      if (!next.includes("telegram")) { setStep("choose"); setNeedPhone(false); setCode(""); }
-      if (!next.includes("sms")) { setSmsOpen(false); setSmsCode(""); }
+      if (activeMethodRemoved) {
+        flow.current?.invalidate();
+        setError((current) => current === "methodDisabled" ? current : null);
+      }
+      if (telegramRemoved) resetTelegramAttempt();
+      if (smsRemoved) {
+        setSmsOpen(false);
+        resetSmsFields();
+        setSmsError(null);
+      }
     } catch {
       if (!controller.signal.aborted) setMethodsError(true);
     } finally {
       if (!controller.signal.aborted) setMethodsLoading(false);
     }
-  }, []);
+  }, [resetSmsFields, resetTelegramAttempt]);
   if (!flow.current) {
     const deps: LoginFlowDeps = {
       getGeneration: getSessionGeneration,
@@ -133,7 +155,9 @@ export default function LoginScreen() {
       methodAvailable: (method) => methodsRef.current.includes(method),
       onMethodDisabled: (e) => {
         setDisabledMessage(e instanceof ApiError ? e.message : "");
-        setStep("choose"); setSmsOpen(false); setNeedPhone(false); setCode(""); setSmsCode("");
+        resetTelegramAttempt();
+        setSmsOpen(false);
+        resetSmsFields();
         void refreshMethods();
       },
       telegramStartUrl, telegramChatUrl,
@@ -168,7 +192,18 @@ export default function LoginScreen() {
   const telegramAvailable = methods.includes("telegram") && TELEGRAM_BOT.length > 0;
   const smsAvailable = methods.includes("sms");
   const noMethods = !telegramAvailable && !smsAvailable;
-  const onStart = () => flow.current?.start();
+  function resetSmsAttempt() {
+    resetSmsFields();
+    setSmsError(null);
+  }
+
+  const onStart = () => {
+    if (smsOpen) {
+      setSmsOpen(false);
+      resetSmsAttempt();
+    }
+    flow.current?.start();
+  };
   const onVerify = () => flow.current?.verify(requestId, code, name);
   const smsRequest = () => flow.current?.smsRequest(phone);
   const smsVerify = () => flow.current?.smsVerify(phone, smsCode, smsName);
@@ -294,7 +329,12 @@ export default function LoginScreen() {
                   <em>{appText("или", "йәки")}</em>
                   <span />
                 </div>}
-                <button type="button" className="btn-soft login-phone" onClick={() => { flow.current?.invalidate(); setSmsOpen((v) => !v); setSmsError(null); }}>
+                <button type="button" className="btn-soft login-phone" onClick={() => {
+                  flow.current?.invalidate();
+                  setSmsOpen((v) => !v);
+                  setError(null);
+                  resetSmsAttempt();
+                }}>
                   <IconPhone size={24} /> {appText("Войти по номеру телефона", "Телефон номеры аша инеү")}
                 </button>
                 {smsOpen && (
@@ -343,7 +383,11 @@ export default function LoginScreen() {
                           placeholder={appText("Код из SMS", "SMS коды")}
                           aria-label={appText("Код из SMS", "SMS коды")}
                         />
-                        <button type="button" className="btn-ghost" onClick={() => { flow.current?.invalidate(); setSmsStep("phone"); setSmsCode(""); setSmsError(null); }}>
+                        <button type="button" className="btn-ghost" onClick={() => {
+                          flow.current?.invalidate();
+                          setError(null);
+                          resetSmsAttempt();
+                        }}>
                           {appText("Изменить номер", "Номерҙы үҙгәртеү")}
                         </button>
                         {smsError && <div className="auth__error">{errorText(smsError)}</div>}
@@ -440,7 +484,11 @@ export default function LoginScreen() {
                 ? appText("Открыть Telegram и поделиться номером", "Telegram'ды асып, номер менән бүлешергә")
                 : appText("Открыть Telegram ещё раз", "Telegram'ды тағы асырға")}
             </button>
-            <button type="button" className="btn-ghost login-link login-link--muted" onClick={() => { flow.current?.invalidate(); setStep("choose"); setCode(""); setError(null); setNeedPhone(false); }}>
+            <button type="button" className="btn-ghost login-link login-link--muted" onClick={() => {
+              flow.current?.invalidate();
+              resetTelegramAttempt();
+              setError(null);
+            }}>
               {appText("Назад", "Артҡа")}
             </button>
           </>

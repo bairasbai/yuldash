@@ -9,11 +9,13 @@
 """
 from datetime import timedelta
 
-from sqlmodel import Session, select
+import pytest
+from sqlmodel import Session, select, update
 
+from app import ride_seats
 from app.account import delete_user_account
 from app.db import engine
-from app.models import Ride, User, UserRole
+from app.models import Booking, BookingStatus, Ride, User, UserRole
 from app.safety_logic import cancel_upcoming_after_suspension
 from app.timeutil import utcnow
 
@@ -133,6 +135,104 @@ def test_account_deletion_returns_the_seat(client, user_factory):
     # (дыра, найденная разбором RS-02: раньше delete(Booking) не возвращал мест).
     leg_free, seats_left, seats_free_max, _ = _state(rid)
     assert (leg_free, seats_left, seats_free_max) == ("3,3,3", 3, 3)
+
+
+@pytest.mark.parametrize(
+    ("action", "legacy_snapshot"), [("cancel", False), ("cancel", True), ("no_show", False), ("delete", False)],
+)
+def test_release_rebuilds_fresh_snapshot_after_seat_write_conflict(client, user_factory, monkeypatch,
+                                                                  action, legacy_snapshot):
+    driver = _pax(user_factory, "Seat conflict driver", role=UserRole.driver)
+    passenger = _pax(user_factory, "Seat conflict passenger")
+    first_leg = _pax(user_factory, "First leg passenger")
+    last_legs = _pax(user_factory, "Last legs passenger")
+    rid = _mkride(driver)
+    booking_id = _book(client, passenger, rid, pickup_stop="Сибай", dropoff_stop="Ургаза")
+    _book(client, first_leg, rid, pickup_stop="Сибай", dropoff_stop="Ургаза")
+    _book(client, last_legs, rid, pickup_stop="Ургаза", dropoff_stop="Акъяр", seats=2)
+    if action == "no_show":
+        assert client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"]).status_code == 200
+    with Session(engine) as session:
+        ride = session.get(Ride, rid)
+        if action == "no_show":
+            ride.depart_at = utcnow() - timedelta(days=1)
+        if legacy_snapshot:
+            ride.leg_free = ""
+        version = ride.terms_version
+        session.commit()
+
+    write_cas = ride_seats._write_cas
+    attempts = []
+
+    def first_snapshot_changed(session, ride, legs, extra_where=()):
+        attempts.append(ride.terms_version)
+        if len(attempts) == 1:
+            # Advance the persisted snapshot while the writer still has an older version in memory.
+            session.execute(update(Ride).where(Ride.id == rid).values(
+                terms_version=Ride.terms_version + 1, leg_free="0,0,0",
+            ).execution_options(synchronize_session=False))
+        return write_cas(session, ride, legs, extra_where)
+
+    monkeypatch.setattr(ride_seats, "_write_cas", first_snapshot_changed)
+    if action == "delete":
+        with Session(engine) as session:
+            delete_user_account(session, session.get(User, passenger["id"]))
+    elif action == "no_show":
+        result = client.post(f"/bookings/{booking_id}/no-show", headers=driver["auth"])
+        assert result.status_code == 200, result.text
+    else:
+        result = client.post(f"/bookings/{booking_id}/cancel", headers=passenger["auth"],
+                             json={"reason": "plans_changed"})
+        assert result.status_code == 200, result.text
+
+    assert _state(rid) == ("2,1,1", 1, 2, version + 2)
+    assert attempts == [version, version + 1]
+
+
+def test_conflicting_seat_write_rolls_back_booking_cancellation(client, user_factory, monkeypatch):
+    driver = _pax(user_factory, "Seat rollback driver", role=UserRole.driver)
+    passenger = _pax(user_factory, "Seat rollback passenger")
+    rid = _mkride(driver)
+    booking_id = _book(client, passenger, rid, pickup_stop="Сибай", dropoff_stop="Ургаза")
+    old_snapshot = _state(rid)
+    attempted_versions = []
+
+    def cannot_write(_session, ride, _legs, _extra_where=()):
+        attempted_versions.append(ride.terms_version)
+        return False
+
+    monkeypatch.setattr(ride_seats, "_write_cas", cannot_write)
+    result = client.post(f"/bookings/{booking_id}/cancel", headers=passenger["auth"],
+                         json={"reason": "plans_changed"})
+    assert result.status_code == 409, result.text
+    assert result.json()["detail"]["code"] == "ride_seats_conflict"
+    assert attempted_versions == [old_snapshot[3], old_snapshot[3]]
+    assert _state(rid) == old_snapshot
+    with Session(engine) as session:
+        assert session.get(Booking, booking_id).status in (BookingStatus.pending, BookingStatus.confirmed)
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Requires separate PostgreSQL transactions")
+def test_recompute_uses_a_new_version_after_another_booking_commits(client, user_factory):
+    driver = _pax(user_factory, "Seat interleaving driver", role=UserRole.driver)
+    first = _pax(user_factory, "Seat interleaving first passenger")
+    second = _pax(user_factory, "Seat interleaving second passenger")
+    rid = _mkride(driver)
+    _book(client, first, rid, pickup_stop="Сибай", dropoff_stop="Ургаза")
+
+    with Session(engine) as stale:
+        ride = stale.get(Ride, rid)
+        initial_version = ride.terms_version
+        _book(client, second, rid, pickup_stop="Ургаза", dropoff_stop="Акъяр")
+        updated_version = _state(rid)[3]
+        assert updated_version == initial_version + 1
+        assert ride.terms_version == initial_version
+
+        assert ride_seats.recompute(stale, ride) == [2, 2, 2]
+        assert ride.terms_version == updated_version + 1
+        stale.commit()
+
+    assert _state(rid) == ("2,2,2", 2, 2, updated_version + 1)
 
 
 def test_legacy_ride_and_booking_behave_as_before(client, user_factory):

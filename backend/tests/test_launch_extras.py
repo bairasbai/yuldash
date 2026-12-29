@@ -1,5 +1,6 @@
 """B9b «Предзапусковые мелочи»: force-update (/version/min), пуши пассажиру о ходе
 такси-заказа, дневная сводка админу в Telegram, тестовый аккаунт для модерации сторов."""
+import httpx
 import pytest
 
 from app.config import settings
@@ -223,7 +224,7 @@ def _digest_counts(day) -> dict:
         "cancelled": r"отмен (\d+)",
         "users": r"новых пользователей (\d+)",
         "drivers": r"водителей на линии (\d+)",
-        "fee_rub": r"выручка-комиссия ~(\d+)",
+        "fee_rub": r"комиссия начислена / комиссия иҫәпләнде ~(\d+) ₽",
         "reports": r"жалоб новых (\d+)",
     }
     out = {}
@@ -286,6 +287,7 @@ def test_digest_counters(client, user_factory):
     after = _digest_counts(day)
 
     assert "📊 Юлдаш за 15.01.2026" in after["_text"]
+    assert "выручка-комиссия" not in after["_text"]
     assert after["rides"] - before["rides"] == 1
     assert after["bookings"] - before["bookings"] == 1
     assert after["orders"] - before["orders"] == 2
@@ -310,7 +312,11 @@ def test_digest_sent_once_per_day(client, monkeypatch):
     from app import digest
     from app.db import engine
     sent = []
-    monkeypatch.setattr(digest, "notify_admin_telegram", lambda text, **kw: sent.append(text))
+    def accept(text):
+        sent.append(text)
+        return digest.AdminTelegramDelivery.ACCEPTED
+
+    monkeypatch.setattr(digest, "notify_admin_telegram_result", accept)
     monkeypatch.setattr(settings, "daily_digest_enabled", True)
     monkeypatch.setattr(digest, "_memo_sent_day", None)
     at = datetime(2026, 2, 3, 16, 30)   # 21:30 местного (UTC+5) — порог 21:00 пройден
@@ -323,6 +329,145 @@ def test_digest_sent_once_per_day(client, monkeypatch):
     assert len(sent) == 1 and sent[0].startswith("📊 Юлдаш за 03.02.2026")
 
 
+@pytest.mark.parametrize("first_result, retry, day_number", [
+    ("connect", True, 10),
+    ("rejected", True, 11),
+    ("read", False, 12),
+    ("unverified-rejection", False, 13),
+    ("server-error", False, 14),
+    ("rate-limited", False, 15),
+    ("empty-success", False, 17),
+    ("html-success", False, 18),
+    ("false-success", False, 19),
+    ("missing-message", False, 20),
+])
+def test_digest_telegram_outcome_survives_a_new_session(client, monkeypatch, first_result, retry, day_number):
+    from datetime import datetime
+
+    from sqlmodel import Session, select
+
+    from app import digest
+    from app.db import engine
+    from app.models import DailyDigestLog
+
+    responses = {
+        "rejected": httpx.Response(400, json={"ok": False, "error_code": 400}),
+        "unverified-rejection": httpx.Response(400, text="upstream response"),
+        "server-error": httpx.Response(502),
+        "empty-success": httpx.Response(204),
+        "html-success": httpx.Response(200, text="<html>upstream</html>"),
+        "false-success": httpx.Response(200, json={"ok": False, "error_code": 400}),
+        "missing-message": httpx.Response(200, json={"ok": True, "result": {}}),
+        "rate-limited": httpx.Response(429, json={
+            "ok": False, "error_code": 429, "parameters": {"retry_after": 180},
+        }),
+    }
+    calls = []
+
+    def send(*_args, **kwargs):
+        calls.append(kwargs["json"]["text"])
+        if len(calls) != 1:
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": 123}})
+        if first_result == "connect":
+            raise httpx.ConnectTimeout("synthetic timeout while opening the connection")
+        if first_result == "read":
+            raise httpx.ReadTimeout("synthetic timeout after request")
+        return responses[first_result]
+
+    monkeypatch.setattr(httpx, "post", send)
+    monkeypatch.setattr(settings, "telegram_bot_token", "QA_SYNTH_DIGEST_BOT")
+    monkeypatch.setattr(settings, "admin_telegram_chat_id", "QA_SYNTH_DIGEST_CHAT")
+    monkeypatch.setattr(settings, "daily_digest_enabled", True)
+    monkeypatch.setattr(settings, "daily_digest_hour", 21)
+
+    at = datetime(2026, 2, day_number, 16, 30)
+    day = at.date()
+    monkeypatch.setattr(digest, "_memo_sent_day", None)
+    with Session(engine) as session:
+        assert digest.maybe_send_daily_digest(session, at) is False
+
+    monkeypatch.setattr(digest, "_memo_sent_day", None)
+    with Session(engine) as session:
+        claim = session.exec(select(DailyDigestLog).where(DailyDigestLog.day == day)).first()
+        if retry:
+            assert claim is None
+        else:
+            assert claim is not None and claim.sent_at == digest._PENDING_SENT_AT
+        assert digest.maybe_send_daily_digest(session, at) is retry
+        session.expire_all()
+        updated = session.exec(select(DailyDigestLog).where(DailyDigestLog.day == day)).one()
+        assert (updated.sent_at != digest._PENDING_SENT_AT) is retry
+    assert len(calls) == (2 if retry else 1)
+
+
+def test_digest_commits_reservation_before_calling_provider(client, monkeypatch):
+    from datetime import datetime
+
+    from sqlmodel import Session, select
+
+    from app import digest
+    from app.db import engine
+    from app.models import DailyDigestLog
+
+    at = datetime(2026, 2, 16, 16, 30)
+    calls = []
+    monkeypatch.setattr(settings, "daily_digest_enabled", True)
+    monkeypatch.setattr(settings, "daily_digest_hour", 21)
+    monkeypatch.setattr(digest, "_memo_sent_day", None)
+
+    def send(text):
+        calls.append(text)
+        assert len(calls) == 1
+        with Session(engine) as other:
+            claim = other.exec(select(DailyDigestLog).where(DailyDigestLog.day == at.date())).one()
+            assert claim.sent_at == digest._PENDING_SENT_AT
+            assert digest.maybe_send_daily_digest(other, at) is False
+        return digest.AdminTelegramDelivery.ACCEPTED
+
+    monkeypatch.setattr(digest, "notify_admin_telegram_result", send)
+    with Session(engine) as winner:
+        assert digest.maybe_send_daily_digest(winner, at) is True
+    assert len(calls) == 1
+
+
+def test_digest_schedules_one_worker_at_a_time_and_throttles_retries(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app import digest
+
+    workers = []
+    now = 0.0
+
+    class DeferredWorker:
+        def __init__(self, *, target, daemon):
+            assert daemon
+            self.target = target
+
+        def start(self):
+            workers.append(self.target)
+
+    monkeypatch.setattr(digest, "threading", SimpleNamespace(Thread=DeferredWorker))
+    monkeypatch.setattr(digest, "_run_check", lambda: None)
+    monkeypatch.setattr(digest, "monotonic", lambda: now)
+    monkeypatch.setattr(digest, "_memo_sent_day", None)
+    monkeypatch.setattr(digest, "_check_in_progress", False)
+    monkeypatch.setattr(digest, "_last_check_day", None)
+    monkeypatch.setattr(digest, "_next_check_at", 0.0)
+
+    day = date(2026, 2, 1)
+    digest._schedule_check(day)
+    now += digest._CHECK_INTERVAL_SECONDS
+    digest._schedule_check(day)
+    assert len(workers) == 1
+    workers[0]()
+    digest._schedule_check(day)
+    assert len(workers) == 2
+    workers[1]()
+    digest._schedule_check(day)
+    assert len(workers) == 2
+
+
 def test_digest_not_before_hour(client, monkeypatch):
     """До 21:00 местного сводка не уходит (утренний запрос не триггерит)."""
     from datetime import datetime
@@ -332,7 +477,7 @@ def test_digest_not_before_hour(client, monkeypatch):
     from app import digest
     from app.db import engine
     sent = []
-    monkeypatch.setattr(digest, "notify_admin_telegram", lambda text, **kw: sent.append(text))
+    monkeypatch.setattr(digest, "notify_admin_telegram_result", sent.append)
     monkeypatch.setattr(settings, "daily_digest_enabled", True)
     monkeypatch.setattr(digest, "_memo_sent_day", None)
     with Session(engine) as s:
@@ -420,7 +565,7 @@ def test_digest_disabled_by_config(client, monkeypatch):
     from app import digest
     from app.db import engine
     sent = []
-    monkeypatch.setattr(digest, "notify_admin_telegram", lambda text, **kw: sent.append(text))
+    monkeypatch.setattr(digest, "notify_admin_telegram_result", sent.append)
     monkeypatch.setattr(settings, "daily_digest_enabled", False)
     monkeypatch.setattr(digest, "_memo_sent_day", None)
     with Session(engine) as s:

@@ -29,7 +29,7 @@ function fresh() {
 }
 const geoMock = "export const searchSettlements=(...args)=>globalThis.__createRideStops.search(...args);";
 const clientMock = `export class ApiError extends Error{};globalThis.__stopApiError=ApiError;export const getSessionGeneration=()=>globalThis.__createRideStops.owner;`;
-const resolve = await bundleComponent("src/components/StopSuggestField.tsx", { exportName: "resolveRideStops", mocks: { "/api/geo": geoMock } });
+const resolve = await bundleComponent("src/components/StopSuggestField.tsx", { exportName: "resolveRideStops", real: ["/settlementNames"], mocks: { "/api/geo": geoMock } });
 
 await t.test("название и район берутся из справочника; черновик не меняется", async () => {
   fresh(); const values = [stop, "Акъяр"];
@@ -113,6 +113,7 @@ for (const lang of ["ru", "ba"]) {
 
   const L = (ru, ba) => lang === "ba" ? ba : ru;
   const Field = await bundleComponent("src/components/StopSuggestField.tsx", {
+    real: ["/settlementNames"],
     mocks: { "/api/geo": geoMock, "/api/client": clientMock, "/i18n/lang": langMock(lang) },
   });
   await t.test(`${lang}: справочная подсказка различает районы; выбор записывает район`, async () => {
@@ -186,7 +187,7 @@ for (const lang of ["ru", "ba"]) {
   });
 
   const Form = await bundleComponent("src/screens/CreateRideScreen.tsx", {
-    real: ["/StopSuggestField", "/seatOptions", "/components/RideSeriesFields", "/utils/rideTimetable", "/featureRules"], mocks: {
+    real: ["/StopSuggestField", "/settlementNames", "/seatOptions", "/components/RideSeriesFields", "/utils/rideTimetable", "/featureRules"], mocks: {
       "/api/geo": geoMock, "/api/client": clientMock, "/i18n/lang": langMock(lang),
       "/features": "export const useFeatures=()=>({rides:true,parcels:true,ready:true});export const getFeatures=useFeatures;",
       "/WeatherWarningCard": "export default 'Weather';export const useRouteWeather=()=>null;",

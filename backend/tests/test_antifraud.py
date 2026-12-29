@@ -15,7 +15,7 @@ from app.models import (
     Booking, BookingStatus, InstantOrder, InstantOrderStatus, ReferralBonus, Ride, User, UserRole,
 )
 from app.routers.referral import reward_driver_referral
-from app.timeutil import utcnow
+from app.timeutil import local_date, utcnow
 
 
 @pytest.fixture
@@ -150,10 +150,11 @@ def test_login_without_device_header_still_works(client):
 def signal_spy(monkeypatch):
     """Перехват push+SMS сигнала нового устройства (antifraud импортирует из services локально)."""
     calls = {"push": [], "sms": []}
-    # `data` принимаем ПОЗИЦИОННО, а не только через **kw: с волны 110 сервер помечает
-    # чувствительные пуши флагом приватности и передаёт словарь пятым аргументом.
-    monkeypatch.setattr("app.services.send_push",
-                        lambda session, uid, title, body, data=None, **kw: calls["push"].append((uid, title, body)))
+
+    def capture_push(session, uid, title, body, data=None, **kw):
+        calls["push"].append((uid, title, body, data))
+
+    monkeypatch.setattr("app.services.send_push", capture_push)
     monkeypatch.setattr("app.services.send_text",
                         lambda phone, text: calls["sms"].append((phone, text)))
     return calls
@@ -162,15 +163,24 @@ def signal_spy(monkeypatch):
 def test_new_device_login_signals_push_and_sms(client, signal_spy, sms_retry_elapsed):
     phone = _fresh_phone()
     r = _login(client, phone, device="dev-sig-A")
+    assert r.status_code == 200
     uid = r.json()["user"]["id"]
-    assert signal_spy["push"] == []          # первый вход (устройства ещё не было) — тишина
+    assert signal_spy == {"push": [], "sms": []}
 
     sms_retry_elapsed()
     r = _login(client, phone, device="dev-sig-B")   # вход с ДРУГОГО устройства
     assert r.status_code == 200              # не блокируем — только сигнал
-    assert len(signal_spy["push"]) == 1 and signal_spy["push"][0][0] == uid
-    assert "нов" in signal_spy["push"][0][2].lower()          # «с нового устройства»
-    assert len(signal_spy["sms"]) == 1 and signal_spy["sms"][0][0] == phone
+    assert signal_spy["push"] == [(
+        uid,
+        "Вход с нового устройства",
+        "Вход в Юлдаш с нового устройства. Это не ты — смени номер и напиши в поддержку.",
+        {"private": "1"},
+    )]
+    assert signal_spy["sms"] == [(
+        phone,
+        "Юлдаш: Вход в Юлдаш с нового устройства. Это не ты — смени номер и напиши в поддержку. · "
+        "Юлдашҡа яңы ҡоролмандан инеү. Был һин түгел икән — номерҙы алмаштыр һәм ярҙам хеҙмәтенә яҙ.",
+    )]
     assert _last_device(uid) == "dev-sig-B"  # устройство перефиксировано
 
     sms_retry_elapsed()
@@ -759,7 +769,8 @@ def test_referral_farm_cannot_mint_endless_free_boosts(client, user_factory):
     assert _credits(ref["id"]) == 20
 
     rid = client.post("/rides", headers=ref["auth"], json={
-        "from_city": "ФермаГрад", "to_city": "Сибай", "depart_at": "2030-01-01T10:00:00",
+        "from_city": "ФермаГрад", "to_city": "Сибай",
+        "depart_at": f"{(local_date(utcnow()) + timedelta(days=1)).isoformat()}T10:00:00",
         "seats_total": 3, "price": 300,
     }).json()["id"]
     for _ in range(20):                            # тратим всё, освобождая «потолок остатка»

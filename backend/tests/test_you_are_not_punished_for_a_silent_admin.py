@@ -25,13 +25,16 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event, current_thread
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from app import debt as debt_mod
-from app import declare_remind, taxi_worker
+from app import declare_remind, services, taxi_worker
 from app.db import engine
 from app.models import (
     CommissionDebt, DebtStatus, InstantOrder, InstantOrderStatus, Notification, User, UserRole,
@@ -173,3 +176,181 @@ def test_ночной_робот_зовёт_эту_задачу(client, ильш
         f"ночной робот не знает про горящие заявки об оплате: {sorted(сводка)}"
     )
     assert _письма(ильшат["id"]), "робот прогнался, а водителя никто не предупредил"
+
+
+@pytest.fixture
+def offline_reminder_delivery(monkeypatch):
+    sent = []
+    monkeypatch.setattr(services, "notify_admin_telegram", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(services, "_send_notification_push", lambda *_args, **_kwargs: None)
+
+    def capture(_session, note, **_kwargs):
+        with Session(engine) as reader:
+            saved = reader.get(Notification, note.id)
+            assert saved is not None
+            sent.append((saved.user_id, saved.ref_id))
+
+    monkeypatch.setattr(services, "send_recorded_notification", capture)
+    return sent
+
+
+def _warning_notes(driver_id: int) -> list[Notification]:
+    return [n for n in _письма(driver_id) if n.ref_kind == "debt" and n.title_ru == "Перевод пока не подтверждён"]
+
+
+def test_reminder_for_new_debt_keeps_old_mark(client, ильшат, offline_reminder_delivery):
+    driver_id = ильшат["id"]
+    _состарить_заявку(driver_id, 2.5)
+    new_id = _долг(driver_id, amount_kop=12500)
+    previous = utcnow() - timedelta(hours=2)
+    with Session(engine) as session:
+        old = session.exec(select(CommissionDebt).where(
+            CommissionDebt.driver_id == driver_id, CommissionDebt.id != new_id,
+        )).one()
+        old_id = old.id
+        old.declare_reminded_at = previous
+        new = session.get(CommissionDebt, new_id)
+        new.status = DebtStatus.pending
+        new.paid_declared_at = utcnow() - timedelta(days=2.5)
+        session.commit()
+        assert declare_remind.remind_pending_declares(session, dry_run=True) == [driver_id]
+        assert session.get(CommissionDebt, new_id).declare_reminded_at is None
+        assert declare_remind.remind_pending_declares(session) == [driver_id]
+        assert session.get(CommissionDebt, old_id).declare_reminded_at == previous
+        assert session.get(CommissionDebt, new_id).declare_reminded_at is not None
+        assert declare_remind.remind_pending_declares(session) == []
+
+    notes = _warning_notes(driver_id)
+    assert [n.ref_id for n in notes] == [new_id]
+    assert "125 ₽" in notes[0].body_ru
+    assert offline_reminder_delivery == [(driver_id, new_id)]
+
+
+@pytest.mark.parametrize(("state", "days_forward"), [
+    ("eligible", 30),
+    ("already_reminded", 40),
+    ("trust_exhausted", 50),
+])
+def test_reminder_follows_the_current_declaration(
+    client, ильшат, monkeypatch, offline_reminder_delivery, state, days_forward,
+):
+    driver_id = ильшат["id"]
+    # У общего тестового движка могут остаться заявки других водителей.
+    first_warning = utcnow() + timedelta(days=days_forward)
+    monkeypatch.setattr(declare_remind, "utcnow", lambda: first_warning)
+    monkeypatch.setattr(declare_remind.settings, "debt_max_declares", 1 if state == "trust_exhausted" else 2)
+
+    with Session(engine) as session:
+        entry = session.exec(select(CommissionDebt).where(CommissionDebt.driver_id == driver_id)).one()
+        debt_id, amount = entry.id, entry.amount_kop
+        entry.paid_declared_at = first_warning - timedelta(days=debt_mod.DECLARE_TRUST_DAYS, hours=-12)
+        session.commit()
+        assert declare_remind.remind_pending_declares(session) == [driver_id]
+        assert session.get(CommissionDebt, debt_id).declare_reminded_at == first_warning
+        assert debt_mod.admin_reject(session, debt_id, expected_kop=amount) == amount
+
+        redeclared_at = first_warning + timedelta(minutes=5)
+        monkeypatch.setattr(debt_mod, "utcnow", lambda: redeclared_at)
+        assert debt_mod.declare_paid(session, driver_id) == amount
+        entry = session.get(CommissionDebt, debt_id)
+        assert entry.paid_declared_at == redeclared_at
+        assert entry.declare_reminded_at == first_warning
+        if state == "already_reminded":
+            entry.declare_reminded_at = redeclared_at
+            session.commit()
+
+        warning_at = redeclared_at + timedelta(days=debt_mod.DECLARE_TRUST_DAYS, hours=-12)
+        monkeypatch.setattr(declare_remind, "utcnow", lambda: warning_at)
+        planned = [driver_id] if state == "eligible" else []
+        assert declare_remind.remind_pending_declares(session, dry_run=True) == planned
+        assert declare_remind.remind_pending_declares(session) == planned
+        mark = warning_at if state == "eligible" else (
+            redeclared_at if state == "already_reminded" else first_warning
+        )
+        assert session.get(CommissionDebt, debt_id).declare_reminded_at == mark
+        assert declare_remind.remind_pending_declares(session) == []
+
+    count = 2 if state == "eligible" else 1
+    assert [note.ref_id for note in _warning_notes(driver_id)] == [debt_id] * count
+    assert offline_reminder_delivery == [(driver_id, debt_id)] * count
+
+
+def test_failed_declaration_notice_leaves_reminder_unclaimed(client, ильшат, monkeypatch, offline_reminder_delivery):
+    driver_id = ильшат["id"]
+    _состарить_заявку(driver_id, 2.5)
+    with Session(engine) as session:
+        debt_id = session.exec(select(CommissionDebt.id).where(CommissionDebt.driver_id == driver_id)).one()
+        def fail(_session, *_args, **_kwargs):
+            raise RuntimeError("synthetic insertion failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(services, "stage_notification", fail)
+            assert declare_remind.remind_pending_declares(session) == []
+        assert session.get(CommissionDebt, debt_id).declare_reminded_at is None
+        assert _warning_notes(driver_id) == []
+        assert offline_reminder_delivery == []
+        assert declare_remind.remind_pending_declares(session) == [driver_id]
+
+    assert [n.ref_id for n in _warning_notes(driver_id)] == [debt_id]
+    assert offline_reminder_delivery == [(driver_id, debt_id)]
+
+
+def test_declaration_storm_keeps_center_notice_without_push(client, ильшат, monkeypatch, offline_reminder_delivery):
+    driver_id = ильшат["id"]
+    _состарить_заявку(driver_id, 2.5)
+    monkeypatch.setattr(services, "_notify_storm", lambda *_args: True)
+    with Session(engine) as session:
+        debt_id = session.exec(select(CommissionDebt.id).where(CommissionDebt.driver_id == driver_id)).one()
+        assert declare_remind.remind_pending_declares(session) == [driver_id]
+        assert session.get(CommissionDebt, debt_id).declare_reminded_at is not None
+    assert [n.ref_id for n in _warning_notes(driver_id)] == [debt_id]
+    assert offline_reminder_delivery == []
+
+
+def test_two_declaration_workers_stage_one_notice(client, ильшат, monkeypatch, caplog, offline_reminder_delivery):
+    driver_id = ильшат["id"]
+    _состарить_заявку(driver_id, 2.5)
+    staged = Event()
+    attempted_lock = Event()
+    commit_allowed = Event()
+    stage = services.stage_notification
+
+    def hold_after_stage(*args, **kwargs):
+        note = stage(*args, **kwargs)
+        if current_thread().name.startswith("declaration-first"):
+            staged.set()
+            assert commit_allowed.wait(timeout=10)
+        return note
+
+    def see_lock(_conn, _cursor, statement, _parameters, _context, _executemany):
+        sql = statement.upper()
+        if current_thread().name.startswith("declaration-second") and (
+            "FOR UPDATE" in sql or sql.startswith("UPDATE COMMISSIONDEBT SET DECLARE_REMINDED_AT")
+        ):
+            attempted_lock.set()
+
+    def run():
+        with Session(engine) as session:
+            return declare_remind.remind_pending_declares(session)
+
+    monkeypatch.setattr(services, "stage_notification", hold_after_stage)
+    event.listen(engine, "before_cursor_execute", see_lock)
+    try:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="declaration-first") as first, \
+                ThreadPoolExecutor(max_workers=1, thread_name_prefix="declaration-second") as second:
+            one = first.submit(run)
+            try:
+                assert staged.wait(timeout=5)
+                two = second.submit(run)
+                assert attempted_lock.wait(timeout=5)
+                assert not two.done()
+            finally:
+                commit_allowed.set()
+            assert one.result(timeout=10) == [driver_id]
+            assert two.result(timeout=10) == []
+    finally:
+        event.remove(engine, "before_cursor_execute", see_lock)
+
+    assert len(_warning_notes(driver_id)) == 1
+    assert len(offline_reminder_delivery) == 1
+    assert "не удалось записать напоминания" not in caplog.text
