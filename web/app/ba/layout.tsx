@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { SiteDocument, siteMetadata, siteViewport } from "../site-document";
 import { SITE_URL } from "@/components/config";
 
 // SEO для башкирской версии: свой title/description на башкирском, canonical=/ba,
@@ -8,6 +9,7 @@ const description =
   "Юлдаш — Башҡортостан буйлап үҙ-ара юлдаштар ҡушымтаһы. Ышаныс, йылы юлдар һәм ғәҙел хаҡ. Android өсөн йөкләргә.";
 
 export const metadata: Metadata = {
+  ...siteMetadata,
   title,
   description,
   alternates: {
@@ -29,6 +31,8 @@ export const metadata: Metadata = {
   },
 };
 
+export const viewport = siteViewport;
+
 export default function BaLayout({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
+  return <SiteDocument lang="ba">{children}</SiteDocument>;
 }

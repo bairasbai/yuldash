@@ -154,14 +154,13 @@ def test_passenger_opt_in_and_original_driver_accept_cannot_both_succeed(
     def alternative():
         return _agree(client, passenger, url)
 
-    # accept блокирует строку уже в роутере, до вызова transition.
-    # Приостанавливаем проигравшего до блокировки, чтобы не ждать его же транзакцию.
+    # Приостанавливаем второй запрос перед первой блокировкой записи.
     owner, name = ((isv, "add_fallback_category") if first_to_finish == "accept"
-                   else (instant_router, "select"))
+                   else (instant_router, "lock_receipt_pair"))
     original_service = getattr(owner, name)
 
     def wait_before_lock(*args, **kwargs):
-        if read.is_set() or (owner is instant_router and args[0] is not InstantOrder):
+        if read.is_set():
             return original_service(*args, **kwargs)
         read.set()
         assert other_done.wait(10), "the other request did not complete"

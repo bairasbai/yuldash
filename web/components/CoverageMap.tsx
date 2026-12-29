@@ -1,8 +1,9 @@
 "use client";
 
+import { usePrefersReducedMotion } from "./useIsMobile";
 import Image from "next/image";
-import { useState } from "react";
-import { m, useReducedMotion } from "framer-motion";
+import { useId, useState } from "react";
+import { m } from "framer-motion";
 import { AnimatePresence } from "framer-motion";
 import { useLang } from "./lang";
 import { Reveal } from "./Reveal";
@@ -42,10 +43,15 @@ function nearestTwo(i: number) {
 
 export function CoverageMap() {
   const { tr, lang } = useLang();
-  const reduce = useReducedMotion();
+  const reduce = usePrefersReducedMotion();
   const hub = NODES[0];
   const [hovered, setHovered] = useState<number | null>(null);
+  const detailsId = useId();
+  const activeCity = hovered === null ? null : NODES[hovered];
+  const nearbyCities = hovered === null ? [] : nearestTwo(hovered);
   const name = (n: Node) => (lang === "ba" ? n.ba : n.ru);
+  const toggleCity = (i: number) => setHovered((current) => current === i ? null : i);
+  const closeCity = (i: number) => setHovered((current) => current === i ? null : current);
 
   return (
     <section id="coverage" className="relative overflow-hidden px-6 py-24">
@@ -156,13 +162,37 @@ export function CoverageMap() {
                     initial={{ scale: 0, opacity: 0 }}
                     animate={{ scale: 1, opacity: 1 }}
                     transition={{ delay: 0.3 + i * 0.05, type: "spring", stiffness: 300, damping: 18 }}
-                    className="cursor-pointer"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={name(n)}
+                    aria-expanded={hovered === i}
+                    aria-controls={detailsId}
+                    className="group cursor-pointer focus-visible:outline-none"
                     onMouseEnter={() => setHovered(i)}
-                    onMouseLeave={() => setHovered(null)}
-                    onClick={() => setHovered((h) => (h === i ? null : i))}
+                    onMouseLeave={() => closeCity(i)}
+                    onBlur={() => closeCity(i)}
+                    onClick={() => toggleCity(i)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape" && hovered !== null) {
+                        event.preventDefault();
+                        setHovered(null);
+                      } else if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        if (!event.repeat) toggleCity(i);
+                      }
+                    }}
                   >
                     {/* увеличенная зона наведения */}
                     <circle cx={n.x} cy={n.y} r={16} fill="transparent" />
+                    <circle
+                      cx={n.x}
+                      cy={n.y}
+                      r={16}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      className="pointer-events-none hidden text-green-glow group-focus-visible:block"
+                    />
                     {/* пульс-кольцо на каждом узле */}
                     {!reduce && (
                       <circle cx={n.x} cy={n.y} r={n.hub ? 7 : 4.5} fill="none" stroke={n.hub ? "#E8C36B" : "#7FE3AB"} strokeWidth="1.4">
@@ -183,7 +213,7 @@ export function CoverageMap() {
                       strokeWidth="3"
                       strokeLinejoin="round"
                     >
-                      {lang === "ba" ? n.ba : n.ru}
+                      {name(n)}
                     </text>
                   </m.g>
                 );
@@ -191,37 +221,43 @@ export function CoverageMap() {
             </svg>
 
             {/* Всплывающая карточка популярных направлений */}
-            <AnimatePresence>
-              {hovered !== null && (
-                <m.div
-                  key={hovered}
-                  initial={{ opacity: 0, y: 6, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                  transition={{ duration: 0.18, ease: [0.21, 0.47, 0.32, 0.98] }}
-                  className="glass pointer-events-none absolute z-20 w-44 -translate-x-1/2 -translate-y-[115%] rounded-2xl px-3.5 py-3 text-left shadow-card"
-                  style={{
-                    left: `${((NODES[hovered].x - VB.minX) / VB.w) * 100}%`,
-                    top: `${((NODES[hovered].y - VB.minY) / VB.h) * 100}%`,
-                  }}
-                >
-                  <div className="font-display text-sm font-extrabold text-white">{name(NODES[hovered])}</div>
-                  <div className="mt-1.5 text-[11px] font-semibold uppercase tracking-wide text-green-glow/80">
-                    {tr("cov_pop")}
-                  </div>
-                  <div className="mt-1 space-y-1">
-                    {nearestTwo(hovered).map((d) => (
-                      <div key={d.ru} className="flex items-center gap-1.5 text-xs text-white/75">
-                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="text-green-bright">
-                          <path d="M5 12h14M13 6l6 6-6 6" />
-                        </svg>
-                        {name(d)}
-                      </div>
-                    ))}
-                  </div>
-                </m.div>
-              )}
-            </AnimatePresence>
+            <div id={detailsId}>
+              <p className="sr-only" aria-live="polite" aria-atomic="true">
+                {activeCity && `${tr("cov_pop")}: ${nearbyCities.map(name).join(", ")}`}
+              </p>
+              <AnimatePresence>
+                {activeCity && (
+                  <m.div
+                    key={activeCity.ru}
+                    aria-hidden="true"
+                    initial={{ opacity: 0, y: 6, scale: 0.96 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.96 }}
+                    transition={{ duration: 0.18, ease: [0.21, 0.47, 0.32, 0.98] }}
+                    className="glass pointer-events-none absolute z-20 w-44 -translate-x-1/2 -translate-y-[115%] rounded-2xl px-3.5 py-3 text-left shadow-card"
+                    style={{
+                      left: `${((activeCity.x - VB.minX) / VB.w) * 100}%`,
+                      top: `${((activeCity.y - VB.minY) / VB.h) * 100}%`,
+                    }}
+                  >
+                    <div className="font-display text-sm font-extrabold text-white">{name(activeCity)}</div>
+                    <div className="mt-1.5 text-[11px] font-semibold uppercase tracking-wide text-green-glow/80">
+                      {tr("cov_pop")}
+                    </div>
+                    <div className="mt-1 space-y-1">
+                      {nearbyCities.map((d) => (
+                        <div key={d.ru} className="flex items-center gap-1.5 text-xs text-white/75">
+                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="text-green-bright">
+                            <path d="M5 12h14M13 6l6 6-6 6" />
+                          </svg>
+                          {name(d)}
+                        </div>
+                      ))}
+                    </div>
+                  </m.div>
+                )}
+              </AnimatePresence>
+            </div>
             </div>
           </div>
         </Reveal>

@@ -43,7 +43,7 @@ function Chrome({ children }: { children: ReactNode }) {
           </div>
         </div>
 
-        {children}
+        <div id="main-content" tabIndex={-1}>{children}</div>
 
         <div className="mt-14 border-t border-white/10 pt-6">
           <Link href="/" className="text-green-glow transition-colors hover:text-white">
