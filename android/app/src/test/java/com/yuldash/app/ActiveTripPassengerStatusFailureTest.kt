@@ -111,7 +111,7 @@ class ActiveTripPassengerStatusFailureTest {
             start(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0)
         }
         TripPassAuthorityFixture.installSession("http://127.0.0.1:${server.port}")
-        // Initial account reads can overlap on a CI worker. Keep their budget separate from the UI wait.
+        // Keep the fixture's account-read budget separate from the Compose wait.
         ApiClient.testTimeoutMs = 5_000
     }
 
@@ -126,6 +126,9 @@ class ActiveTripPassengerStatusFailureTest {
     }
 
     private fun open(ready: String = "Доехал") {
+        // Resolve the actual session through the fixture before testing mutations on an open trip.
+        runBlocking { BookingCommandApi.commandOwner(ApiClient.queueSessionGeneration()).getOrThrow() }
+        profileDelayMs = 0L
         mounted.value = true
         compose.setContent {
             if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
