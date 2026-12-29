@@ -74,19 +74,28 @@ export function rememberPayMethod(method: PaymentMethod): void {
 export default function PayMethodPicker({
   value,
   onChange,
+  orderFooter = false,
 }: {
   value: PaymentMethod;
   onChange: (m: PaymentMethod) => void;
+  orderFooter?: boolean;
 }) {
   const { appText } = useLang();
   const [open, setOpen] = useState(false);
   const cur = PAY_METHODS_OPEN.find((m) => m.code === value) ?? PAY_METHODS_OPEN[2];
+  const label = appText(cur.shortRu, cur.shortBa);
 
   // Кнопка остаётся на месте и под открытой шторкой: шторка уйдёт — фокус вернётся на неё (useSheetExit).
   return (
     <>
-      <button type="button" className="btn-soft trip-btn" onClick={() => setOpen(true)}>
-        <IconWallet size={18} /> {appText(cur.shortRu, cur.shortBa)}
+      <button
+        type="button"
+        className={orderFooter ? "taxi-order-footer__pay" : "btn-soft trip-btn"}
+        aria-label={orderFooter ? `${appText("Способ оплаты", "Түләү ысулы")} · ${label}` : undefined}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <IconWallet size={orderFooter ? 20 : 18} /> <span>{label}</span>
       </button>
       {open && (
         <PayMethodSheet
@@ -152,6 +161,7 @@ export function PayMethodSheet({
             key={m.code}
             type="button"
             className={m.code === value ? "btn-primary" : "btn-soft"}
+            aria-pressed={m.code === value}
             style={{ width: "100%", marginBottom: 8 }}
             onClick={() => pick(m.code)}
           >

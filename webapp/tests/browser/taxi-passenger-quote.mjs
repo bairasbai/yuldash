@@ -16,6 +16,7 @@ async function run(browser, lang, theme) {
   const writes = [];
   try {
     await ctx.addInitScript(({ lang, theme, token }) => {
+      Object.defineProperty(navigator, "geolocation", { configurable: true, value: undefined });
       localStorage.setItem("yuldash.lang", lang);
       localStorage.setItem("yuldash.theme", theme);
       localStorage.setItem("yuldash.session", "synthetic-passenger-quote");
@@ -30,7 +31,8 @@ async function run(browser, lang, theme) {
       if (!url.pathname.startsWith(api + "/")) return req.method() === "GET" ? route.continue() : route.abort();
       const path = url.pathname.slice(api.length);
       if (path === "/config/features") return route.fulfill({ json: { taxi: true } });
-      if (path === "/me" || path === "/me/update") return route.fulfill({ json: { id: 19, role: "passenger", verified: true } });
+      if (path === "/me/update") return route.fulfill({ json: { ok: true, language: lang } });
+      if (path === "/me") return route.fulfill({ json: { id: 19, role: "passenger", verified: true } });
       if (path === "/instant/availability") return route.fulfill({ json: { enabled: true } });
       if (path === "/instant/nearby-drivers") return route.fulfill({ json: { drivers: [] } });
       if (path === "/places/recent") return route.fulfill({ json: [
@@ -73,7 +75,8 @@ async function run(browser, lang, theme) {
 }
 let browser;
 try {
-  browser = await chromium.launch({ headless: true, args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] });
+  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH,
+    args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"] });
   for (const lang of ["ru", "ba"]) for (const theme of ["light", "dark"]) await run(browser, lang, theme);
 } finally {
   await browser?.close();

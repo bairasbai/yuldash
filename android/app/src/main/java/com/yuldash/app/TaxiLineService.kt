@@ -293,8 +293,10 @@ class TaxiLineService : Service() {
     }
 
     private fun releaseLine() {
-        line?.scope?.cancel()
+        val released = line
+        // После отсоединения запоздалый вызов завершения не удалит маркер перезапуска.
         line = null
+        released?.scope?.cancel()
         listener?.let { runCatching { lm?.removeUpdates(it) } }
         listener = null
     }

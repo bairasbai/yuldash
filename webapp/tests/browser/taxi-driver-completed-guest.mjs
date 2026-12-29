@@ -36,6 +36,61 @@ const money = {
   ba: ["Пассажир өсөн сумма", "Сәфәр хаҡы", "Сәфәрҙән таҙа килем"],
 };
 
+async function verifyExpandedDriverSheet(page, finish) {
+  const grip = page.locator(".taxi-sheet__grip button");
+  await grip.focus();
+  await grip.press("ArrowUp");
+  const sheet = page.locator('.taxi-sheet-scaffold[data-stop="full"] > .taxi-sheet');
+  await sheet.waitFor();
+  for (const viewport of [{ width: 320, height: 750 }, { width: 320, height: 350 }, { width: 1280, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    const { sheetTop, controlsBottom } = await sheet.evaluate(async node => {
+      const body = node.querySelector(".taxi-sheet__body");
+      await Promise.all(body.getAnimations().map(animation => animation.finished));
+      const controls = [...node.parentElement.querySelectorAll(".taxi-sheet__overlay-btn")];
+      return {
+        sheetTop: node.getBoundingClientRect().top,
+        controlsBottom: Math.max(...controls.map(button => button.getBoundingClientRect().bottom)),
+      };
+    });
+    assert.ok(sheetTop >= controlsBottom - 1, `map controls overlap the driver sheet at ${viewport.width}×${viewport.height}`);
+    await grip.click({ trial: true });
+    if (viewport.height === 350) {
+      const heading = sheet.locator(".tdn-head h1");
+      await heading.scrollIntoViewIfNeeded();
+      const headingIsExposed = await heading.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const lines = [...range.getClientRects()];
+        return lines.length > 0 && lines.every(rect =>
+          node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+        );
+      });
+      assert.ok(headingIsExposed, "the finish action must not cover the driver status in a short viewport");
+      await grip.focus();
+      let reachedFinish = false;
+      for (let step = 0; step < 12 && !reachedFinish; step++) {
+        await page.keyboard.press("Tab");
+        const focused = await sheet.evaluate(node => {
+          const action = document.activeElement;
+          const rect = action.getBoundingClientRect();
+          return {
+            label: action.ariaLabel || action.textContent.trim(),
+            exposed: node.contains(action) &&
+              action.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)),
+          };
+        });
+        assert.ok(focused.exposed, `focused driver action is covered: ${focused.label}`);
+        reachedFinish = focused.label === finish;
+      }
+      assert.ok(reachedFinish, "keyboard focus reaches the finish action in a short viewport");
+    }
+    await page.locator(".tdn-navi").click({ trial: true });
+    await page.getByRole("button", { name: finish, exact: true }).click({ trial: true });
+  }
+  await page.setViewportSize({ width: 320, height: 750 });
+}
+
 async function run(browser, lang, theme, forOther, hasBreakdown, nextOrder = false) {
   const context = await browser.newContext({
     serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 },
@@ -50,7 +105,8 @@ async function run(browser, lang, theme, forOther, hasBreakdown, nextOrder = fal
   const legacyReceipt = forOther && !hasBreakdown;
   const closedWindow = !forOther && !hasBreakdown;
   let order = {
-    id: 701, driver_id: 19, status: "onboard", role: "driver", category: "standard", payment_method: "cash",
+    id: 701, driver_id: 19, status: "onboard", role: "driver", category: "standard", payment_method: legacyReceipt ? "negotiate" : "cash",
+    from_lat: 54.72, from_lng: 55.95, to_lat: 54.74, to_lng: 55.97,
     from_text: "Точка теста А", to_text: "Точка теста Б", distance_km: 7, eta_min: 20, price_estimate: 300,
     passenger_name: forOther ? "Тестовый гость" : "Тестовый пассажир", passenger_phone: "",
     for_other: forOther, passenger_rating: 4.9, passenger_trips: 48,
@@ -62,6 +118,7 @@ async function run(browser, lang, theme, forOther, hasBreakdown, nextOrder = fal
     await context.addInitScript(({ lang, theme, token }) => {
       localStorage.setItem("yuldash.lang", lang);
       localStorage.setItem("yuldash.theme", theme);
+      localStorage.setItem("yuldash.fontScale", "xlarge");
       localStorage.setItem("yuldash.session", "synthetic-taxi-done-guest");
       localStorage.setItem("yuldash.token", token);
       localStorage.setItem("yuldash.refresh", "synthetic-refresh");
@@ -116,9 +173,11 @@ async function run(browser, lang, theme, forOther, hasBreakdown, nextOrder = fal
     });
     page.setDefaultTimeout(9000);
     await page.goto(origin + "/taxi-drive");
-    await page.locator("html").evaluate(node => { node.style.fontSize = "130%"; });
+    await page.waitForFunction(() => document.documentElement.dataset.fontScale === "xlarge");
+    assert.equal(await page.locator("html").evaluate(node => Number(getComputedStyle(node).zoom)), 1.3);
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     const [finish, completed, other, direct, receipt, back] = labels[lang];
+    if (forOther && hasBreakdown) await verifyExpandedDriverSheet(page, finish);
     await page.getByRole("button", { name: finish, exact: true }).click();
     await page.getByRole("heading", { name: completed, exact: true }).waitFor();
     const who = page.locator(".tdc-rate__who");
@@ -132,6 +191,16 @@ async function run(browser, lang, theme, forOther, hasBreakdown, nextOrder = fal
     assert.equal(await cells.nth(0).locator("strong").innerText(), "300 ₽");
     assert.equal(await cells.nth(1).locator("strong").innerText(), hasBreakdown ? "45 ₽" : "—");
     assert.equal(await cells.evaluateAll(items => items.every(el => el.scrollWidth <= el.clientWidth + 1)), true);
+    assert.equal(await cells.evaluateAll(items => items.every(cell => {
+      const bounds = cell.getBoundingClientRect();
+      return [...cell.children].every(label => {
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const text = range.getBoundingClientRect();
+        return text.left >= bounds.left - 1 && text.right <= bounds.right + 1 &&
+          label.scrollHeight <= label.clientHeight + 1;
+      });
+    })), true, "each driver receipt label and amount stays inside its cell");
     assert.equal(await page.getByRole("button", { name: back, exact: true }).isEnabled(), true);
     assert.equal(await page.getByRole("button", { name: new RegExp(receipt) }).isEnabled(), true);
     await who.scrollIntoViewIfNeeded();

@@ -1,6 +1,8 @@
 package com.yuldash.app
 
+import android.graphics.Bitmap
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -12,29 +14,38 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.ui.theme.YuldashTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /** Живой рендер утверждённой связки C + A вместе с настоящей MapKit-картой. */
 @RunWith(AndroidJUnit4::class)
@@ -200,6 +211,142 @@ class TaxiTripAdaptiveInstrumentedTest {
         composeRule.runOnIdle { order.value = order.value.copy(toLng = 58.3) }
         navigator.assertIsEnabled().performClick()
         composeRule.runOnIdle { assertEquals(1, navigatorRequests) }
+    }
+
+    @Test
+    fun onboardDriver_opensExternalNavigatorAfterScrollingTheSheet() {
+        var navigatorRequests = 0
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                TaxiDriverOnboardNavigator(
+                    order = previewOrder().copy(status = "onboard"),
+                    locationFix = null,
+                    busy = false,
+                    actionError = null,
+                    onBack = {},
+                    onChat = {},
+                    onCall = {},
+                    onSafety = {},
+                    onOpenExternalNavigator = { navigatorRequests++ },
+                    onFinish = {},
+                    mapContent = { modifier -> Box(modifier) },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Открыть голосовой навигатор")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performTouchInput { click() }
+        composeRule.runOnIdle { assertEquals(1, navigatorRequests) }
+    }
+
+    @Test fun driverNavigatorLargeTextRuLight() = driverNavigatorLargeText(AppLanguage.Ru, dark = false)
+
+    @Test fun driverNavigatorLargeTextRuDark() = driverNavigatorLargeText(AppLanguage.Ru, dark = true)
+
+    @Test fun driverNavigatorLargeTextBaLight() = driverNavigatorLargeText(AppLanguage.Ba, dark = false)
+
+    @Test fun driverNavigatorLargeTextBaDark() = driverNavigatorLargeText(AppLanguage.Ba, dark = true)
+
+    private fun driverNavigatorLargeText(language: AppLanguage, dark: Boolean) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val motionScale = Settings.Global.getFloat(
+            instrumentation.targetContext.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
+        )
+        val previousMotion = CanonMotion.enabled
+        val ru = language == AppLanguage.Ru
+        val heading = if (ru) "В пути · 23 мин" else "Юлда · 23 мин"
+        val arrival = if (ru) "Приедем около" else "тирәһендә барып етәбеҙ"
+        val recenter = if (ru) "Камера следует за машиной" else "Камера машина артынан бара"
+        val navigator = if (ru) "Открыть голосовой навигатор" else "Тауышлы навигаторҙы асыу"
+        val finish = if (ru) "Завершить поездку" else "Сәфәрҙе тамамлау"
+        val screenshot = "${if (ru) "ru" else "ba"}-${if (dark) "dark" else "light"}"
+        val order = previewOrder().copy(status = "onboard", role = "driver", etaMin = 23.0)
+        var navigationRequests = 0
+        var finishRequests = 0
+        try {
+            composeRule.runOnIdle { CanonMotion.enabled = motionScale > 0f }
+            composeRule.setContent {
+                val base = LocalDensity.current
+                CompositionLocalProvider(
+                    LocalAppLanguage provides language,
+                    LocalNightRide provides dark,
+                    LocalDensity provides Density(base.density, base.fontScale * FontScaleOption.ExtraLarge.multiplier),
+                ) {
+                    YuldashTheme(darkTheme = dark) {
+                        TaxiDriverOnboardNavigator(
+                            order = order, locationFix = null, busy = false, actionError = null,
+                            onBack = {}, onChat = {}, onCall = {}, onSafety = {},
+                            onOpenExternalNavigator = { navigationRequests++ }, onFinish = { finishRequests++ },
+                            mapContent = { Box(it) },
+                        )
+                    }
+                }
+            }
+            assertDriverLabelFits(heading)
+            assertDriverHeaderClear(arrival, recenter)
+            val finishButton = composeRule.onNodeWithText(finish)
+            finishButton.assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+            assertDriverLabelFits(finish)
+            captureDriverMatrix("$screenshot-half")
+
+            val navigationButton = composeRule.onNodeWithText(navigator)
+            navigationButton.performScrollTo().assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+            captureDriverMatrix("$screenshot-navigator")
+            assertDriverLabelFits(navigator, fullyVisible = true)
+            navigationButton.performTouchInput { click() }
+            composeRule.onNodeWithTag("taxiSheetDragArea").performTouchInput { swipeUp(durationMillis = 700) }
+            composeRule.onNodeWithText(order.fromText).performScrollTo().assertIsDisplayed()
+            assertDriverHeaderClear(arrival, recenter)
+            finishButton.assertIsDisplayed().assertIsEnabled()
+            captureDriverMatrix("$screenshot-full")
+            finishButton.performTouchInput { click() }
+            composeRule.runOnIdle {
+                assertEquals(1, navigationRequests)
+                assertEquals(1, finishRequests)
+            }
+        } finally {
+            composeRule.runOnIdle { CanonMotion.enabled = previousMotion }
+        }
+    }
+
+    private fun assertDriverHeaderClear(arrival: String, recenter: String) {
+        val mapButton = composeRule.onNodeWithContentDescription(recenter).assertIsDisplayed().assertIsEnabled()
+        val header = composeRule.onNodeWithTag("taxiSheetDragArea").assertIsDisplayed()
+        assertTrue("the map button must stay above the driver sheet",
+            mapButton.fetchSemanticsNode().boundsInRoot.bottom <= header.fetchSemanticsNode().boundsInRoot.top)
+        assertDriverLabelFits(arrival, substring = true)
+    }
+
+    private fun assertDriverLabelFits(label: String, substring: Boolean = false, fullyVisible: Boolean = false) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        val node = composeRule.onNodeWithText(label, substring = substring, useUnmergedTree = true).assertIsDisplayed()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertFalse("$label is clipped vertically", layout.didOverflowHeight)
+        assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        if (fullyVisible) {
+            val height = node.fetchSemanticsNode().boundsInRoot.height
+            assertTrue("$label is clipped by the sheet: visible height $height, laid out ${layout.size.height}",
+                height + 1f >= layout.size.height)
+        }
+    }
+
+    private fun captureDriverMatrix(state: String) {
+        val prefix = InstrumentationRegistry.getArguments().getString("taxiDriverCapture") ?: return
+        require(prefix.matches(Regex("(?:normal|reduced)-(?:320|640|short-320)")))
+        composeRule.waitForIdle()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            File(instrumentation.targetContext.filesDir, "taxi09-driver-$prefix-$state.png").outputStream().use {
+                assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            screenshot.recycle()
+        }
     }
 
     @Composable

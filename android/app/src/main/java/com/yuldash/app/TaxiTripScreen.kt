@@ -720,7 +720,7 @@ private fun TripStatusHeader(order: InstantOrderDto) {
         "accepted" -> appText("Едет к тебе", "Һиңә килә")
         "arriving" -> appText("Можно выходить", "Сығырға була")
         "onboard" -> arrivalClock?.let {
-            appText("Приедем около $it", "Яҡынса $it-тә барып етәбеҙ")
+            appText("Приедем около $it", "$it тирәһендә барып етәбеҙ")
         } ?: appText("Следим за маршрутом", "Юлды күҙәтәбеҙ")
         else -> ""
     }

@@ -3986,6 +3986,16 @@ button.list-row:active {
 .taxi-route__row + .taxi-route__row {
   margin-top: 10px;
 }
+.taxi-route__row--location-note {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: var(--space-xs);
+}
+.taxi-route__row--location-note > .notice {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm);
+}
 .taxi-route__dot {
   flex: none;
   width: 12px;
@@ -4064,6 +4074,9 @@ button.list-row:active {
   overflow: hidden;
   max-height: 260px;
   overflow-y: auto;
+}
+.taxi-route__row--location-note > .taxi-suggest {
+  max-height: calc(2 * var(--space-xl) + var(--space-xs));
 }
 .taxi-suggest__row {
   display: flex;
@@ -10807,6 +10820,9 @@ select.field__input {
   box-shadow: var(--depth-sheet);
   transition: transform var(--motion-slow) ease;
   animation: sheetUp var(--motion-slow) cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.taxi-passenger-order > .taxi-sheet-scaffold > .taxi-sheet {
+  max-height: calc(100% - env(safe-area-inset-top) - 2 * var(--space-md) - 2 * var(--space-xl));
 }
 .taxi-sheet__grip {
   padding: 0 var(--space-lg) var(--space-md);
@@ -18907,6 +18923,26 @@ button.settings-row:active {
 }
 
 /* ---- Навигатор после посадки (TaxiDriverNavigationScreen) ---- */
+.taxi-sheet-scaffold:has(> .tdn__locate) {
+  --tdn-locate-top: 80px;
+  --tdn-locate-size: 48px;
+}
+.taxi-sheet-scaffold:has(> .tdn__locate) > .taxi-sheet {
+  max-height: calc(100% - env(safe-area-inset-top) - var(--tdn-locate-top) - var(--tdn-locate-size) - var(--space-sm));
+}
+@media (max-height: 480px) {
+  .taxi-sheet-scaffold:has(> .tdn__locate) > .taxi-sheet {
+    overflow-y: auto;
+  }
+  .taxi-sheet-scaffold:has(> .tdn__locate) > .taxi-sheet > :is(.taxi-sheet__grip, .taxi-sheet__body, .taxi-sheet__footer) {
+    flex-shrink: 0;
+  }
+  .taxi-sheet-scaffold:has(> .tdn__locate) > .taxi-sheet > .taxi-sheet__body {
+    /* В низком окне прокручивается вся панель, поэтому вложенный предел высоты не нужен. */
+    max-height: none !important;
+    overflow: visible;
+  }
+}
 .tdn__chev {
   display: inline-flex;
   transform: rotate(90deg);
@@ -18915,7 +18951,9 @@ button.settings-row:active {
   border: 1px solid color-mix(in srgb, var(--danger) 50%, transparent);
 }
 .tdn__locate {
-  top: calc(env(safe-area-inset-top) + 80px);
+  top: calc(env(safe-area-inset-top) + var(--tdn-locate-top));
+  width: var(--tdn-locate-size);
+  height: var(--tdn-locate-size);
   border: 1px solid var(--border);
   color: var(--green2);
 }
@@ -19198,7 +19236,8 @@ button.settings-row:active {
 }
 /* TaxiDriverMoneySummary: три ячейки, разделители 1×64. */
 .tdc-money {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr) 1px minmax(min-content, 1fr);
   align-items: center;
   padding: var(--space-md) 0;
   border: 1px solid var(--border);
@@ -19206,7 +19245,6 @@ button.settings-row:active {
   background: var(--surface);
 }
 .tdc-money__cell {
-  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -19231,7 +19269,6 @@ button.settings-row:active {
   overflow: hidden;
 }
 .tdc-money__div {
-  flex: none;
   width: 1px;
   height: 64px;
   background: var(--border);

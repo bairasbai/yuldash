@@ -1354,7 +1354,7 @@ internal fun PassengerCabinetContent(
                 // справка на работу, спор по сумме, «забыл вещь в машине».
                 if (taxiOn) SettingsNavRow(Icons.Default.History, appText("Мои поездки на такси", "Такситағы сәфәрҙәрем"), appText("История и чек за каждую поездку", "Тарих һәм һәр сәфәр өсөн чек"), onClick = onMyTaxiTrips)
                 SettingsNavRow(Icons.Default.AddRoad, appText("Создать заявку", "Заявка булдырыу"), appText("Если готовой поездки нет", "Әҙер сәфәр булмаһа"), onClick = onCreateRequest)
-                SettingsNavRow(Icons.Default.Bookmark, appText("Мои адреса", "Минең адрестар"), appText("Дом, работа и любимые места", "Өй, эш һәм яратҡан урындар"), onClick = onSavedPlaces)
+                SettingsNavRow(Icons.Default.Bookmark, appText("Мои адреса", "Адрестарым"), appText("Дом, работа и любимые места", "Өй, эш һәм яратҡан урындар"), onClick = onSavedPlaces)
                 SettingsNavRow(Icons.Default.AccountBalanceWallet, appText("Кошелёк", "Янсыҡ"), appText("Баланс и история операций", "Баланс һәм операциялар тарихы"), onClick = onWallet)
                 SettingsNavRow(Icons.Default.Shield, appText("Безопасность поездки", "Сәфәр хәүефһеҙлеге"), appText("SOS, скрытый номер и доверенные контакты", "SOS, йәшерен номер һәм ышаныслы контакттар"), onClick = onSafety)
             }
