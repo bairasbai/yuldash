@@ -1,7 +1,7 @@
 "use client";
 
 import { m } from "framer-motion";
-import { useLang, type DictKey } from "./lang";
+import { useLang, type DictKey, type Lang } from "./lang";
 import { Reveal } from "./Reveal";
 import { OrnamentKicker } from "./Ornament";
 
@@ -23,28 +23,26 @@ const rows: { label: DictKey; vals: [Mark, Mark, Mark] }[] = [
   { label: "cmp_r6", vals: ["yes", "partial", "partial"] },
 ];
 
-function Cell({ m }: { m: Mark }) {
-  if (m === "yes")
-    return (
-      <span className="mx-auto flex h-7 w-7 items-center justify-center rounded-full bg-green-bright/20 text-green-glow">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="m5 13 4 4L19 7" /></svg>
-      </span>
-    );
-  if (m === "partial")
-    return (
-      <span className="mx-auto flex h-7 w-7 items-center justify-center rounded-full bg-gold/15 text-gold-light">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round"><path d="M5 12h14" /></svg>
-      </span>
-    );
+const marks = {
+  yes: { ru: "Да", ba: "Эйе", tone: "bg-green-bright/20 text-green-glow", size: 16, width: 3, path: "m5 13 4 4L19 7" },
+  partial: { ru: "Частично", ba: "Өлөшләтә", tone: "bg-gold/15 text-gold-light", size: 16, width: 3, path: "M5 12h14" },
+  no: { ru: "Нет", ba: "Юҡ", tone: "bg-white/5 text-white/30", size: 15, width: 2.6, path: "M6 6l12 12M18 6 6 18" },
+};
+
+function Cell({ mark, lang }: { mark: Mark; lang: Lang }) {
+  const { tone, size, width, path } = marks[mark];
   return (
-    <span className="mx-auto flex h-7 w-7 items-center justify-center rounded-full bg-white/5 text-white/30">
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg>
+    <span className={`mx-auto flex h-7 w-7 items-center justify-center rounded-full ${tone}`}>
+      <span className="sr-only">{marks[mark][lang]}</span>
+      <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={width} strokeLinecap="round" strokeLinejoin="round">
+        <path d={path} />
+      </svg>
     </span>
   );
 }
 
 export function Comparison() {
-  const { tr } = useLang();
+  const { tr, lang } = useLang();
   return (
     <section id="why" className="relative px-6 py-24">
       <div className="mx-auto max-w-4xl">
@@ -83,20 +81,22 @@ export function Comparison() {
         </Reveal>
 
         <Reveal>
-          <div className="glass overflow-hidden rounded-canon">
+          <div role="table" aria-label={tr("cmp_title")} className="glass overflow-hidden rounded-canon">
             {/* шапка */}
-            <div className="grid grid-cols-[1.6fr_1fr_1fr_1fr] items-center border-b border-white/10">
-              <div className="px-3 py-4 sm:px-5" />
-              <div className="relative px-1 py-4 text-center">
+            <div role="row" className="grid grid-cols-[1.6fr_1fr_1fr_1fr] items-center border-b border-white/10">
+              <div role="columnheader" className="px-3 py-4 sm:px-5">
+                <span className="sr-only">{lang === "ba" ? "Үҙенсәлек" : "Особенность"}</span>
+              </div>
+              <div role="columnheader" className="relative px-1 py-4 text-center">
                 <div className="absolute inset-x-1 inset-y-0 -z-0 rounded-t-2xl bg-green-bright/10" />
                 <span className="relative font-display text-sm font-extrabold text-green-glow sm:text-base">
                   {tr("cmp_col_app")}
                 </span>
               </div>
-              <div className="px-1 py-4 text-center font-display text-sm font-bold text-white/55 sm:text-base">
+              <div role="columnheader" className="px-1 py-4 text-center font-display text-sm font-bold text-white/55 sm:text-base">
                 {tr("cmp_col_taxi")}
               </div>
-              <div className="px-1 py-4 text-center font-display text-sm font-bold text-white/55 sm:text-base">
+              <div role="columnheader" className="px-1 py-4 text-center font-display text-sm font-bold text-white/55 sm:text-base">
                 {tr("cmp_col_bus")}
               </div>
             </div>
@@ -105,17 +105,18 @@ export function Comparison() {
             {rows.map((r, i) => (
               <div
                 key={r.label}
+                role="row"
                 className={`grid grid-cols-[1.6fr_1fr_1fr_1fr] items-center ${
                   i < rows.length - 1 ? "border-b border-white/5" : ""
                 }`}
               >
-                <div className="px-3 py-3.5 text-sm text-white/80 sm:px-5 sm:text-[15px]">{tr(r.label)}</div>
-                <div className="relative px-1 py-3.5">
+                <div role="rowheader" className="px-3 py-3.5 text-sm text-white/80 sm:px-5 sm:text-[15px]">{tr(r.label)}</div>
+                <div role="cell" className="relative px-1 py-3.5">
                   <div className={`absolute inset-x-1 inset-y-0 -z-0 bg-green-bright/10 ${i === rows.length - 1 ? "rounded-b-2xl" : ""}`} />
-                  <div className="relative"><Cell m={r.vals[0]} /></div>
+                  <div className="relative"><Cell mark={r.vals[0]} lang={lang} /></div>
                 </div>
-                <div className="px-1 py-3.5"><Cell m={r.vals[1]} /></div>
-                <div className="px-1 py-3.5"><Cell m={r.vals[2]} /></div>
+                <div role="cell" className="px-1 py-3.5"><Cell mark={r.vals[1]} lang={lang} /></div>
+                <div role="cell" className="px-1 py-3.5"><Cell mark={r.vals[2]} lang={lang} /></div>
               </div>
             ))}
           </div>
