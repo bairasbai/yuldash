@@ -1177,6 +1177,7 @@ object ApiClient {
         pickupPointId: Int? = null,   // F14: выбрана точка сбора из подсказок (пополняет справочник)
         expectedGeneration: Long? = null,
         childRestraintRequest: ChildRestraintCount? = null,
+        wheelchairType: RequestWheelchairType? = null,
     ): Result<Int> {
         val owner = expectedGeneration ?: queueSessionGeneration()
         val forAnother = !relativeName.isNullOrBlank()
@@ -1193,7 +1194,7 @@ object ApiClient {
                 .put("women_only", womenOnly)
                 .put("child_seat", childSeat)
                 .put("pets", pets)
-                .put("wheelchair", wheelchair)
+                .put("wheelchair", wheelchair || wheelchairType != null)
                 .put("non_smoking", nonSmoking)
                 .put("air_conditioner", airConditioner)
                 .put("max_price", maxPrice)
@@ -1207,6 +1208,7 @@ object ApiClient {
                     relativeName?.takeIf { it.isNotBlank() }?.let { put("for_relative_name", it) }
                     desiredAt?.takeIf { it.isNotBlank() }?.let { put("desired_at", it) }
                     childRestraintRequest?.let { put("child_restraint_request", it.toJson()) }
+                    wheelchairType?.let { put("wheelchair_type", it.wireValue) }
                 },
             auth = true,
             expectedGeneration = owner,

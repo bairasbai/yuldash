@@ -1314,6 +1314,7 @@ internal fun MyRequestsScreen(
     onEditRequest: suspend (Int, String, String, Int, String, com.yuldash.app.data.RequestChildRestraintEdit?) -> Result<Unit> =
         { _, _, _, _, _, _ -> Result.success(Unit) },
     onOpenRide: (com.yuldash.app.data.RideDto) -> Unit = {},                              // авто-подбор: открыть подходящую поездку
+    onSupport: (() -> Unit)? = null,
 ) {
     // Один честный список заявок. Прежние вкладки «Отклики»/«Черновики» были вечными
     // заглушками (статичный текст + фейковый черновик «Баймак→Уфа 450₽») → убраны.
@@ -1409,10 +1410,16 @@ internal fun MyRequestsScreen(
                             action = appText("Посмотреть отклики", "Яуаптарҙы ҡарау"),
                             onAction = { onViewResponses(req.serverId) },
                             onCancel = if (req.serverId != 0) ({ cancelTarget = req }) else null,
-                            onEdit = if (req.serverId != 0) ({ editTarget = req }) else null
+                            onEdit = if (req.serverId != 0) ({ editTarget = req }) else null,
+                            wheelchairLabel = if (req.wheelchair || req.wheelchairType != null)
+                                requestWheelchairLabel(req.wheelchairType) else null,
+                            wheelchairVehicleUnconfirmed = req.wheelchairVehicleUnconfirmed,
+                            onSupport = onSupport,
                         )
                         // Авто-подбор попуток под эту заявку (только для заявок с серверным id).
-                        if (req.serverId != 0) MatchingRidesSection(requestId = req.serverId, onOpenRide = onOpenRide)
+                        if (req.serverId != 0 && !req.wheelchairVehicleUnconfirmed) {
+                            MatchingRidesSection(requestId = req.serverId, onOpenRide = onOpenRide)
+                        }
                     }
                 }
             }
@@ -1448,7 +1455,10 @@ internal fun RequestSummaryCard(
     action: String,
     onAction: () -> Unit,
     onCancel: (() -> Unit)? = null,   // не null → показываем «Отменить заявку» (только для активных)
-    onEdit: (() -> Unit)? = null      // не null → показываем «Редактировать» (только для активных)
+    onEdit: (() -> Unit)? = null,     // не null → показываем «Редактировать» (только для активных)
+    wheelchairLabel: String? = null,
+    wheelchairVehicleUnconfirmed: Boolean = false,
+    onSupport: (() -> Unit)? = null,
 ) {
     Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonCardShape, elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1470,15 +1480,19 @@ internal fun RequestSummaryCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.width(8.dp))
-                        Surface(color = CanonMint, shape = RoundedCornerShape(999.dp)) {
-                            Text(badge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                        if (!wheelchairVehicleUnconfirmed) {
+                            Surface(color = CanonMint, shape = RoundedCornerShape(999.dp)) {
+                                Text(badge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            }
                         }
                     }
                     DetailMeta(Icons.Default.CalendarMonth, date)
                     DetailMeta(Icons.Default.AddBox, reason)
                     DetailMeta(Icons.Default.Payments, price)   // price уже готовая строка («450 ₽ предлагаю»); не оборачиваем повторно
+                    wheelchairLabel?.let { PrefChip(R.drawable.yu_accessible, it) }
                 }
             }
+            if (wheelchairVehicleUnconfirmed) RequestWheelchairNotice(onSupport)
             Box(Modifier.fillMaxWidth().height(1.dp).background(CanonBorder))
             OutlinedButton(
                 onClick = onAction,
@@ -2144,6 +2158,7 @@ internal fun RequestsFeedContent(
     modifier: Modifier = Modifier,
     hasOwnRides: Boolean? = null,
     partial: Boolean = false,
+    onSupport: (() -> Unit)? = null,
 ) {
     val visibleFeed = when (selectedFilter) {
         RequestsFeedFilter.All -> feed
@@ -2187,6 +2202,7 @@ internal fun RequestsFeedContent(
                     request = request,
                     onRespond = { onRespond(request) },
                     onWithdraw = { onWithdraw(request) },
+                    onSupport = onSupport,
                     modifier = Modifier.appearIn(index.coerceAtMost(6)),
                 )
             }
@@ -2243,6 +2259,7 @@ private fun PremiumPassengerRequestCard(
     onRespond: () -> Unit,
     onWithdraw: () -> Unit,
     modifier: Modifier = Modifier,
+    onSupport: (() -> Unit)? = null,
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -2316,12 +2333,16 @@ private fun PremiumPassengerRequestCard(
                     Text(request.comment, color = CanonMutedStrong, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.fillMaxWidth().padding(12.dp))
                 }
             }
-            if (request.prefs.isNotEmpty()) {
+            if (request.prefs.isNotEmpty() || request.wheelchairType != null || request.wheelchair) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    request.prefs.forEach { RequestPreferenceChip(it) }
+                    request.prefs.filterNot { it == "wheelchair" }.forEach { RequestPreferenceChip(it) }
+                    if (request.wheelchair || request.wheelchairType != null || "wheelchair" in request.prefs) {
+                        PrefChip(R.drawable.yu_accessible, requestWheelchairLabel(request.wheelchairType))
+                    }
                 }
             }
 
+            if (request.wheelchairVehicleUnconfirmed) RequestWheelchairNotice(onSupport)
             if (request.responded) {
                 Surface(color = CanonMint, shape = CanonItemShape) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2331,7 +2352,7 @@ private fun PremiumPassengerRequestCard(
                         if (request.id > 0 && request.myResponseId != null) TextButton(onClick = onWithdraw) { Text(appText("Отозвать", "Кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                     }
                 }
-            } else {
+            } else if (!request.wheelchairVehicleUnconfirmed) {
                 Button(onClick = onRespond, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = CanonItemShape, colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2)) {
                     Text(appText("Предложить поездку", "Сәфәр тәҡдим итеү"), fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
@@ -2357,7 +2378,6 @@ private fun RequestPreferenceChip(key: String) {
         "women" -> PrefChip(R.drawable.yu_women_only, appText("Только женщины", "Тик ҡатын-ҡыҙ"))
         "child" -> PrefChip(R.drawable.yu_child_seat, appText("Детское кресло", "Балалар ултырғысы"))
         "pets" -> PrefChip(R.drawable.yu_pet, appText("С животным", "Хайуан менән"))
-        "wheelchair" -> PrefChip(R.drawable.yu_accessible, appText("Коляска", "Коляска"))
         "baggage" -> PrefChip(R.drawable.yu_luggage, appText("Багаж", "Йөк"))
         "nosmoke" -> PrefChip(Icons.Default.SmokeFree, appText("Без курения", "Тәмәке тартмаҫҡа"))
         "ac" -> PrefChip(R.drawable.yu_ac, appText("Кондиционер", "Кондиционер"))
@@ -2412,8 +2432,11 @@ internal fun ResponsesContent(
     onFindRides: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     acceptingId: Int? = null,
+    wheelchairVehicleUnconfirmed: Boolean = false,
+    onSupport: (() -> Unit)? = null,
 ) {
     val context = responses.firstOrNull()
+    val wheelchairBlocked = wheelchairVehicleUnconfirmed || responses.any { it.wheelchairVehicleUnconfirmed }
     LazyColumn(
         modifier.padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2426,6 +2449,8 @@ internal fun ResponsesContent(
             item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(3) { SkeletonCard(lines = 3) } } }
         } else if (error) {
             item { ListedError(appText("Не удалось загрузить отклики. Проверь сеть.", "Яуаптарҙы йөкләп булманы. Сетте тикшер."), onRetry = onRetry) }
+        } else if (wheelchairBlocked && responses.isEmpty()) {
+            item(key = "wheelchair") { RequestWheelchairNotice(onSupport, enabled = !accepting) }
         } else if (responses.isEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2462,7 +2487,7 @@ internal fun ResponsesContent(
             }
         } else {
             item(key = "hint") {
-                Text(
+                if (wheelchairBlocked) RequestWheelchairNotice(onSupport, enabled = !accepting) else Text(
                     appText(
                         "Сравни цену и водителя. После принятия откроется поездка и чат.",
                         "Хаҡты һәм йөрөтөүсене сағыштыр. Ҡабул иткәндән һуң сәфәр һәм чат асыла.",
@@ -2579,7 +2604,7 @@ private fun PremiumResponseCard(
                     }
                 }
             }
-            Surface(color = CanonWarnBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
+            if (!response.wheelchairVehicleUnconfirmed) Surface(color = CanonWarnBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2604,7 +2629,7 @@ private fun PremiumResponseCard(
             }
             if (canOpenBooking) {
                 TextButton(onClick = onAccept, enabled = !accepting) { Text(appText("Открыть бронь", "Бронде асыу")) }
-            } else if (response.status == "offered") {
+            } else if (response.status == "offered" || response.wheelchairVehicleUnconfirmed) {
                 ResponseActions(
                     acceptingThisOffer = acceptingThisOffer,
                     canAccept = canTake,

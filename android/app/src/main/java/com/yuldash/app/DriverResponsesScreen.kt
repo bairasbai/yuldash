@@ -68,7 +68,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit = {}) {
+internal fun DriverResponsesScreen(
+    onBack: () -> Unit, onOpenTrip: (Int) -> Unit = {}, onSupport: (() -> Unit)? = null,
+) {
     val session by ApiClient.sessionChanges.collectAsState()
     val ownerRole by ApiClient.roleChanges.collectAsState()
     var mounted by remember(session, ownerRole) { mutableStateOf(true) }
@@ -119,6 +121,7 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
             responses = rows,
             busy = busy,
             onRetry = { tick++ },
+            onSupport = onSupport,
             onAccept = { r ->
                 if (busy || !current()) return@DriverResponsesContent
                 if (r.status == "accepted") {
@@ -207,6 +210,7 @@ internal fun DriverResponsesContent(
     onCounter: (ResponseDto) -> Unit = {},
     onDecline: (ResponseDto) -> Unit = {},
     modifier: Modifier = Modifier,
+    onSupport: (() -> Unit)? = null,
 ) {
     // Сколько откликов ждут именно тебя — ради этого числа сюда и заходят. Считаем один раз
     // на список, а не на каждую перерисовку.
@@ -261,7 +265,7 @@ internal fun DriverResponsesContent(
             else -> {
                 // Каскад появления ограничен: на длинном списке ждать полсекунды нижнюю карточку незачем.
                 itemsIndexed(responses, key = { _, r -> r.id }) { i, r ->
-                    DriverResponseCard(r, i.coerceAtMost(6), busy, onAccept, onCounter, onDecline)
+                    DriverResponseCard(r, i.coerceAtMost(6), busy, onAccept, onCounter, onDecline, onSupport)
                 }
             }
         }
@@ -365,6 +369,7 @@ private fun DriverResponseCard(
     onAccept: (ResponseDto) -> Unit,
     onCounter: (ResponseDto) -> Unit,
     onDecline: (ResponseDto) -> Unit,
+    onSupport: (() -> Unit)?,
 ) {
     AppCard(modifier = Modifier.appearIn(index)) {
         Column(
@@ -440,6 +445,7 @@ private fun DriverResponseCard(
             Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                 Box(Modifier.padding(BargainRowPad)) { BargainSummary(r) }
             }
+            if (r.wheelchairVehicleUnconfirmed) RequestWheelchairNotice(onSupport, enabled = !busy)
             if (r.status == "accepted" && r.acceptedBookingId != null) {
                 AppButton(appText("Открыть бронь", "Бронде асыу"), { onAccept(r) }, enabled = !busy,
                     style = AppButtonStyle.Secondary)

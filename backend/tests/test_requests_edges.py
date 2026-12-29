@@ -1,5 +1,6 @@
 """Regression tests for passenger request matching and response flows."""
 
+import pytest
 from offer_consent_support import accept_displayed_offer
 from sqlmodel import Session, select
 
@@ -21,7 +22,7 @@ def _create_request(client, passenger, **overrides):
         "women_only": True,
         "child_seat": False,
         "pets": True,
-        "wheelchair": True,
+        "wheelchair": False,
         "baggage": True,
         "non_smoking": True,
         "air_conditioner": True,
@@ -76,7 +77,7 @@ def test_request_response_acceptance_flow(client, user_factory):
     assert feed.status_code == 200
     row = next(item for item in feed.json() if item["id"] == request["id"])
     assert row["responded"] is False
-    assert set(row["prefs"]) == {"women", "pets", "wheelchair", "baggage", "nosmoke", "ac"}
+    assert set(row["prefs"]) == {"women", "pets", "baggage", "nosmoke", "ac"}
     child_row = next(item for item in feed.json() if item["id"] == child_request["id"])
     assert set(child_row["prefs"]) == set(row["prefs"]) | {"child"}
 
@@ -121,6 +122,69 @@ def test_request_response_acceptance_flow(client, user_factory):
         assert ride.driver_id == driver["id"]
         assert ride.seats_total == 2
         assert ride.seats_left == 0
+
+
+@pytest.mark.parametrize("wheelchair_type", [None, "folded", "seated"])
+def test_wheelchair_request_needs_confirmed_vehicle(client, user_factory, wheelchair_type, monkeypatch):
+    owner = user_factory("WheelchairRequestOwner")
+    driver = user_factory("WheelchairRequestDriver", role=UserRole.driver, gender="female")
+    outsider = user_factory("WheelchairRequestOutsider", gender="female")
+    request = _create_request(client, owner, women_only=False,
+                              wheelchair=wheelchair_type is None, wheelchair_type=wheelchair_type)
+    request_id = request["id"]
+    assert request["wheelchair"] is True and request["wheelchair_type"] == wheelchair_type
+    for viewer, visible_type in ((driver, wheelchair_type), (outsider, None)):
+        feed = client.get("/requests/feed", headers=viewer["auth"])
+        assert feed.status_code == 200
+        row = next(item for item in feed.json() if item["id"] == request_id)
+        assert "wheelchair" in row["prefs"]
+        assert row["wheelchair_type"] == visible_type and row["wheelchair_vehicle_unconfirmed"]
+    denied = client.post(f"/requests/{request_id}/respond", headers=driver["auth"], json={"price": 425})
+    assert denied.status_code == 409 and denied.json()["detail"]["code"] == "request_wheelchair_vehicle_unconfirmed"
+    with Session(engine) as session:
+        assert session.exec(select(RequestResponse.id).where(RequestResponse.request_id == request_id)).first() is None
+        legacy = RequestResponse(request_id=request_id, driver_id=driver["id"], price=425)
+        session.add(legacy)
+        session.commit()
+        offer_id = legacy.id
+
+    found = client.get(f"/requests/{request_id}/responses", headers=owner["auth"]).json()[0]
+    assert found["id"] == offer_id and found["wheelchair_vehicle_unconfirmed"]
+    assert not found["can_accept"] and not found["can_counter"]
+    refused = accept_displayed_offer(client, offer_id, owner["auth"])
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "request_wheelchair_vehicle_unconfirmed"
+    monkeypatch.setattr(settings, "automatch_enabled", True)
+    monkeypatch.setattr(settings, "automatch_grace_sec", 0)
+    with Session(engine) as session:
+        assert (request_id, offer_id) not in automatch.automatch_once(session, dry_run=True)
+        stored = session.get(RequestResponse, offer_id)
+        assert stored.price == 425 and stored.status == "offered" and stored.booking_id is None
+        assert session.get(RideRequest, request_id).status == "active"
+        assert session.exec(select(Booking.id).where(Booking.passenger_id == owner["id"])).first() is None
+        assert session.exec(select(Ride.id).where(Ride.driver_id == driver["id"])).first() is None
+
+    for method, suffix in (("PATCH", ""), ("POST", "/edit")):
+        remove = client.request(method, f"/requests/{request_id}{suffix}", headers=owner["auth"],
+                                json={"wheelchair": False, "wheelchair_type": None})
+        assert remove.status_code == 409
+        assert remove.json()["detail"]["code"] == "request_wheelchair_type_change_requires_new_request"
+
+
+def test_previously_accepted_wheelchair_booking_stays_available(client, user_factory):
+    owner = user_factory("WheelchairHistoryOwner")
+    driver = user_factory("WheelchairHistoryDriver", role=UserRole.driver, gender="female")
+    request = _create_request(client, owner)
+    offer_id = _respond(client, request["id"], driver, 425)
+    accepted = accept_displayed_offer(client, offer_id, owner["auth"])
+    assert accepted.status_code == 200
+    booking_id = accepted.json()["booking_id"]
+    with Session(engine) as session:
+        historical = session.get(RideRequest, request["id"])
+        historical.wheelchair = True
+        session.commit()
+    assert accept_displayed_offer(client, offer_id, owner["auth"]).json()["booking_id"] == booking_id
+    offers = client.get(f"/requests/{request['id']}/responses", headers=owner["auth"]).json()
+    assert offers[0]["accepted_booking_id"] == booking_id and not offers[0]["wheelchair_vehicle_unconfirmed"]
 
 
 def test_blocked_request_is_hidden_and_cannot_be_responded_to(client, user_factory):

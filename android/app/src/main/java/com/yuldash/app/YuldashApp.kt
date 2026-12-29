@@ -1139,6 +1139,9 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             canRequestChildRestraint = r.canRequestChildRestraint,
                             childSeat = r.childSeat,
                             childRestraintRequest = r.childRestraintRequest,
+                            wheelchairType = r.wheelchairType,
+                            wheelchair = r.wheelchair,
+                            wheelchairVehicleUnconfirmed = r.wheelchairVehicleUnconfirmed,
                         )
                     }
                 )
@@ -1778,9 +1781,12 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 ticketId = supportTicketId,
                 onBack = { goBack() }
             )
-            Screen.RequestsFeed -> FeatureGate({ it.isOn(Feature.Rides) || it.isOn(Feature.Parcels) }, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) { RequestsFeedScreen(onBack = { goBack() }) }
+            Screen.RequestsFeed -> FeatureGate({ it.isOn(Feature.Rides) || it.isOn(Feature.Parcels) }, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) {
+                RequestsFeedScreen(onBack = { goBack() }, onSupport = { screen = Screen.Help })
+            }
             Screen.DriverResponses -> DriverResponsesScreen(
                 onBack = { goBack() },
+                onSupport = { screen = Screen.Help },
                 // Согласился на встречную цену → сразу в поездку, как при обычном accept у пассажира.
                 // Через ту же точку, что «Едут с тобой»: без заглушки поездки восстановление искало бронь
                 // в «Моих бронях» пассажира (водительской там нет) и уводило на главную (приёмка волны 1).
@@ -1793,6 +1799,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 ResponsesScreen(
                 requestId = displayedRequestId,
                 onBack = { goBack() },
+                onSupport = { screen = Screen.Help },
                 onAccepted = { bid ->
                     ApiClient.runIfCurrentSession(responseSession) {
                         if (bid > 0 && screen == Screen.RequestResponses && responsesRequestId == displayedRequestId &&
@@ -2683,6 +2690,7 @@ internal fun HomeScreen(
                     loading = requestsLoading,
                     error = requestsError,
                     onRetry = onRetryRequests,
+                    onSupport = gate.guard(onHelp),
                     onEditRequest = onEditRequest,
                     onOpenRide = { dto -> gate.guard { onBookRide(dto.toUiRide()) }() }   // авто-подбор → открыть бронь поездки
                 )

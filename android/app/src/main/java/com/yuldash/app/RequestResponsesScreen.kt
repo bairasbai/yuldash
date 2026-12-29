@@ -35,7 +35,9 @@ private data class UnconfirmedResponseAction(val id: Int, val status: String, va
  *  Умная обёртка: держит стейт, грузит отклики, ходит в ApiClient.
  *  Рендер вынесен в чистый [ResponsesContent] → его покрывают Robolectric-тесты. */
 @Composable
-internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (Int) -> Unit) {
+internal fun ResponsesScreen(
+    requestId: Int, onBack: () -> Unit, onAccepted: (Int) -> Unit, onSupport: (() -> Unit)? = null,
+) {
     val session by ApiClient.sessionChanges.collectAsState()
     val ownerRole by ApiClient.roleChanges.collectAsState()
     var mounted by remember(requestId, session, ownerRole) { mutableStateOf(true) }
@@ -91,11 +93,13 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
             responses = resps,
             accepting = accepting,
             acceptingId = acceptingId,
+            wheelchairVehicleUnconfirmed = myRequest?.wheelchairVehicleUnconfirmed == true,
+            onSupport = onSupport,
             onRetry = { reloadTick++ },
             maxPrice = myRequest?.maxPrice ?: 0,
             // Поднять цену прямо отсюда: заявка редактируется той же ручкой, что и на экране
             // правки, — новая цифра сразу уходит в ленту водителей.
-            onRaisePrice = if (myRequest == null) null else { newPrice ->
+            onRaisePrice = if (myRequest == null || myRequest?.wheelchairVehicleUnconfirmed == true) null else { newPrice ->
                 scope.launch {
                     if (!current()) return@launch
                     ApiClient.editRequest(requestId, maxPrice = newPrice)

@@ -1,9 +1,11 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -12,8 +14,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.yuldash.app.data.MessageDto
 import com.yuldash.app.data.RequestFeedDto
+import com.yuldash.app.data.RequestWheelchairType
 import com.yuldash.app.data.RideDto
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -366,6 +370,31 @@ class RidesRequestsChatDeep3ContentTest {
     // =====================================================================================
     // RequestsFeedContent — чипы условий пассажира (prefs). RidesFeedContentTest их не задавал.
     // =====================================================================================
+
+    @Test
+    fun requestsFeed_blockedWheelchairCardsKeepHelpAndExistingWithdrawal() {
+        var withdrawalId: Int? = null
+        var supportOpened = false
+        val legacy = feedRequest(prefs = listOf("wheelchair"))
+        val typed = legacy.copy(id = 2, responded = true, myResponseId = 39, wheelchairType = RequestWheelchairType.Seated)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                RequestsFeedContent(
+                    loading = false, error = false, feed = listOf(legacy, typed), onRetry = {},
+                    onRespond = { error("Предложение закрыто") },
+                    onWithdraw = { withdrawalId = it.myResponseId }, onSupport = { supportOpened = true },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Коляска").assertIsDisplayed()
+        composeRule.onNodeWithText("Еду в коляске").assertIsDisplayed()
+        composeRule.onAllNodes(hasText("Предложить поездку")).assertCountEquals(0)
+        composeRule.onAllNodes(hasText("Подходящая машина пока не подтверждена")).assertCountEquals(2)
+        composeRule.onAllNodes(hasText("Помощь"))[0].performClick()
+        assertTrue(supportOpened)
+        composeRule.onNodeWithText("Отозвать").performClick()
+        assertEquals(39, withdrawalId)
+    }
 
     @Test
     fun requestsFeed_prefsChips_showConditions_ru() {

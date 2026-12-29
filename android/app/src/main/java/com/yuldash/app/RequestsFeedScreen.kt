@@ -32,7 +32,7 @@ internal enum class RequestsFeedFilter { All, AlongTheWay, Today }
 /** Owner/session-scoped state; opening a sheet never sends an offer. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun RequestsFeedScreen(onBack: () -> Unit) {
+internal fun RequestsFeedScreen(onBack: () -> Unit, onSupport: (() -> Unit)? = null) {
     val session by ApiClient.sessionChanges.collectAsState()
     val ownerRole by ApiClient.roleChanges.collectAsState()
     var mounted by remember(session, ownerRole) { mutableStateOf(true) }
@@ -122,7 +122,7 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
             dismissButton = { TextButton(enabled = !withdrawing, onClick = { withdrawTarget = null }) { Text(appText("Оставить", "Ҡалдырыу"), color = CanonMuted) } },
         )
     }
-    target?.takeUnless { rideCategoryClosed(it.category, features) }?.let { request ->
+    target?.takeUnless { it.wheelchairVehicleUnconfirmed || rideCategoryClosed(it.category, features) }?.let { request ->
         val rideId = request.matchedRideId?.takeIf { bindToRide == true }
         val offerPrice = price.toIntOrNull() ?: 0
         val restraintCapability = if (request.childSeat || request.childRestraintRequest != null)
@@ -132,8 +132,15 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
         var restraintLoading by remember(session, ownerRole, request, rideId, price) { mutableStateOf(false) }
         var restraintFailure by remember(session, ownerRole, request, rideId, price) { mutableStateOf<Throwable?>(null) }
         var restraintConfirmed by remember(session, ownerRole, request, rideId, price) { mutableStateOf(false) }
+        var wheelchairRejected by remember(session, ownerRole, request) { mutableStateOf(false) }
         AppModalBottomSheet(onDismissRequest = { if (!responding) target = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = CanonSurface) {
+            if (wheelchairRejected) {
+                Column(Modifier.fillMaxWidth().padding(CanonSpace.lg)) {
+                    RequestWheelchairNotice(onSupport)
+                }
+                return@AppModalBottomSheet
+            }
             RequestOfferSheet(request, price, departureNote, comment, responding,
                 onPriceChange = { price = it.filter(Char::isDigit).take(6) },
                 onDepartureNoteChange = { departureNote = it.take(120) }, onCommentChange = { comment = it.take(300) },
@@ -173,7 +180,10 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
                         responding = false
                         result.onSuccess { target = null; price = ""; departureNote = ""; comment = ""; tick++; Toast.makeText(ctx, sent, Toast.LENGTH_SHORT).show() }
                             .onFailure { e ->
-                                if (acknowledged != null) {
+                                if ((e as? ApiException)?.detailCode == "request_wheelchair_vehicle_unconfirmed") {
+                                    wheelchairRejected = true
+                                    tick++
+                                } else if (acknowledged != null) {
                                     restraintOffer = null
                                     restraintConfirmed = false
                                     restraintFailure = e
@@ -190,10 +200,10 @@ internal fun RequestsFeedScreen(onBack: () -> Unit) {
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Заявки пассажиров", "Пассажир заявкалары"), onBack) }) { padding ->
         val page = feedResult?.getOrNull()
         RequestsFeedContent(loading = feedResult == null, error = feedResult?.isFailure == true, feed = page?.items.orEmpty(), onRetry = { tick++ },
-            onRespond = { request -> if (current() && !responding && !rideCategoryClosed(request.category)) {
+            onRespond = { request -> if (current() && !responding && !request.wheelchairVehicleUnconfirmed && !rideCategoryClosed(request.category)) {
                 target = request; price = request.maxPrice?.takeIf { it > 0 }?.toString().orEmpty(); departureNote = ""; comment = ""; bindToRide = null
             } }, onWithdraw = { if (current()) withdrawTarget = it }, selectedFilter = selectedFilter,
             onFilterChange = { if (!responding) { selectedFilter = it; target = null } },
-            modifier = Modifier.padding(padding), hasOwnRides = hasOwnRides, partial = page?.partial == true)
+            modifier = Modifier.padding(padding), hasOwnRides = hasOwnRides, partial = page?.partial == true, onSupport = onSupport)
     }
 }

@@ -4,17 +4,17 @@ from dataclasses import dataclass
 from hashlib import sha256
 import hmac
 import json
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import and_, func, or_, text, update
 from sqlmodel import Session, select
 
 from .. import request_child_restraint, ride_reschedule, rideshare_child_restraint_stock, rideshare_disruption, rideshare_pilot_route
 from ..config import settings
-from ..request_segments import LIVE_RESPONSE_STATUSES
+from ..request_segments import LIVE_RESPONSE_STATUSES, wheelchair_vehicle_unconfirmed
 from ..db import get_session
 from ..errors import herr
 from ..flood import TOO_FAST_CREATING, TOO_MANY_REQUESTS, guard_burst, guard_open_items
@@ -75,6 +75,13 @@ router = APIRouter(tags=["requests"])
 # Окно, в котором повторная отправка того же содержимого — это тот же самый тап.
 # Столько же, сколько у посылок и поездок: одно правило — одно число.
 _DUPLICATE_WINDOW_SEC = 60
+WheelchairType = Literal["folded", "seated"]
+
+
+def _wheelchair_refusal() -> HTTPException:
+    return herr(409, "Подходящая машина пока не подтверждена. Можно обратиться в помощь.",
+                "Яраҡлы машина әлегә раҫланмаған. Ярдамға мөрәжәғәт итә алаһың.",
+                code="request_wheelchair_vehicle_unconfirmed")
 
 
 class RequestIn(BaseModel):
@@ -93,6 +100,7 @@ class RequestIn(BaseModel):
     child_restraint_request: ChildRestraintCount | None = None
     pets: bool = False
     wheelchair: bool = False
+    wheelchair_type: WheelchairType | None = None
     non_smoking: bool = False
     air_conditioner: bool = False
     only_trusted: bool = False       # «только для своих» — заявку берут лишь водители L3
@@ -102,6 +110,15 @@ class RequestIn(BaseModel):
     transcript: Optional[str] = Field(None, max_length=4000)
     pickup_point_id: Optional[int] = None   # F14: выбранная точка сбора (у заявки нет своей pickup-колонки — только пополняем usage справочника)
     assisted: bool = False   # заявка из «помощь»-режима (пожилой/голос/за близкого) — НЕ храним, только уведомляем админа
+
+    @model_validator(mode="after")
+    def include_wheelchair_requirement(self) -> "RequestIn":
+        if self.wheelchair_type is not None:
+            if self.category in DELIVERY_RIDE_CATEGORIES:
+                raise herr(422, "Выбор типа коляски доступен в Попутке.", "Коляска төрөн Попуткала һайлап була.",
+                            code="request_wheelchair_type_unavailable")
+            self.wheelchair = True
+        return self
 
 
 class RequestForAnotherIn(RequestIn):
@@ -429,6 +446,15 @@ class RequestEditIn(BaseModel):
     comment: Optional[str] = Field(None, max_length=2000)
     child_restraint_request: ChildRestraintCount | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def keep_wheelchair_requirement(cls, values):
+        if isinstance(values, dict) and values.keys() & {"wheelchair", "wheelchair_type"}:
+            raise herr(409, "Чтобы изменить условие по коляске, создай новую заявку.",
+                        "Коляска буйынса шартты үҙгәртеү өсөн яңы заявка төҙө.",
+                        code="request_wheelchair_type_change_requires_new_request")
+        return values
+
 
 @router.patch("/requests/{request_id}", response_model=RideRequest)
 @router.post("/requests/{request_id}/edit", response_model=RideRequest)   # алиас: Android HttpURLConnection не умеет PATCH
@@ -588,6 +614,8 @@ class RequestFeedOut(BaseModel):
     responded: bool                          # уже откликался ли текущий водитель
     my_response_id: Optional[int] = None      # id своего отклика (чтобы можно было отозвать); null если не откликался
     prefs: list = []                          # условия заявки (women/child/pets/wheelchair/baggage/nosmoke/ac)
+    wheelchair_type: WheelchairType | None = None
+    wheelchair_vehicle_unconfirmed: bool = False
     # Насколько заявка уводит водителя с его собственного маршрута, км (округлено).
     # None = посчитать нечем: у водителя нет активных поездок или где-то нет координат.
     # Клиент показывает «+40 км крюк» и убирает явную ерунду наверх списка.
@@ -833,6 +861,8 @@ def requests_feed(response: Response, on_route: bool = False, user: User = Depen
                 seats=r.seats, comment=scrub_text(r.comment), responded=(r.id in mine),
                 my_response_id=mine.get(r.id),
                 prefs=request_prefs(r),
+                wheelchair_type=r.wheelchair_type if user.role == UserRole.driver else None,
+                wheelchair_vehicle_unconfirmed=wheelchair_vehicle_unconfirmed(r),
                 child_seat=r.child_seat, child_restraint_request=r.child_restraint_request,
                 detour_km=detours.get(r.id),
                 max_price=r.max_price,
@@ -1008,6 +1038,12 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
         RequestResponse.request_id == request_id, RequestResponse.driver_id == user.id,
         RequestResponse.status != "withdrawn")
         .with_for_update().execution_options(populate_existing=True)).first()
+    if wheelchair_vehicle_unconfirmed(req):
+        if (dup is not None and dup.ride_id == body.ride_id and dup.price == body.price
+                and dup.comment == body.comment
+                and dup.child_restraint_offer_version == body.child_restraint_offer_version):
+            return {"ok": True, "id": dup.id}
+        raise _wheelchair_refusal()
     if dup:
         if dup.ride_id != body.ride_id:
             raise herr(409, "Отклик уже отправлен с другим рейсом. Отзови его перед новым предложением.",
@@ -1210,6 +1246,7 @@ class ResponseOut(BaseModel):
     bargain_rounds: int = 0          # сколько встречных сделано
     can_counter: bool = False        # смотрящий может сделать встречное предложение
     can_accept: bool = False         # смотрящий может принять текущую цену
+    wheelchair_vehicle_unconfirmed: bool = False
     can_confirm_traveler: bool = False
     traveler_waiting_for_owner: bool = False
     bargain_history: str = ""        # «d:500,p:400,d:450» — для строки «как шёл торг»
@@ -1316,8 +1353,11 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
     car = " ".join(x for x in [profile.car_make, profile.car_model] if x).strip() if profile else ""
     role = _bargain_role(r, req, viewer)
     last = (getattr(r, "last_offer_by", "") or "driver")
+    wheelchair_blocked = (req.status == "active" and r.status in LIVE_RESPONSE_STATUSES
+                          and wheelchair_vehicle_unconfirmed(req))
     live = (r.status == "offered" and req.status == "active"
-            and not publication_restricted and not rideshare_off_for(req.category))
+            and not publication_restricted and not rideshare_off_for(req.category)
+            and not wheelchair_blocked)
     if live and pilot is not None:
         live = pilot.allows_route(req) and (
             r.ride_id is None or (traveler_ride is not None and pilot.allows_route(traveler_ride))
@@ -1351,6 +1391,7 @@ def _response_out(session: Session, r: RequestResponse, req: RideRequest, viewer
         bargain_rounds=int(getattr(r, "bargain_rounds", 0) or 0),
         can_counter=my_turn and int(getattr(r, "bargain_rounds", 0) or 0) < _BARGAIN_MAX_TOTAL,
         can_accept=my_turn and (not requires_child_restraint or (role == "passenger" and child_promise)),
+        wheelchair_vehicle_unconfirmed=wheelchair_blocked,
         traveler_waiting_for_owner=waiting_for_owner,
         can_confirm_traveler=not requires_child_restraint and role == "passenger" and request_traveler_mode(req) != "self" and (
             (r.status == "accepted" and r.booking_id is not None) or
@@ -1428,6 +1469,8 @@ def counter_offer(response_id: int, body: CounterIn,
         raise herr(409, "Торг уже закрыт", "Һатыулашыу инде ябылған")
     if req.status != "active":
         raise herr(409, "Заявка уже закрыта", "Заявка инде ябылған")
+    if wheelchair_vehicle_unconfirmed(req):
+        raise _wheelchair_refusal()
     _require_pilot_offer(session, req, resp.ride_id)
     if resp.ride_id is None:
         rideshare_disruption.require_publication(session, resp.driver_id, req.category, lock=True, disclose=role == "driver")
@@ -1585,6 +1628,8 @@ def accept_request_response(session: Session, resp: RequestResponse, *, actor: O
             return previous
         raise herr(409, "Не удалось найти принятую бронь. Обнови список поездок.",
                    "Ҡабул ителгән бронь табылманы. Сәфәрҙәр исемлеген яңырт.")
+    if wheelchair_vehicle_unconfirmed(req):
+        raise _wheelchair_refusal()
     _guard_request_parties(session, req, driver)
     # Приём отклика сам создаёт поездку категории заявки с подтверждённой бронью — мимо замка
     # в rides.py/bookings.py. Одна общая точка для приложения, админа, автоподбора и Telegram ✅.
@@ -1792,6 +1837,8 @@ def _traveler_offer(session: Session, response_id: int, user: User):
         raise herr(409, "У этой заявки обычное принятие отклика.", "Был ғаризаның яуабы ғәҙәти тәртиптә ҡабул ителә.")
     if resp.status == "accepted" and role == "passenger" and resp.booking_id is not None:
         return req, resp, role, None, None
+    if wheelchair_vehicle_unconfirmed(req):
+        raise _wheelchair_refusal()
     if req.status != "active" or resp.status != "offered":
         raise herr(409, "Предложение закрыто.", "Тәҡдим ябылған.")
     rideshare_pilot_route.require_new_route(req.from_city, req.to_city, req.category)

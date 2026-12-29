@@ -33,6 +33,8 @@ import { priceLabel } from "../utils/format";
 import { track } from "../analytics";
 import PartialFeedNotice from "../components/PartialFeedNotice";
 import RequestTravelerForm from "../components/RequestTravelerForm";
+import RequestWheelchairNotice from "../components/RequestWheelchairNotice";
+import { wheelchairUnavailableText } from "../utils/requestWheelchair";
 
 export default function RequestResponsesScreen() {
   const { appText, lang } = useLang();
@@ -126,6 +128,7 @@ export default function RequestResponsesScreen() {
   }, [requestId, generation]);
 
   async function accept(response: ResponseItem) {
+    if (response.wheelchair_vehicle_unconfirmed) return;
     if ((response.child_seat || response.child_restraint_request != null) &&
         (restraintCapability.state !== "on" || !canAcceptRestraintOffer(response))) return;
     const responseId = response.id;
@@ -141,6 +144,11 @@ export default function RequestResponsesScreen() {
       navigate(`/trip/${res.booking_id}`);
     } catch (e) {
       if (!current()) return;
+      if (e instanceof ApiError && e.code === "request_wheelchair_vehicle_unconfirmed") {
+        setError(appText(...wheelchairUnavailableText));
+        load();
+        return;
+      }
       if (e instanceof ApiError && e.code === "request_traveler_confirmation_required") {
         setTravelerFor(responseId);
         setAccepting(null);
@@ -166,7 +174,7 @@ export default function RequestResponsesScreen() {
   /** Встречная цена пассажира: «а за 400 поедешь?». Ходят по очереди — сервер решает, чей ход. */
   async function sendCounter(r: ResponseItem) {
     const value = Number(counterPrice);
-    if (!Number.isFinite(value) || value <= 0 || !current() || actionBusy.current) return;
+    if (r.wheelchair_vehicle_unconfirmed || !Number.isFinite(value) || value <= 0 || !current() || actionBusy.current) return;
     actionBusy.current = true;
     unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
@@ -246,7 +254,8 @@ export default function RequestResponsesScreen() {
               const isAccepted = r.status === "accepted";
               const bookingId = r.accepted_booking_id;
               const canOpenBooking = isResponseBookingId(bookingId);
-              const isOffered = r.status === "offered";
+              const wheelchairBlocked = r.wheelchair_vehicle_unconfirmed === true;
+              const isOffered = r.status === "offered" || (wheelchairBlocked && r.status === "countered");
               return (
                 <div key={r.id} className="offer-card">
                   <div className="offer-card__top">
@@ -275,9 +284,9 @@ export default function RequestResponsesScreen() {
                   <BargainTrail
                     history={parseBargainHistory(r.bargain_history)}
                     mine="passenger"
-                    rounds={isOffered ? r.bargain_rounds : undefined}
+                    rounds={isOffered && !wheelchairBlocked ? r.bargain_rounds : undefined}
                   />
-                  {isOffered && (
+                  {isOffered && (wheelchairBlocked ? <RequestWheelchairNotice /> : (
                     <span
                       className={"bargain-turn" + (r.can_accept || r.can_counter ? " bargain-turn--mine" : "")}
                     >
@@ -291,12 +300,12 @@ export default function RequestResponsesScreen() {
                         appText("Ход водителя — ждём ответа", "Йөрөтөүсе сираты — яуап көтәбеҙ")
                       )}
                     </span>
-                  )}
+                  ))}
 
                   {isAccepted ? (
                     <div className="offer-card__accepted">
                       <IconCheck size={18} /> {appText("Принят", "Ҡабул ителгән")}
-                      {(canOpenBooking || r.can_confirm_traveler) && <button type="button" className="btn-soft" disabled={busy} onClick={() => {
+                      {(canOpenBooking || (!wheelchairBlocked && r.can_confirm_traveler)) && <button type="button" className="btn-soft" disabled={busy} onClick={() => {
                         if (!current() || actionBusy.current) return;
                         if (canOpenBooking) navigate(`/trip/${bookingId}`);
                         else setTravelerFor(r.id);
@@ -314,7 +323,7 @@ export default function RequestResponsesScreen() {
                         ? appText("Заявка закрылась — человек уже уехал", "Заявка ябылған — кеше киткән инде")
                         : appText("Отклик закрыт", "Яуап ябылған")}
                     </p>
-                  ) : counterFor === r.id ? (
+                  ) : wheelchairBlocked ? null : counterFor === r.id ? (
                     <div style={{ marginTop: 12 }}>
                       <label className="field">
                         <span className="field__label">{appText("Твоя цена, ₽", "Һинең хаҡ, һ")}</span>
@@ -384,11 +393,11 @@ export default function RequestResponsesScreen() {
                     </div>
                   )}
 
-                  {travelerFor === r.id && <RequestTravelerForm key={`${ownerKey}:${r.id}`}
+                  {!wheelchairBlocked && travelerFor === r.id && <RequestTravelerForm key={`${ownerKey}:${r.id}`}
                     responseId={r.id} generation={generation} onClose={() => setTravelerFor(null)}
                     onAccepted={(bookingId) => { if (current()) navigate(`/trip/${bookingId}`); }} />}
 
-                  {isOffered && counterFor !== r.id && (
+                  {isOffered && (wheelchairBlocked || counterFor !== r.id) && (
                     <button
                       type="button"
                       className="link-btn"

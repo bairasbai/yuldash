@@ -558,6 +558,7 @@ class RideRequest(SQLModel, table=True):
     child_restraint_request_boosters: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
     pets: bool = False              # еду с животным
     wheelchair: bool = False        # нужна доступность для инвалидной коляски
+    wheelchair_type: str | None = Field(default=None, max_length=6)
     non_smoking: bool = False       # некурящий салон
     air_conditioner: bool = False   # нужен кондиционер
     only_trusted: bool = False      # «только для своих»: заявку видят/берут лишь водители L3 (свои)
