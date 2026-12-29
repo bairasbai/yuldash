@@ -150,10 +150,11 @@ def test_login_without_device_header_still_works(client):
 def signal_spy(monkeypatch):
     """Перехват push+SMS сигнала нового устройства (antifraud импортирует из services локально)."""
     calls = {"push": [], "sms": []}
-    # `data` принимаем ПОЗИЦИОННО, а не только через **kw: с волны 110 сервер помечает
-    # чувствительные пуши флагом приватности и передаёт словарь пятым аргументом.
-    monkeypatch.setattr("app.services.send_push",
-                        lambda session, uid, title, body, data=None, **kw: calls["push"].append((uid, title, body)))
+
+    def capture_push(session, uid, title, body, data=None, **kw):
+        calls["push"].append((uid, title, body, data))
+
+    monkeypatch.setattr("app.services.send_push", capture_push)
     monkeypatch.setattr("app.services.send_text",
                         lambda phone, text: calls["sms"].append((phone, text)))
     return calls
@@ -162,15 +163,24 @@ def signal_spy(monkeypatch):
 def test_new_device_login_signals_push_and_sms(client, signal_spy, sms_retry_elapsed):
     phone = _fresh_phone()
     r = _login(client, phone, device="dev-sig-A")
+    assert r.status_code == 200
     uid = r.json()["user"]["id"]
-    assert signal_spy["push"] == []          # первый вход (устройства ещё не было) — тишина
+    assert signal_spy == {"push": [], "sms": []}
 
     sms_retry_elapsed()
     r = _login(client, phone, device="dev-sig-B")   # вход с ДРУГОГО устройства
     assert r.status_code == 200              # не блокируем — только сигнал
-    assert len(signal_spy["push"]) == 1 and signal_spy["push"][0][0] == uid
-    assert "нов" in signal_spy["push"][0][2].lower()          # «с нового устройства»
-    assert len(signal_spy["sms"]) == 1 and signal_spy["sms"][0][0] == phone
+    assert signal_spy["push"] == [(
+        uid,
+        "Вход с нового устройства",
+        "Вход в Юлдаш с нового устройства. Это не ты — смени номер и напиши в поддержку.",
+        {"private": "1"},
+    )]
+    assert signal_spy["sms"] == [(
+        phone,
+        "Юлдаш: Вход в Юлдаш с нового устройства. Это не ты — смени номер и напиши в поддержку. · "
+        "Юлдашҡа яңы ҡоролмандан инеү. Был һин түгел икән — номерҙы алмаштыр һәм ярҙам хеҙмәтенә яҙ.",
+    )]
     assert _last_device(uid) == "dev-sig-B"  # устройство перефиксировано
 
     sms_retry_elapsed()
