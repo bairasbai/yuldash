@@ -130,6 +130,10 @@ for (const lang of ["ru", "ba"]) {
         if (expected) {
           assert.ok(text(form.tree).includes(a("Заявка сохранена", "Ғариза һаҡланды")));
           assert.ok(all(form.tree).some(n => n.type === "RequestWheelchairNotice"));
+          assert.equal(button(form.tree, a("Смотреть отклики", "Яуаптарҙы ҡарарға")), undefined);
+          h.routes = [];
+          button(form.tree, a("Мои заявки", "Минең заявкалар")).props.onClick();
+          assert.deepEqual(h.routes, [["/my-requests"]]);
         }
       } finally { form.unmount(); }
     }
@@ -174,7 +178,7 @@ for (const lang of ["ru", "ba"]) {
       assert.ok(text(cards[1]).includes("Коляска"));
       assert.ok(text(cards[2]).includes(a("Складная коляска", "Бөкләнә торған коляска")));
       assert.deepEqual(cards.map(card => all(card).some(n => n.type === "RequestWheelchairNotice")), [true, true, false]);
-      button(cards[0], a("Посмотреть отклики", "Яуаптарҙы ҡарау")).props.onClick();
+      button(cards[0], a("История откликов", "Яуаптар тарихы")).props.onClick();
       assert.deepEqual(h.routes, [["/requests/1/responses"]]);
     } finally { s.unmount(); }
   });
@@ -496,7 +500,7 @@ for (const lang of ["ru", "ba"]) {
     h.responses = [response]; h.generation = "a"; h.routes = []; let resolve; h.accept = () => new Promise(r => { resolve = r; });
     const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: { ...mocks(lang), "/api/requests": `
       export const isResponseBookingId=v=>Number.isInteger(v)&&v>0&&v<=2147483647; export const fetchRequestResponses=(id,signal)=>{globalThis.__requestRoute.responsesSignal=signal;return Promise.resolve(globalThis.__requestRoute.responses)};
-      export const fetchMatchRides=()=>Promise.resolve({items:[],partial:false}),parseBargainHistory=()=>[];
+      export const fetchMyRequests=async()=>[],fetchMatchRides=()=>Promise.resolve({items:[],partial:false}),parseBargainHistory=()=>[];
       export const acceptResponse=(id,offerVersion,signal)=>{globalThis.__requestRoute.acceptSignal=signal;return globalThis.__requestRoute.accept()};
       export const counterOffer=()=>{},declineResponse=()=>{};` } });
     const s = mount(Responses); await s.settle();
@@ -507,11 +511,37 @@ for (const lang of ["ru", "ba"]) {
   });
   const responsesApi = `
     export const isResponseBookingId=v=>Number.isInteger(v)&&v>0&&v<=2147483647; export const fetchRequestResponses=()=>{const h=globalThis.__requestRoute;h.responseLoads=(h.responseLoads??0)+1;return h.responseRead?.()??Promise.resolve(h.responses)};
+    export const fetchMyRequests=(signal)=>{const h=globalThis.__requestRoute;return h.readOwn?.(signal)??Promise.resolve([{id:22,status:'active',category:'regular'}])};
     export const fetchMatchRides=()=>Promise.resolve({items:[],partial:false}),parseBargainHistory=raw=>globalThis.__requestRoute.parseHistory(raw);
     export const acceptResponse=()=>{globalThis.__requestRoute.responseActions.push('accept');return globalThis.__requestRoute.acceptResult?.()??Promise.resolve({booking_id:88})};
     export const counterOffer=()=>{globalThis.__requestRoute.responseActions.push('counter');return globalThis.__requestRoute.counter()};
     export const declineResponse=()=>{const h=globalThis.__requestRoute;h.responseActions.push('decline');return h.decline ? h.decline() : Promise.resolve({ok:true})};`;
-  const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: { ...mocks(lang), "/api/requests": responsesApi } });
+  const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { real: ["/utils/requestWheelchair"], mocks: { ...mocks(lang), "/api/requests": responsesApi } });
+  await t.test(`${lang}: прямой вход без откликов сверяет свою заявку, при сбое предлагает повтор`, async () => {
+    h.generation = "a"; h.routes = []; h.responses = [];
+    let reads = 0;
+    h.readOwn = async () => {
+      if (++reads === 1) throw new Error("fixture: offline");
+      return [{ id: 21, wheelchair: false }, { id: 22, category: "regular", wheelchair: true, wheelchair_type: null }];
+    };
+    const s = mount(Responses);
+    const assertNoPromise = () => {
+      assert.ok(!text(s.tree).includes(a("Водители ещё думают", "Йөрөтөүселәр уйлай әле")));
+      assert.ok(!text(s.tree).includes(a("Подходящие поездки", "Тап килгән сәфәрҙәр")));
+    };
+    try {
+      await s.settle();
+      assertNoPromise();
+      const error = all(s.tree).find(n => n.type === "ErrorState");
+      assert.ok(error);
+      assert.equal(reads, 1);
+      error.props.onRetry(); await s.settle();
+      assert.equal(reads, 2);
+      assert.equal(all(s.tree).some(n => n.type === "ErrorState"), false);
+      assert.ok(all(s.tree).some(n => n.type === "RequestWheelchairNotice"));
+      assertNoPromise();
+    } finally { s.unmount(); delete h.readOwn; }
+  });
   h.parseHistory = await bundleComponent("src/api/requests.ts", { exportName: "parseBargainHistory",
     mocks: { "./client": "export const apiGet=()=>{},apiPost=()=>{},apiDelete=()=>{},apiCommand=()=>{};" } });
   const Trail = await bundleComponent("src/components/BargainTrail.tsx", { mocks: { "/i18n/lang": langMock(lang) } });

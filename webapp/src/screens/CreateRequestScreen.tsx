@@ -184,9 +184,9 @@ export default function CreateRequestScreen() {
             <button
               type="button"
               className="btn-primary"
-              onClick={() => navigate(`/requests/${createdId}/responses`)}
+              onClick={() => navigate(wheelchairType ? "/my-requests" : `/requests/${createdId}/responses`)}
             >
-              {appText("Смотреть отклики", "Яуаптарҙы ҡарарға")}
+              {wheelchairType ? appText("Мои заявки", "Минең заявкалар") : appText("Смотреть отклики", "Яуаптарҙы ҡарарға")}
             </button>
           )}
           <button

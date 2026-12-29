@@ -10,6 +10,7 @@ from app.db import engine
 from app.models import (
     Block, Booking, BookingStatus, DeviceToken, Rating, RequestResponse, Ride, RideRequest, User, UserRole,
 )
+from app.routers import requests as requests_router
 
 
 def _create_request(client, passenger, **overrides):
@@ -129,16 +130,23 @@ def test_wheelchair_request_needs_confirmed_vehicle(client, user_factory, wheelc
     owner = user_factory("WheelchairRequestOwner")
     driver = user_factory("WheelchairRequestDriver", role=UserRole.driver, gender="female")
     outsider = user_factory("WheelchairRequestOutsider", gender="female")
+    notified = []
+    monkeypatch.setattr(requests_router, "notify_request_watchers", lambda _, request: notified.append(request.id))
     request = _create_request(client, owner, women_only=False,
-                              wheelchair=wheelchair_type is None, wheelchair_type=wheelchair_type)
+                              wheelchair=wheelchair_type is None, wheelchair_type=wheelchair_type,
+                              child_seat=wheelchair_type == "seated")
     request_id = request["id"]
     assert request["wheelchair"] is True and request["wheelchair_type"] == wheelchair_type
+    assert notified == []
     for viewer, visible_type in ((driver, wheelchair_type), (outsider, None)):
         feed = client.get("/requests/feed", headers=viewer["auth"])
         assert feed.status_code == 200
         row = next(item for item in feed.json() if item["id"] == request_id)
         assert "wheelchair" in row["prefs"]
         assert row["wheelchair_type"] == visible_type and row["wheelchair_vehicle_unconfirmed"]
+    markers = client.get("/requests/near", headers=driver["auth"])
+    assert markers.status_code == 200
+    assert all(marker["id"] != request_id for marker in markers.json()["items"])
     denied = client.post(f"/requests/{request_id}/respond", headers=driver["auth"], json={"price": 425})
     assert denied.status_code == 409 and denied.json()["detail"]["code"] == "request_wheelchair_vehicle_unconfirmed"
     with Session(engine) as session:

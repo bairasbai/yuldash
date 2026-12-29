@@ -280,7 +280,8 @@ def _create_request(body: RequestIn, user: User, session: Session, traveler_orig
     if body.pickup_point_id:
         record_pickup_choice(session, city=req.from_city, point_id=body.pickup_point_id)
     notify_map_changed()   # новая заявка → оранжевый маркер появится на карте live
-    notify_request_watchers(session, req)   # G3: пуш водителям, караулящим это направление (best-effort)
+    if not wheelchair_vehicle_unconfirmed(req):
+        notify_request_watchers(session, req)   # G3: пуш водителям, караулящим это направление (best-effort)
     # Срочно/помощь — сразу уведомляем админа, чтобы не упустить время (пожилому может быть нужно срочно).
     if body.assisted or req.category == RideCategory.urgent:
         notify_admin_telegram(
@@ -306,7 +307,12 @@ def requests_near(
     """Активные заявки пассажиров рядом — водитель видит, кто ищет попутку на его маршруте (зеркало /rides/near).
     Координаты клиента (lat/lng) → дистанция до точки отправления заявки + опц. фильтр радиуса.
     Приватность: отдаём только город/точку отправления + имя, без телефона/точного адреса."""
-    q = select(RideRequest).where(*live_request_conds(), *_open_category_conds())   # прошедшие в ленту не попадают
+    # Карта предлагает немедленный отклик. Закрытые заявки остаются в обычной ленте и у пассажира.
+    q = select(RideRequest).where(
+        *live_request_conds(), *_open_category_conds(),
+        or_(RideRequest.category.in_(DELIVERY_RIDE_CATEGORIES),
+            and_(RideRequest.wheelchair.is_not(True), RideRequest.wheelchair_type.is_(None))),
+    )
     if from_city:
         cond = _city_match(RideRequest.from_city, session, from_city)
         if cond is not None:
@@ -1018,6 +1024,17 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
     workday_mod.guard_respond_request(session, user.id)
     if req.only_trusted and trust_level(session, user, refresh=False) < INSIDER_LEVEL:
         raise herr(403, "Заявка только для своих", "Заявка тик үҙ кешеләр өсөн")   # IDOR-защита: прямой id не обходит фильтр
+    # Отозванный отклик не считается дублем. Прежний точный повтор доступен и после закрытия подбора.
+    dup = session.exec(select(RequestResponse).where(
+        RequestResponse.request_id == request_id, RequestResponse.driver_id == user.id,
+        RequestResponse.status != "withdrawn")
+        .with_for_update().execution_options(populate_existing=True)).first()
+    if wheelchair_vehicle_unconfirmed(req):
+        if (dup is not None and dup.ride_id == body.ride_id and dup.price == body.price
+                and dup.comment == body.comment
+                and dup.child_restraint_offer_version == body.child_restraint_offer_version):
+            return {"ok": True, "id": dup.id}
+        raise _wheelchair_refusal()
     child_count = None
     if request_child_restraint.applies(req):
         child_count = request_child_restraint.require_request(req)
@@ -1033,17 +1050,6 @@ def respond_to_request(request_id: int, body: RespondIn, user: User = Depends(cu
                 RequestResponse.driver_id == user.id,
                 per_minute=settings.flood_create_per_minute,
                 ru=TOO_FAST_CREATING[0], ba=TOO_FAST_CREATING[1])
-    # Отозванный отклик дублем не считаем: водитель вправе вернуться к заявке, передумав.
-    dup = session.exec(select(RequestResponse).where(
-        RequestResponse.request_id == request_id, RequestResponse.driver_id == user.id,
-        RequestResponse.status != "withdrawn")
-        .with_for_update().execution_options(populate_existing=True)).first()
-    if wheelchair_vehicle_unconfirmed(req):
-        if (dup is not None and dup.ride_id == body.ride_id and dup.price == body.price
-                and dup.comment == body.comment
-                and dup.child_restraint_offer_version == body.child_restraint_offer_version):
-            return {"ok": True, "id": dup.id}
-        raise _wheelchair_refusal()
     if dup:
         if dup.ride_id != body.ride_id:
             raise herr(409, "Отклик уже отправлен с другим рейсом. Отзови его перед новым предложением.",

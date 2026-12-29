@@ -10,7 +10,12 @@ export const wheelchairUnavailableText: [string, string] = [
   "Яраҡлы машина әлегә раҫланмаған",
 ];
 
-export function requestNeedsWheelchairVehicle(item: RequestFeedItem): boolean {
+type RequestWheelchairFields = Pick<RequestFeedItem, "category" | "wheelchair_type" | "wheelchair_vehicle_unconfirmed"> & {
+  wheelchair?: boolean;
+  prefs?: string[];
+};
+
+export function requestNeedsWheelchairVehicle(item: RequestWheelchairFields): boolean {
   return item.wheelchair_vehicle_unconfirmed === true || (item.category !== "parcel" && item.category !== "cargo" &&
-    (item.wheelchair_type != null || (Array.isArray(item.prefs) && item.prefs.includes("wheelchair"))));
+    (item.wheelchair === true || item.wheelchair_type != null || (Array.isArray(item.prefs) && item.prefs.includes("wheelchair"))));
 }

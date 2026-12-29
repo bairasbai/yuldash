@@ -2434,6 +2434,7 @@ internal fun ResponsesContent(
     acceptingId: Int? = null,
     wheelchairVehicleUnconfirmed: Boolean = false,
     onSupport: (() -> Unit)? = null,
+    errorText: String? = null,
 ) {
     val context = responses.firstOrNull()
     val wheelchairBlocked = wheelchairVehicleUnconfirmed || responses.any { it.wheelchairVehicleUnconfirmed }
@@ -2448,7 +2449,12 @@ internal fun ResponsesContent(
         if (loading) {
             item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(3) { SkeletonCard(lines = 3) } } }
         } else if (error) {
-            item { ListedError(appText("Не удалось загрузить отклики. Проверь сеть.", "Яуаптарҙы йөкләп булманы. Сетте тикшер."), onRetry = onRetry) }
+            item {
+                ListedError(
+                    errorText ?: appText("Не удалось загрузить отклики. Проверь сеть.", "Яуаптарҙы йөкләп булманы. Сетте тикшер."),
+                    onRetry = onRetry,
+                )
+            }
         } else if (wheelchairBlocked && responses.isEmpty()) {
             item(key = "wheelchair") { RequestWheelchairNotice(onSupport, enabled = !accepting) }
         } else if (responses.isEmpty()) {
@@ -2633,6 +2639,7 @@ private fun PremiumResponseCard(
                 ResponseActions(
                     acceptingThisOffer = acceptingThisOffer,
                     canAccept = canTake,
+                    showAccept = !response.wheelchairVehicleUnconfirmed,
                     canCounter = response.canCounter,
                     busy = accepting,
                     onAccept = onAccept,
@@ -2748,6 +2755,7 @@ private fun ResponseDriverTrust(r: com.yuldash.app.data.ResponseDto) {
 private fun ResponseActions(
     acceptingThisOffer: Boolean,
     canAccept: Boolean,
+    showAccept: Boolean,
     canCounter: Boolean,
     busy: Boolean,
     onAccept: () -> Unit,
@@ -2757,7 +2765,7 @@ private fun ResponseActions(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val horizontal = maxWidth >= 310.dp && LocalDensity.current.fontScale <= 1.15f
         val actions = buildList<Pair<String, @Composable () -> Unit>> {
-            add("accept" to {
+            if (showAccept) add("accept" to {
                 Button(
                     onClick = onAccept,
                     enabled = canAccept && !busy,

@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.acceptResponse
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.RequestDto
 import com.yuldash.app.data.RequestTravelerApi
 import com.yuldash.app.data.ResponseDto
 import kotlinx.coroutines.isActive
@@ -26,6 +27,8 @@ private data class UnconfirmedResponseAction(val id: Int, val status: String, va
     fun isConfirmed(row: ResponseDto): Boolean =
         row.id == id && row.status == status && (status != "accepted" || row.acceptedBookingId != null)
 }
+
+private enum class ResponsesReadError { Responses, Request }
 
 // Экран откликов на заявку пассажира вынесен из RidesRequestsChatScreens.kt: обёртка выросла на
 // защите границы входа и роли (поздний ответ чужому аккаунту не применяется), а общий файл расти
@@ -47,7 +50,7 @@ internal fun ResponsesScreen(
     val ctx = LocalContext.current
     var resps by remember(requestId, session, ownerRole) { mutableStateOf<List<com.yuldash.app.data.ResponseDto>>(emptyList()) }
     var loading by remember(requestId, session, ownerRole) { mutableStateOf(true) }
-    var error by remember(requestId, session, ownerRole) { mutableStateOf(false) }
+    var readError by remember(requestId, session, ownerRole) { mutableStateOf<ResponsesReadError?>(null) }
     var accepting by remember(requestId, session, ownerRole) { mutableStateOf(false) }
     var travelerFor by remember(requestId, session, ownerRole) { mutableStateOf<Int?>(null) }
     var reloadTick by remember(requestId, session, ownerRole) { mutableStateOf(0) }
@@ -56,16 +59,7 @@ internal fun ResponsesScreen(
     var counterFor by remember(requestId, session, ownerRole) { mutableStateOf<com.yuldash.app.data.ResponseDto?>(null) }
     val failMsg = appText("Не получилось принять", "Ҡабул итеп булманы")
     val declineFail = appText("Не получилось отказаться.", "Баш тартып булманы.")
-    // Своя цена нужна только пустому экрану — но узнать её можно лишь из списка заявок.
-    // Молчит сервер — кнопка «Поднять цену» просто не появится, врать цифрой нельзя.
-    var myRequest by remember(requestId, session, ownerRole) { mutableStateOf<com.yuldash.app.data.RequestDto?>(null) }
-    LaunchedEffect(requestId, session, ownerRole, loading, error, resps.isEmpty()) {
-        // Только когда отклики ЗАГРУЗИЛИСЬ и их правда нет: цена нужна одной кнопке на
-        // пустом экране, а тянуть весь список заявок при каждом открытии — лишняя работа.
-        if (!loading && !error && resps.isEmpty() && myRequest == null) {
-            ApiClient.getMyRequests().onSuccess { list -> if (current()) myRequest = list.firstOrNull { it.id == requestId } }
-        }
-    }
+    var myRequest by remember(requestId, session, ownerRole) { mutableStateOf<RequestDto?>(null) }
     val raiseOk = appText("Цену подняли — водители увидят новую",
                           "Хаҡ күтәрелде — йөрөтөүселәр яңыһын күрәсәк")
     val raiseFail = appText("Не получилось поднять цену. Проверь связь.",
@@ -73,11 +67,23 @@ internal fun ResponsesScreen(
     // Сбой загрузки откликов больше не выглядит как «откликов нет» — ошибка + «Повторить».
     LaunchedEffect(requestId, reloadTick, session, ownerRole) {
         loading = true
-        error = false
+        readError = null
         val failure = pendingFailure
         val result = ApiClient.getRequestResponses(requestId)
         if (!isActive || !current()) return@LaunchedEffect
-        result.onSuccess { resps = it }.onFailure { error = true }
+        val rows = result.getOrNull()
+        if (rows == null) {
+            readError = ResponsesReadError.Responses
+        } else {
+            resps = rows
+            // Пустой список виден только после проверки условий своей заявки.
+            if (rows.isEmpty() && myRequest == null) {
+                val ownRequest = ApiClient.getMyRequests().getOrNull()?.firstOrNull { it.id == requestId }
+                if (!isActive || !current()) return@LaunchedEffect
+                myRequest = ownRequest
+                if (ownRequest == null) readError = ResponsesReadError.Request
+            }
+        }
         loading = false
         if (failure != null && pendingFailure == failure) {
             val saved = result.getOrNull()?.any(failure::isConfirmed) == true
@@ -89,7 +95,9 @@ internal fun ResponsesScreen(
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Отклики на заявку", "Заявкаға яуаптар"), onBack) }) { padding ->
         ResponsesContent(
             loading = loading,
-            error = error,
+            error = readError != null,
+            errorText = if (readError == ResponsesReadError.Request)
+                appText("Не удалось загрузить данные заявки.", "Заявка мәғлүмәттәрен йөкләп булманы.") else null,
             responses = resps,
             accepting = accepting,
             acceptingId = acceptingId,

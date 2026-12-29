@@ -470,6 +470,7 @@ class AdminScreensIntegrationTest {
         ApiClient.saveToken("synthetic-responses-passenger")
         ApiClient.saveRole("passenger")
         enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}"""))
+        enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[{"id":1,"category":"regular"}]}"""))
         composeRule.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 ResponsesScreen(requestId = 1, onBack = {}, onAccepted = {})
@@ -477,6 +478,34 @@ class AdminScreensIntegrationTest {
         }
         waitForText("Откликов пока нет")
         composeRule.onNodeWithText("Откликов пока нет").assertExists()
+    }
+
+    @Test
+    fun responsesScreen_emptyResponsesAndFailedOwnerRead_canRetryAndShowsWheelchairRestriction() {
+        ApiClient.saveToken("synthetic-responses-passenger")
+        ApiClient.saveRole("passenger")
+        enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}"""))
+        enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"Ошибка чтения"}"""))
+        var supportOpened = false
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                ResponsesScreen(requestId = 1, onBack = {}, onAccepted = {}, onSupport = { supportOpened = true })
+            }
+        }
+        waitForText("Не удалось загрузить данные заявки.")
+        composeRule.onNodeWithText("Откликов пока нет").assertDoesNotExist()
+        composeRule.onNodeWithText("Посмотреть поездки по маршруту").assertDoesNotExist()
+
+        enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}"""))
+        enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"items":[{"id":1,"category":"regular","wheelchair":true,"wheelchair_type":"folded"}]}"""
+        ))
+        composeRule.onNodeWithText("Повторить").performClick()
+        waitForText("Подходящая машина пока не подтверждена")
+        composeRule.onNodeWithText("Откликов пока нет").assertDoesNotExist()
+        composeRule.onNodeWithText("Поднять цену").assertDoesNotExist()
+        composeRule.onNodeWithText("Помощь").performClick()
+        composeRule.runOnIdle { assertEquals(true, supportOpened) }
     }
 
     // ---------- AdminDriversScreen: модерация водителей ----------

@@ -12,6 +12,7 @@ import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchRequestResponses,
+  fetchMyRequests,
   isResponseBookingId,
   fetchMatchRides,
   acceptResponse,
@@ -34,7 +35,7 @@ import { track } from "../analytics";
 import PartialFeedNotice from "../components/PartialFeedNotice";
 import RequestTravelerForm from "../components/RequestTravelerForm";
 import RequestWheelchairNotice from "../components/RequestWheelchairNotice";
-import { wheelchairUnavailableText } from "../utils/requestWheelchair";
+import { requestNeedsWheelchairVehicle, wheelchairUnavailableText } from "../utils/requestWheelchair";
 
 export default function RequestResponsesScreen() {
   const { appText, lang } = useLang();
@@ -55,6 +56,7 @@ export default function RequestResponsesScreen() {
 
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [items, setItems] = useState<ResponseItem[]>([]);
+  const [emptyWheelchairBlocked, setEmptyWheelchairBlocked] = useState(false);
   const [accepting, setAccepting] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [travelerFor, setTravelerFor] = useState<number | null>(null);
@@ -68,6 +70,7 @@ export default function RequestResponsesScreen() {
   const [bargaining, setBargaining] = useState(false);
   const [declining, setDeclining] = useState(false);
   const busy = accepting !== null || bargaining || declining;
+  const wheelchairBlocked = items.length ? items.some(item => item.wheelchair_vehicle_unconfirmed) : emptyWheelchairBlocked;
 
   useEffect(() => {
     mounted.current = true;
@@ -88,8 +91,14 @@ export default function RequestResponsesScreen() {
       }
       setStatus("loading");
       fetchRequestResponses(requestId, signal)
-        .then((list) => {
+        .then(async (list) => {
           if (!current() || signal.aborted) return;
+          if (list.length === 0) {
+            const request = (await fetchMyRequests(signal)).find(row => row.id === requestId);
+            if (!current() || signal.aborted) return;
+            if (!request) { setStatus("error"); return; }
+            setEmptyWheelchairBlocked(requestNeedsWheelchairVehicle(request));
+          }
           setItems(list);
           setStatus("ready");
           const pending = unconfirmedAction.current;
@@ -226,7 +235,8 @@ export default function RequestResponsesScreen() {
     <>
       <SubHeader
         title={appText("Отклики водителей", "Йөрөтөүселәр яуабы")}
-        subtitle={appText("Выбери, с кем поедешь", "Кем менән барырыңды һайла")}
+        subtitle={status === "ready" && !wheelchairBlocked && items.some(item => item.status === "offered")
+          ? appText("Выбери, с кем поедешь", "Кем менән барырыңды һайла") : undefined}
         onBack={() => navigate(-1)}
       />
 
@@ -246,7 +256,9 @@ export default function RequestResponsesScreen() {
           <div className="state">
             <div className="state__icon"><IconClock size={34} /></div>
             <h2>{appText("Пока нет откликов", "Әле яуап юҡ")}</h2>
-            <p>{appText("Водители ещё думают. Мы сообщим, как только кто-то предложит поездку.", "Йөрөтөүселәр уйлай әле. Кемдер тәҡдим итһә, хәбәр итәбеҙ.")}</p>
+            {wheelchairBlocked ? <RequestWheelchairNotice /> : (
+              <p>{appText("Водители ещё думают. Мы сообщим, как только кто-то предложит поездку.", "Йөрөтөүселәр уйлай әле. Кемдер тәҡдим итһә, хәбәр итәбеҙ.")}</p>
+            )}
           </div>
         ) : (
           <div className="list">
@@ -417,7 +429,7 @@ export default function RequestResponsesScreen() {
       {error && <div className="auth__error" role="alert">{error}</div>}
 
       {/* Мэтчинг: готовые поездки по маршруту заявки. Эндпоинта нет/ошибка → блок скрыт. */}
-      {status === "ready" && matches !== null && (
+      {status === "ready" && !wheelchairBlocked && matches !== null && (
         <>
           <h2 className="section-title">
             {appText("Подходящие поездки", "Тап килгән сәфәрҙәр")}

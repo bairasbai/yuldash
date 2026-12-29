@@ -12,7 +12,7 @@ import { useSheetExit } from "../components/useSheetExit";
 import { formatWhen, pluralRu } from "../utils/format";
 import PartialFeedNotice from "../components/PartialFeedNotice";
 import RequestWheelchairNotice from "../components/RequestWheelchairNotice";
-import { requestWheelchairLabels } from "../utils/requestWheelchair";
+import { requestNeedsWheelchairVehicle, requestWheelchairLabels } from "../utils/requestWheelchair";
 
 type ViewState = "loading" | "error" | "ready";
 
@@ -165,7 +165,7 @@ export default function MyRequestsScreen() {
             const status = STATUS[request.status] ?? [request.status, request.status, "badge--muted"];
             const active = request.status === "active";
             const hasWheelchair = request.wheelchair === true || request.wheelchair_type != null;
-            const wheelchairBlocked = active && hasWheelchair && request.category !== "parcel" && request.category !== "cargo";
+            const wheelchairBlocked = active && requestNeedsWheelchairVehicle(request);
             const wheelchairLabel: [string, string] = request.wheelchair_type && requestWheelchairLabels[request.wheelchair_type] || ["Коляска", "Коляска"];
             return (
               <article
@@ -200,7 +200,8 @@ export default function MyRequestsScreen() {
                 <div className="my-request-card__actions">
                   <button type="button" className="btn-soft my-request-card__responses" onClick={() => navigate(`/requests/${request.id}/responses`)}>
                     <IconChat size={20} />
-                    <span>{appText("Посмотреть отклики", "Яуаптарҙы ҡарау")}</span>
+                    <span>{wheelchairBlocked ? appText("История откликов", "Яуаптар тарихы")
+                      : appText("Посмотреть отклики", "Яуаптарҙы ҡарау")}</span>
                     <IconChevron size={20} />
                   </button>
                   {active && (
