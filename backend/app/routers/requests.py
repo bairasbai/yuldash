@@ -811,6 +811,12 @@ def requests_feed(response: Response, on_route: bool = False, user: User = Depen
                 *[and_(RideRequest.desired_at >= start, RideRequest.desired_at < end)
                   for start, end in windows]),
         )
+    docs_status = None
+    if user.verified or user.role == UserRole.driver:
+        docs_status = session.exec(select(DriverProfile.docs_status).where(DriverProfile.user_id == user.id)).first()
+    verified_driver = user.verified and docs_status == "verified"
+    legacy_driver = user.role == UserRole.driver and docs_status is None
+    can_see_wheelchair_type = (verified_driver or legacy_driver) and not account_paused(session, user.id, refresh=False)
     hidden = hidden_author_ids(session, user)
     is_insider = trust_level(session, user) >= INSIDER_LEVEL
     entry = snapshot_cached()
@@ -867,7 +873,7 @@ def requests_feed(response: Response, on_route: bool = False, user: User = Depen
                 seats=r.seats, comment=scrub_text(r.comment), responded=(r.id in mine),
                 my_response_id=mine.get(r.id),
                 prefs=request_prefs(r),
-                wheelchair_type=r.wheelchair_type if user.role == UserRole.driver else None,
+                wheelchair_type=r.wheelchair_type if can_see_wheelchair_type else None,
                 wheelchair_vehicle_unconfirmed=wheelchair_vehicle_unconfirmed(r),
                 child_seat=r.child_seat, child_restraint_request=r.child_restraint_request,
                 detour_km=detours.get(r.id),

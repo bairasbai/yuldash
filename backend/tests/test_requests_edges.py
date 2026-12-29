@@ -1,5 +1,7 @@
 """Regression tests for passenger request matching and response flows."""
 
+from datetime import timedelta
+
 import pytest
 from offer_consent_support import accept_displayed_offer
 from sqlmodel import Session, select
@@ -8,9 +10,11 @@ from app import automatch
 from app.config import settings
 from app.db import engine
 from app.models import (
-    Block, Booking, BookingStatus, DeviceToken, Rating, RequestResponse, Ride, RideRequest, User, UserRole,
+    Block, Booking, BookingStatus, DeviceToken, DriverProfile, Rating, RequestResponse, Ride, RideRequest, SafetyProfile, User, UserRole,
 )
 from app.routers import requests as requests_router
+from app.services import clear_driver_docs, set_driver_docs_verdict
+from app.timeutil import utcnow
 
 
 def _create_request(client, passenger, **overrides):
@@ -176,6 +180,59 @@ def test_wheelchair_request_needs_confirmed_vehicle(client, user_factory, wheelc
                                 json={"wheelchair": False, "wheelchair_type": None})
         assert remove.status_code == 409
         assert remove.json()["detail"]["code"] == "request_wheelchair_type_change_requires_new_request"
+
+
+@pytest.mark.parametrize("role", [UserRole.passenger, UserRole.driver])
+def test_wheelchair_type_in_feed_follows_driver_document_verdict(client, user_factory, role):
+    owner = user_factory("WheelchairFeedOwner")
+    driver = user_factory("WheelchairFeedDriver", role=role)
+    request = _create_request(client, owner, women_only=False, wheelchair_type="seated")
+
+    def visible_type():
+        response = client.get("/requests/feed", headers=driver["auth"])
+        assert response.status_code == 200
+        row = next(item for item in response.json() if item["id"] == request["id"])
+        assert row["wheelchair_vehicle_unconfirmed"]
+        return row["wheelchair_type"]
+
+    with Session(engine) as session:
+        profile = DriverProfile(user_id=driver["id"], docs_status="pending")
+        session.add(profile)
+        session.commit()
+    assert visible_type() is None
+
+    with Session(engine) as session:
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver["id"])).one()
+        set_driver_docs_verdict(session, session.get(User, driver["id"]), profile, approved=True)
+        session.commit()
+    assert visible_type() == "seated"
+
+    with Session(engine) as session:
+        pause = SafetyProfile(user_id=driver["id"], suspended_until=utcnow() + timedelta(hours=1))
+        session.add(pause)
+        session.commit()
+    assert visible_type() is None
+
+    with Session(engine) as session:
+        pause = session.exec(select(SafetyProfile).where(SafetyProfile.user_id == driver["id"])).one()
+        session.delete(pause)
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver["id"])).one()
+        set_driver_docs_verdict(session, session.get(User, driver["id"]), profile, approved=False)
+        session.commit()
+    assert visible_type() is None
+
+    with Session(engine) as session:
+        driver_user = session.get(User, driver["id"])
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver["id"])).one()
+        set_driver_docs_verdict(session, driver_user, profile, approved=True)
+        session.commit()
+    assert visible_type() == "seated"
+    with Session(engine) as session:
+        driver_user = session.get(User, driver["id"])
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver["id"])).one()
+        clear_driver_docs(session, driver_user, profile)
+        session.commit()
+    assert visible_type() is None
 
 
 def test_previously_accepted_wheelchair_booking_stays_available(client, user_factory):
