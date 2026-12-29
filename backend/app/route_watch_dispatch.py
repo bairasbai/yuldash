@@ -89,7 +89,9 @@ class DispatchNotice:
     ride_ids: tuple[int, ...]
 
 
-def _rides(session: Session, ride_ids: Sequence[int], now: datetime) -> list[Ride]:
+def _rides(
+    session: Session, ride_ids: Sequence[int], now: datetime, *, include_closed_boarding: bool = False,
+) -> list[Ride]:
     from .safety_logic import suspended_user_ids
 
     if not ride_ids:
@@ -98,6 +100,9 @@ def _rides(session: Session, ride_ids: Sequence[int], now: datetime) -> list[Rid
         Ride.id.in_(ride_ids), Ride.status == RideStatus.active,
         Ride.depart_at >= now - timedelta(hours=RIDE_PAST_GRACE_HOURS),
     ).order_by(Ride.depart_at, Ride.id)
+    if not include_closed_boarding:
+        # A closed ride may retain free leg inventory, but cannot accept new passengers.
+        query = query.where(Ride.boarding_closed.is_(False))
     if not settings.rideshare_enabled:
         query = query.where(Ride.category.in_(delivery_categories_when_open()))
     paused = suspended_user_ids(session)
@@ -194,6 +199,19 @@ def _announce_watch(bind, group: EventGroup, watch_id: int, now: datetime, entry
         matched = _matching_rides(session, watch, eligible, entry, blocked, {})
         if not matched:
             return None
+        # Recheck the database state, and keep boarding open until the inbox and quota commit.
+        # A concurrent ride update defers the group so the existing worker can retry it.
+        candidate_ids = [ride.id for ride, _ in matched]
+        boarding = session.exec(
+            select(Ride.id, Ride.boarding_closed, Ride.status).where(Ride.id.in_(candidate_ids))
+            .order_by(Ride.id).with_for_update(read=True, skip_locked=True)
+        ).all()
+        if len(boarding) != len(candidate_ids):
+            return None
+        open_ids = {ride_id for ride_id, closed, status in boarding if closed is False and status == RideStatus.active}
+        matched = [(ride, fit) for ride, fit in matched if ride.id in open_ids]
+        if not matched:
+            return None
         last = watch.last_notified_at
         same_quota = RouteWatch.last_notified_at.is_(None) if last is None else RouteWatch.last_notified_at == last
         changed = session.execute(update(RouteWatch).where(
@@ -288,12 +306,16 @@ def _push_payload(bind, notice: DispatchNotice, entry: dict, now: datetime) -> t
         return None
     with Session(bind) as session:
         watch = session.exec(_watches(now).where(RouteWatch.id == notice.watch_id)).first()
-        rides = _rides(session, notice.ride_ids, now)
+        rides = _rides(session, notice.ride_ids, now, include_closed_boarding=True)
         if watch is None or len(rides) != len(notice.ride_ids):
+            return None
+        # Only boarding closure can shrink a committed group; other eligibility changes fail closed.
+        rides = [ride for ride in rides if not ride.boarding_closed]
+        if not rides:
             return None
         blocked = blocked_user_ids(session, rides[0].driver_id)
         matched = _matching_rides(session, watch, rides, entry, blocked, {})
-        if len(matched) != len(notice.ride_ids):
+        if len(matched) != len(rides):
             return None
         title_ru, title_ba, body_ru, body_ba = _notice_content(matched)
         recipient = session.get(User, watch.user_id)
