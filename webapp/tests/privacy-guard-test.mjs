@@ -65,6 +65,7 @@ const CLEARED_ELSEWHERE = new Set([
   "yuldash.refresh",
   "yuldash.outbox",
   "yuldash.draft.",
+  "yuldash.deletedAccountCleanup.v1.", // Только подтверждённая задача. Резерв удаляется после завершения адресной очистки.
 ]);
 
 const privacy = files.find((f) => f.name === "privacy.ts")?.code ?? "";
