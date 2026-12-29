@@ -81,6 +81,15 @@ class CourierReturnTrackingTest {
         }
     }
 
+    @Test fun recipientSettlementOnlyAppearsForForwardDelivery() {
+        listOf("created", "accepted", "in_transit", "delivered").forEach {
+            assertTrue(it, canShowParcelRecipientSettlement(it))
+        }
+        listOf("returning", "returned", "canceled", "cancelled").forEach {
+            assertFalse(it, canShowParcelRecipientSettlement(it))
+        }
+    }
+
     @Test fun alreadyReturnedParcelRequestsStopWithoutStartingService() {
         compose.setContent { CourierLiveLocationLink(listOf(parcel(42, "returned"))) }
         compose.runOnIdle {

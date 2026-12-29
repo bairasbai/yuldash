@@ -119,25 +119,27 @@ def test_late_wrong_attempt_cannot_mutate_final_code(client, monkeypatch, kind, 
         monkeypatch.setattr(auth.hmac, "compare_digest", pause_before_wrong_attempt_write)
     with ThreadPoolExecutor(max_workers=1) as workers:
         pending = workers.submit(_post, path, body)
-        assert compared.wait(timeout=10)
-        if natural_expiry:
-            # Time can pass while the SQLite writer lock is held; another writer
-            # cannot update expiry until it is released. No product delay needed.
-            expired_now = utcnow() + timedelta(minutes=10)
-            monkeypatch.setattr(auth, "utcnow", lambda: expired_now)
-        else:
-            with Session(engine) as session:
-                row = session.get(model, row_id)
-                if final == "expired":
-                    row.expires_at = utcnow() - timedelta(seconds=1)
-                    session.add(row)
-                elif kind == "sms":
-                    session.delete(row)
-                else:
-                    row.status = "used"
-                    session.add(row)
-                session.commit()
-        changed.set()
+        try:
+            assert compared.wait(timeout=10)
+            if natural_expiry:
+                # Time can pass while the SQLite writer lock is held; another writer
+                # cannot update expiry until it is released. No product delay needed.
+                expired_now = utcnow() + timedelta(minutes=10)
+                monkeypatch.setattr(auth, "utcnow", lambda: expired_now)
+            else:
+                with Session(engine) as session:
+                    row = session.get(model, row_id)
+                    if final == "expired":
+                        row.expires_at = utcnow() - timedelta(seconds=1)
+                        session.add(row)
+                    elif kind == "sms":
+                        session.delete(row)
+                    else:
+                        row.status = "used"
+                        session.add(row)
+                    session.commit()
+        finally:
+            changed.set()
         response = pending.result(timeout=20)
     expected = 400 if kind == "sms" else (410 if final == "expired" else 409)
     assert response.status_code == expected, response.text

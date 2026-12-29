@@ -39,9 +39,9 @@ export function LandingPage({ initialLang = "ru" }: { initialLang?: Lang }) {
       <LangProvider initial={initialLang}>
         <DownloadProvider>
           <ScrollProgress />
-          <main className="relative min-h-screen">
+          <Header />
+          <main id="main-content" tabIndex={-1} className="relative min-h-screen">
             <Aurora />
-            <Header />
             <Hero />
             <SearchTrip />
             <Marquee />

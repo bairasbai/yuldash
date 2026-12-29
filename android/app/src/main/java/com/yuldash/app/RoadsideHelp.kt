@@ -1,5 +1,10 @@
 package com.yuldash.app
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -20,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.core.content.ContextCompat
 import com.yuldash.app.data.ApiClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,13 +61,41 @@ internal fun rememberRoadsideHelpState(
     val session by ApiClient.sessionChanges.collectAsState()
     if (session != generation || !ApiClient.isCurrentSession(generation)) return null
     return key(target, generation) {
+        val context = LocalContext.current.applicationContext
         val scope = rememberCoroutineScope()
         val currentParent by rememberUpdatedState(isCurrentParent)
-        remember { RoadsideHelpState(generation, scope) { currentParent() } }
+        remember(context) { RoadsideHelpState(context, generation, scope) { currentParent() } }
+    }
+}
+
+private fun Context.hasRoadsideLocationPermission(): Boolean = try {
+    ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+} catch (_: RuntimeException) {
+    false
+}
+
+private fun Context.roadsideFixAtConfirmation(): Location? {
+    return try {
+        if (!hasRoadsideLocationPermission()) return null
+        val manager = getSystemService(LocationManager::class.java) ?: return null
+        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+            .mapNotNull { provider ->
+                val fix = try {
+                    manager.getLastKnownLocation(provider)
+                } catch (_: IllegalArgumentException) {
+                    null
+                }
+                freshSosLocation(fix, hasRoadsideLocationPermission())
+            }
+            .maxByOrNull { it.elapsedRealtimeNanos }
+    } catch (_: RuntimeException) {
+        null
     }
 }
 
 internal class RoadsideHelpState(
+    private val context: Context,
     private val generation: Long,
     private val scope: CoroutineScope,
     private val isCurrentParent: () -> Boolean,
@@ -93,18 +127,20 @@ internal class RoadsideHelpState(
         send: suspend (Double?, Double?, Long) -> Result<ApiClient.RoadsideResult>,
         onFailure: (Throwable) -> Unit,
     ) {
-        var point: Pair<Double?, Double?>? = null
+        var accepted = false
         commit {
             if (!busy && result == null && confirmation == opening) {
                 busy = true
-                point = LocationPrefs.lastLat to LocationPrefs.lastLng
+                accepted = true
             }
         }
-        val (lat, lng) = point ?: return
+        if (!accepted) return
+        val point = context.roadsideFixAtConfirmation()
         scope.launch(Dispatchers.Main.immediate) {
             try {
                 if (!isCurrent()) return@launch
-                send(lat, lng, generation)
+                val fresh = point?.let { freshSosLocation(it, context.hasRoadsideLocationPermission()) }
+                send(fresh?.latitude, fresh?.longitude, generation)
                     .onSuccess { receipt ->
                         commit {
                             result = receipt

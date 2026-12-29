@@ -159,7 +159,7 @@ class FeatureGateWiringGuardTest {
         assertTrue(owners.contains("MyCouponsTab(onFindRide, allowNewCoupons = false, owner = owner)"))
         assertTrue(owners.contains("RedeemDialog(onDismiss = { owner.publish { redeem = false } }, owner = owner)"))
         assertTrue(src("CouponsScreen.kt").contains("launchBenefitOperation(scope, owner, { ApiClient.getMyCoupons() })"))
-        assertTrue(src("PartnerCabinetScreen.kt").contains("launchBenefitOperation(scope, owner, { ApiClient.redeemCoupon(code.trim()) })"))
+        assertTrue(src("PartnerRedeemDialog.kt").contains("launchBenefitOperation(scope, owner, { ApiClient.redeemCoupon(code.trim()) })"))
         assertTrue(src("ProfileScreen.kt").contains("ExistingBenefitActions(onCoupons, onPartnerCabinet)"))
     }
 }

@@ -27,6 +27,7 @@ async function loadScreen(file,name){
  mocks['../utils/sessionCredentials']=`export const subscribeSessionChanges=()=>()=>{};`;
  mocks['../api/parcels']+=`\nexport const fetchCarrying=(signal,recent)=>{globalThis.__completion.requests.push(recent);return Promise.resolve(globalThis.__completion.rows);};
  export const setParcelStatus=async(id,status,code)=>{const h=globalThis.__completion;h.calls.push({id,status,code});if(h.reject)throw Error('wrong code');const next={...h.rows[0],status};h.rows=[next];return next;};`;
+ mocks['../api/parcels']=mocks['../api/parcels'].replace('export '+fixture('fetchMyParcels'),'')+'\nexport const fetchMyParcels=async()=>globalThis.__completion.rows;';
  mocks['../api/parcels']=mocks['../api/parcels'].replace('export '+fixture('fetchCarrying'),'').replace('export '+fixture('setParcelStatus'),'').replace('export '+fixture('isCarrying'),`export const isCarrying=s=>['accepted','in_transit','returning'].includes(s);`);
  mocks['../api/client']=`export class ApiError extends Error {};
  export const getSessionGeneration=()=> 'fixture';
@@ -34,6 +35,7 @@ async function loadScreen(file,name){
  export const isAccountSession=owner=>owner?.userId===9&&owner.generation===getSessionGeneration();`;
  for(const name of ['parcelAttemptFailed','parcelDispute','parcelReturnDone','parcelReturnStart','releaseParcel'])if(!mocks['../api/parcels'].includes('function '+name))mocks['../api/parcels']+='\nexport '+fixture(name);
  for(const name of ['IconArrow','IconFlag','IconWarn'])if(!mocks['../components/Icons'].includes('function '+name))mocks['../components/Icons']+='\nexport '+fixture(name);
+ if(mocks['../components/parcelForm']?.includes('function isParcelTerminal'))mocks['../components/parcelForm']=mocks['../components/parcelForm'].replace('export '+fixture('isParcelTerminal'),"export const isParcelTerminal=s=>['delivered','returned','canceled','cancelled'].includes(s);");
  const exposed=new RegExp(`\\bexport\\s+(?:async\\s+)?function\\s+${name}\\b`).test(source)?source:source+`\nexport {${name}};`;
  const result=await build({stdin:{contents:exposed,resolveDir:root+'src/screens',loader:'tsx'},bundle:true,write:false,platform:'node',format:'esm',jsx:'automatic',plugins:[{name:'fixtures',setup(b){b.onResolve({filter:/.*/},a=>{
   if(['/CompletedParcelCard','/ParcelProblemActions','/parcelDispute.js'].some(end=>a.path.endsWith(end)))return undefined;
@@ -43,6 +45,7 @@ async function loadScreen(file,name){
  });b.onLoad({filter:/.*/,namespace:'fixture'},a=>({contents:mocks[a.path],loader:'js'}));}}]});
  return (await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64')))[name];
 }
+const MineTab=await loadScreen('ParcelsScreen.tsx','MineTab');
 const screens=[['professional',await loadScreen('CourierScreen.tsx','CarryOrders')],['rideshare',await loadScreen('ParcelsScreen.tsx','CarryingList')]];
 function render(Screen){h.cursor=0;h.effects=[];function visit(n){if(Array.isArray(n))return n.map(visit);if(!n||typeof n!=='object')return n;if(typeof n.type==='function')return visit(n.type(n.props));return{...n,props:{...n.props,children:visit(n.props?.children)}};}const tree=visit({type:Screen,props:{onGoAvailable(){}}});for(const fn of h.effects)fn();return tree;}
 function nodes(n){return Array.isArray(n)?n.flatMap(nodes):!n||typeof n!=='object'?[]:[n,...nodes(n.props?.children)];}
@@ -56,6 +59,14 @@ for(const [label,Screen] of screens){
  await test(label+' correct code answers true and the dialog stays until its exit ends (onClose); wrong code answers false',async()=>{let t=await reset(Screen);find(t,'CarryParcelCard').props.onDeliver();t=render(Screen);const ok=await find(t,'CodeDialog').props.onSubmit('1234');t=render(Screen);assert.equal(ok,true);assert.ok(find(t,'CodeDialog'),'dialog is not cut off at once: it leaves with its own motion');assert.equal(find(t,'CarryParcelCard'),undefined,'the card behind is already updated');find(t,'CodeDialog').props.onClose();t=render(Screen);assert.equal(find(t,'CodeDialog'),undefined,'onClose at the end of the exit removes it');t=await reset(Screen);find(t,'CarryParcelCard').props.onDeliver();h.reject=true;t=render(Screen);assert.equal(await find(t,'CodeDialog').props.onSubmit('bad'),false);});
  await test(label+' wrong delivery code keeps active order and retry dialog',async()=>{let t=await reset(Screen);find(t,'CarryParcelCard').props.onDeliver();h.reject=true;t=render(Screen);await find(t,'CodeDialog').props.onSubmit('bad');t=render(Screen);assert.ok(find(t,'CarryParcelCard'));assert.ok(find(t,'CodeDialog')?.props.error);assert.equal(find(t,'ParcelReceiptCard'),undefined);});
 }
+await test('sender can cancel an accepted parcel but not one being returned or already returned', async () => {
+ for (const status of ['accepted','returning','returned','cancelled']) {
+  const tree=await reset(MineTab,status);
+  const cancel=nodes(tree).find(n=>n.type==='button'&&JSON.stringify(n.props.children).includes('Отменить'));
+  assert.equal(Boolean(cancel),status==='accepted',status);
+  if(status==='returned')assert.ok(find(tree,'ParcelReceiptCard'),'returns still have a receipt');
+ }
+});
 for (const lang of ['ru', 'ba']) {
   const AvailableParcels = await bundleComponent('src/components/AvailableParcels.tsx', {
     mocks: {

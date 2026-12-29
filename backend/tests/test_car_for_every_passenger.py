@@ -244,14 +244,21 @@ def test_ride_gps_keeps_rs03_private_meeting_points_separate(
     _status(client, drv, a, "departed")
     car = _ear(client, b, pax)
     family = _family(client, token)
-    assert car["role"] == "driver" and car["lat"] == pytest.approx(ON_ROAD[0])
-    assert family["car"]["lat"] == pytest.approx(ON_ROAD[0])
+    assert set(car) == {"type", "role", "lat", "lng", "bearing", "ts"}
+    assert car["type"] == "loc" and car["role"] == "driver"
+    assert (car["lat"], car["lng"]) == pytest.approx(ON_ROAD)
+    assert set(family) == {
+        "kind", "status", "phase_text", "from", "to", "car", "passenger_first_name", "updated_at",
+    }
+    assert family["kind"] == "ride" and family["status"] == "to_pickup"
+    assert set(family["car"]) == {"lat", "lng", "bearing"}
+    assert (family["car"]["lat"], family["car"]["lng"]) == pytest.approx(ON_ROAD)
+    for end in ("from", "to"):
+        assert family[end] == {"lat": ride[f"{end}_lat"], "lng": ride[f"{end}_lng"],
+                               "text": ride[f"{end}_city"]}
     for payload in (car, family):
         encoded = json.dumps(payload, ensure_ascii=False)
         assert private["meet_note"] not in encoded and private["alight_note"] not in encoded
-        for field in ("meet_lat", "meet_lng", "alight_lat", "alight_lng", "meet_note", "alight_note",
-                      "meeting_proposal", "meeting_version"):
-            assert field not in payload
     with Session(engine) as session:
         booking = session.get(Booking, b)
         assert {field: getattr(booking, field) for field in private} == private

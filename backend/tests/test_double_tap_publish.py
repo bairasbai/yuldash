@@ -60,8 +60,11 @@ def test_two_taps_publish_one_ride(client, user_factory):
 def test_an_edited_ride_is_a_new_one(client, user_factory):
     """Осознанная правка — не дубль: иначе исправленную цену потеряли бы молча."""
     drv = user_factory("TapDrv2", role=UserRole.driver)
-    first = client.post("/rides", headers=drv["auth"], json=_ride_body())
-    second = client.post("/rides", headers=drv["auth"], json=_ride_body(price=350))
+    body = _ride_body()
+    first = client.post("/rides", headers=drv["auth"], json=body)
+    second = client.post("/rides", headers=drv["auth"], json={**body, "price": 350})
+    assert first.status_code in (200, 201), first.text
+    assert second.status_code in (200, 201), second.text
     assert first.json()["id"] != second.json()["id"], "правку цены схлопнули с прежней поездкой"
 
 
@@ -83,6 +86,9 @@ def test_two_taps_create_one_request(client, user_factory):
 def test_a_different_request_still_goes_through(client, user_factory):
     """Человек правда едет в два города — обе заявки должны жить."""
     pax = user_factory("TapPax2")
-    first = client.post("/requests", headers=pax["auth"], json=_request_body())
-    second = client.post("/requests", headers=pax["auth"], json=_request_body(to_city="Сибай"))
+    body = _request_body()
+    first = client.post("/requests", headers=pax["auth"], json=body)
+    second = client.post("/requests", headers=pax["auth"], json={**body, "to_city": "Сибай"})
+    assert first.status_code in (200, 201), first.text
+    assert second.status_code in (200, 201), second.text
     assert first.json()["id"] != second.json()["id"], "разные направления схлопнули в одну заявку"

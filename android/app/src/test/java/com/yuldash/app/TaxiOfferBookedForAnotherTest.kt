@@ -49,7 +49,8 @@ class TaxiOfferBookedForAnotherTest {
                 InstantOfferOverlay(
                     order = order, mapContent = {},
                     onAccept = { error("Rendering must not accept the offer") },
-                    onDecline = { error("Rendering must not decline the fresh offer") },
+                    onExpire = { error("A fresh offer must not expire") },
+                    onSkipTap = { error("Rendering must not decline the offer") },
                 )
             }
         }

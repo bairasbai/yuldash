@@ -9621,7 +9621,7 @@ select.field__input {
 }
 /* Машина не проходит по требованиям: строка живая для чтения, но не для нажатия. */
 .class-row--off {
-  opacity: 0.7;
+  background: var(--bg);
 }
 .class-row__text {
   flex: 1;

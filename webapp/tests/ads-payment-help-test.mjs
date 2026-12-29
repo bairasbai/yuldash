@@ -41,13 +41,32 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function withCabinet(run, lang = "ru") {
+async function withCabinet(run, lang = "ru", { firstPageCursor = null, offlineInitially = false } = {}) {
   const fixture = {
     browser: makeBrowser(), owner: { generation: "mock-a", userId: 24 },
-    commands: [], reads: [],
+    commands: [], reads: [], pages: [],
     read(kind) {
       this.reads.push(kind);
+      if (offlineInitially && kind === "packages") {
+        return this.reads.filter((read) => read === "packages").length === 1
+          ? Promise.reject(new Error("fixture offline"))
+          : Promise.resolve([{ code: "city", title: "Городской тариф", period_days: 7, amount_kop: 19000 }]);
+      }
       return Promise.resolve(kind === "mine" ? [adForPayment, adForRenewal] : []);
+    },
+    readPage(beforeId) {
+      this.reads.push(["page", beforeId]);
+      if (beforeId === null) {
+        if (offlineInitially) {
+          return this.reads.filter((read) => Array.isArray(read) && read[1] === null).length === 1
+            ? Promise.reject(new Error("fixture offline"))
+            : Promise.resolve({ items: [], stats: [], next_before_id: null });
+        }
+        return Promise.resolve({ items: [adForPayment, adForRenewal], stats: [], next_before_id: firstPageCursor });
+      }
+      const request = { ...deferred(), beforeId };
+      this.pages.push(request);
+      return request.promise;
     },
     command(kind, id) {
       const request = { ...deferred(), kind, id };
@@ -72,7 +91,7 @@ async function withCabinet(run, lang = "ru") {
     "/utils/sessionCredentials": "export const subscribeSessionChanges=()=>()=>{};",
     "/api/ads": [
       "const fixture=()=>globalThis.adsHelpFixture;",
-      'export const fetchAdPackages=()=>fixture().read("packages"), fetchAdsMine=()=>fixture().read("mine"), fetchAdsMineStats=()=>fixture().read("stats");',
+      'export const fetchAdPackages=()=>fixture().read("packages"), fetchAdsMinePage=beforeId=>fixture().readPage(beforeId);',
       'export const payAd=id=>fixture().command("pay",id), renewAd=id=>fixture().command("renew",id), submitAd=id=>fixture().command("submit",id);',
     ].join("\n"),
   };
@@ -298,6 +317,132 @@ await checks.test("смена входа во время справки сбра
     assert.equal(ui.browser.entries.length, 2);
     assert.equal(ui.commands.length, 1);
   });
+});
+
+for (const [kind, other, amount, rendered] of [
+  ["pay", "renew", 18150, "181,50 ₽"],
+  ["renew", "pay", 31325, "313,25 ₽"],
+]) {
+  await checks.test("одна ожидающая заявка сохраняет точную сумму: " + kind, async () => {
+    await withCabinet(async (ui) => {
+      const firstClick = action(ui, ui.labels[kind]);
+      const otherClick = action(ui, ui.labels[other]);
+      const first = firstClick();
+      await ui.draw();
+      assert.equal(button(ui.tree, ui.labels[other]).props.disabled, true);
+      await otherClick();
+      assert.equal(ui.commands.length, 1);
+
+      ui.commands[0].resolve({ amount_kop: amount, payment_id: 93, status: "pending" });
+      await first;
+      await ui.draw();
+      assert.match(text(ui.tree), new RegExp(ui.labels.created));
+      assert.ok(text(ui.tree).includes(rendered));
+
+      await otherClick();
+      assert.equal(ui.commands.length, 1);
+      assert.ok(text(ui.tree).includes(rendered));
+
+      action(ui, ui.labels.done)();
+      await ui.draw();
+      await confirm(ui, other, 29100);
+    }, kind === "pay" ? "ru" : "ba");
+  });
+}
+
+await checks.test("дробный рубль подтверждается без округления", async () => {
+  for (const [amount, shown] of [[31325, "313,25 ₽"], [Number.MAX_SAFE_INTEGER, "90 071 992 547 409,91 ₽"]]) {
+    await withCabinet(async (ui) => {
+      const pending = action(ui, ui.labels.renew)();
+      ui.commands[0].resolve({ amount_kop: amount, payment_id: 93, status: "pending" });
+      await pending;
+      await ui.draw();
+      assert.ok(text(ui.tree).includes(shown));
+    });
+  }
+});
+
+for (const [kind, other, lang, errorText] of [
+  ["pay", "renew", "ru", "Не получилось создать оплату. Попробуй снова."],
+  ["renew", "pay", "ba", "Оҙайтып булманы. Ҡабат ҡара."],
+]) {
+  await checks.test("невалидная сумма оставляет кабинет доступным для новой попытки: " + kind, async () => {
+    await withCabinet(async (ui) => {
+      for (const amount of [undefined, 0, -1, "18150", 12.5, Number.MAX_SAFE_INTEGER + 1]) {
+        const pending = action(ui, ui.labels[kind])();
+        ui.commands.at(-1).resolve({ amount_kop: amount, payment_id: 93, status: "pending" });
+        await pending;
+        await ui.draw();
+        assert.doesNotMatch(text(ui.tree), new RegExp(ui.labels.created));
+        assert.ok(text(ui.tree).includes(errorText));
+        assert.equal(Boolean(button(ui.tree, ui.labels[other]).props.disabled), false);
+      }
+      await confirm(ui, kind, 28100);
+    }, lang);
+  });
+}
+
+await checks.test("после сетевого сбоя повтор пустого кабинета восстанавливает тарифы", async () => {
+  await withCabinet(async (ui) => {
+    const [errorState] = ofType(ui.tree, "ErrorState");
+    assert.ok(errorState);
+    errorState.props.onRetry();
+    await ui.draw();
+    assert.equal(ui.reads.filter((read) => read === "packages").length, 2);
+    assert.ok(text(ui.tree).includes("Городской тариф"));
+    assert.doesNotMatch(text(ui.tree), /Тарифы подгружаются/u);
+  }, "ru", { offlineInitially: true });
+});
+
+await checks.test("следующая страница запрашивается один раз и добавляется к текущему списку", async () => {
+  await withCabinet(async (ui) => {
+    assert.ok(text(ui.tree).includes(adForPayment.title));
+    const load = action(ui, "Показать ещё");
+    load();
+    load();
+    await ui.draw();
+    assert.equal(ui.pages.length, 1);
+    assert.equal(ui.pages[0].beforeId, 73);
+    assert.equal(button(ui.tree, "Загружаем…").props.disabled, true);
+    const second = { ...adForRenewal, id: "page-two", title: "Объявление со второй страницы" };
+    ui.pages[0].resolve({ items: [adForPayment, second], stats: [], next_before_id: null });
+    await ui.draw();
+    assert.ok(text(ui.tree).includes(second.title));
+    assert.equal(text(ui.tree).split(adForPayment.title).length - 1, 1);
+    assert.equal(Boolean(button(ui.tree, "Показать ещё")), false);
+  }, "ru", { firstPageCursor: 73 });
+});
+
+await checks.test("ошибка следующей страницы сохраняет карточки, повтор использует тот же курсор", async () => {
+  await withCabinet(async (ui) => {
+    action(ui, "Тағы күрһәтергә")();
+    ui.pages[0].reject(new Error("fixture unavailable"));
+    await ui.draw();
+    assert.ok(text(ui.tree).includes(adForRenewal.title));
+    assert.ok(text(ui.tree).includes("Өҫтәмә иғландарҙы йөкләп булманы."));
+    action(ui, "Ҡабатларға")();
+    assert.deepEqual(ui.pages.map(request => request.beforeId), [73, 73]);
+    ui.pages[1].resolve({ items: [], stats: [], next_before_id: null });
+    await ui.draw();
+    assert.ok(text(ui.tree).includes(adForRenewal.title));
+    assert.equal(Boolean(button(ui.tree, "Ҡабатларға")), false);
+  }, "ba", { firstPageCursor: 73 });
+});
+
+await checks.test("поздняя страница прежнего входа не добавляется в новый кабинет", async () => {
+  await withCabinet(async (ui, fixture) => {
+    action(ui, "Показать ещё")();
+    assert.equal(ui.pages.length, 1);
+    fixture.owner = { generation: "mock-b", userId: 25 };
+    await ui.draw();
+    ui.pages[0].resolve({
+      items: [{ ...adForRenewal, id: "old-owner", title: "Старая страница другого владельца" }],
+      stats: [], next_before_id: null,
+    });
+    await ui.draw();
+    assert.ok(text(ui.tree).includes(adForPayment.title));
+    assert.equal(text(ui.tree).includes("Старая страница другого владельца"), false);
+  }, "ru", { firstPageCursor: 73 });
 });
 
 checks.done();

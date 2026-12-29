@@ -1,18 +1,18 @@
 /**
  * Один координатор для кнопки «Взять» и таймера одного предложения.
- * Он не даёт таймеру отправить decline, пока ответ accept ещё неизвестен.
+ * Он откладывает локальное закрытие, пока результат принятия ещё неизвестен.
  */
 export class DriverOfferExpiry {
   constructor(orderId) {
     this.orderId = orderId;
     this.accepting = false;
     this.expired = false;
-    this.declineIssued = false;
+    this.dismissed = false;
     this.settled = false;
   }
 
   beginAccept(orderId) {
-    if (orderId !== this.orderId || this.accepting || this.declineIssued || this.settled) {
+    if (orderId !== this.orderId || this.accepting || this.dismissed || this.settled) {
       return false;
     }
     this.accepting = true;
@@ -27,31 +27,31 @@ export class DriverOfferExpiry {
       this.settled = true;
       return false;
     }
-    return this.#takeExpiredDecline();
+    return this.#takeExpiredDismissal();
   }
 
   expire(orderId) {
     if (orderId !== this.orderId || this.settled) return false;
     this.expired = true;
-    return this.#takeExpiredDecline();
+    return this.#takeExpiredDismissal();
   }
 
   manualDecline(orderId) {
     if (
       orderId !== this.orderId ||
       this.accepting ||
-      this.declineIssued ||
+      this.dismissed ||
       this.settled
     ) {
       return false;
     }
-    this.declineIssued = true;
+    this.dismissed = true;
     return true;
   }
 
-  #takeExpiredDecline() {
-    if (!this.expired || this.accepting || this.declineIssued) return false;
-    this.declineIssued = true;
+  #takeExpiredDismissal() {
+    if (!this.expired || this.accepting || this.dismissed) return false;
+    this.dismissed = true;
     return true;
   }
 }

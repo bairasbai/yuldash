@@ -5,15 +5,18 @@
 presence/заказ без Redis не падает.
 """
 import threading
+from uuid import UUID, uuid4
 
 import fakeredis
 import pytest
 from fastapi import HTTPException
-from sqlmodel import Session
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import WatchError
+from sqlmodel import Session, select
 
 from app.db import engine
-from app import instant_service as isv
-from app.models import InstantOrder, InstantOrderStatus as S, User, UserRole
+from app import antifraud, cleanup, instant_service as isv, workday
+from app.models import DriverProfile, InstantOrder, InstantOrderStatus as S, User, UserRole
 
 # Координаты (lat, lng): Баймак — точка А; Сибай — точка Б; FAR10 — ~10 км от А.
 ORIG = (52.591, 58.317)
@@ -147,6 +150,352 @@ def test_presence_no_redis_graceful(client, user_factory):
     d = _driver_online(client, user_factory, "PresNoRedis")
     r = client.post("/instant/presence", headers=d["auth"], json={"lat": ORIG[0], "lng": ORIG[1]})
     assert r.status_code == 200 and r.json()["ok"] is False
+
+
+def _open_publication(client, driver):
+    resp = client.post("/instant/presence/publication", headers=driver["auth"], json={})
+    assert resp.status_code == 200, resp.text
+    publication = resp.json()["publication_id"]
+    assert UUID(publication).version == 4
+    return publication
+
+
+def _scoped_heartbeat(client, driver, publication):
+    return client.post("/instant/presence", headers=driver["auth"],
+                       json={"lat": ORIG[0], "lng": ORIG[1], "publication_id": publication})
+
+
+def _revoke_publication(client, driver, publication):
+    return client.post("/instant/presence/revoke", headers=driver["auth"],
+                       json={"publication_id": publication})
+
+
+def _assert_publication_expired(response):
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "presence_publication_expired"
+
+
+def test_presence_publication_requires_online_but_revoke_does_not(client, user_factory, fake_redis):
+    driver = user_factory("PresOffline", role=UserRole.driver)
+    response = client.post("/instant/presence/publication", headers=driver["auth"], json={})
+    assert response.status_code == 409
+    response = _revoke_publication(client, driver, str(uuid4()))
+    assert response.status_code == 200 and response.json() == {"ok": True}
+
+
+def test_presence_publication_revoke_clears_only_publication_and_stops_late_heartbeat(
+    client, user_factory, fake_redis, monkeypatch,
+):
+    driver = _driver_online(client, user_factory, "PresRevoke")
+    did = driver["id"]
+    publication = _open_publication(client, driver)
+    for _ in range(2):
+        response = _scoped_heartbeat(client, driver, publication)
+        assert response.status_code == 200 and response.json()["ok"] is True
+    assert fake_redis.get(f"presence:hb:{did}") == publication
+    assert fake_redis.exists(f"presence:prev:{did}") == 1
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is not None
+
+    def unexpected_shift_heartbeat(*_args):
+        pytest.fail("Отзыв и отклонённый пинг не обновляют смену")
+
+    monkeypatch.setattr(workday, "record_heartbeat", unexpected_shift_heartbeat)
+    for _ in range(2):
+        response = _revoke_publication(client, driver, publication)
+        assert response.status_code == 200 and response.json() == {"ok": True}
+
+    response = client.post(
+        "/instant/presence", headers=driver["auth"],
+        json={"lat": ORIG[0], "lng": ORIG[1], "publication_id": publication, "shift_only": True},
+    )
+    assert response.status_code == 422, response.text
+    _assert_publication_expired(_scoped_heartbeat(client, driver, publication))
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is None
+    assert fake_redis.exists(f"presence:hb:{did}", f"presence:prev:{did}", f"presence:owner:{did}") == 0
+    with Session(engine) as session:
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == did)).one()
+        assert profile.online is True
+
+
+@pytest.mark.parametrize("new_source", ["publication", "legacy"])
+def test_presence_publication_revoke_preserves_newer_source(client, user_factory, fake_redis, new_source):
+    driver = _driver_online(client, user_factory, "PresSources")
+    did = driver["id"]
+    first = _open_publication(client, driver)
+    for _ in range(2):
+        assert _scoped_heartbeat(client, driver, first).json()["ok"] is True
+    assert fake_redis.exists(f"presence:prev:{did}") == 1
+
+    if new_source == "publication":
+        second = _open_publication(client, driver)
+        assert _scoped_heartbeat(client, driver, second).json()["ok"] is True
+    else:
+        second = "1"
+        assert _heartbeat(client, driver, ORIG)["ok"] is True
+        assert fake_redis.exists(f"presence:owner:{did}") == 0
+
+    assert fake_redis.get(f"presence:hb:{did}") == second
+    assert fake_redis.exists(f"presence:prev:{did}") == 0
+    response = _revoke_publication(client, driver, first)
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    _assert_publication_expired(_scoped_heartbeat(client, driver, first))
+    assert fake_redis.get(f"presence:hb:{did}") == second
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is not None
+
+
+def test_presence_publication_cannot_be_used_or_revoked_by_another_user(client, user_factory, fake_redis):
+    owner = _driver_online(client, user_factory, "PresOwner")
+    other = _driver_online(client, user_factory, "PresOther")
+    publication = _open_publication(client, owner)
+    assert _scoped_heartbeat(client, owner, publication).json()["ok"] is True
+    response = _revoke_publication(client, other, publication)
+    assert response.status_code == 200 and response.json() == {"ok": True}
+
+    _assert_publication_expired(_scoped_heartbeat(client, other, publication))
+    assert fake_redis.get(f"presence:hb:{owner['id']}") == publication
+    assert fake_redis.exists(f"presence:hb:{other['id']}") == 0
+    assert _scoped_heartbeat(client, owner, publication).json()["ok"] is True
+
+
+def test_presence_publication_rejects_expired_permit_and_can_clean_expired_heartbeat(
+    client, user_factory, fake_redis, monkeypatch,
+):
+    driver = _driver_online(client, user_factory, "PresExpired")
+    did = driver["id"]
+    publication = _open_publication(client, driver)
+    assert _scoped_heartbeat(client, driver, publication).json()["ok"] is True
+    # Явная дата в прошлом не зависит от точности часов FakeRedis.
+    assert fake_redis.expireat(f"presence:publication:{did}:{publication}", 1)
+    assert fake_redis.expireat(f"presence:hb:{did}", 1)
+    assert fake_redis.ttl(f"presence:owner:{did}") == -1
+
+    def unexpected_shift_heartbeat(*_args):
+        pytest.fail("Истёкшая публикация не обновляет смену")
+
+    monkeypatch.setattr(workday, "record_heartbeat", unexpected_shift_heartbeat)
+    _assert_publication_expired(_scoped_heartbeat(client, driver, publication))
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is not None
+    response = _revoke_publication(client, driver, publication)
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is None
+    assert fake_redis.exists(f"presence:owner:{did}") == 0
+
+
+def test_presence_publication_does_not_restore_prev_from_expired_heartbeat(client, user_factory, fake_redis):
+    driver = _driver_online(client, user_factory, "PresNoOldTrack")
+    did = driver["id"]
+    publication = _open_publication(client, driver)
+    for _ in range(2):
+        assert _scoped_heartbeat(client, driver, publication).json()["ok"] is True
+    assert fake_redis.exists(f"presence:prev:{did}") == 1
+    assert fake_redis.expireat(f"presence:hb:{did}", 1)
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is not None
+
+    assert _scoped_heartbeat(client, driver, publication).json()["ok"] is True
+    assert fake_redis.exists(f"presence:prev:{did}") == 0
+
+
+def test_presence_publication_offline_resets_owner(client, user_factory, fake_redis):
+    driver = _driver_online(client, user_factory, "PresOfflineClears")
+    did = driver["id"]
+    publication = _open_publication(client, driver)
+    assert _scoped_heartbeat(client, driver, publication).json()["ok"] is True
+    assert fake_redis.get(f"presence:owner:{did}") == publication
+
+    response = client.post("/driver/online", headers=driver["auth"], json={"online": False})
+    assert response.status_code == 200, response.text
+    assert fake_redis.exists(f"presence:hb:{did}", f"presence:prev:{did}", f"presence:owner:{did}") == 0
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is None
+    response = _revoke_publication(client, driver, publication)
+    assert response.status_code == 200 and response.json() == {"ok": True}
+
+
+def test_presence_publication_revoked_between_watch_and_execute(client, user_factory, fake_redis, monkeypatch):
+    driver = _driver_online(client, user_factory, "PresWatch")
+    did = driver["id"]
+    publication = _open_publication(client, driver)
+    assert _scoped_heartbeat(client, driver, publication).json()["ok"] is True
+    pipeline = type(fake_redis.pipeline())
+    execute = pipeline.execute
+    revoked = False
+
+    def revoke_then_execute(pipe, *args, **kwargs):
+        nonlocal revoked
+        if not revoked and any(args[0] == "GEOADD" for args, _ in pipe.command_stack):
+            revoked = True
+            isv.revoke_presence_publication(did, UUID(publication))
+        return execute(pipe, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute", revoke_then_execute)
+    _assert_publication_expired(_scoped_heartbeat(client, driver, publication))
+    assert revoked is True
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is None
+    assert fake_redis.exists(f"presence:hb:{did}", f"presence:prev:{did}") == 0
+
+
+def test_presence_publication_rechecks_owner_when_concurrent_heartbeat_wins(
+    client, user_factory, fake_redis, monkeypatch,
+):
+    driver = _driver_online(client, user_factory, "PresWatchOwner")
+    did = driver["id"]
+    first = _open_publication(client, driver)
+    second = _open_publication(client, driver)
+    assert _scoped_heartbeat(client, driver, first).json()["ok"] is True
+    pipeline = type(fake_redis.pipeline())
+    execute = pipeline.execute
+    replaced = False
+
+    def publish_then_execute(pipe, *args, **kwargs):
+        nonlocal replaced
+        if not replaced and any(args[0] == "ZREM" for args, _ in pipe.command_stack):
+            replaced = True
+            assert isv.presence_heartbeat(did, *ORIG, UUID(second)) is True
+        return execute(pipe, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute", publish_then_execute)
+    response = _revoke_publication(client, driver, first)
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    assert replaced is True
+    assert fake_redis.get(f"presence:hb:{did}") == second
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is not None
+
+
+def test_presence_publication_redis_failure_preserves_shift_accounting(
+    client, user_factory, fake_redis, monkeypatch,
+):
+    driver = _driver_online(client, user_factory, "PresRedisDown")
+    publication = _open_publication(client, driver)
+    credited = []
+    record = workday.record_heartbeat
+
+    def record_shift(session, driver_id):
+        credited.append(driver_id)
+        return record(session, driver_id)
+
+    def redis_down(*_args, **_kwargs):
+        raise RedisConnectionError("synthetic Redis outage")
+
+    monkeypatch.setattr(workday, "record_heartbeat", record_shift)
+    monkeypatch.setattr(fake_redis, "set", redis_down)
+    monkeypatch.setattr(fake_redis, "pipeline", redis_down)
+    monkeypatch.setattr(fake_redis, "exists", redis_down)
+    assert client.post("/instant/presence/publication", headers=driver["auth"], json={}).status_code == 503
+    assert _revoke_publication(client, driver, publication).status_code == 503
+    assert credited == []
+    response = _scoped_heartbeat(client, driver, publication)
+    assert response.status_code == 200 and response.json()["ok"] is False
+    assert credited == [driver["id"]]
+    assert _heartbeat(client, driver, ORIG)["ok"] is False
+    assert credited == [driver["id"], driver["id"]]
+
+
+@pytest.mark.parametrize("execute_error", [WatchError, RedisConnectionError])
+def test_presence_publication_rechecks_permit_after_failed_exec(
+    client, user_factory, fake_redis, monkeypatch, execute_error,
+):
+    driver = _driver_online(client, user_factory, "PresFailedExec")
+    publication = _open_publication(client, driver)
+    pipeline = type(fake_redis.pipeline())
+    execute = pipeline.execute
+    attempts = 0
+    attempts_before_revoke = isv._PRESENCE_WRITE_ATTEMPTS if execute_error is WatchError else 1
+
+    def revoke_on_last_failure(pipe, *args, **kwargs):
+        nonlocal attempts
+        if any(command[0] == "GEOADD" for command, _ in pipe.command_stack):
+            attempts += 1
+            if attempts == attempts_before_revoke:
+                isv.revoke_presence_publication(driver["id"], UUID(publication))
+            raise execute_error("synthetic EXEC failure")
+        return execute(pipe, *args, **kwargs)
+
+    def unexpected_shift_heartbeat(*_args):
+        pytest.fail("Отзыв до отказа EXEC не обновляет смену")
+
+    monkeypatch.setattr(pipeline, "execute", revoke_on_last_failure)
+    monkeypatch.setattr(workday, "record_heartbeat", unexpected_shift_heartbeat)
+    _assert_publication_expired(_scoped_heartbeat(client, driver, publication))
+    assert attempts == attempts_before_revoke
+
+
+def test_presence_shift_only_uses_normal_gates_and_updates_shift_without_redis(
+    client, user_factory, monkeypatch,
+):
+    driver = _driver_online(client, user_factory, "PresShiftOnly")
+    offline = user_factory("PresShiftOffline", role=UserRole.driver)
+    credited = []
+    record = workday.record_heartbeat
+
+    def record_shift(session, driver_id):
+        credited.append(driver_id)
+        return record(session, driver_id)
+
+    def unexpected_location_access(*_args):
+        pytest.fail("Отметка смены не публикует координаты и не пишет в антифрод")
+
+    monkeypatch.setattr(workday, "record_heartbeat", record_shift)
+    monkeypatch.setattr(isv, "_redis", unexpected_location_access)
+    monkeypatch.setattr(antifraud, "teleport_filter", unexpected_location_access)
+    body = {"lat": ORIG[0], "lng": ORIG[1], "shift_only": True}
+    response = client.post("/instant/presence", headers=offline["auth"], json=body)
+    assert response.status_code == 409
+    response = client.post("/instant/presence", headers=driver["auth"], json={**body, "shift_only": "true"})
+    assert response.status_code == 422
+    assert credited == []
+    response = client.post("/instant/presence", headers=driver["auth"], json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is False
+    assert response.json()["shift_seconds_online"] >= 0
+    assert credited == [driver["id"]]
+
+
+def test_presence_cleanup_removes_expired_owner_and_preserves_dry_run(client, user_factory, fake_redis, monkeypatch):
+    driver = _driver_online(client, user_factory, "PresCleanup")
+    did = driver["id"]
+    publication = _open_publication(client, driver)
+    for _ in range(2):
+        assert _scoped_heartbeat(client, driver, publication).json()["ok"] is True
+    assert fake_redis.expireat(f"presence:hb:{did}", 1)
+    assert fake_redis.expireat(f"presence:publication:{did}:{publication}", 1)
+    fake_redis.geoadd("presence", (ORIG[1], ORIG[0], "garbage"))
+    member = f"driver:{did}"
+
+    monkeypatch.setattr(cleanup, "DRY", True)
+    cleanup._clean_stale_presence()
+    assert fake_redis.exists(f"presence:owner:{did}", f"presence:prev:{did}") == 2
+    assert set(fake_redis.zrange("presence", 0, -1)) == {member, "garbage"}
+
+    monkeypatch.setattr(cleanup, "DRY", False)
+    cleanup._clean_stale_presence()
+    assert fake_redis.exists(f"presence:owner:{did}", f"presence:prev:{did}") == 0
+    assert fake_redis.zrange("presence", 0, -1) == []
+
+
+def test_presence_cleanup_preserves_a_heartbeat_arriving_before_exec(client, user_factory, fake_redis, monkeypatch):
+    driver = _driver_online(client, user_factory, "PresCleanupRace")
+    did = driver["id"]
+    first = _open_publication(client, driver)
+    second = _open_publication(client, driver)
+    assert _scoped_heartbeat(client, driver, first).json()["ok"] is True
+    assert fake_redis.expireat(f"presence:hb:{did}", 1)
+    pipeline = type(fake_redis.pipeline())
+    execute = pipeline.execute
+    refreshed = False
+
+    def publish_then_execute(pipe, *args, **kwargs):
+        nonlocal refreshed
+        if not refreshed and any(command[0] == "ZREM" for command, _ in pipe.command_stack):
+            refreshed = True
+            assert isv.presence_heartbeat(did, *ORIG, UUID(second)) is True
+        return execute(pipe, *args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "execute", publish_then_execute)
+    monkeypatch.setattr(cleanup, "DRY", False)
+    cleanup._clean_stale_presence()
+    assert refreshed is True
+    assert fake_redis.get(f"presence:owner:{did}") == second
+    assert fake_redis.get(f"presence:hb:{did}") == second
+    assert fake_redis.geopos("presence", f"driver:{did}")[0] is not None
 
 
 # ============================ Matcher ============================

@@ -44,8 +44,8 @@ def test_concurrent_retries_commit_one_message(client, user_factory, monkeypatch
 
     def worker(payload):
         with Session(engine) as session:
-            session.execute(text("SET lock_timeout = '4s'"))
-            session.execute(text("SET statement_timeout = '8s'"))
+            session.execute(text("SET LOCAL lock_timeout = '4s'"))
+            session.execute(text("SET LOCAL statement_timeout = '8s'"))
             pid = session.execute(text('SELECT pg_backend_pid()')).scalar_one()
             user = session.get(User, passenger['id'])
             try:
@@ -108,8 +108,8 @@ def test_ws_persistence_races_rest_retry(client, user_factory, monkeypatch, diff
 
     def worker(transport, payload):
         with Session(engine) as session:
-            session.execute(text("SET lock_timeout = '4s'"))
-            session.execute(text("SET statement_timeout = '8s'"))
+            session.execute(text("SET LOCAL lock_timeout = '4s'"))
+            session.execute(text("SET LOCAL statement_timeout = '8s'"))
             pid = session.execute(text('SELECT pg_backend_pid()')).scalar_one()
             user = session.get(User, passenger['id'])
             try:

@@ -239,14 +239,17 @@ def test_в_следе_выгрузки_нет_самих_номеров(client,
     """Обратная сторона: журнал не должен сам стать вторым местом утечки (§8)."""
     from app.models import WaitlistEntry
     админ = user_factory("ВыгрузкаАдмин2", role=UserRole.admin)
+    телефон = "+70000000439"
     with Session(engine) as s:
-        s.add(WaitlistEntry(phone="+79171112233", city="Сибай", role="driver"))
+        s.add(WaitlistEntry(phone=телефон, city="Сибай", role="driver"))
         s.commit()
 
     with caplog.at_level(logging.INFO, logger="yuldash"):
-        client.get("/admin/waitlist.csv", headers=админ["auth"])
+        ответ = client.get("/admin/waitlist.csv", headers=админ["auth"])
 
-    следы = " ".join(r.message for r in caplog.records if "[ADMIN]" in r.message)
-    assert "79171112233" not in следы, (
-        f"телефон уехал в журнал: {следы[:200]}"
-    )
+    assert ответ.status_code == 200
+    assert телефон in ответ.text
+    следы = [r.message for r in caplog.records if "[ADMIN]" in r.message]
+    запись_выгрузки = f"[ADMIN] admin={админ['id']} waitlist.export "
+    assert any(след.startswith(запись_выгрузки) for след in следы)
+    assert all(телефон[1:] not in след for след in следы)

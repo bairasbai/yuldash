@@ -8,7 +8,8 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
+from sqlalchemy.sql.expression import ColumnElement
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
 
@@ -33,6 +34,7 @@ router = APIRouter(tags=["payments"])
 # Сколько минут неоплаченный счёт на поднятие считается «тем же самым». Окно короткое: человек
 # либо платит по QR сразу, либо передумал. Дольше держать нельзя — цена тарифа может смениться.
 BOOST_PENDING_REUSE_MIN = 30
+_SERVICE_INVOICE_LOCK = 0x5955494E  # YUIN, reserved for first service invoice creation.
 
 # Деньги пришли, а применить их не к чему: наш платёж к этому моменту уже отменён (человек
 # заплатил наличными / админ отклонил), а ссылка ЮKassa жила и по ней заплатили. Отменить
@@ -111,24 +113,56 @@ def boost_plans():
     ]
 
 
-def _reuse_fresh_pending(session: Session, user_id: int, purpose: str, amount_kop: int):
-    """Тот же неоплаченный счёт вместо нового, если человек нажал дважды.
-
-    У Boost такая защита стоит с волны 13 (аудит 2026-08-08): три тапа давали три счёта,
-    человек видел три QR на одну поездку, а админу прилетало три «поступил платёж».
-    У доната и поддержки её не было — тот же двойной тап делал два счёта на одну сумму.
-
-    Условия совпадения строгие: тот же человек, та же цель, та же сумма и счёт ещё свежий.
-    Другая сумма — осознанный выбор человека, ему нужен свой счёт.
-    """
+def _reuse_fresh_pending(
+    session: Session, method: str, amount_kop: int, *identity: ColumnElement[bool]
+) -> Payment | None:
+    """Reuse only fresh, compatible invoices. Any pending invoice may still settle."""
+    incompatible = Payment.method != method
+    if method == "sbp_manual":
+        incompatible = or_(incompatible, Payment.provider_id != "")
     fresh_since = utcnow() - timedelta(minutes=BOOST_PENDING_REUSE_MIN)
-    return session.exec(
-        select(Payment).where(
-            Payment.user_id == user_id, Payment.purpose == purpose,
-            Payment.amount_kop == amount_kop, Payment.status == "pending",
-            Payment.created_at >= fresh_since,
-        ).order_by(Payment.id.desc())
+    needs_review = or_(incompatible, Payment.amount_kop != amount_kop, Payment.created_at < fresh_since)
+    entry = session.exec(
+        select(Payment, needs_review.label("needs_review")).where(
+            *identity, Payment.status == "pending",
+        ).order_by(needs_review.desc(), Payment.id.desc()).limit(1)
     ).first()
+    if entry is None:
+        return None
+    payment, review_required = entry
+    if review_required:
+        raise herr(
+            409,
+            f"Платёж №{payment.id} ещё не подтверждён. Проверь его в банке или обратись в поддержку.",
+            f"№{payment.id} түләүе әле раҫланмаған. Уны банкта тикшер йәки ярҙам хеҙмәтенә мөрәжәғәт ит.",
+            code="prior_invoice_pending",
+        )
+    return payment
+
+
+def _reserve_service_invoice(
+    session: Session, draft: Payment, *identity: ColumnElement[bool]
+) -> tuple[Payment, bool]:
+    """Serialize the check and write. Release the reservation before contacting any provider."""
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(_SERVICE_INVOICE_LOCK, draft.user_id)))
+    elif dialect == "sqlite":
+        # Authentication has already read through this session. Start a writer
+        # transaction before reading pending invoices and selecting the amount.
+        session.rollback()
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    else:
+        raise RuntimeError("Unsupported service invoice database")
+
+    existing = _reuse_fresh_pending(
+        session, draft.method, draft.amount_kop,
+        Payment.user_id == draft.user_id, Payment.purpose == draft.purpose, *identity,
+    )
+    if existing is None:
+        session.add(draft)
+    session.commit()
+    return (draft, False) if existing is None else (existing, True)
 
 
 def _start_yookassa(session: Session, payment: Payment, description: str, phone: str) -> dict:
@@ -348,8 +382,10 @@ def _activate_payment(session: Session, payment: Payment) -> None:
             # ДРУГОЙ кнопкой — «приостановить» (`paused`), и её оплата спокойно возвращала
             # в ленту (аудит 2026-08-08, волна 145). Список «откуда можно поднять» теперь явный:
             # всё остальное оплата продлевает по сроку, но статуса не трогает.
-            if ad.status in _AD_PAYMENT_CAN_PUBLISH:
-                ad.status = "active"    # реклама публикуется после подтверждения оплаты
+            # A partner who resubmitted edited content still needs a moderation decision.
+            publishable = _AD_PAYMENT_CAN_PUBLISH if ad.owner_id is None else ("active", "expired")
+            if ad.status in publishable:
+                ad.status = "active"
             # Срок показа отсчитываем от ОПЛАТЫ (go-live), а не от одобрения модерацией:
             # партнёр получает полный оплаченный период, даже если оплатил не сразу
             # (и если окно от одобрения успело истечь — оплата даёт свежий период).
@@ -605,32 +641,16 @@ def boost_create(body: BoostIn, user: User = Depends(current_user), session: Ses
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
     title, amount_kop, _hours = plan
-    # Двойной тап / повтор после обрыва сети не должен плодить счета. Раньше каждый вызов
-    # создавал НОВЫЙ платёж: человек видел три разных QR на одну поездку и мог заплатить
-    # дважды (буст-то один), а админу прилетало три уведомления «поступил платёж»
-    # (аудит 2026-08-08, волна 13 — проверено: 3 тапа = 3 счёта и 3 пинга).
-    #
-    # Возвращаем тот же неоплаченный счёт, если он свежий и ровно за это: та же поездка,
-    # тот же тариф. Другой тариф — осознанный выбор человека, ему нужен новый счёт.
-    fresh_since = utcnow() - timedelta(minutes=BOOST_PENDING_REUSE_MIN)
-    payment = session.exec(
-        select(Payment).where(
-            Payment.user_id == user.id, Payment.purpose == "boost",
-            Payment.ride_id == ride.id, Payment.tier == body.tier,
-            Payment.status == "pending", Payment.created_at >= fresh_since,
-        ).order_by(Payment.id.desc())
-    ).first()
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="boost", ride_id=ride.id, tier=body.tier,
-                          amount_kop=amount_kop)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+    draft = Payment(user_id=user.id, purpose="boost", ride_id=ride.id, tier=body.tier,
+                    amount_kop=amount_kop, method=method)
+    payment, reused = _reserve_service_invoice(
+        session, draft, Payment.ride_id == draft.ride_id, Payment.tier == draft.tier,
+    )
 
     # СБП-перевод по номеру: платёж висит pending, активирует админ после получения денег.
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {
@@ -678,15 +698,11 @@ def donate_create(body: DonateIn, user: User = Depends(current_user), session: S
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
-    payment = _reuse_fresh_pending(session, user.id, "donate", amount * 100)
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="donate", amount_kop=amount * 100)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
+    draft = Payment(user_id=user.id, purpose="donate", amount_kop=amount * 100, method=method)
+    payment, reused = _reserve_service_invoice(session, draft, Payment.amount_kop == draft.amount_kop)
 
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {
@@ -731,16 +747,12 @@ def support_donate(body: SupportDonateIn, user: User = Depends(current_user), se
     if payments_closed():
         raise herr(503, "Оплата скоро будет доступна", "Түләү оҙаҡламай мөмкин буласаҡ")
 
-    payment = _reuse_fresh_pending(session, user.id, "support", amount_kop)
-    reused = payment is not None
-    if payment is None:
-        payment = Payment(user_id=user.id, purpose="support", amount_kop=amount_kop)
-        session.add(payment)
-        session.commit()
-        session.refresh(payment)
+    method = "sbp_manual" if settings.payments_provider == "sbp_manual" else "yookassa"
+    draft = Payment(user_id=user.id, purpose="support", amount_kop=amount_kop, method=method)
+    payment, reused = _reserve_service_invoice(session, draft, Payment.amount_kop == draft.amount_kop)
 
     # СБП-перевод по номеру: платёж висит pending, подтверждает админ после получения денег.
-    if settings.payments_provider == "sbp_manual":
+    if method == "sbp_manual":
         if not reused:      # админа зовём один раз на счёт, а не на каждый тап
             _notify_new_payment(session, payment)
         return {
@@ -827,7 +839,7 @@ def confirm_manual_payment(session: Session, payment_id: int) -> tuple[str, Paym
     жал ✅ по уже отменённому платежу и получал «Подтверждена оплата #N», хотя ничего не
     применилось (ревью 2026-10-12, P2); админка в том же случае честно отвечала 409.
 
-    Исход: not_found | already | closed | provider | failed | confirmed.
+    Исход: not_found | already | closed | provider | ad_invoice_conflict | failed | confirmed.
     """
     payment = session.get(Payment, payment_id, with_for_update=True, populate_existing=True)
     if not payment:
@@ -840,6 +852,11 @@ def confirm_manual_payment(session: Session, payment_id: int) -> tuple[str, Paym
     # после реального списания. Ручной confirm здесь = начисление без денег (фантом в ledger).
     if payment.provider_id or payment.method == "yookassa":
         return "provider", payment
+    if payment.purpose == "ad":
+        from .ads import can_confirm_ad_invoice
+
+        if payment.ad_id is None or not can_confirm_ad_invoice(session, payment):
+            return "ad_invoice_conflict", payment
     _activate_payment(session, payment)
     if payment.status != "succeeded":
         return "failed", payment
@@ -887,6 +904,10 @@ def admin_confirm_payment(payment_id: int, user: User = Depends(require_telegram
                    "Был түләү инде ябылған. Исемлекте яңырт.")
     if outcome == "provider":
         raise herr(409, "Платёж у провайдера — подтвердится автоматически после оплаты", "Түләү провайдерҙа — түләгәс үҙе раҫлана")
+    if outcome == "ad_invoice_conflict":
+        raise herr(409, "Счёт рекламы расходится с условиями. Сверь перевод и заявки перед подтверждением.",
+                   "Реклама иҫәбе шарттарға тура килмәй. Раҫлар алдынан күсермәне һәм ғаризаларҙы тикшер.",
+                   code="ad_invoice_conflict")
     if outcome == "failed":
         raise herr(409, "Не удалось подтвердить платёж. Обнови список.",
                    "Түләүҙе раҫлап булманы. Исемлекте яңырт.")
