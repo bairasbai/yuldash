@@ -51,6 +51,8 @@ class TaxiDriverJourneyTest {
     private val declines = CopyOnWriteArrayList<JSONObject>()
     @Volatile private var presenceReply: (() -> MockResponse)? = null
     @Volatile private var presenceCode = 200
+    private val presenceRequests = CopyOnWriteArrayList<RecordedRequest>()
+    private val offerAuthorizations = CopyOnWriteArrayList<String>()
     private val writes = CopyOnWriteArrayList<String>()
     private val reads = CopyOnWriteArrayList<String>()
     @Volatile private var detailReply: (() -> MockResponse)? = null
@@ -84,9 +86,15 @@ class TaxiDriverJourneyTest {
                     val path = request.requestUrl!!.encodedPath
                     if (request.method == "GET") reads.add(path)
                     return when {
-                        path == "/instant/driver/offer" -> offerReply?.invoke()
-                            ?: json("""{"offer":${if (status == "offered") order() else "null"},"blocked":""}""")
-                        path == "/instant/presence" -> presenceReply?.invoke() ?: json("""{"ok":true}""", presenceCode)
+                        path == "/instant/driver/offer" -> {
+                            request.getHeader("Authorization")?.let(offerAuthorizations::add)
+                            offerReply?.invoke()
+                                ?: json("""{"offer":${if (status == "offered") order() else "null"},"blocked":""}""")
+                        }
+                        path == "/instant/presence" -> {
+                            presenceRequests.add(request)
+                            presenceReply?.invoke() ?: json("""{"ok":true}""", presenceCode)
+                        }
                         path == "/instant/demand" -> json("""{"zones":[]}""")
                         path == "/instant/orders/71" -> detailReply?.invoke() ?: json(order())
                         request.method == "POST" && path == "/instant/orders/71/destination/ack" -> {
@@ -728,6 +736,63 @@ class TaxiDriverJourneyTest {
         compose.runOnIdle { online.value = true }
         waitForText("Сегодня —")
         compose.onNodeWithText(debt).assertDoesNotExist()
+    }
+
+    @Test fun screenPresenceRejectsPreviousDriverFix() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val locations = Shadows.shadowOf(requireNotNull(app.getSystemService(LocationManager::class.java)))
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        locations.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+        fun fix(provider: String, lat: Double, lng: Double) = Location(provider).apply {
+            latitude = lat
+            longitude = lng
+            accuracy = 8f
+            time = System.currentTimeMillis()
+            elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+        }
+        fun pointsSentBy(token: String) = presenceRequests
+            .filter { it.method == "POST" && it.getHeader("Authorization") == "Bearer $token" }
+            .map { JSONObject(it.body.clone().readUtf8()) }
+            .map { it.getDouble("lat") to it.getDouble("lng") }
+
+        val secondToken = "header.eyJzdWIiOiIxMCJ9.signature"
+        val secondAuthorization = "Bearer $secondToken"
+        val firstPoint = 54.7351 to 55.9587
+        val secondPoint = 54.751 to 56.001
+        val reconnecting = "Нет связи · переподключаемся"
+        offerReply = { json("""{"offer":null}""") }
+        mount()
+        advanceUntil {
+            locations.simulateLocation(fix(LocationManager.GPS_PROVIDER, firstPoint.first, firstPoint.second))
+            firstPoint in pointsSentBy(driverToken)
+        }
+
+        val delayedFirstFix = fix(LocationManager.NETWORK_PROVIDER, 54.7362, 55.9598)
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(250, TimeUnit.MILLISECONDS)
+        compose.runOnIdle { ApiClient.saveToken(secondToken) }
+        advanceUntil { secondAuthorization in offerAuthorizations }
+        assertTrue("Previous driver's point was sent when the new session started: ${pointsSentBy(secondToken)}",
+            pointsSentBy(secondToken).isEmpty())
+
+        locations.simulateLocation(delayedFirstFix)
+        advanceUntil { LocationPrefs.lastLat == delayedFirstFix.latitude }
+        // Two skips show that the new session reached both the initial pass and the next tick.
+        advanceUntil {
+            pointsSentBy(secondToken).isNotEmpty() ||
+                compose.onAllNodesWithText(reconnecting).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue("Previous driver's point was sent before a new measurement: ${pointsSentBy(secondToken)}",
+            pointsSentBy(secondToken).isEmpty())
+        assertTrue("Delayed measurement must still be fresh at the second pass",
+            freshTaxiPresence(delayedFirstFix.elapsedRealtimeNanos, SystemClock.elapsedRealtimeNanos()))
+
+        advanceUntil {
+            locations.simulateLocation(fix(LocationManager.GPS_PROVIDER, secondPoint.first, secondPoint.second))
+            secondPoint in pointsSentBy(secondToken)
+        }
+        assertTrue(pointsSentBy(secondToken).all { it == secondPoint })
+        waitForText("На линии · ищем заказ")
     }
 
     @Test fun presenceDenialDoesNotOverrideDebtOrPretendNetworkLoss() = checkPresenceDenial(403)

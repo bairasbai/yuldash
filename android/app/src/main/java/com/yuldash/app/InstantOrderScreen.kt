@@ -5296,10 +5296,12 @@ internal fun InstantDriverOnlineController(
     // даже если карта показывает сохранённую точку или меняется только компас.
     LaunchedEffect(online, offerSession) {
         if (!online) return@LaunchedEffect
+        // Системный GPS-кэш может пережить выход из аккаунта. Для передачи берём замеры текущего цикла.
+        val presenceSince = SystemClock.elapsedRealtimeNanos()
         while (isActive && ApiClient.isCurrentSession(offerSession)) {
             val fix = locationFix
-            if (fix != null && ctx.canSendTaxiPresence(fix.measuredNanos)) {
-                val result = ApiClient.instantPresence(fix.point.latitude, fix.point.longitude) {
+            if (fix != null && fix.measuredNanos >= presenceSince && ctx.canSendTaxiPresence(fix.measuredNanos)) {
+                val result = ApiClient.instantPresence(fix.point.latitude, fix.point.longitude, offerSession) {
                     ApiClient.isCurrentSession(offerSession) && ctx.canSendTaxiPresence(fix.measuredNanos)
                 }
                 if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@LaunchedEffect
