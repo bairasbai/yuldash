@@ -107,14 +107,16 @@ def test_реклама_отклонена_причина_видна_обоим_
     owner = user_factory(name="Пекарь 2")
     admin = user_factory(name="Админ рекламы 2", role=UserRole.admin)
     ad_id = _ad(owner["id"], title="Шашлычная у моста")
+    reason = "Нет пометки о рекламе"
 
-    r = client.post(f"/admin/ads/{ad_id}/reject", headers=admin["auth"],
-                    json={"reason": "Нет пометки о рекламе"})
+    r = client.post(f"/admin/ads/{ad_id}/reject", headers=admin["auth"], json={"reason": reason})
     assert r.status_code == 200, r.text
 
     n = _find(_notes(client, owner), "Реклама отклонена")
     _both_languages(n)
-    assert n["ref_kind"] == "ad"
+    assert n["ref_kind"] == "ad" and n["ref_id"] == ad_id
+    assert n["body_ru"] == reason
+    assert n["body_ba"] == reason
 
 
 # --------------------------- вещь, забытая в машине ---------------------------

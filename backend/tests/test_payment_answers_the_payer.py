@@ -89,8 +89,18 @@ def test_повторное_отклонение_не_шлёт_второе(clie
     aigul = user_factory("ДваждыАйгуль")
     payment_id = _payment(aigul["id"], "donate")
 
-    client.post(f"/admin/payments/{payment_id}/reject", headers=admin["auth"])
-    after_first = len(_notes(aigul["id"]))
-    client.post(f"/admin/payments/{payment_id}/reject", headers=admin["auth"])
+    first = client.post(f"/admin/payments/{payment_id}/reject", headers=admin["auth"])
+    assert first.status_code == 200, first.text
+    first_data = first.json()
+    assert first_data["payment_id"] == payment_id
+    assert first_data["status"] == "canceled"
+    after_first = _notes(aigul["id"])
+    assert len(after_first) == 1
+    assert "Перевод не нашли" in after_first[0]
 
-    assert len(_notes(aigul["id"])) == after_first, "второй тап админа прислал человеку ещё один отказ"
+    repeated = client.post(f"/admin/payments/{payment_id}/reject", headers=admin["auth"])
+    assert repeated.status_code == 200, repeated.text
+    repeated_data = repeated.json()
+    assert repeated_data["payment_id"] == payment_id
+    assert repeated_data["status"] == "canceled"
+    assert _notes(aigul["id"]) == after_first, "второй тап админа изменил список уведомлений об отказе"
