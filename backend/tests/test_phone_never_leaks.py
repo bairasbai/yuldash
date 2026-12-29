@@ -191,18 +191,28 @@ def test_после_принятия_курьер_видит_телефоны_о
     """Контрольная половина: взял посылку — обязан дозвониться и до отправителя, и до получателя."""
     monkeypatch.setattr(settings, "courier_enabled", True, raising=False)
     sender = user_factory("PhoneParcelOkSender")
+    sender_phone = _set_phone(sender["id"])
     receiver_phone = "+79002220008"
-    pid = client.post("/parcels", headers=sender["auth"], json={
+    created = client.post("/parcels", headers=sender["auth"], json={
         "from_city": "Баймак", "to_city": "Сибай", "size": "medium",
         "description": "гостинцы", "receiver_name": "Гөлнара",
         "receiver_phone": receiver_phone, "rules_accepted": True,
-    }).json()["id"]
+    })
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
 
     courier = user_factory("PhoneParcelOkCourier", role=UserRole.driver)
     taken = client.post(f"/parcels/{pid}/accept", headers=courier["auth"])
-    assert taken.status_code == 200, f"курьер не смог взять посылку: {taken.status_code} {taken.text[:200]}"
-    _assert_has_phone(client.get("/parcels/carrying", headers=courier["auth"]),
-                      receiver_phone, who="курьер после принятия")
+    assert taken.status_code == 200, taken.text
+    carrying = client.get("/parcels/carrying", headers=courier["auth"])
+    assert carrying.status_code == 200, carrying.text
+    matching = [parcel for parcel in carrying.json() if parcel["id"] == pid]
+    assert len(matching) == 1
+    for parcel in (taken.json(), matching[0]):
+        assert parcel["id"] == pid
+        assert parcel["status"] == "accepted"
+        assert parcel["sender_phone"] == sender_phone
+        assert parcel["receiver_phone"] == receiver_phone
 
 
 def test_посторонний_не_видит_телефонов_принятой_посылки(client, user_factory, monkeypatch):
