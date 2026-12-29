@@ -31,6 +31,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 
 /**
  * DESIGN062: actual passenger CTA and controlled HTTP, not the legacy status component.
@@ -55,6 +56,7 @@ class ActiveTripPassengerStatusFailureTest {
     @Volatile private var cancelledInTransit = false
     @Volatile private var receiptShowsCancellation = false
     @Volatile private var cancellationRoleReads = 0
+    @Volatile private var profileDelayMs = 0L
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -100,14 +102,17 @@ class ActiveTripPassengerStatusFailureTest {
                             .put("onboard_at", if (bookingStatus == "onboard") "2031-02-03T09:00:00.123456Z" else JSONObject.NULL).toString()
                         else -> return MockResponse().setResponseCode(404).setBody("{}")
                     }
-                    return MockResponse().setBody(body).setHeader("Content-Type", "application/json")
+                    return MockResponse().setBody(body).setHeader("Content-Type", "application/json").apply {
+                        if (path == "/me") setHeadersDelay(profileDelayMs, TimeUnit.MILLISECONDS)
+                    }
                 }
             }
             // GET /me uses a single connection attempt. Match the fixture's bind address on every worker.
             start(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), 0)
         }
         TripPassAuthorityFixture.installSession("http://127.0.0.1:${server.port}")
-        ApiClient.testTimeoutMs = 1000
+        // Initial account reads can overlap on a CI worker. Keep their budget separate from the UI wait.
+        ApiClient.testTimeoutMs = 5_000
     }
 
     @After fun cleanup() {
@@ -132,7 +137,12 @@ class ActiveTripPassengerStatusFailureTest {
             waitFor(ready)
         } catch (failure: ComposeTimeoutException) {
             val live = OfflineTripSnapshots.allowsLive(42)
-            throw AssertionError("Missing '$ready' on trip opening (live=$live, requests=${requests.takeLast(16)})", failure)
+            val savedStatusReadFailed = runCatching {
+                compose.onAllNodesWithText("Не удалось прочитать сохранённые отметки.")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }.getOrNull()
+            throw AssertionError("Missing '$ready' on trip opening (live=$live, " +
+                "statusReadFailed=$savedStatusReadFailed, requests=${requests.takeLast(16)})", failure)
         }
     }
 
@@ -195,6 +205,7 @@ class ActiveTripPassengerStatusFailureTest {
         assertEquals(0, Outbox.count(context, 42))
     }
     @Test fun serverOutageOffersSameKeyManualRetry() {
+        profileDelayMs = 1500
         responseCode = 503
         open()
         compose.onNodeWithText("Доехал").performClick()
