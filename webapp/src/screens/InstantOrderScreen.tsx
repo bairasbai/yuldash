@@ -759,7 +759,7 @@ export function ComposeView({
   /* Как в Android: форма заказа живёт в шторке над картой (TaxiSheetScaffold, halfBodyFraction 0.32).
      Пока нет назначения — шторка развёрнута, после выбора — наполовину, карта важнее длинной формы. */
   return (
-    <>
+    <div className="taxi-passenger-order">
       <TaxiSheet
         stop={sheetStop}
         onStopChange={(next) => { sheetTouched.current = true; setSheetStop(next); }}
@@ -1322,7 +1322,7 @@ export function ComposeView({
           )
         }
       />
-    </>
+    </div>
   );
 }
 

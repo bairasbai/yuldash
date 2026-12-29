@@ -10796,6 +10796,9 @@ select.field__input {
   transition: transform var(--motion-slow) ease;
   animation: sheetUp var(--motion-slow) cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
+.taxi-passenger-order > .taxi-sheet-scaffold > .taxi-sheet {
+  max-height: calc(100% - env(safe-area-inset-top) - 2 * var(--space-md) - 2 * var(--space-xl));
+}
 .taxi-sheet__grip {
   padding: 0 var(--space-lg) var(--space-md);
   touch-action: none;

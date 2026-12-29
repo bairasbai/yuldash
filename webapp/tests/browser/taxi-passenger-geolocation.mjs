@@ -110,6 +110,13 @@ async function run(browser, { lang, theme, width }, permission) {
     await locate.click();
 
     if (permission !== "late-denial") await notice.waitFor();
+    const panel = page.getByRole("region", { name: ru ? "Панель поездки" : "Сәфәр панеле", exact: true });
+    const back = page.getByRole("button", { name: ru ? "Назад" : "Артҡа", exact: true });
+    await panel.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
+    const panelBox = await panel.boundingBox();
+    const backBox = await back.boundingBox();
+    assert.ok(panelBox && backBox && panelBox.y >= backBox.y + backBox.height,
+      "the order sheet must start below the map back button");
 
     await address.focus();
     await Promise.all([
