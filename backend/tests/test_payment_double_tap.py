@@ -79,7 +79,10 @@ def test_yookassa_gets_a_key_tied_to_our_payment_row(client, user_factory, monke
     def fake_create_payment(amount_kop, description, metadata, customer_phone="", idempotence_key=""):
         seen["key"] = idempotence_key
         seen["payment_id"] = metadata.get("payment_id")
-        return {"provider_id": "test-provider-id", "confirmation_url": "", "status": "pending", "mock": False}
+        return {
+            "provider_id": "test-provider-id", "confirmation_url": "https://pay.example/donate",
+            "status": "pending", "mock": False,
+        }
 
     monkeypatch.setattr(payments_router, "create_payment", fake_create_payment)
     monkeypatch.setattr(payments_router.settings, "payments_provider", "yookassa")
@@ -87,6 +90,7 @@ def test_yookassa_gets_a_key_tied_to_our_payment_row(client, user_factory, monke
     user = user_factory("IdempotencyDonor")
     created = client.post("/donate", headers=user["auth"], json={"amount": 250})
     assert created.status_code == 200, created.text
+    assert created.json()["confirmation_url"] == "https://pay.example/donate"
 
     assert seen["key"], "ключ не передан — защита ЮKassa от повтора выключена"
     assert seen["payment_id"] in seen["key"], "ключ должен быть привязан к нашему счёту"
