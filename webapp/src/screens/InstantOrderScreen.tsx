@@ -13,7 +13,7 @@
 // ================================================================
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { loadTaxiRoute, saveTaxiRoute, discardTaxiRoute } from "../utils/taxiRouteDraft";
-import { classPickupMinutes, pickupObservationRemaining, startPickupObservation } from "../utils/taxiPickupTiming";
+import { classPickupMinutes, pickupObservationRemaining, priceLockRemaining, startPickupObservation, watchObservationExpiry } from "../utils/taxiPickupTiming";
 import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
@@ -528,6 +528,7 @@ export function ComposeView({
   const [quote, setQuote] = useState<{
     input: EstimateInput;
     result: EstimateResult | null;
+    started: ReturnType<typeof startPickupObservation>;
     prices: ReadonlyMap<string, number> | null;
   } | null>(null);
   const [lastCatalog, setLastCatalog] = useState<{
@@ -637,29 +638,16 @@ export function ComposeView({
   const showPickupPreview = currentPickup && when === "now" && !womenOnly && !options.length;
   useEffect(() => {
     if (!pickupObservation || typeof window === "undefined") return;
-    let timer: number;
-    const recheck = () => {
-      window.clearTimeout(timer);
-      const remaining = pickupObservationRemaining(pickupObservation.started);
-      if (remaining > 0) timer = window.setTimeout(recheck, remaining);
-      else setPickupObservation((current) => current === pickupObservation ? null : current);
-    };
-    recheck();
-    document.addEventListener("visibilitychange", recheck);
-    window.addEventListener("pageshow", recheck);
-    window.addEventListener("focus", recheck);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", recheck);
-      window.removeEventListener("pageshow", recheck);
-      window.removeEventListener("focus", recheck);
-    };
+    return watchObservationExpiry(
+      () => pickupObservationRemaining(pickupObservation.started),
+      () => setPickupObservation(current => current === pickupObservation ? null : current),
+    );
   }, [pickupObservation]);
-
 
   const currentOwner = ownerGeneration === undefined || getSessionGeneration() === ownerGeneration;
   const currentQuote = currentOwner && quote?.input === quoteInput ? quote : null;
-  const estimate = currentQuote?.result ?? null;
+  const estimate = currentQuote && priceLockRemaining(currentQuote.started, currentQuote.result?.price_locked_sec) > 0
+    ? currentQuote.result : null;
   const payable = estimate?.price_with_discount ?? estimate?.price;
   const estimating = currentOwner && !!quoteInput && !currentQuote;
   const optionPrices = estimate ? currentQuote?.prices ?? null
@@ -667,11 +655,21 @@ export function ComposeView({
   const canAddOption = !!optionPrices && (estimating || !!estimate);
 
   useEffect(() => {
+    const seconds = currentQuote?.result?.price_locked_sec;
+    if (!currentQuote || !seconds || typeof window === "undefined") return;
+    return watchObservationExpiry(
+      () => priceLockRemaining(currentQuote.started, seconds),
+      () => setQuote(current => current === currentQuote ? { ...currentQuote, result: null } : current),
+    );
+  }, [currentQuote]);
+
+  useEffect(() => {
     if (!quoteInput || !quoteRoute || !currentOwner) return;
     let alive = true;
     const stillCurrent = () => alive && (ownerGeneration === undefined || getSessionGeneration() === ownerGeneration);
     setError(null);
-    const pickupStarted = startPickupObservation();
+    // The response may spend part of its lock lifetime in flight.
+    const started = startPickupObservation();
     instantEstimate(quoteInput)
       .then((result) => {
         if (!stillCurrent()) return;
@@ -681,15 +679,16 @@ export function ComposeView({
           || ((result.promo_discount_kop ?? 0) > 0 && result.price_with_discount == null)) {
           throw new Error("Missing taxi estimate price");
         }
-        const prices = taxiOptionPrices(result.option_catalog);
-        setQuote({ input: quoteInput, result, prices });
-        setLastCatalog(prices ? { route: quoteRoute, prices } : null);
-        setPickupObservation(result.options?.some(o => classPickupMinutes(o) !== null)
-          ? { input: quoteInput, started: pickupStarted } : null);
+        const fresh = priceLockRemaining(started, result.price_locked_sec) > 0;
+        const prices = fresh ? taxiOptionPrices(result.option_catalog) : null;
+        setQuote({ input: quoteInput, result: fresh ? result : null, prices, started });
+        if (fresh) setLastCatalog(prices ? { route: quoteRoute, prices } : null);
+        setPickupObservation(fresh && result.options?.some(o => classPickupMinutes(o) !== null)
+          ? { input: quoteInput, started } : null);
       })
       .catch((e) => {
         if (!stillCurrent()) return;
-        setQuote({ input: quoteInput, result: null, prices: null });
+        setQuote({ input: quoteInput, result: null, prices: null, started });
         setError(
           e instanceof ApiError && e.status === 404
             ? appText("Оценка появится после обновления сервиса.", "Баһалау яңыртыуҙан һуң күренәсәк.")
@@ -701,7 +700,7 @@ export function ComposeView({
     return () => {
       alive = false;
     };
-  }, [quoteInput, quoteRetry]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [quoteInput, quoteRetry, ownerGeneration]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ❄️ Погода на маршруте заказа — по координатам точек (сервер округляет их до ~5 км).
   const weather = useRouteWeather({
@@ -723,8 +722,21 @@ export function ComposeView({
   const canOrder = !!estimate && !classClosed(category) && !busy && !unavailableOption
     && (!roundTrip || estimate.round_trip_available === true);
 
+  const displayedQuote = useRef<typeof currentQuote>(null);
+  useLayoutEffect(() => {
+    displayedQuote.current = currentQuote;
+    return () => { displayedQuote.current = null; };
+  }, [currentQuote]);
+
   async function order() {
-    if (!canOrder || !quoteInput || payable == null || submitting.current) return;
+    if (!canOrder || !currentQuote?.result || !quoteInput || payable == null || submitting.current) return;
+    const { price_locked_sec: lockSeconds } = currentQuote.result;
+    const freshlyQuoted = () => priceLockRemaining(currentQuote.started, lockSeconds) > 0;
+    const invalidateQuote = () => setQuote(current => current === currentQuote ? { ...currentQuote, result: null } : current);
+    if (!freshlyQuoted()) {
+      invalidateQuote();
+      return;
+    }
     if (when === "later" && !(scheduledMs > Date.now())) {
       setSchedAt("");
       return;
@@ -748,15 +760,24 @@ export function ComposeView({
       women_only: womenOnly || undefined,
       payment_method: payMethod,
     };
+    const staleQuote = new Error("Taxi quote is no longer current");
+    const beforePost = () => {
+      // The request may have waited for an account lock or a session refresh.
+      if (displayedQuote.current !== currentQuote || !freshlyQuoted()
+        || (quoteInput.scheduled_at && !(scheduledMs > Date.now()))
+        || (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration)) {
+        throw staleQuote;
+      }
+    };
     try {
       if (quoteInput.scheduled_at) {
-        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at });
+        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, beforePost);
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         track("instant_order_schedule", { category });
         onScheduled();
       } else {
-        const o = await createInstantOrder(body);
+        const o = await createInstantOrder(body, beforePost);
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
@@ -770,6 +791,11 @@ export function ComposeView({
         return;
       }
       submitting.current = false;
+      if (e === staleQuote) {
+        invalidateQuote();
+        setBusy(false);
+        return;
+      }
       if (e instanceof ApiError && e.status === 409 && e.code === "price_changed") {
         setChangedQuote(quoteInput);
         setQuote(null);
@@ -1311,7 +1337,7 @@ export function ComposeView({
                 {appText("Сними недоступную опцию в разделе «Что нужно в салоне».",
                   "Мөмкин булмаған өҫтәмәне «Салонда нимә кәрәк» бүлегендә алып ташла.")}
               </div>}
-              {currentQuote?.result === null && (
+              {currentQuote && !estimate && !busy && (
                 <button type="button" className="btn-soft" onClick={() => {
                   setQuote(null);
                   setQuoteRetry((attempt) => attempt + 1);

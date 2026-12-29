@@ -14,6 +14,9 @@ async function run(browser, lang, theme) {
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   const writes = [];
+  const orderCaps = [];
+  let estimates = 0;
+  let order;
   try {
     await ctx.addInitScript(({ lang, theme, token }) => {
       Object.defineProperty(navigator, "geolocation", { configurable: true, value: undefined });
@@ -40,14 +43,27 @@ async function run(browser, lang, theme) {
       ] });
       if (path === "/instant/estimate" && req.method() === "POST") {
         const { category } = req.postDataJSON();
+        const price = ++estimates === 1 ? 420 : 460;
         return route.fulfill({ json: {
-          price: 420, price_locked_sec: 180, ride_price: 300, distance_km: 12, eta_min: 18,
+          price, price_locked_sec: estimates === 1 ? 180 : 0, ride_price: 300, distance_km: 12, eta_min: 18,
           pickup_enroute: true, pickup_fee: 70, pickup_full_fee: 100, weather_fee: 50,
           pickup_wait_hint: { ru: "Проверка прогноза", ba: "Фаразды тикшереү" },
-          options: [{ category, price: 420, open: true, pickup_eta_min: 3 }],
+          options: [{ category, price, open: true, pickup_eta_min: 3 }],
           price_factors: [], available_options: [],
         } });
       }
+      if (path === "/instant/orders/attempt/v2" && req.method() === "POST") {
+        const { max_price_kop, from_lat, from_lng, to_lat, to_lng, from_text, to_text, category } = req.postDataJSON();
+        orderCaps.push(max_price_kop);
+        order = {
+          id: 42, passenger_id: 19, role: "passenger", status: "searching", category,
+          from_lat, from_lng, to_lat, to_lng, from_text, to_text, price_estimate: 460,
+          created_at: new Date(now).toISOString(),
+        };
+        return route.fulfill({ json: order });
+      }
+      if (path === "/instant/orders/42" && order) return route.fulfill({ json: order });
+      if (path === "/events" && req.method() === "POST") return route.fulfill({ status: 204 });
       if (req.method() !== "GET") { writes.push(path); return route.abort(); }
       return route.fulfill({ json: [] });
     });
@@ -68,9 +84,50 @@ async function run(browser, lang, theme) {
     await hint.waitFor();
     await page.clock.fastForward(125000);
     await hint.waitFor({ state: "hidden" });
+    assert.equal(await button.isEnabled(), true, "Pickup forecast expiry leaves the price available");
+    if (theme === "dark") {
+      await page.evaluate(() => {
+        const locks = navigator.locks;
+        const request = locks.request.bind(locks);
+        locks.request = (name, options, task) => {
+          if (name !== "yuldash.taxi.attempt.v1.19") return request(name, options, task);
+          return new Promise((resolve, reject) => {
+            window.releaseQuoteAttempt = () => {
+              locks.request = request;
+              return request(name, options, task).then(resolve, reject);
+            };
+          });
+        };
+      });
+      await button.click();
+      await page.waitForFunction(() => !!window.releaseQuoteAttempt);
+    }
+    await page.clock.fastForward(60000);
+    await button.waitFor({ state: "hidden" });
+    assert.equal(await page.locator(".taxi-order-footer__cta").isEnabled(), false);
+    const retry = page.getByRole("button", { name: ru ? "Повторить расчёт" : "Ҡабат иҫәпләү" });
+    if (theme === "dark") {
+      assert.equal(await retry.count(), 0, "Keep the form pending until the original action resolves");
+      await page.evaluate(() => window.releaseQuoteAttempt());
+    }
+    await retry.waitFor();
+    assert.equal(await page.evaluate(() => localStorage.getItem("yuldash.taxi.attempt.v1.19")), null);
+    assert.equal(estimates, 1, "Expiry should wait for an explicit recalculation");
+    assert.deepEqual(orderCaps, []);
+    await retry.click();
+    const refreshed = page.getByRole("button", { name: /до.*460|460.*тиклем/ });
+    await refreshed.waitFor();
+    await page.clock.fastForward(200000);
+    assert.equal(await refreshed.isEnabled(), true, "A quote with no server lock remains orderable");
+    assert.deepEqual(orderCaps, [], "Recalculation by itself does not order a ride");
+    const response = page.waitForResponse(r => r.url().endsWith("/instant/orders/attempt/v2"));
+    await refreshed.click();
+    assert.equal((await response).status(), 200);
+    await page.getByText(ru ? "Подбираем водителя" : "Йөрөтөүсе эҙләйбеҙ", { exact: true }).waitFor();
+    assert.deepEqual(orderCaps, [46000]);
     assert.deepEqual(writes, []);
     assert.deepEqual(errors, []);
-    console.log(lang, theme, "approximate quote, breakdown and forecast expiry passed");
+    console.log(lang, theme, "pickup forecast, quote expiry, explicit refresh and updated order cap passed");
   } finally { await ctx.close(); }
 }
 let browser;
