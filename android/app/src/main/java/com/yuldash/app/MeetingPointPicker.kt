@@ -78,6 +78,9 @@ private fun <T> rememberMeetingReference(value: T): State<T> {
     return state
 }
 
+// Callable references can compare equal while they capture different accepted DETAILS.
+private fun meetingAuthorityCallback(current: () -> Boolean): () -> Boolean = { current() }
+
 internal fun hasOwnPickup(d: com.yuldash.app.data.BookingDetailsDto?): Boolean = d?.role == "passenger" &&
     (d.meetLat != null || d.meetNote.isNotBlank() || d.meetLandmarkRu.isNotBlank() || d.meetLandmarkBa.isNotBlank())
 
@@ -177,7 +180,7 @@ internal fun PassengerMeetingPoints(details: com.yuldash.app.data.BookingDetails
         OwnMeetingPoints(d, ::current, onChanged)
         detourActions?.invoke()
         if (d.roadwayPin != null) return@Column
-        BookingMeetingActions(d, busy = busy, error = error, isCurrent = ::current,
+        BookingMeetingActions(d, busy = busy, error = error, isCurrent = meetingAuthorityCallback(::current),
             onPropose = { kind, point, onSaved, onStale -> submit(onSaved, onStale) {
                 com.yuldash.app.data.ApiClient.proposeMeetingPoint(d.bookingId, kind, point, d.meetingVersion, owner = session)
             } },
@@ -318,7 +321,7 @@ internal fun BookingMeetingActions(
                             onDismiss = { if (editing === activeEditor) editing = null },
                             busy = busy,
                             error = error,
-                            isCurrent = ::current,
+                            isCurrent = meetingAuthorityCallback(::current),
                             allowSubmit = canSubmit(),
                         )
                     }
