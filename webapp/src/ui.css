@@ -3974,6 +3974,16 @@ button.list-row:active {
 .taxi-route__row + .taxi-route__row {
   margin-top: 10px;
 }
+.taxi-route__row--location-note {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: var(--space-xs);
+}
+.taxi-route__row--location-note > .notice {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: var(--space-xs) var(--space-sm);
+}
 .taxi-route__dot {
   flex: none;
   width: 12px;
@@ -4052,6 +4062,9 @@ button.list-row:active {
   overflow: hidden;
   max-height: 260px;
   overflow-y: auto;
+}
+.taxi-route__row--location-note > .taxi-suggest {
+  max-height: calc(2 * var(--space-xl) + var(--space-xs));
 }
 .taxi-suggest__row {
   display: flex;

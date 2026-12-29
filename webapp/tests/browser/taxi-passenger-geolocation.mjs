@@ -14,12 +14,12 @@ const api = "/__taxi_wait_phase";
 const pickup = { address: "Тестовый адрес А", lat: 52.61, lng: 58.31 };
 const token = "e30." + Buffer.from('{"sub":"19"}').toString("base64url") + ".fixture";
 
-async function run(browser, { lang, theme, width }, permission) {
+async function run(browser, { lang, theme, width, height }, permission) {
   const ru = lang === "ru";
   const context = await browser.newContext({
     serviceWorkers: "block",
     colorScheme: theme,
-    viewport: { width, height: width === 320 ? 568 : 900 },
+    viewport: { width, height },
   });
   const unexpectedWrites = [];
   const savedPickups = [];
@@ -109,7 +109,31 @@ async function run(browser, { lang, theme, width }, permission) {
     }
     await locate.click();
 
-    if (permission !== "late-denial") await notice.waitFor();
+    if (permission !== "late-denial") {
+      await notice.waitFor();
+      const textVisible = await notice.evaluate(async (node) => {
+        await Promise.allSettled(node.getAnimations().map(animation => animation.finished));
+        const text = document.createRange();
+        text.selectNodeContents(node);
+        const lines = Array.from(text.getClientRects());
+        return lines.length > 0 && lines.every(line =>
+          [0.25, 0.5, 0.75].every(fraction => node.contains(document.elementFromPoint(
+            line.left + line.width / 2, line.top + line.height * fraction,
+          ))),
+        );
+      });
+      assert.equal(textVisible, true, "the address list must not cover the geolocation instructions");
+      const sheet = page.locator(".taxi-sheet-scaffold");
+      const stop = await sheet.getAttribute("data-stop");
+      await notice.click();
+      assert.equal(await sheet.getAttribute("data-stop"), stop, "reading the notice must not collapse the form");
+      await address.focus();
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      assert.equal(await locate.evaluate(button => button === document.activeElement), true);
+      await page.keyboard.press("Enter");
+      await notice.waitFor();
+    }
     const panel = page.getByRole("region", { name: ru ? "Панель поездки" : "Сәфәр панеле", exact: true });
     const back = page.getByRole("button", { name: ru ? "Назад" : "Артҡа", exact: true });
     await panel.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
@@ -137,7 +161,7 @@ async function run(browser, { lang, theme, width }, permission) {
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).zoom), "1.3");
     assert.deepEqual(savedPickups, [pickup]);
     assert.deepEqual(unexpectedWrites, []);
-    console.log(lang, theme, width, permission, "pickup remains usable");
+    console.log(lang, theme, `${width}x${height}`, permission, "pickup remains usable");
   } finally {
     await context.close();
   }
@@ -150,8 +174,9 @@ try {
     executablePath: process.env.CHROMIUM_PATH,
     args: ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
   });
+  const viewports = [{ width: 320, height: 350 }, { width: 320, height: 568 }, { width: 1280, height: 900 }];
   const profiles = ["ru", "ba"].flatMap(lang =>
-    ["light", "dark"].flatMap(theme => [320, 1280].map(width => ({ lang, theme, width }))),
+    ["light", "dark"].flatMap(theme => viewports.map(viewport => ({ lang, theme, ...viewport }))),
   );
   for (const profile of profiles) {
     for (const permission of ["missing", "denied", "late-denial"]) {

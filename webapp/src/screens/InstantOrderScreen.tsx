@@ -787,6 +787,7 @@ export function ComposeView({
         <PlacePicker
           origin
           value={from}
+          locationNote={geoNote}
           onPick={(p) => { pickupEdit.current++; setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
             from
@@ -829,11 +830,6 @@ export function ComposeView({
         }
         body={
           <>
-      {geoNote && (
-        <div className="notice" role="status">
-          {geoNote}
-        </div>
-      )}
       {draft && saving && (
         <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>
       )}
@@ -1331,11 +1327,13 @@ function PlacePicker({
   value,
   onPick,
   onUseMyLocation,
+  locationNote,
   origin = false,
 }: {
   value: Point | null;
   onPick: (p: Point | null) => void;
   onUseMyLocation?: () => void;
+  locationNote?: string;
   origin?: boolean;
 }) {
   const { appText } = useLang();
@@ -1425,7 +1423,7 @@ function PlacePicker({
 
   return (
     <div
-      className="taxi-route__row taxi-route__row--pick"
+      className={"taxi-route__row taxi-route__row--pick" + (locationNote ? " taxi-route__row--location-note" : "")}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setFocus(false);
       }}
@@ -1451,6 +1449,7 @@ function PlacePicker({
         )}
       </div>
 
+      {locationNote && <div className="notice" role="status" tabIndex={-1}>{locationNote}</div>}
       {!value && focus && (hits.length > 0 || saved.length > 0 || onUseMyLocation) && (
         <div className="taxi-suggest" onMouseDown={(e) => e.preventDefault()}>
           {hits.map((h, i) => (
