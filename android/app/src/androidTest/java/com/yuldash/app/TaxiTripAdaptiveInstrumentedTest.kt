@@ -294,7 +294,8 @@ class TaxiTripAdaptiveInstrumentedTest {
 
             val navigationButton = composeRule.onNodeWithText(navigator)
             navigationButton.performScrollTo().assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
-            assertDriverLabelFits(navigator)
+            captureDriverMatrix("$screenshot-navigator")
+            assertDriverLabelFits(navigator, fullyVisible = true)
             navigationButton.performTouchInput { click() }
             composeRule.onNodeWithTag("taxiSheetDragArea").performTouchInput { swipeUp(durationMillis = 700) }
             composeRule.onNodeWithText(order.fromText).performScrollTo().assertIsDisplayed()
@@ -319,13 +320,18 @@ class TaxiTripAdaptiveInstrumentedTest {
         assertDriverLabelFits(arrival, substring = true)
     }
 
-    private fun assertDriverLabelFits(label: String, substring: Boolean = false) {
+    private fun assertDriverLabelFits(label: String, substring: Boolean = false, fullyVisible: Boolean = false) {
         val layouts = mutableListOf<TextLayoutResult>()
-        composeRule.onNodeWithText(label, substring = substring, useUnmergedTree = true).assertIsDisplayed()
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val node = composeRule.onNodeWithText(label, substring = substring, useUnmergedTree = true).assertIsDisplayed()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val layout = layouts.single()
         assertFalse("$label is clipped vertically", layout.didOverflowHeight)
         assertEquals(layout.layoutInput.text.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        if (fullyVisible) {
+            val height = node.fetchSemanticsNode().boundsInRoot.height
+            assertTrue("$label is clipped by the sheet: visible height $height, laid out ${layout.size.height}",
+                height + 1f >= layout.size.height)
+        }
     }
 
     private fun captureDriverMatrix(state: String) {
