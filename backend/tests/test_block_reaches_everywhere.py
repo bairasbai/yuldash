@@ -103,13 +103,30 @@ def _taxi_people(client, user_factory):
     return passenger, driver
 
 
-def _taxi_order(client, passenger):
-    response = client.post("/instant/orders", headers=passenger["auth"], json={
-        "from_lat": ORIG[0], "from_lng": ORIG[1], "to_lat": DEST[0], "to_lng": DEST[1],
-        "from_text": "Баймак", "to_text": "Сибай",
-    })
-    assert response.status_code == 200, response.text
-    return response.json()["id"]
+@pytest.fixture
+def taxi_order(client, taxi_on, fake_redis):
+    order_ids = []
+
+    def create(passenger):
+        response = client.post("/instant/orders", headers=passenger["auth"], json={
+            "from_lat": ORIG[0], "from_lng": ORIG[1], "to_lat": DEST[0], "to_lng": DEST[1],
+            "from_text": "Баймак", "to_text": "Сибай",
+        })
+        assert response.status_code == 200, response.text
+        order_id = response.json()["id"]
+        order_ids.append(order_id)
+        return order_id
+
+    yield create
+
+    # Не оставляем синтетический спрос соседним тестам расчёта тарифа.
+    with Session(engine) as cleanup:
+        cleanup.execute(
+            update(InstantOrder)
+            .where(InstantOrder.id.in_(order_ids))
+            .values(status=InstantOrderStatus.cancelled)
+        )
+        cleanup.commit()
 
 
 def _taxi_offer(client, driver):
@@ -124,10 +141,10 @@ def _assigned_driver(client, passenger, order_id):
     return response.json()["driver_id"]
 
 
-def test_заблокированный_водитель_не_получает_заказ_такси(client, user_factory, taxi_on, fake_redis):
+def test_заблокированный_водитель_не_получает_заказ_такси(client, user_factory, taxi_order):
     passenger, driver = _taxi_people(client, user_factory)
     _block(client, passenger, driver["id"])
-    order_id = _taxi_order(client, passenger)
+    order_id = taxi_order(passenger)
 
     assert _taxi_offer(client, driver) == {"offer": None}
     response = client.post(f"/instant/orders/{order_id}/accept", headers=driver["auth"])
@@ -137,11 +154,11 @@ def test_заблокированный_водитель_не_получает_�
 
 @pytest.mark.parametrize("passenger_blocks", [False, True])
 def test_блокировка_отзывает_доступ_к_полученному_предложению(
-    client, user_factory, taxi_on, fake_redis, monkeypatch, passenger_blocks,
+    client, user_factory, taxi_order, monkeypatch, passenger_blocks,
 ):
     monkeypatch.setattr(settings, "chat_receipts_since", None)
     passenger, driver = _taxi_people(client, user_factory)
-    order_id = _taxi_order(client, passenger)
+    order_id = taxi_order(passenger)
     assert _taxi_offer(client, driver)["offer"]["id"] == order_id
 
     actor, peer = (passenger, driver) if passenger_blocks else (driver, passenger)
@@ -155,10 +172,10 @@ def test_блокировка_отзывает_доступ_к_полученн�
     assert _assigned_driver(client, passenger, order_id) is None
 
 
-def test_block_after_accept_keeps_active_taxi_order(client, user_factory, taxi_on, fake_redis, monkeypatch):
+def test_block_after_accept_keeps_active_taxi_order(client, user_factory, taxi_order, monkeypatch):
     monkeypatch.setattr(settings, "chat_receipts_since", None)
     passenger, driver = _taxi_people(client, user_factory)
-    order_id = _taxi_order(client, passenger)
+    order_id = taxi_order(passenger)
     assert _taxi_offer(client, driver)["offer"]["id"] == order_id
     accepted = client.post(f"/instant/orders/{order_id}/accept", headers=driver["auth"])
     assert accepted.status_code == 200, accepted.text
@@ -172,10 +189,10 @@ def test_block_after_accept_keeps_active_taxi_order(client, user_factory, taxi_o
 
 
 def test_accept_waits_for_a_fresh_offer_when_no_pair_was_locked(
-    client, user_factory, taxi_on, fake_redis, monkeypatch,
+    client, user_factory, taxi_order, monkeypatch,
 ):
     passenger, driver = _taxi_people(client, user_factory)
-    order_id = _taxi_order(client, passenger)
+    order_id = taxi_order(passenger)
     assert _taxi_offer(client, driver)["offer"]["id"] == order_id
     searching = {
         "status": InstantOrderStatus.searching,
@@ -207,11 +224,11 @@ def test_accept_waits_for_a_fresh_offer_when_no_pair_was_locked(
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires isolated PostgreSQL")
 @pytest.mark.parametrize("first_action", ["block", "accept"])
 def test_блокировка_и_принятие_сохраняют_порядок_записей(
-    client, user_factory, taxi_on, fake_redis, monkeypatch, first_action,
+    client, user_factory, taxi_order, monkeypatch, first_action,
 ):
     monkeypatch.setattr(settings, "chat_receipts_since", None)
     passenger, driver = _taxi_people(client, user_factory)
-    order_id = _taxi_order(client, passenger)
+    order_id = taxi_order(passenger)
     assert _taxi_offer(client, driver)["offer"]["id"] == order_id
 
     lock = safety.lock_receipt_pair
@@ -323,9 +340,9 @@ def test_заблокированный_не_пишет_в_чат(client, user_f
     assert r.status_code != 200, "заблокированный продолжает писать в чат"
 
 
-def test_контроль_без_блокировки_водитель_заказ_получает(client, user_factory, taxi_on, fake_redis):
+def test_контроль_без_блокировки_водитель_заказ_получает(client, user_factory, taxi_order):
     passenger, driver = _taxi_people(client, user_factory)
-    order_id = _taxi_order(client, passenger)
+    order_id = taxi_order(passenger)
     assert _taxi_offer(client, driver)["offer"]["id"] == order_id
 
     response = client.post(f"/instant/orders/{order_id}/accept", headers=driver["auth"])
