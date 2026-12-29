@@ -76,8 +76,9 @@ internal fun ResponsesScreen(
             readError = ResponsesReadError.Responses
         } else {
             resps = rows
-            // Пустой список виден только после проверки условий своей заявки.
-            if (rows.isEmpty() && myRequest == null) {
+            // Закрытая история не содержит текущего ограничения заявки.
+            val hasLiveOrAcceptedOffer = rows.any { it.status == "offered" || it.status == "countered" || it.status == "accepted" }
+            if (!hasLiveOrAcceptedOffer && myRequest == null) {
                 val ownRequest = ApiClient.getMyRequests().getOrNull()?.firstOrNull { it.id == requestId }
                 if (!isActive || !current()) return@LaunchedEffect
                 myRequest = ownRequest
@@ -95,13 +96,12 @@ internal fun ResponsesScreen(
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Отклики на заявку", "Заявкаға яуаптар"), onBack) }) { padding ->
         ResponsesContent(
             loading = loading,
-            error = readError != null,
-            errorText = if (readError == ResponsesReadError.Request)
-                appText("Не удалось загрузить данные заявки.", "Заявка мәғлүмәттәрен йөкләп булманы.") else null,
+            error = readError == ResponsesReadError.Responses,
+            requestReadError = readError == ResponsesReadError.Request,
             responses = resps,
             accepting = accepting,
             acceptingId = acceptingId,
-            wheelchairVehicleUnconfirmed = myRequest?.wheelchairVehicleUnconfirmed == true,
+            wheelchairVehicleUnconfirmed = myRequest?.let { it.status == "active" && it.wheelchairVehicleUnconfirmed } == true,
             onSupport = onSupport,
             onRetry = { reloadTick++ },
             maxPrice = myRequest?.maxPrice ?: 0,

@@ -56,7 +56,7 @@ export default function RequestResponsesScreen() {
 
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [items, setItems] = useState<ResponseItem[]>([]);
-  const [emptyWheelchairBlocked, setEmptyWheelchairBlocked] = useState(false);
+  const [requestDetail, setRequestDetail] = useState<"loading" | "error" | "ordinary" | "wheelchair">("loading");
   const [accepting, setAccepting] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [travelerFor, setTravelerFor] = useState<number | null>(null);
@@ -70,7 +70,7 @@ export default function RequestResponsesScreen() {
   const [bargaining, setBargaining] = useState(false);
   const [declining, setDeclining] = useState(false);
   const busy = accepting !== null || bargaining || declining;
-  const wheelchairBlocked = items.length ? items.some(item => item.wheelchair_vehicle_unconfirmed) : emptyWheelchairBlocked;
+  const wheelchairBlocked = requestDetail === "wheelchair" || items.some(item => item.wheelchair_vehicle_unconfirmed);
 
   useEffect(() => {
     mounted.current = true;
@@ -90,15 +90,10 @@ export default function RequestResponsesScreen() {
         return;
       }
       setStatus("loading");
+      setRequestDetail("loading");
       fetchRequestResponses(requestId, signal)
         .then(async (list) => {
           if (!current() || signal.aborted) return;
-          if (list.length === 0) {
-            const request = (await fetchMyRequests(signal)).find(row => row.id === requestId);
-            if (!current() || signal.aborted) return;
-            if (!request) { setStatus("error"); return; }
-            setEmptyWheelchairBlocked(requestNeedsWheelchairVehicle(request));
-          }
           setItems(list);
           setStatus("ready");
           const pending = unconfirmedAction.current;
@@ -106,6 +101,17 @@ export default function RequestResponsesScreen() {
             && (pending.status === "declined" || isResponseBookingId(r.accepted_booking_id)))) {
             unconfirmedAction.current = null;
             setError(null);
+          }
+          if (list.some(row => row.status === "offered" || row.status === "countered" || row.status === "accepted")) {
+            setRequestDetail("ordinary");
+            return;
+          }
+          try {
+            const request = (await fetchMyRequests(signal)).find(row => row.id === requestId);
+            if (!current() || signal.aborted) return;
+            setRequestDetail(!request ? "error" : requestNeedsWheelchairVehicle(request) ? "wheelchair" : "ordinary");
+          } catch {
+            if (current() && !signal.aborted) setRequestDetail("error");
           }
         })
         .catch((e) => {
@@ -249,10 +255,11 @@ export default function RequestResponsesScreen() {
         <IconPencil size={17} /> {appText("Редактировать заявку", "Заявканы үҙгәртеү")}
       </button>
 
-      {status === "loading" && <LoadingList count={3} />}
-      {status === "error" && <ErrorState onRetry={() => load()} />}
+      {(status === "loading" || (status === "ready" && items.length === 0 && requestDetail === "loading")) && <LoadingList count={3} />}
+      {(status === "error" || (status === "ready" && requestDetail === "error")) && <ErrorState onRetry={load} />}
+      {status === "ready" && items.length > 0 && requestDetail === "wheelchair" && <RequestWheelchairNotice />}
       {status === "ready" &&
-        (items.length === 0 ? (
+        (items.length === 0 ? (requestDetail === "wheelchair" || requestDetail === "ordinary") && (
           <div className="state">
             <div className="state__icon"><IconClock size={34} /></div>
             <h2>{appText("Пока нет откликов", "Әле яуап юҡ")}</h2>
@@ -429,7 +436,7 @@ export default function RequestResponsesScreen() {
       {error && <div className="auth__error" role="alert">{error}</div>}
 
       {/* Мэтчинг: готовые поездки по маршруту заявки. Эндпоинта нет/ошибка → блок скрыт. */}
-      {status === "ready" && !wheelchairBlocked && matches !== null && (
+      {status === "ready" && requestDetail === "ordinary" && !wheelchairBlocked && matches !== null && (
         <>
           <h2 className="section-title">
             {appText("Подходящие поездки", "Тап килгән сәфәрҙәр")}

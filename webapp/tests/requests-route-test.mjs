@@ -726,6 +726,39 @@ for (const lang of ["ru", "ba"]) {
       assert.deepEqual(h.responseActions, ["decline"]);
     } finally { screen.unmount(); h.decline = undefined; }
   });
+  await t.test(`${lang}: после отказа от последнего отклика по коляске видны история и помощь, повтор только читает`, async () => {
+    h.generation = "a"; h.responses = [{ ...offer, wheelchair_vehicle_unconfirmed: true }]; h.responseActions = [];
+    let ownReads = 0;
+    h.readOwn = async () => {
+      if (++ownReads === 1) throw new Error("fixture: offline");
+      return [{ id: 22, status: "active", category: "regular", wheelchair_type: "folded" }];
+    };
+    h.decline = async () => {
+      h.responses = [{ ...offer, status: "declined", can_accept: false, can_counter: false }];
+      return { ok: true };
+    };
+    const s = mount(Responses);
+    const assertHistoryWithoutMatching = () => {
+      assert.ok(text(s.tree).includes(labels.declined));
+      assert.ok(!text(s.tree).includes(a("Подходящие поездки", "Тап килгән сәфәрҙәр")));
+      assertNoResponseActions(s.tree);
+    };
+    try {
+      await s.settle();
+      assert.equal(ownReads, 0);
+      await button(s.tree, a("Отказаться", "Баш тартыу")).props.onClick(); await s.settle();
+      assertHistoryWithoutMatching();
+      assert.equal(ownReads, 1);
+      const failure = all(s.tree).find(n => n.type === "ErrorState");
+      assert.ok(failure);
+      failure.props.onRetry(); await s.settle();
+      assertHistoryWithoutMatching();
+      assert.equal(ownReads, 2);
+      assert.equal(all(s.tree).some(n => n.type === "ErrorState"), false);
+      assert.ok(all(s.tree).some(n => n.type === "RequestWheelchairNotice"));
+      assert.deepEqual(h.responseActions, ["decline"]);
+    } finally { s.unmount(); delete h.readOwn; h.decline = undefined; }
+  });
   await t.test(`${lang}: живой отклик сохраняет принятие и свою цену; отказ при обновлении закрывает уже открытую форму`, async () => {
     h.generation = "a"; h.responseActions = []; h.responses = [offer];
     h.counter = () => {

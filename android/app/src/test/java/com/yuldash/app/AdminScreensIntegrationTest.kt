@@ -498,12 +498,42 @@ class AdminScreensIntegrationTest {
 
         enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}"""))
         enqueue(MockResponse().setResponseCode(200).setBody(
-            """{"items":[{"id":1,"category":"regular","wheelchair":true,"wheelchair_type":"folded"}]}"""
+            """{"items":[{"id":1,"category":"regular","status":"active","wheelchair":true,"wheelchair_type":"folded"}]}"""
         ))
         composeRule.onNodeWithText("Повторить").performClick()
         waitForText("Подходящая машина пока не подтверждена")
         composeRule.onNodeWithText("Откликов пока нет").assertDoesNotExist()
         composeRule.onNodeWithText("Поднять цену").assertDoesNotExist()
+        composeRule.onNodeWithText("Помощь").performClick()
+        composeRule.runOnIdle { assertEquals(true, supportOpened) }
+    }
+
+    @Test
+    fun responsesScreen_declinedHistoryRemainsVisibleWhileOwnerReadFailsAndRecovers() {
+        ApiClient.saveToken("synthetic-responses-passenger")
+        ApiClient.saveRole("passenger")
+        val history = """{"items":[{"id":7,"driver_id":42,"driver_name":"Динар","status":"declined","price":350}]}"""
+        enqueue(MockResponse().setResponseCode(200).setBody(history))
+        enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"Ошибка чтения"}"""))
+        var supportOpened = false
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                ResponsesScreen(requestId = 1, onBack = {}, onAccepted = {}, onSupport = { supportOpened = true })
+            }
+        }
+        waitForText("Не удалось загрузить данные заявки.")
+        composeRule.onNodeWithText("Динар").assertExists()
+        composeRule.onNodeWithText("Сравни цену и водителя. После принятия откроется поездка и чат.").assertDoesNotExist()
+        composeRule.onNodeWithText("Помощь").assertDoesNotExist()
+
+        enqueue(MockResponse().setResponseCode(200).setBody(history))
+        enqueue(MockResponse().setResponseCode(200).setBody(
+            """{"items":[{"id":99,"status":"active","category":"regular"},
+                {"id":1,"status":"active","category":"regular","wheelchair_type":"seated"}]}"""
+        ))
+        composeRule.onNodeWithText("Повторить").performClick()
+        waitForText("Подходящая машина пока не подтверждена")
+        composeRule.onNodeWithText("Динар").assertExists()
         composeRule.onNodeWithText("Помощь").performClick()
         composeRule.runOnIdle { assertEquals(true, supportOpened) }
     }

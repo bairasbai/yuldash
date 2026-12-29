@@ -2434,7 +2434,7 @@ internal fun ResponsesContent(
     acceptingId: Int? = null,
     wheelchairVehicleUnconfirmed: Boolean = false,
     onSupport: (() -> Unit)? = null,
-    errorText: String? = null,
+    requestReadError: Boolean = false,
 ) {
     val context = responses.firstOrNull()
     val wheelchairBlocked = wheelchairVehicleUnconfirmed || responses.any { it.wheelchairVehicleUnconfirmed }
@@ -2448,14 +2448,15 @@ internal fun ResponsesContent(
         }
         if (loading) {
             item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(3) { SkeletonCard(lines = 3) } } }
-        } else if (error) {
+        } else if (error || requestReadError) {
             item {
                 ListedError(
-                    errorText ?: appText("Не удалось загрузить отклики. Проверь сеть.", "Яуаптарҙы йөкләп булманы. Сетте тикшер."),
+                    if (requestReadError) appText("Не удалось загрузить данные заявки.", "Заявка мәғлүмәттәрен йөкләп булманы.")
+                    else appText("Не удалось загрузить отклики. Проверь сеть.", "Яуаптарҙы йөкләп булманы. Сетте тикшер."),
                     onRetry = onRetry,
                 )
             }
-        } else if (wheelchairBlocked && responses.isEmpty()) {
+        } else if (wheelchairBlocked) {
             item(key = "wheelchair") { RequestWheelchairNotice(onSupport, enabled = !accepting) }
         } else if (responses.isEmpty()) {
             item {
@@ -2491,9 +2492,9 @@ internal fun ResponsesContent(
                     }
                 }
             }
-        } else {
+        } else if (responses.any { it.status == "offered" || it.status == "countered" }) {
             item(key = "hint") {
-                if (wheelchairBlocked) RequestWheelchairNotice(onSupport, enabled = !accepting) else Text(
+                Text(
                     appText(
                         "Сравни цену и водителя. После принятия откроется поездка и чат.",
                         "Хаҡты һәм йөрөтөүсене сағыштыр. Ҡабул иткәндән һуң сәфәр һәм чат асыла.",
@@ -2503,6 +2504,8 @@ internal fun ResponsesContent(
                     lineHeight = 20.sp,
                 )
             }
+        }
+        if (!loading && !error) {
             itemsIndexed(responses, key = { _, item -> item.id }) { index, r ->
                 PremiumResponseCard(
                     response = r,
