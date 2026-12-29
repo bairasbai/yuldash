@@ -251,12 +251,12 @@ const Respond = await load(
       [/\/useScrollMemory$/, `export const useScrollMemory = () => {};`],
     ],
     // format.ts настоящий: проверяем, как заявка склоняет «место», настоящим pluralRu.
-    [...SHEET_EXIT, /\/utils\/format$/]
+    [...SHEET_EXIT, /\/utils\/format$/, /\/utils\/requestWheelchair$/]
   )
 );
 const MyRequests = await load(
   "src/screens/MyRequestsScreen.tsx",
-  autoStubs("screens/MyRequestsScreen.tsx", [[/\/api\/requests$/, `export const cancelRequest = (...a) => globalThis.__restExit.api("cancelRequest", ...a); export const fetchMatchRides = () => new Promise(() => {}); export const fetchMyRequests = () => new Promise(() => {});`]], SHEET_EXIT)
+  autoStubs("screens/MyRequestsScreen.tsx", [[/\/api\/requests$/, `export const cancelRequest = (...a) => globalThis.__restExit.api("cancelRequest", ...a); export const fetchMatchRides = () => new Promise(() => {}); export const fetchMyRequests = () => new Promise(() => {});`]], [...SHEET_EXIT, /\/utils\/requestWheelchair$/])
 );
 
 /** Ответы «сети» подменяются в каждой проверке; вызовы пишем. */
