@@ -89,7 +89,8 @@ class FeatureDisabledDeliveryTest {
                         screen = if (parcels) Screen.Parcels else Screen.Courier,
                         instantTripOrderId = 0, instantChatOrderId = 0, taxiReceiptOrderId = 0,
                         carPhotoMode = "courier", parcelChatId = 0, parcelChatPeerIsCourier = false,
-                        parcelChatStatus = "", onBack = {}, onOpen = {}, onOpenTaxiChat = {},
+                        parcelChatStatus = "", passengerPayMethod = PayMethods.CASH,
+                        onBack = {}, onOpen = {}, onOpenPassengerOrderOption = {}, onOpenTaxiChat = {},
                         onOpenReceipt = {}, onOpenCarPhoto = {},
                     )
                 }

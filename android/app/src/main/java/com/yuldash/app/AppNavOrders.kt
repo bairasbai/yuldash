@@ -1,6 +1,18 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.Composable
+import com.yuldash.app.data.ApiClient
+
+internal fun passengerOrderOptionHandler(
+    viewModel: YuldashViewModel,
+    generation: Long,
+): (Screen) -> Unit = { destination ->
+    ApiClient.runIfCurrentSession(generation) {
+        if (viewModel.screen.value == Screen.InstantOrder) {
+            viewModel.navigateLocally { viewModel.screen.value = destination }
+        }
+    }
+}
 
 /**
  * Экраны вокруг заказа — такси и курьер — вынесенные из общего выбора экрана.
@@ -27,8 +39,10 @@ internal fun OrdersNav(
     parcelChatId: Int,
     parcelChatPeerIsCourier: Boolean,
     parcelChatStatus: String,
+    passengerPayMethod: String,
     onBack: () -> Unit,
     onOpen: (Screen) -> Unit,
+    onOpenPassengerOrderOption: (Screen) -> Unit,
     /** Открыть чат по заказу такси: сначала запоминаем, по какому. */
     onOpenTaxiChat: (Int) -> Unit,
     /** Открыть чек поездки: сначала запоминаем, какой. */
@@ -46,6 +60,9 @@ internal fun OrdersNav(
             onLoginRequired = { onOpen(Screen.Login) },
             onTaxiOnboarding = { onOpen(Screen.TaxiOnboarding) },
             onOpenScheduled = { onOpen(Screen.ScheduledOrders) },
+            onSavedPlaces = { onOpenPassengerOrderOption(Screen.SavedPlaces) },
+            payMethod = passengerPayMethod,
+            onOpenPayments = { onOpenPassengerOrderOption(Screen.PaymentMethods) },
             scheduledResultId = scheduledTaxiResultId,
             renderNativeMap = LocalPoolingNativeMapEnabled.current,
         )
