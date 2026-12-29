@@ -53,6 +53,8 @@ class BookingConfirmationJourneyTest {
     private val tripStatuses = CopyOnWriteArrayList<String>()
     private var rejectBookingOnce = false
     private var conflictBooking = false
+    @Volatile private var bookingExists = false
+    @Volatile private var publicLinkUnavailable = false
     private val ratingBodies = CopyOnWriteArrayList<String>()
     private lateinit var vm: YuldashViewModel
     private lateinit var server: MockWebServer
@@ -84,7 +86,10 @@ class BookingConfirmationJourneyTest {
                         path == "/me" && actor != null ->
                             """{"id":$actor,"created_at":"2026-01-01T00:00:00Z","role":"${if (actor == 9) "driver" else "passenger"}"}"""
                         path == "/rides/near" -> """{"items":[$publicRide],"count":1}"""
-                        request.method == "GET" && path == "/rides/7" -> publicRide
+                        request.method == "GET" && path == "/rides/7" -> {
+                            if (publicLinkUnavailable) return response(path, "{}", 404)
+                            publicRide
+                        }
                         path in listOf("/requests/near", "/seasonal-events", "/popular-routes", "/rides") -> """{"items":[]}"""
                         request.method == "POST" && path == "/bookings/commands/v1" -> {
                             if (actor != 7) return response(path, "{}", 403)
@@ -93,6 +98,7 @@ class BookingConfirmationJourneyTest {
                             bookingKeys.add(key)
                             bookingBodies.add(request.body.readUtf8())
                             if (rejectBookingOnce && bookingBodies.size == 1) return response(path, """{"detail":"Тестовый временный отказ брони"}""", 503)
+                            bookingExists = true
                             if (conflictBooking) return response(path, """{"detail":{"ru":"У тебя уже есть бронь с другим количеством мест.","ba":"Һинең икенсе һандағы урындар менән бронең бар инде.","code":"booking_seats_conflict","booking_id":42}}""", 409)
                             """{"id":42,"ride_id":7,"passenger_id":7,"status":"$status"}"""
                         }
@@ -104,7 +110,9 @@ class BookingConfirmationJourneyTest {
                             status = "confirmed"
                             """{"id":42,"ride_id":7,"passenger_id":7,"status":"confirmed"}"""
                         }
-                        path == "/bookings/mine" -> """{"items":[{"id":42,"ride_id":7,"status":"$status","seats":1,"price":750,"from_city":"Пункт А","to_city":"Пункт Б","driver_name":"Тестовый водитель"}]}"""
+                        path == "/bookings/mine" && actor == 7 && bookingExists ->
+                            """[{"id":42,"ride_id":7,"status":"$status","seats":1,"price":750,"from_city":"Пункт А","to_city":"Пункт Б","driver_name":"Тестовый водитель"}]"""
+                        path == "/bookings/mine" -> "[]"
                         path == "/bookings/42/commands/v1/trip-status" -> {
                             if (request.getHeader("Authorization") != "Bearer ${TripPassAuthorityFixture.jwt(7)}") return response(path, "{}", 403)
                             if (request.getHeader("Idempotency-Key").isNullOrBlank()) return response(path, "{}", 422)
@@ -343,6 +351,57 @@ class BookingConfirmationJourneyTest {
             assertNotNull(vm.activeTrip.value)
         }
         assertEquals(1, bookingBodies.size)
+    }
+
+    @Test fun coldPublicRideOpensExistingBookingAfterAppliedSlotWasEvicted() {
+        status = "confirmed"
+        bookingExists = true
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = context.getSharedPreferences("booking_confirmation_journey_commands", Context.MODE_PRIVATE)
+        val stored = CommandIntent(
+            read = { account -> prefs.getString(CommandIntent.prefKey(account), null) },
+            write = { account, value ->
+                prefs.edit().putString(CommandIntent.prefKey(account), value).commit()
+            },
+        )
+        val ownerKey = CommandIntent.account(
+            ApiClient.apiBase(), 7, "2026-01-01T00:00:00Z",
+        )
+        val hash = "a".repeat(64)
+        val applied = stored.prepare(ownerKey, 7, hash, null, false)
+        assertTrue(stored.settle(ownerKey, applied, CommandIntent.State.Applied))
+        (8..71).forEach { rideId -> stored.prepare(ownerKey, rideId, hash, null, false) }
+        assertFalse(stored.list(ownerKey).any { it.rideId == 7 })
+
+        mount()
+        choosePublicRide()
+        awaitInList("Открыть бронь")
+        compose.onNodeWithText("Открыть бронь").assertIsEnabled().performClick()
+        compose.waitUntil(15_000) { settle(); vm.activeBookingId.value == 42 }
+        assertTrue(requests.any { it.first == "GET /bookings/mine" })
+        assertTrue(requests.none { it.first == "POST /bookings/commands/v1" })
+    }
+
+    @Test fun unavailablePublicLinkOpensExistingBookingWithoutAnotherCreate() {
+        status = "confirmed"
+        bookingExists = true
+        publicLinkUnavailable = true
+        vm.requestPublicRide(7)
+        mount()
+
+        waitForText("Поездка недоступна")
+        waitForText("Открыть бронь")
+        compose.onNodeWithText("Открыть бронь").assertIsDisplayed().assertIsEnabled().performClick()
+        compose.waitUntil(15_000) {
+            compose.mainClock.advanceTimeByFrame()
+            settle()
+            vm.activeBookingId.value == 42
+        }
+        compose.onNodeWithTag("rideLinkFailure").assertDoesNotExist()
+        val passenger = "Bearer ${TripPassAuthorityFixture.jwt(7)}"
+        assertTrue(requests.any { it == ("GET /bookings/mine" to passenger) })
+        assertTrue(requests.any { it.first == "GET /rides/7" })
+        assertTrue(requests.none { it.first == "POST /bookings/commands/v1" })
     }
 
     @Test @Config(qualifiers = "w320dp-h470dp")

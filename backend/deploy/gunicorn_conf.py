@@ -39,8 +39,8 @@ keepalive = 15
 max_requests = 2000
 max_requests_jitter = 200        # разброс, чтобы воркеры не рестартовали разом
 
-# --- Логи в journald (systemd подхватит), формат по вкусу ---
-accesslog = "-"                  # stdout → journalctl -u yuldash-api
+# HTTP-запросы пишет AccessLogMiddleware. Ошибки остаются в журнале systemd.
+accesslog = None
 errorlog = "-"
 loglevel = os.getenv("GUNICORN_LOGLEVEL", "info")
 

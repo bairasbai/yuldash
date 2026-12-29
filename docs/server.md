@@ -26,6 +26,7 @@
   location @api { proxy_pass http://127.0.0.1:8000; + Host/X-Forwarded/Upgrade/Connection; proxy_read_timeout 3600s; }
   ```
   Пути лендинга (`/`,`/safety`,`/_next/*`,...) и API (`/health`,`/rides`,`/reviews`,`/ws/*`,...) НЕ пересекаются → приложение работает без изменений. WebSocket: `map $http_upgrade $connection_upgrade` в `/etc/nginx/conf.d/ws_upgrade.conf`; upgrade-заголовки в `@api`. `wss://yulbash.ru/ws/bookings/{id}` работает.
+  - **Шаблон журнала запросов (§109).** Подключить [формат](../backend/deploy/nginx-yuldash-request-log.conf.example) один раз внутри `http`, до конфигураций сайтов. В HTTP- и HTTPS-блоках `server` Юлдаша использовать `access_log /var/log/nginx/yuldash-access.log yuldash_safe;` вместо прежней записи с полным запросом. При проверке `nginx -t` учесть журнал конечного `location`, включая `@api`, WebSocket и внутренние перенаправления. Убрать дубли с необработанными полями в том же контексте. Формат сохраняет время, идентификатор запроса, статус, размер тела ответа и длительность. Настройку `error_log`, права чтения и внешние сборщики проверяют отдельно. [Документация Nginx](https://nginx.org/en/docs/http/ngx_http_log_module.html).
   - **Заголовки безопасности** (2026-06-28, на все ответы): `Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: geolocation=()/microphone=()/camera=()`. CSP НЕ ставил (риск сломать Метрику/Next inline — добавлять только с тестом). `gzip on` (nginx.conf).
   - **Кэш (ОБНОВЛЕНО 2026-07-03):** `_next/static/` → `immutable` (хеш-имена); **медиа** (`webp|png|jpg|svg|mp4|...`) → `public, max-age=2592000` (30 дней); **HTML** (`location = /` и `location /`) → **`Cache-Control: no-cache`**. Почему HTML no-cache критично: деплой удаляет старые чанки (`rm -rf`) и льёт новые с новыми хешами; если у пользователя закэширован СТАРЫЙ HTML — он тянет удалённые чанки → 404 → JS мёртв → framer не запускает `opacity:0`-элементы → **белый «висящий» экран** (ловили на iPhone 2026-07-03). no-cache заставляет браузер всегда брать свежий HTML → актуальные чанки. Заголовки безопасности повторены в каждом `location` (add_header в location отменяет наследование серверных). Бэкап конфига: `/root/yuldash.nginx.bak.*`.
 - **API публично (HTTPS): `https://yulbash.ru`** (HTTP → 301 на HTTPS). Проверка: `curl https://yulbash.ru/health` → `{"status":"ok","env":"prod"}`.
@@ -192,5 +193,14 @@ add_header Cache-Control "public, max-age=300, stale-while-revalidate=86400" alw
 - Контент обновляется максимум за 5 мин — для лендинга ок.
 
 **Обязательное следствие — накопление чанков при деплое.** Раз HTML кэшируется, старый HTML ещё несколько минут ссылается на чанки прошлой сборки. Если деплой стирает `_next/static` целиком → старый HTML ловит 404 на чанк → белый экран. Поэтому деплой теперь НЕ стирает `_next/static`, а НАКАПЛИВАЕТ (`cp -n` старых чанков в новую сборку) + чистит чанки старше 2 дней. Всё в скрипте **`web/deploy.sh`** — деплоить только им (`bash web/deploy.sh`).
+
+Для запуска `web/deploy.sh` задайте параметры в окружении текущего shell.
+
+- `YULDASH_WEB_DEPLOY_SSH_TARGET` — `пользователь@хост`.
+- `YULDASH_WEB_DEPLOY_SSH_KEY` — абсолютный путь к приватному SSH-ключу.
+- `YULDASH_WEB_DEPLOY_DIR` — абсолютный путь к существующему каталогу лендинга на сервере. Символьные ссылки и завершающий `/` не допускаются.
+- `YULDASH_WEB_HEALTH_URL` — HTTPS-адрес проверяемого сайта, без учётных данных и параметров запроса.
+
+Проверьте, что учётная запись имеет права на согласованный каталог и создание временного каталога рядом. Скрипт готовит новую версию в уникальном временном каталоге и заменяет рабочий каталог. Если замена не удалась, скрипт пытается восстановить предыдущую версию. Если восстановить её не получается, скрипт оставляет копию во временном каталоге и сообщает её путь.
 
 Бэкапы конфига: `/root/yuldash.nginx.bak.*`.

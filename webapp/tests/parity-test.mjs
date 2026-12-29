@@ -167,8 +167,8 @@ const payment = readFileSync(join(ROOT, "webapp/src/screens/PaymentMethodsScreen
 check(
   payment.includes("useActiveTaxiOrder") &&
     payment.includes("queryOrderId || activeOrder?.id") &&
-    payment.includes("setPaymentMethod(orderId, method)"),
-  "экран оплаты сам подхватывает живой заказ и подтверждает смену сервером"
+    payment.includes("useTaxiPaymentChange(orderId,"),
+  "экран оплаты использует общую проверяемую операцию для живого заказа"
 );
 
 const payPicker = readFileSync(join(ROOT, "webapp/src/components/PayMethodPicker.tsx"), "utf8");

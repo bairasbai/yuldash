@@ -22,6 +22,7 @@ import {
   ParcelRouteRow,
   cargoTypeEmoji,
   cargoTypeLabel,
+  isParcelTerminal,
   sizeLabel,
 } from "./parcelForm";
 import { CourierDeliveryProgress } from "./TaxiTripProgress";
@@ -249,9 +250,10 @@ export function CarryParcelCard({
   const ru = lang !== "ba";
   const [goods, setGoods] = useState("");
   const buyBring = p.delivery_type === "buy_bring";
-  const needGoods = buyBring && (p.settlement?.goods_actual_kop ?? 0) <= 0;
   const delivered = p.status === "delivered";
   const returning = p.status === "returning" || p.status === "returned";
+  const showRecipientSettlement = buyBring && !returning && (delivered || !isParcelTerminal(p.status));
+  const needGoods = showRecipientSettlement && (p.settlement?.goods_actual_kop ?? 0) <= 0;
   const showSender =
     (p.status === "accepted" || p.status === "in_transit" || returning) &&
     !!(p.sender_name?.trim() || p.sender_phone?.trim());
@@ -327,7 +329,7 @@ export function CarryParcelCard({
       </div>
 
       {/* Расчёт с получателем (buy_bring) */}
-      {buyBring &&
+      {showRecipientSettlement &&
         (p.settlement && p.settlement.goods_actual_kop > 0 ? (
           <div className="parcel-card__settle">
             <span>{appText("Получатель платит", "Алыусы түләй")}</span>

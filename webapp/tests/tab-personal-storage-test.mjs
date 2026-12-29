@@ -21,6 +21,7 @@ const privateEntries = {
   'yuldash.scroll.rides': '450',
   'yuldash.tripPass.42': '{"boardingCode":"synthetic"}',
   'yuldash.adminResponsePending.epoch-A.19.42': '58',
+  'yuldash.taxi.presence.revocations.epoch-A': '["00000000-0000-4000-8000-000000000001"]',
 };
 function seedPrivate(map) { for (const [key, value] of Object.entries(privateEntries)) map.set(key, value); }
 // Before implementation this is intentionally a no-op: RED proves missing cleanup,

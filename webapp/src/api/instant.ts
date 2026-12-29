@@ -454,8 +454,50 @@ export interface PresenceResult {
   shift_seconds_online: number;
   shift_remaining_sec: number;
 }
-export function sendPresence(lat: number, lng: number): Promise<PresenceResult> {
-  return apiPost<PresenceResult>("/instant/presence", { lat, lng });
+interface PresencePublicationScope {
+  generation: string;
+  signal: AbortSignal;
+  beforePost: () => void;
+}
+
+export function isPresencePublicationId(value: unknown): value is string {
+  return typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
+export async function openPresencePublication(scope: PresencePublicationScope): Promise<string> {
+  const result = await apiPost<{ publication_id: string }>("/instant/presence/publication", {}, {
+    _generation: scope.generation, signal: scope.signal, beforePost: scope.beforePost,
+  });
+  if (!isPresencePublicationId(result?.publication_id)) throw new TypeError("Invalid location publication");
+  return result.publication_id;
+}
+
+export function sendPresence(
+  lat: number, lng: number, publicationId: string, scope: PresencePublicationScope,
+): Promise<PresenceResult> {
+  return apiPost<PresenceResult>("/instant/presence", { lat, lng, publication_id: publicationId }, {
+    _generation: scope.generation, signal: scope.signal, beforePost: scope.beforePost,
+  });
+}
+
+export function recordPresenceShift(lat: number, lng: number, scope: PresencePublicationScope): Promise<PresenceResult> {
+  return apiPost<PresenceResult>("/instant/presence", { lat, lng, shift_only: true }, {
+    _generation: scope.generation, signal: scope.signal, beforePost: scope.beforePost,
+  });
+}
+
+export async function revokePresencePublication(publicationId: string, generation: string): Promise<void> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10000);
+  try {
+    const result = await apiPost<{ ok: boolean }>("/instant/presence/revoke", { publication_id: publicationId }, {
+      _generation: generation, signal: controller.signal,
+    });
+    if (result?.ok !== true) throw new TypeError("Location withdrawal was not confirmed");
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 /** GET /instant/driver/offer — активный оффер для водителя (поллинг-фолбэк к пушу). */
@@ -1141,9 +1183,13 @@ export type PaymentMethod = "cash" | "sbp" | "negotiate";
  */
 export function setPaymentMethod(
   orderId: number,
-  method: PaymentMethod
+  method: PaymentMethod,
+  owner: { generation: string; userId: number },
+  beforePost: () => void,
 ): Promise<{ payment_method: string; changed?: boolean }> {
-  return apiPost(`/instant/orders/${orderId}/payment`, { method });
+  return apiCommand(`/instant/orders/${orderId}/payment`, owner, {
+    method: "POST", body: JSON.stringify({ method }), oneShot: true, beforePost,
+  });
 }
 
 /** Водитель подтверждает, что увидел изменившийся способ расчёта. */

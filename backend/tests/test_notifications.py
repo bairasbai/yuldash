@@ -3,10 +3,17 @@
 Уведомления пишутся в тех же местах, где шлётся push (services.push_notification).
 Тесты фиксируют контракт `/notifications` ({unread, items}) и `/notifications/read`.
 """
-from offer_consent_support import accept_displayed_offer
 from datetime import timedelta
 
+import pytest
+from sqlalchemy import event
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session
+
+from app import services
+from app.db import engine
 from app.models import UserRole
+from offer_consent_support import accept_displayed_offer
 from app.timeutil import utcnow
 
 
@@ -50,6 +57,42 @@ def test_notifications_shape(client, user_factory):
     u = user_factory("EmptyNotif")
     feed = _notes(client, u)
     assert feed == {"unread": 0, "items": []}   # у нового юзера событий нет
+
+
+@pytest.mark.parametrize("guarded", [False, True], ids=["ordinary", "guarded"])
+def test_notification_insert_error_logs_only_the_error_type(client, user_factory, monkeypatch, caplog, guarded):
+    recipient = user_factory("NotificationLogging")
+    marker = "QA_SYNTH_NOTIFICATION_DB_PARAMETER"
+    intercepted = []
+    pushes = []
+
+    def fail_notification_insert(connection, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().lower().startswith("insert into notification ") and marker in str(parameters):
+            intercepted.append(True)
+            raise IntegrityError(statement, parameters, RuntimeError("synthetic write failure"))
+
+    def capture_push(session, user_id, *args, **kwargs):
+        pushes.append(user_id)
+
+    monkeypatch.setattr(services, "_send_notification_push", capture_push)
+    event.listen(engine, "before_cursor_execute", fail_notification_insert)
+    try:
+        with Session(engine) as session:
+            services.push_notification(
+                session, recipient["id"], "safety", "Проверка", "Тикшереү", marker, marker,
+                record_if=(lambda _: True) if guarded else None,
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_notification_insert)
+
+    assert intercepted == [True]
+    assert pushes == ([] if guarded else [recipient["id"]])
+    warning = "[NOTIFY] Guarded write failed" if guarded else "[NOTIFY] db error"
+    records = [record for record in caplog.records if warning in record.getMessage()]
+    assert [record.getMessage() for record in records] == [f"{warning}: IntegrityError"]
+    assert all(marker not in repr(record.args) for record in records)
+    assert marker not in caplog.text
+    assert _notes(client, recipient) == {"unread": 0, "items": []}
 
 
 # ----------------------------- события создают уведомления нужного типа -----------------------------

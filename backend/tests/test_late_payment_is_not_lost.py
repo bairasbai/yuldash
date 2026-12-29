@@ -13,12 +13,14 @@
 для разговора, — и админ предупреждён. Тесты написаны от человека: «заплатил дважды и узнал,
 что деньги вернут», а не «поле равно refund_due».
 """
+import re
+
 import pytest
 from sqlmodel import Session, select
 
 from app.db import engine
 from app.models import (InstantOrder, InstantOrderStatus, Notification, Payment,
-                        SupportTicket, UserRole)
+                        SupportMessage, SupportTicket, UserRole)
 
 
 @pytest.fixture
@@ -67,28 +69,33 @@ def test_оплата_по_старой_ссылке_не_растворяетс
     with Session(engine) as s:
         pay = s.get(Payment, payment_id)
         assert pay.status == "refund_due", "деньги пришли, а следа о долге нет"
+        assert pay.amount_kop == 50_000
         notes = s.exec(select(Notification).where(Notification.user_id == pax["id"])).all()
         tickets = s.exec(select(SupportTicket).where(SupportTicket.user_id == pax["id"])).all()
 
-    assert notes, "человеку не сказали, что с его деньгами"
-    n = notes[-1]
-    assert n.title_ru and n.title_ba and n.title_ru != n.title_ba   # два языка, не склейка
-    assert "500" in n.body_ru
+    assert len(notes) == 1, "у человека должно быть одно уведомление о возврате"
+    n = notes[0]
+    assert (n.title_ru or "").strip() and (n.title_ba or "").strip() and n.title_ru != n.title_ba
+    assert re.search(r"^Оплата 500 ₽(?=\s|$)", n.body_ru or "")
+    assert re.search(r"^500 һумлыҡ(?=\s|$)", n.body_ba or "")
     assert len(tickets) == 1, "нет нити, по которой человек может спросить про возврат"
     assert n.ref_kind == "support" and n.ref_id == tickets[0].id    # тап ведёт в эту нить
-    assert yookassa_says_paid, "админ не узнал, что нужно вернуть деньги"
+    assert len(yookassa_says_paid) == 1
+    assert f"платёж #{payment_id} на 500 ₽" in yookassa_says_paid[0]
 
     # Человек видит тред у себя, и там уже есть объяснение от поддержки.
     thread = client.get(f"/support/tickets/{tickets[0].id}", headers=pax["auth"])
     assert thread.status_code == 200, thread.text
-    msgs = thread.json()["messages"]
-    assert msgs and any("верн" in (m["body"] or "").lower() for m in msgs), msgs
+    message, = thread.json()["messages"]
+    assert re.search(r"\bоплату 500 ₽(?=[\s,]|$)", message["body"])
+    assert "верн" in message["body"].lower()
 
 
 def test_повторный_вебхук_не_плодит_обращения(client, user_factory, yookassa_says_paid):
     """ЮKassa повторяет вебхуки. Второй раз — ни второго тикета, ни второго обещания."""
     pax, _drv, order_id, payment_id = _done_order_with_stale_link(client, user_factory, "pid_late_2")
-    client.post(f"/instant/orders/{order_id}/pay", headers=pax["auth"], json={"method": "cash"})
+    cash = client.post(f"/instant/orders/{order_id}/pay", headers=pax["auth"], json={"method": "cash"})
+    assert cash.status_code == 200 and cash.json()["status"] == "paid"
 
     for _ in range(3):
         assert client.post("/payments/yookassa/webhook",
@@ -98,8 +105,12 @@ def test_повторный_вебхук_не_плодит_обращения(cl
         tickets = s.exec(select(SupportTicket).where(SupportTicket.user_id == pax["id"])).all()
         notes = s.exec(select(Notification).where(Notification.user_id == pax["id"])).all()
         assert s.get(Payment, payment_id).status == "refund_due"
-    assert len(tickets) == 1, "каждый повтор вебхука заводил новое обращение"
+        assert len(tickets) == 1, "каждый повтор вебхука заводил новое обращение"
+        messages = s.exec(select(SupportMessage).where(SupportMessage.ticket_id == tickets[0].id)).all()
+
+    assert len(messages) == 1, "пояснение о возврате продублировалось в поддержке"
     assert len(notes) == 1, "человеку три раза пообещали вернуть одни и те же деньги"
+    assert len(yookassa_says_paid) == 1, "повторы дублируют поручение о возврате администратору"
 
 
 def test_обычная_оплата_картой_по_прежнему_доходит_до_водителя(client, user_factory, yookassa_says_paid):
@@ -133,4 +144,5 @@ def test_вторая_дверь_проверка_статуса_тоже_зам
         assert s.get(Payment, payment_id).status == "refund_due"
         tickets = s.exec(select(SupportTicket).where(SupportTicket.user_id == pax["id"])).all()
     assert len(tickets) == 1
-    assert yookassa_says_paid, "админ не узнал про возврат по второму пути"
+    assert len(yookassa_says_paid) == 1
+    assert f"платёж #{payment_id} на 500 ₽" in yookassa_says_paid[0]

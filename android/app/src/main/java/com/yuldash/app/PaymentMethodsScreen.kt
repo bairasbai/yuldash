@@ -37,9 +37,15 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +56,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.Analytics
+import com.yuldash.app.data.TaxiPaymentChanges
+import com.yuldash.app.data.TaxiPaymentOrder
+import com.yuldash.app.data.TaxiPaymentPhase
+import com.yuldash.app.data.TaxiPaymentState
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.yuldash.app.data.ApiClient
 import androidx.compose.runtime.rememberCoroutineScope
 
@@ -113,34 +126,88 @@ internal fun PaymentMethodsScreen(
     /** Номер идущей поездки (0 = поездки нет). Если она идёт, смена способа уходит на сервер:
      *  про наличные человек вспоминает уже сидя в машине, и водителю об этом сообщат. */
     activeOrderId: Int = 0,
+    navigationScreen: State<Screen> = viewModel<YuldashViewModel>().screen,
 ) {
     // Какой из будущих способов человек попросил. Держим до ухода с экрана: это ответ
     // на его нажатие, а не системное сообщение — исчезать через секунду он не должен.
     var wanted by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    // Что летит на сервер прямо сейчас и что до него не долетело.
-    //
-    // Галочка встаёт ТОЛЬКО после ответа сервера. Раньше она вставала сразу, а отправка
-    // уходила молча: пропал интернет на секунду — пассажир видит «Наличные», водитель
-    // по-прежнему ждёт перевод, и на высадке они спорят. Ровно тот спор, ради которого
-    // экран и делался.
-    var летит by remember { mutableStateOf<String?>(null) }
-    var неДошло by remember { mutableStateOf<String?>(null) }
+    val generation by ApiClient.sessionChanges.collectAsState()
+    val changes = TaxiPaymentChanges.live
+    val states by changes.states.collectAsState()
+    val trip = TaxiNavigationState.currentTrip(generation)?.takeIf { it.orderId == activeOrderId }
+    val order = remember(generation, activeOrderId) { TaxiPaymentOrder(generation, activeOrderId) }
+    val currentRoute by rememberUpdatedState(navigationScreen)
+    val routeActive = currentRoute.value == Screen.PaymentMethods
+    val screen = remember(order, trip, routeActive) { Any() }
+    val scope = key(routeActive) { rememberCoroutineScope() }
+    val currentScreen by rememberUpdatedState(screen)
+    val latestPick by rememberUpdatedState(onPick)
+    var attached by remember(screen) { mutableStateOf(false) }
+    val state = states[order]
+    val phase = state?.phase
+    val uncertain = phase == TaxiPaymentPhase.UNKNOWN || phase == TaxiPaymentPhase.CHECKING
+    val reading = phase == TaxiPaymentPhase.LOADING
+    val checking = phase == TaxiPaymentPhase.CHECKING
+    val sending = state?.requested?.takeIf { phase == TaxiPaymentPhase.SENDING }
+    val confirmedHere = trip != null && state?.confirmedFor === trip
+    fun needsRefresh(value: TaxiPaymentState?): Boolean =
+        trip != null && value?.confirmedFor !== trip &&
+            (value == null || value.phase == TaxiPaymentPhase.READY || value.phase == TaxiPaymentPhase.REJECTED)
 
-    fun выбрать(method: String) {
-        // Поездки нет — сервер про этот выбор ничего не знает, это память на будущий заказ.
+    val refreshNeeded = routeActive && needsRefresh(state)
+    val selectedMethod = if (activeOrderId <= 0) current else state?.confirmed?.takeIf { confirmedHere && !uncertain }
+    val blocked = !routeActive || (activeOrderId > 0 &&
+        (trip == null || refreshNeeded || reading || sending != null || uncertain))
+
+    DisposableEffect(screen) {
+        attached = true
+        onDispose { attached = false }
+    }
+
+    fun isCurrentScreen(): Boolean =
+        attached && currentScreen === screen && currentRoute.value == Screen.PaymentMethods
+
+    fun canUseTrip(): Boolean = isCurrentScreen() && trip != null &&
+        TaxiNavigationState.currentTrip(generation) === trip
+
+    LaunchedEffect(screen, routeActive) {
+        if (trip == null || !canUseTrip()) return@LaunchedEffect
+        changes.refresh(order, trip)
+        // An in-flight command is shared by order id. A replacement publication
+        // waits for it to settle, then reads its own snapshot before showing a selection.
+        changes.states.map { it[order] }.distinctUntilChanged().collect { payment ->
+            if (needsRefresh(payment) && canUseTrip()) changes.refresh(order, trip)
+        }
+    }
+
+    fun rememberConfirmed(method: String?) {
+        if (method == null || !canUseTrip() || trip == null) return
+        TaxiNavigationState.runIfCurrentTrip(trip) {
+            if (isCurrentScreen()) {
+                latestPick(method)
+                Analytics.log("instant_payment_$method")
+            }
+        }
+    }
+
+    fun choose(method: String) {
+        if (!isCurrentScreen() || ApiClient.queueSessionGeneration() != generation) return
         if (activeOrderId <= 0) {
-            onPick(method)
+            latestPick(method)
             return
         }
-        if (летит != null) return
-        неДошло = null
-        летит = method
-        scope.launch {
-            val дошло = ApiClient.setInstantPaymentMethod(activeOrderId, method).isSuccess
-            летит = null
-            if (дошло) onPick(method) else неДошло = method
-        }
+        if (trip == null || !canUseTrip()) return
+        scope.launch { rememberConfirmed(changes.choose(order, trip, method, ::canUseTrip)) }
+    }
+
+    fun verify() {
+        if (trip == null || !canUseTrip()) return
+        scope.launch { rememberConfirmed(changes.verify(order, trip, ::canUseTrip)) }
+    }
+
+    fun refresh() {
+        if (trip == null || !canUseTrip()) return
+        scope.launch { changes.refresh(order, trip) }
     }
 
     Scaffold(
@@ -169,51 +236,70 @@ internal fun PaymentMethodsScreen(
                         method = PayMethods.CASH,
                         subtitle = appText("Отдашь деньги водителю в конце поездки",
                                            "Сәфәр аҙағында аҡсаны йөрөтөүсегә бирәһең"),
-                        selected = current == PayMethods.CASH,
-                        ждёт = летит == PayMethods.CASH,
-                        занято = летит != null,
-                        onClick = { выбрать(PayMethods.CASH) },
+                        selected = selectedMethod == PayMethods.CASH,
+                        ждёт = sending == PayMethods.CASH,
+                        занято = blocked,
+                        onClick = { choose(PayMethods.CASH) },
                     )
                     PayDivider()
                     PayMethodRow(
                         method = PayMethods.SBP,
                         subtitle = appText("Переведёшь на телефон водителя",
                                            "Йөрөтөүсенең телефонына күсерәһең"),
-                        selected = current == PayMethods.SBP,
-                        ждёт = летит == PayMethods.SBP,
-                        занято = летит != null,
-                        onClick = { выбрать(PayMethods.SBP) },
+                        selected = selectedMethod == PayMethods.SBP,
+                        ждёт = sending == PayMethods.SBP,
+                        занято = blocked,
+                        onClick = { choose(PayMethods.SBP) },
                     )
                     PayDivider()
                     PayMethodRow(
                         method = PayMethods.NEGOTIATE,
                         subtitle = appText("Обсудишь с водителем", "Йөрөтөүсе менән һөйләшерһең"),
-                        selected = current == PayMethods.NEGOTIATE,
-                        ждёт = летит == PayMethods.NEGOTIATE,
-                        занято = летит != null,
-                        onClick = { выбрать(PayMethods.NEGOTIATE) },
+                        selected = selectedMethod == PayMethods.NEGOTIATE,
+                        ждёт = sending == PayMethods.NEGOTIATE,
+                        занято = blocked,
+                        onClick = { choose(PayMethods.NEGOTIATE) },
                     )
                 }
             }
 
-            // Не дошло до сервера — значит и до водителя. Молчать тут нельзя: человек
-            // уверен, что предупредил, и на высадке достанет не то. Выбор при этом
-            // остаётся прежним — врать галочкой хуже, чем признать неудачу.
+            if (reading || refreshNeeded) {
+                PayNote(appText("Проверяем заказ…", "Заказды тикшерәбеҙ…"))
+            }
             AnimatedVisibility(
-                visible = неДошло != null,
+                visible = activeOrderId > 0 && (uncertain || phase == TaxiPaymentPhase.REJECTED ||
+                    phase == TaxiPaymentPhase.READ_FAILED || trip == null),
                 enter = fadeIn(tween(CanonMotion.NORMAL)) + expandVertically(),
                 exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(),
             ) {
-                PayFailedRow(
-                    method = неДошло ?: PayMethods.CASH,
-                    onRetry = { неДошло?.let { выбрать(it) } },
-                )
+                when {
+                    uncertain -> PayResultRow(
+                        text = appText(
+                            "Способ оплаты мог измениться. Проверь заказ.",
+                            "Түләү ысулы үҙгәргән булыуы мөмкин. Заказды тикшер.",
+                        ),
+                        checking = checking,
+                        onCheck = ::verify,
+                    )
+                    phase == TaxiPaymentPhase.READ_FAILED -> PayResultRow(
+                        text = appText("Не получилось проверить заказ.", "Заказды тикшереп булманы."),
+                        onCheck = ::refresh,
+                    )
+                    trip == null -> PayResultRow(
+                        text = appText("Открой текущую поездку, чтобы поменять способ оплаты.",
+                            "Түләү ысулын үҙгәртеү өсөн ағымдағы сәфәрҙе ас."),
+                    )
+                    else -> PayResultRow(
+                        text = appText("Не получилось изменить способ оплаты. Выбери способ ещё раз.",
+                            "Түләү ысулын үҙгәртеп булманы. Ысулды тағы бер тапҡыр һайла."),
+                    )
+                }
             }
 
             // Реквизитов до принятия заказа ещё нет: телефон водителя открывается только
             // после того, как он взял заказ. Промолчать здесь — значит выглядеть забывчивым.
             AnimatedVisibility(
-                visible = current == PayMethods.SBP,
+                visible = selectedMethod == PayMethods.SBP,
                 enter = fadeIn(tween(CanonMotion.NORMAL)) + expandVertically(),
                 exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(),
             ) {
@@ -379,49 +465,31 @@ private fun PayMethodRow(
     }
 }
 
-/**
- * «Водителю не сказали» — с кнопкой «Повторить».
- *
- * Красная, но не пугающая: ничего не сломалось и деньги никуда не делись. Просто
- * договорённость не долетела, и пока не долетит — водитель считает по-старому.
- */
 @Composable
-private fun PayFailedRow(method: String, onRetry: () -> Unit) {
-    Surface(color = CanonDangerBg, shape = CanonCardShape, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(CanonSpace.md),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    appText("Водитель об этом не знает", "Йөрөтөүсе быны белмәй"),
-                    style = CanonBodyStrong, color = CanonRed,
-                )
-                Text(
-                    appText(
-                        "«${PayMethods.title(method)}» не дошло до сервера. Он ждёт прежнего расчёта.",
-                        "«${PayMethods.title(method)}» серверға барып етмәне. Ул элекке иҫәпләшеүҙе көтә.",
-                    ),
-                    style = CanonCaption, color = CanonMutedStrong,
-                    maxLines = 3, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(CanonSpace.sm))
-            Surface(
-                onClick = onRetry,
-                color = CanonSurface,
-                shape = CanonItemShape,
-            ) {
-                Row(
-                    Modifier.heightIn(min = 48.dp)
-                        .padding(horizontal = CanonSpace.md),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(CanonSpace.xs),
+private fun PayResultRow(text: String, checking: Boolean = false, onCheck: (() -> Unit)? = null) {
+    Surface(color = CanonWarnBg, shape = CanonCardShape, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+            Text(text, style = CanonCaption, color = CanonText)
+            if (onCheck != null) {
+                Surface(
+                    onClick = onCheck,
+                    enabled = !checking,
+                    color = CanonSurface,
+                    shape = CanonItemShape,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null,
-                         tint = CanonText, modifier = Modifier.size(18.dp))
-                    Text(appText("Повторить", "Ҡабатларға"),
-                         style = CanonBodyStrong, color = CanonText)
+                    Row(
+                        Modifier.heightIn(min = 48.dp).padding(horizontal = CanonSpace.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(CanonSpace.xs),
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, tint = CanonText, modifier = Modifier.size(18.dp))
+                        Text(
+                            if (checking) appText("Проверяем заказ…", "Заказды тикшерәбеҙ…")
+                            else appText("Проверить способ оплаты", "Түләү ысулын тикшерергә"),
+                            style = CanonBodyStrong, color = CanonText,
+                        )
+                    }
                 }
             }
         }

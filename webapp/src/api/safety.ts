@@ -76,7 +76,7 @@ async function sendSafetyIntent<T>(path: string, body: Record<string, unknown>, 
       const event = await apiPost<T>(path, outgoing, {
         idempotencyKey: intent.key,
         _generation: owner,
-        beforePost: scope === "sos" ? checkBody : undefined,
+        beforePost: checkBody,
       });
       acknowledgeSosIntent(intent, scope);
       return event;
@@ -351,6 +351,32 @@ export function roadsideHelpOrder(orderId: number, where: StuckWhere): Promise<R
 }
 
 /** Застрял с посылкой. Отправителю уходит уведомление: его вещь не движется. */
-export function roadsideHelpParcel(parcelId: number, where: StuckWhere): Promise<RoadsideResult> {
-  return apiPost<RoadsideResult>(`/parcels/${parcelId}/stuck`, stuckBody(where));
+export async function roadsideHelpParcel(parcelId: number, where: StuckWhere,
+  opts: { _generation?: string; readWhere?: () => StuckWhere } = {}): Promise<RoadsideResult> {
+  const path = `/parcels/${parcelId}/stuck`;
+  const generation = opts._generation ?? getSessionGeneration();
+  const readWhere = opts.readWhere;
+  if (!readWhere) {
+    return apiPost<RoadsideResult>(path, stuckBody(where), { _generation: generation });
+  }
+  const { lat, lng, note } = where;
+  const postWithoutPoint = () => apiPost<RoadsideResult>(path, stuckBody({ note }), {
+    _generation: generation,
+    beforePost: () => { readWhere(); },
+  });
+  if (lat == null || lng == null) return postWithoutPoint();
+
+  const pointChanged = Symbol();
+  try {
+    return await apiPost<RoadsideResult>(path, stuckBody(where), {
+      _generation: generation,
+      beforePost: () => {
+        const fresh = readWhere();
+        if (fresh.lat !== lat || fresh.lng !== lng) throw pointChanged;
+      },
+    });
+  } catch (error) {
+    if (error !== pointChanged) throw error;
+    return postWithoutPoint();
+  }
 }

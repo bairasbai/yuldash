@@ -18,7 +18,9 @@ import json
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Callable, Optional
+from uuid import UUID, uuid4
 
+from redis.exceptions import RedisError, WatchError
 from sqlalchemy import case, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import aliased
@@ -87,49 +89,135 @@ def _redis():
     return _cache_client()
 
 
-def presence_heartbeat(driver_id: int, lat: float, lng: float) -> bool:
-    """Водитель «на линии» шлёт координаты (~раз в 10-15с). Пишем в GEO + ключ-heartbeat с TTL.
-    Пропал heartbeat → TTL сам чистит, водитель становится невидим. Без Redis — no-op (False).
-    Анти-фрод (B8-3): телепорт (скорость > 200 км/ч от прошлой точки) → точку НЕ публикуем,
-    только копим счётчик подозрительности (3+/час → флаг админу). Запрос не роняем."""
+_PRESENCE_WRITE_ATTEMPTS = 3
+# Redis GEO uses the Web Mercator latitude range.
+_REDIS_GEO_MAX_LATITUDE = 85.05112878
+
+
+def _publication_key(driver_id: int, publication_id: UUID) -> str:
+    return f"presence:publication:{driver_id}:{publication_id}"
+
+
+def _publication_ttl_sec() -> int:
+    # A live publisher can miss one heartbeat window before asking for a new permit.
+    return settings.presence_ttl_sec * 2
+
+
+def _presence_unavailable():
+    return herr(503, "Геопозиция временно недоступна. Попробуй ещё раз.",
+                "Геопозиция ваҡытлыса эшләмәй. Яңынан тырышып ҡара.")
+
+
+def open_presence_publication(driver_id: int) -> UUID:
+    publication_id = uuid4()
+    r = _redis()
+    try:
+        if r is not None and r.set(_publication_key(driver_id, publication_id), "1",
+                                   ex=_publication_ttl_sec(), nx=True):
+            return publication_id
+    except RedisError:
+        pass
+    raise _presence_unavailable()
+
+
+def revoke_presence_publication(driver_id: int, publication_id: UUID) -> None:
+    """Запретить следующие пинги публикации и удалить точку, пока она её владелец."""
     r = _redis()
     if r is None:
-        return False
+        raise _presence_unavailable()
+    permit = _publication_key(driver_id, publication_id)
+    heartbeat = f"presence:hb:{driver_id}"
+    last_owner = f"presence:owner:{driver_id}"
+    source = str(publication_id)
+    try:
+        for _ in range(_PRESENCE_WRITE_ATTEMPTS):
+            try:
+                with r.pipeline() as pipe:
+                    pipe.watch(heartbeat, last_owner)
+                    # GEO живёт дольше видимого heartbeat и сохраняет своего владельца.
+                    current_owner = pipe.get(heartbeat) or pipe.get(last_owner)
+                    pipe.multi()
+                    pipe.delete(permit)
+                    if current_owner in (source, source.encode()):
+                        pipe.zrem(PRESENCE_KEY, f"driver:{driver_id}")
+                        pipe.delete(heartbeat, f"presence:prev:{driver_id}", last_owner)
+                    pipe.execute()
+                    return
+            except WatchError:
+                continue
+    except RedisError:
+        pass
+    raise _presence_unavailable()
+
+
+def _require_presence_publication(r, permit: str) -> None:
+    if r.exists(permit) == 0:
+        raise herr(409, "Разрешение на показ геопозиции истекло.",
+                   "Геопозицияны күрһәтеү рөхсәтенең ваҡыты сыҡты.",
+                   code="presence_publication_expired")
+
+
+def presence_heartbeat(driver_id: int, lat: float, lng: float, publication_id: UUID | None = None) -> bool:
+    """Опубликовать точку и TTL-признак одним снимком; legacy-клиент пишет прежнюю метку "1"."""
+    r = _redis()
+    permit = None if publication_id is None else _publication_key(driver_id, publication_id)
+    source = "1" if publication_id is None else str(publication_id)
+    heartbeat = f"presence:hb:{driver_id}"
+    last_owner = f"presence:owner:{driver_id}"
+    prev = f"presence:prev:{driver_id}"
+    member = f"driver:{driver_id}"
     from . import antifraud as af   # локальный импорт — без циклов на старте
-    if not af.teleport_filter(r, driver_id, lat, lng):
-        return False   # GPS-спуфинг/телепорт: точка игнорируется, водитель не двигается в GEO
-    try:
-        _remember_track_point(r, driver_id)
-        r.geoadd(PRESENCE_KEY, (lng, lat, f"driver:{driver_id}"))
-        r.set(f"presence:hb:{driver_id}", "1", ex=settings.presence_ttl_sec)
-        return True
-    except Exception:  # noqa: BLE001 — presence не должен ронять запрос
-        return False
 
-
-def _remember_track_point(r, driver_id: int) -> None:
-    """Запомнить, где водитель был МИНУТУ назад (для признака «едет в эту сторону»).
-
-    Почему не «прошлый пинг». Пинги идут раз в 10–15 секунд: на скорости 40 км/ч между ними
-    150 метров — это на уровне погрешности GPS, и признак получался бы случайным. Поэтому
-    точку обновляем не чаще раза в `pickup_enroute_window_sec`: сравнение идёт с позицией
-    минутной давности, где движение уже видно уверенно.
-
-    Якорь анти-фрода (`af:pt:`) для этого не годится: он переписывается каждым пингом и всегда
-    равен текущей позиции — разница выходила бы нулевой всегда.
-    """
-    key = f"presence:prev:{driver_id}"
-    window = max(int(settings.pickup_enroute_window_sec), 1)
-    try:
-        ttl = r.ttl(key)
-        # ttl > 0 и точка ещё «свежая» → окно не закрылось, ничего не трогаем.
-        if ttl is not None and ttl > window:
-            return
-        pos = driver_position(driver_id)
-        if pos is not None:
-            r.set(key, f"{pos[0]},{pos[1]}", ex=window * 2)
-    except Exception:  # noqa: BLE001 — след для скидки не должен ронять heartbeat
-        return
+    checked_antifraud = False
+    if r is not None:
+        try:
+            for _ in range(_PRESENCE_WRITE_ATTEMPTS):
+                try:
+                    with r.pipeline() as pipe:
+                        watched = (heartbeat,) if permit is None else (heartbeat, permit)
+                        pipe.watch(*watched)
+                        if permit is not None:
+                            _require_presence_publication(pipe, permit)
+                        # GEOADD за пределами диапазона невалиден, а EXEC не откатывает команды.
+                        if abs(lat) > _REDIS_GEO_MAX_LATITUDE:
+                            return False
+                        # При повторе транзакции один запрос учитывается антифродом один раз.
+                        if not checked_antifraud:
+                            if not af.teleport_filter(r, driver_id, lat, lng):
+                                return False
+                            checked_antifraud = True
+                        same_source = pipe.get(heartbeat) in (source, source.encode())
+                        window = max(int(settings.pickup_enroute_window_sec), 1)
+                        # До конца окна сохраняем минутный след. Без свежего hb не берём старый GEO.
+                        position = None
+                        if same_source and pipe.ttl(prev) <= window:
+                            position = pipe.geopos(PRESENCE_KEY, member)
+                        pipe.multi()
+                        pipe.geoadd(PRESENCE_KEY, (lng, lat, member))
+                        pipe.set(heartbeat, source, ex=settings.presence_ttl_sec)
+                        if not same_source:
+                            pipe.delete(prev)
+                        elif position and position[0]:
+                            old_lng, old_lat = position[0]
+                            pipe.set(prev, f"{old_lat},{old_lng}", ex=window * 2)
+                        if permit is None:
+                            pipe.delete(last_owner)
+                        else:
+                            pipe.set(last_owner, source)
+                            pipe.expire(permit, _publication_ttl_sec())
+                        pipe.execute()
+                        return True
+                except WatchError:
+                    continue
+        except RedisError:
+            pass
+        if permit is not None:
+            try:
+                # Последний EXEC мог проиграть отзыву. Подтверждённый отзыв не учитываем в смене.
+                _require_presence_publication(r, permit)
+            except RedisError:
+                pass
+    return False
 
 
 def _read_presence_heartbeat(r, driver_id: int) -> Optional[bool]:
@@ -146,14 +234,37 @@ def presence_alive(r, driver_id: int) -> bool:
     return _read_presence_heartbeat(r, driver_id) is True
 
 
+def clean_stale_presence(r, driver_id: int, *, dry_run: bool) -> bool:
+    """Удалить только подтверждённо протухшую точку вместе с её владельцем и следом."""
+    if dry_run:
+        return _read_presence_heartbeat(r, driver_id) is False
+    heartbeat = f"presence:hb:{driver_id}"
+    owner = f"presence:owner:{driver_id}"
+    try:
+        with r.pipeline() as pipe:
+            pipe.watch(heartbeat, owner)
+            if pipe.exists(heartbeat) != 0:
+                return False
+            pipe.multi()
+            pipe.zrem(PRESENCE_KEY, f"driver:{driver_id}")
+            pipe.delete(owner, f"presence:prev:{driver_id}")
+            removed, _ = pipe.execute()
+            return removed == 1
+    except RedisError:
+        return False
+
+
 def presence_offline(driver_id: int) -> None:
     """Убрать водителя из presence (снял тумблер «на линии» / завершил смену)."""
     r = _redis()
     if r is None:
         return
     try:
-        r.zrem(PRESENCE_KEY, f"driver:{driver_id}")
-        r.delete(f"presence:hb:{driver_id}", f"presence:prev:{driver_id}")
+        with r.pipeline() as pipe:
+            pipe.zrem(PRESENCE_KEY, f"driver:{driver_id}")
+            pipe.delete(f"presence:hb:{driver_id}", f"presence:prev:{driver_id}",
+                        f"presence:owner:{driver_id}")
+            pipe.execute()
     except Exception:  # noqa: BLE001
         pass
 
@@ -518,7 +629,7 @@ def demand_zones(session: Session, city: Optional[str] = None,
         key = (round(lat, DEMAND_GRID_DIGITS), round(lng, DEMAND_GRID_DIGITS))
         buckets[key] = buckets.get(key, 0) + 1
     # Где сейчас сам водитель — чтобы подписать зоны расстоянием (см. ниже).
-    водитель_тут = driver_position(driver_id) if driver_id else None
+    водитель_тут = driver_position(driver_id, require_heartbeat=True) if driver_id else None
     zones = []
     if buckets:
         max_req = max(buckets.values())
@@ -2183,23 +2294,25 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
     order.distance_km = round(driven_km, 2)
     order.early_finish_reason = reason
     _clear_pending_destination(order)
+    # Оплата доступна сразу после завершения. Сохраняем цену и скидку вместе.
+    if (order.promo_discount_kop or 0) > 0:
+        order.promo_discount_kop = promo_ride.cap_for_price(
+            order.promo_discount_kop, promo_ride.discountable_rub(order),
+        )
     session.add(order)
     session.commit()
-    session.refresh(order)
-    # Цена по факту может оказаться ниже обещанной — потолок скидки по промокоду чиним ТОЛЬКО
-    # вниз ДО расчёта долга по комиссии (аудит leaf-1.3, B-2): вызывающий эндпоинт зовёт
-    # `debt.accrue_for_order` сразу следующей строкой, и там считает именно это поле.
-    promo_ride.reclamp(session, order)
     session.refresh(order)
 
     ru, ba = EARLY_FINISH_TEXT[reason]
     if order.passenger_id:
+        rubles, kopecks = divmod(promo_ride.payable_kop(order), 100)
+        amount = f"{rubles},{kopecks:02d}" if kopecks else str(rubles)
         push_notification(
             session, order.passenger_id, "ride",
             "Поездка завершена раньше", "Сәфәр иртәрәк тамамланды",
-            f"Дальше не поехали: {ru}. К оплате {order.price_final} ₽ за проеденное — "
+            f"Дальше не поехали: {ru}. К оплате {amount} ₽ за проеденное — "
             "вызови новую машину, адрес уже подставлен.",
-            f"Артабан барманыҡ: {ba}. Үтелгән юл өсөн {order.price_final} һум — "
+            f"Артабан барманыҡ: {ba}. Үтелгән юл өсөн {amount} һум — "
             "яңы машина саҡыр, адрес ҡуйылған.",
             ref_kind="instant", ref_id=order.id,
         )
@@ -2815,6 +2928,12 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     — водитель отменяет с reason="no_show" (пассажир не вышел, тайминг честно выдержан)
       → no_show=true + cancel_fee_kop = подача; это страйк пассажира;
     — обычная отмена водителем штрафа пассажиру НЕ даёт."""
+    candidate = session.get(InstantOrder, order_id, populate_existing=True)
+    if candidate is None:
+        raise herr(404, "Заказ не найден", "Заказ табылманы")
+    _guard_owns(candidate, actor, user_id)
+    # Тот же порядок, что при списании скидки: пассажир, право на скидку, заказ.
+    promo_ride.lock_for_order_change(session, candidate.passenger_id)
     order = session.exec(
         select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
         .execution_options(populate_existing=True)
@@ -2837,7 +2956,9 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     in_wait_queue = (actor == Actor.passenger and order.status == S.expired
                      and order.wait_until is not None)
     if order.status in TERMINAL and not in_wait_queue:
-        return order   # уже терминальный — idempotent
+        if promo_ride.release_locked(session, order):
+            session.commit()
+        return order
     allowed = PASSENGER_CANCELLABLE if actor == Actor.passenger else DRIVER_CANCELLABLE
     if order.status not in allowed and not in_wait_queue:
         raise herr(409, "Сейчас отменить нельзя", "Хәҙер кире алып булмай")
@@ -2887,12 +3008,9 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
                      no_show=bool(values.get("no_show"))):
         # Никто не должен увидеть промежуточную отмену и считать заказ закрытым.
         return _reassign_after_driver_cancel(session, order_id, бросивший)
+    promo_ride.release_locked(session, order)
     session.commit()
     _cleanup_tried(order_id)
-    fresh = session.get(InstantOrder, order_id)
-    # Поездки не было → скидка по промокоду возвращается пассажиру. Один код даётся на всю жизнь
-    # аккаунта, и сжечь его из-за того, что водитель не приехал, было бы нечестно.
-    promo_ride.release(session, fresh)
     fresh = session.get(InstantOrder, order_id)
     _notify_cancel(session, fresh, actor)
     return fresh

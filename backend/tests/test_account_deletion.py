@@ -23,6 +23,7 @@ from app.account import delete_user_account
 from app.chat_receipt_models import ChatMessageReceipt
 from app.db import engine
 from app.models import SQLModel, User, UserRole
+from app.parcel_reassignment import ParcelCourierRelease, reassigned_service_price
 from app.rideshare_bank_models import (
     RideshareBankApproval, RideshareBankCheckout, RideshareBankOperation, RideshareBankRecipientSetup,
 )
@@ -148,6 +149,12 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
         parcel = M.ParcelDelivery(sender_id=uid, from_city="A", to_city="B", courier_id=oid)
         s.add(parcel); s.commit(); s.refresh(parcel)
         s.add(M.Rating(parcel_id=parcel.id, rater_id=oid, ratee_id=uid, stars=5))
+        owned_parcel_id = parcel.id
+        s.add(ParcelCourierRelease(
+            parcel_id=owned_parcel_id, courier_id=oid, source="courier", released_at=utcnow(),
+            service_price_kop=9000, pickup_fee_kop=600, pickup_km=1.0,
+            waiting_sender_kop=0, waiting_receiver_kop=0,
+        ))
         # Сообщения по посылке: моё И курьера. Второе — ключевое: оно держит FK на посылку,
         # но по sender_id не ловится, поэтому без явного гарда по parcel_id удаление аккаунта
         # падало бы на Postgres (посылка удаляется, сообщение курьера на неё ещё ссылается).
@@ -198,6 +205,23 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
         # Чужой спор, решённый удаляемым как админом → должен ОСТАТЬСЯ, но resolved_by → NULL.
         other2 = M.User(phone=f"{phone}-o2", name="Other2", verified=True)
         s.add(other2); s.commit(); s.refresh(other2)
+        shared_parcel = M.ParcelDelivery(
+            sender_id=oid, from_city="A", to_city="B", courier_id=other2.id,
+            delivery_type="courier", status="accepted", delivery_price_kop=14000,
+            pickup_fee_kop=320, waiting_sender_kop=150,
+        )
+        s.add(shared_parcel)
+        s.flush()
+        shared_parcel_id = shared_parcel.id
+        current_courier_id = other2.id
+        previous_courier = ParcelCourierRelease(
+            parcel_id=shared_parcel_id, courier_id=uid, source="courier", released_at=utcnow(),
+            service_price_kop=11000, pickup_fee_kop=2400, pickup_km=3.0,
+            waiting_sender_kop=600, waiting_receiver_kop=0,
+        )
+        s.add(previous_courier)
+        s.flush()
+        previous_courier_release_id = previous_courier.id
         foreign_inc = M.Incident(reporter_id=oid, respondent_id=other2.id, type="rude",
                                  status="resolved", resolved_by=uid)
         s.add(foreign_inc); s.commit(); s.refresh(foreign_inc)
@@ -353,6 +377,18 @@ def test_delete_account_leaves_no_residual_anywhere(client, user_factory):
     with Session(engine) as s:
         assert s.get(User, uid) is None                 # аккаунт удалён
         assert s.get(User, oid) is not None             # чужой пользователь цел
+        assert s.exec(select(ParcelCourierRelease).where(
+            ParcelCourierRelease.parcel_id == owned_parcel_id,
+        )).first() is None
+        shared_parcel = s.get(M.ParcelDelivery, shared_parcel_id)
+        assert shared_parcel is not None
+        assert (shared_parcel.courier_id, shared_parcel.delivery_price_kop) == (current_courier_id, 14000)
+        assert (shared_parcel.pickup_fee_kop, shared_parcel.waiting_sender_kop) == (320, 150)
+        assert reassigned_service_price(s, shared_parcel) == 11000
+        previous_courier = s.get(ParcelCourierRelease, previous_courier_release_id)
+        assert previous_courier is not None
+        assert previous_courier.courier_id is None
+        assert (previous_courier.pickup_fee_kop, previous_courier.waiting_sender_kop) == (2400, 600)
         retained = s.get(DetourReviewFollowup, detour_review_id)
         assert retained is not None and retained.responsible_id is None and retained.handoff_to_id is None
         assert s.get(RideCodriverInvitation, owned_invitation_id) is None

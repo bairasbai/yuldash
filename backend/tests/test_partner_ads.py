@@ -2,10 +2,13 @@
 
 Ключевое — IDOR: партнёр А не видит объявления партнёра Б.
 """
-from sqlmodel import Session
+from datetime import timedelta
+
+import pytest
+from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import Ad, UserRole
+from app.models import Ad, Payment, UserRole
 
 
 def _make_ad(owner_id, title="Моя реклама", status="draft", package="city"):
@@ -201,3 +204,265 @@ def test_ad_pay_others_404(client, user_factory):
     b = user_factory()
     ad = client.post("/ads", headers=a["auth"], json={"title": "Чужое", "package": "city"}).json()
     assert client.post(f"/ads/{ad['id']}/pay", headers=b["auth"]).status_code == 404
+
+
+
+def _approved_placement(client, owner, admin, cities="Уфа"):
+    created = client.post("/ads", headers=owner["auth"], json={
+        "title": "Синтетическое объявление", "package": "city", "cities": cities,
+    })
+    assert created.status_code == 200, created.text
+    ad_id = int(created.json()["id"])
+    assert client.post(f"/ads/{ad_id}/submit", headers=owner["auth"]).status_code == 200
+    approve = client.post(f"/admin/ads/{ad_id}/approve", headers=admin["auth"], json={"erid": "2RuXm7T1z5k"})
+    assert approve.status_code == 200, approve.text
+    return ad_id
+
+
+def _request_placement_invoice(client, owner, admin, ad_id, renewal):
+    if renewal:
+        first = client.post(f"/ads/{ad_id}/pay", headers=owner["auth"])
+        assert first.status_code == 200, first.text
+        paid = client.post(f"/admin/payments/{first.json()['payment_id']}/confirm", headers=admin["auth"])
+        assert paid.status_code == 200, paid.text
+    action = "renew" if renewal else "pay"
+    response = client.post(f"/ads/{ad_id}/{action}", headers=owner["auth"])
+    assert response.status_code == 200, response.text
+    return action, response.json()
+
+
+@pytest.mark.parametrize("renewal", [False, True])
+def test_issued_ad_invoice_holds_quote_until_manual_rejection(client, user_factory, monkeypatch, renewal):
+    from app.routers import ads
+
+    notices = []
+    monkeypatch.setattr(ads, "notify_admin_telegram", lambda text, **kwargs: notices.append(text))
+    AD_PACKAGES = ads.AD_PACKAGES
+    monkeypatch.setitem(AD_PACKAGES, "city", dict(AD_PACKAGES["city"], amount_kop=18150))
+    owner, admin = user_factory(), user_factory(role=UserRole.admin)
+    ad_id = _approved_placement(client, owner, admin, "Уфа,Казань")
+    assert any("· 181,50 ₽\n" in text for text in notices)
+    action, invoice = _request_placement_invoice(client, owner, admin, ad_id, renewal)
+    assert invoice["amount_kop"] == 18150
+    assert "Сумма: 181,50 ₽\n" in notices[-1]
+    assert client.post(f"/ads/{ad_id}/{action}", headers=owner["auth"]).json() == invoice
+    assert client.post(f"/admin/ads/{ad_id}/reject", headers=admin["auth"], json={"reason": "Текст"}).status_code == 200
+
+    different_package = client.post(f"/ads/{ad_id}", headers=owner["auth"], json={
+        "title": "Другой", "package": "route", "cities": "Уфа",
+    })
+    assert different_package.status_code == 409
+    assert different_package.json()["detail"]["code"] == "ad_invoice_pending"
+    new_catalog = dict(AD_PACKAGES["city"], period_days=90, placements="tripDetails", amount_kop=700)
+    monkeypatch.setitem(AD_PACKAGES, "city", new_catalog)
+    same_package = client.post(f"/ads/{ad_id}", headers=owner["auth"], json={
+        "title": "Текст уточнён", "package": "city", "cities": "Уфа, Казань",
+    })
+    assert same_package.status_code == 200, same_package.text
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        assert (ad.title, ad.budget_kop, ad.period_days, ad.placements) == (
+            "Текст уточнён", invoice["amount_kop"], 30, "nearby,profile",
+        )
+        assert ad.cities == "Уфа,Казань"
+        assert session.get(Payment, invoice["payment_id"]).status == "pending"
+
+    cancelled = client.post(f"/admin/payments/{invoice['payment_id']}/reject", headers=admin["auth"])
+    assert cancelled.json()["status"] == "canceled"
+    updated = client.post(f"/ads/{ad_id}", headers=owner["auth"], json={"package": "route"})
+    assert updated.status_code == 200, updated.text
+    assert client.post(f"/ads/{ad_id}/submit", headers=owner["auth"]).status_code == 200
+    assert client.post(f"/admin/ads/{ad_id}/approve", headers=admin["auth"], json={}).status_code == 200
+    next_invoice = client.post(f"/ads/{ad_id}/{action}", headers=owner["auth"])
+    assert next_invoice.status_code == 200, next_invoice.text
+    assert next_invoice.json()["payment_id"] != invoice["payment_id"]
+    assert next_invoice.json()["amount_kop"] == AD_PACKAGES["route"]["amount_kop"]
+
+
+@pytest.mark.parametrize("renewal", [False, True])
+@pytest.mark.parametrize("legacy_conflict", ["amount_changed", "extra_pending"])
+def test_legacy_ad_invoice_conflict_stays_pending_for_reconciliation(
+        client, user_factory, renewal, legacy_conflict):
+    owner, admin = user_factory(), user_factory(role=UserRole.admin)
+    ad_id = _approved_placement(client, owner, admin)
+    action, invoice = _request_placement_invoice(client, owner, admin, ad_id, renewal)
+    payment_id = invoice["payment_id"]
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        before = (ad.starts_at, ad.ends_at)
+        if legacy_conflict == "amount_changed":
+            ad.budget_kop += 1
+        else:
+            old_tier = "renew" if renewal else ""
+            session.add(Payment(ad_id=ad_id, user_id=owner["id"], purpose="ad", tier=old_tier,
+                                amount_kop=invoice["amount_kop"]))
+        session.commit()
+
+    repeat = client.post(f"/ads/{ad_id}/{action}", headers=owner["auth"])
+    assert repeat.status_code == 409
+    assert repeat.json()["detail"]["code"] == "ad_invoice_pending"
+    confirm = client.post(f"/admin/payments/{payment_id}/confirm", headers=admin["auth"])
+    assert confirm.status_code == 409
+    assert confirm.json()["detail"]["code"] == "ad_invoice_conflict"
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        assert (ad.starts_at, ad.ends_at) == before
+        pending = session.exec(select(Payment).where(
+            Payment.ad_id == ad_id, Payment.purpose == "ad", Payment.status == "pending",
+        )).all()
+        assert len(pending) == (2 if legacy_conflict == "extra_pending" else 1)
+        assert any(payment.id == payment_id and payment.settled_at is None for payment in pending)
+
+
+def test_admin_ad_content_edit_without_terms_preserves_renewal(client, user_factory):
+    owner, admin = user_factory(), user_factory(role=UserRole.admin)
+    ad_id = _approved_placement(client, owner, admin, "Уфа, Казань")
+    _, invoice = _request_placement_invoice(client, owner, admin, ad_id, renewal=True)
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        before = (ad.starts_at, ad.ends_at, ad.period_days, ad.placements, ad.cities)
+    change = client.post(f"/admin/ads/{ad_id}", headers=admin["auth"], json={"placements": "tripDetails"})
+    assert change.status_code == 409
+    for fields in ({}, {"cities": "Уфа,Казань", "placements": "nearby, profile"}):
+        content = client.post(f"/admin/ads/{ad_id}", headers=admin["auth"], json={
+            "title": "Уточнённое название", "erid": "2RuXm7T1z5k", **fields,
+        })
+        assert content.status_code == 200, content.text
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        assert (ad.starts_at, ad.ends_at, ad.period_days, ad.placements, ad.cities) == before
+        assert session.get(Payment, invoice["payment_id"]).status == "pending"
+
+
+@pytest.mark.parametrize("approval_channel", ["http", "telegram"])
+def test_readvertisement_approval_never_consumes_paid_remaining_days(
+        client, user_factory, monkeypatch, approval_channel):
+    owner, admin = user_factory(), user_factory(role=UserRole.admin)
+    ad_id = _approved_placement(client, owner, admin)
+    _, invoice = _request_placement_invoice(client, owner, admin, ad_id, renewal=True)
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        before = (ad.starts_at, ad.ends_at, ad.period_days)
+
+    def approve():
+        if approval_channel == "telegram":
+            from test_tg_admin_payment_buttons_tell_the_truth import _нажать
+
+            assert any("Одобрена реклама" in t for t in _нажать(monkeypatch, "ad:ok", ad_id))
+        else:
+            response = client.post(f"/admin/ads/{ad_id}/approve", headers=admin["auth"], json={})
+            assert response.status_code == 200, response.text
+
+    approve()
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        assert (ad.starts_at, ad.ends_at) == before[:2]
+    payment = client.post(f"/admin/payments/{invoice['payment_id']}/confirm", headers=admin["auth"])
+    assert payment.status_code == 200, payment.text
+    approve()
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        assert (ad.starts_at, ad.ends_at) == (before[0], before[1] + timedelta(days=before[2]))
+
+
+def test_confirmation_does_not_publish_ad_awaiting_new_moderation(client, user_factory):
+    owner, admin = user_factory(), user_factory(role=UserRole.admin)
+    ad_id = _approved_placement(client, owner, admin)
+    _, invoice = _request_placement_invoice(client, owner, admin, ad_id, renewal=False)
+    assert client.post(f"/admin/ads/{ad_id}/reject", headers=admin["auth"], json={"reason": "Текст"}).status_code == 200
+    assert client.post(f"/ads/{ad_id}", headers=owner["auth"], json={"title": "Текст уточнён", "package": "city"}).status_code == 200
+    assert client.post(f"/ads/{ad_id}/submit", headers=owner["auth"]).status_code == 200
+
+    confirm = client.post(f"/admin/payments/{invoice['payment_id']}/confirm", headers=admin["auth"])
+    assert confirm.status_code == 200, confirm.text
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        assert ad.status == "pending_review"
+        paid_until = ad.ends_at
+        assert session.get(Payment, invoice["payment_id"]).status == "succeeded"
+    assert client.post(f"/admin/ads/{ad_id}/approve", headers=admin["auth"], json={}).status_code == 200
+    with Session(engine) as session:
+        assert session.get(Ad, ad_id).ends_at == paid_until
+
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+@pytest.mark.parametrize("case", ["issue_before_edit", "confirm_before_approval", "approval_before_confirm"])
+def test_ad_quote_and_paid_period_are_serialized(client, user_factory, monkeypatch, case):
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from time import monotonic, sleep
+
+    from fastapi import HTTPException
+    from sqlalchemy import text
+
+    from app.models import User
+    from app.routers import ads, payments
+
+    monkeypatch.setattr(ads, "notify_admin_telegram", lambda *a, **kw: None)
+    monkeypatch.setattr(ads, "notify_ad_decision", lambda *a, **kw: None)
+    monkeypatch.setattr(payments, "_tell_about_payment", lambda *a, **kw: None)
+    owner, admin = user_factory(), user_factory(role=UserRole.admin)
+    ad_id = _approved_placement(client, owner, admin)
+    if case == "issue_before_edit":
+        def issue(session):
+            return ads.ad_pay(ad_id, session.get(User, owner["id"]), session)["payment_id"]
+
+        def edit(session):
+            with pytest.raises(HTTPException) as conflict:
+                ads.admin_update_ad(ad_id, ads.AdIn(placements="tripDetails"), session.get(User, admin["id"]), session)
+            return conflict.value.detail["code"]
+
+        first_action, second_action = issue, edit
+    else:
+        _, invoice = _request_placement_invoice(client, owner, admin, ad_id, renewal=True)
+
+        def confirm(session):
+            return payments.confirm_manual_payment(session, invoice["payment_id"])[0]
+
+        def approve(session):
+            return ads.admin_approve_ad(ad_id, ads.AdApproveIn(), session.get(User, admin["id"]), session).status
+
+        first_action, second_action = ((confirm, approve) if case == "confirm_before_approval"
+                                       else (approve, confirm))
+    started = Queue(maxsize=1)
+
+    def second_request():
+        with Session(engine) as session:
+            session.execute(text("SET LOCAL lock_timeout = '8s'"))
+            started.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            return second_action(session)
+
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as first, Session(engine) as observer:
+        ad = first.get(Ad, ad_id, with_for_update=True, populate_existing=True)
+        starts_at, ends_at, days = ad.starts_at, ad.ends_at, ad.period_days
+        first_pid = first.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        second = pool.submit(second_request)
+        try:
+            second_pid = started.get(timeout=5)
+            deadline = monotonic() + 5
+            while monotonic() < deadline:
+                blockers = observer.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": second_pid}).scalar_one()
+                if first_pid in blockers:
+                    break
+                assert not second.done()
+                sleep(0.02)
+            else:
+                pytest.fail("The second action did not wait for the held ad row")
+            first_result = first_action(first)
+            second_result = second.result(timeout=10)
+        finally:
+            first.rollback()
+
+    with Session(engine) as session:
+        ad = session.get(Ad, ad_id)
+        assert ad.placements == "nearby,profile"
+        assert ad.starts_at == starts_at
+        if case == "issue_before_edit":
+            assert second_result == "ad_invoice_pending"
+            assert session.get(Payment, first_result).status == "pending"
+            assert ad.ends_at == ends_at
+        else:
+            assert {first_result, second_result} == {"active", "confirmed"}
+            assert session.get(Payment, invoice["payment_id"]).status == "succeeded"
+            assert ad.ends_at == ends_at + timedelta(days=days)

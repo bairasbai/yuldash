@@ -48,7 +48,7 @@ class TaxiIncomingOfferInstrumentedTest {
                 InstantOfferOverlay(
                     order = previewOffer(),
                     onAccept = {},
-                    onDecline = {},
+                    onExpire = {},
                     onSkipTap = {},
                 )
             }
@@ -91,7 +91,7 @@ class TaxiIncomingOfferInstrumentedTest {
                         InstantOfferOverlay(
                             order = order,
                             onAccept = { acceptedOrder = order.id; offered.value = null },
-                            onDecline = { offered.value = null },
+                            onExpire = { offered.value = null },
                             onSkipTap = { offered.value = null },
                             mapContent = { Box(it) },
                             aboveSheet = true,
@@ -128,7 +128,7 @@ class TaxiIncomingOfferInstrumentedTest {
                 LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.3f),
             ) {
                 YuldashTheme(darkTheme = dark) {
-                    InstantOfferOverlay(order = offer, onAccept = {}, onDecline = {}, onSkipTap = {})
+                    InstantOfferOverlay(order = offer, onAccept = {}, onExpire = {}, onSkipTap = {})
                 }
             }
         }

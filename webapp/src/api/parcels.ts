@@ -53,7 +53,24 @@ export interface ParcelSettlement {
 }
 
 /** Заявка на доставку (сериализация _parcel_base + приватные поля по ролям). */
+export interface ParcelCourierExpense {
+  courier_id: number | null;
+  pickup_fee_kop: number;
+  waiting_sender_kop: number;
+  waiting_receiver_kop: number;
+  open_waiting_kop?: number | null;
+}
+
+export interface ParcelCourierExpenseReview {
+  released: Array<ParcelCourierExpense & { id: number }>;
+  current: ParcelCourierExpense | null;
+}
+
 export interface Parcel {
+  // Эти сведения есть только в списке админки.
+  courier_expense_review?: ParcelCourierExpenseReview;
+  can_release_courier?: boolean;
+  courier_service_price_kop?: number | null;
   id: number;
   sender_id: number;
   courier_id: number | null;
@@ -409,6 +426,7 @@ export interface ParcelReceipt {
   delivered_at: string;
   returned_at: string;
   delivery_price_kop: number;
+  quoted_delivery_price_kop?: number | null;
   goods_kop: number;
   total_kop: number;
   /** Сколько отправитель возвращает курьеру за товар, купленный на свои. */

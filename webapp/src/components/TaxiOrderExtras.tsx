@@ -19,6 +19,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
 import { geocode } from "../api/discovery";
+import { priceLabel } from "../utils/format";
 import { IconPin } from "./Icons";
 
 /** Опции салона. Коды совпадают с backend/app/car_class.py. */
@@ -48,11 +49,16 @@ export interface OrderStop {
 export function TaxiOptions({
   selected,
   prices,
+  estimating,
+  canAdd,
+  busy,
   onToggle,
 }: {
   selected: string[];
-  /** code → ₽, из `option_catalog` сервера. Пусто = цена ещё не пришла. */
-  prices?: Record<string, number>;
+  prices: ReadonlyMap<string, number> | null;
+  estimating: boolean;
+  canAdd: boolean;
+  busy: boolean;
   onToggle: (code: string) => void;
 }) {
   const { appText, lang } = useLang();
@@ -69,29 +75,48 @@ export function TaxiOptions({
     );
   }
 
+  const codes = new Set([
+    ...TAXI_OPTIONS.filter(({ code }) => prices?.has(code)).map(({ code }) => code),
+    ...selected,
+  ]);
   return (
     <div className="act-card">
       <div className="act-card__title">{appText("Что нужно в салоне", "Салонда нимә кәрәк")}</div>
       <p className="act-card__text">
         {appText(
-          "Отметь честно: машину без нужного оборудования к тебе просто не отправят. Кресло и багаж платные, доступность и зарядка — бесплатно.",
-          "Дөрөҫ билдәлә: кәрәкле йыһазһыҙ машинаны һиңә ебәрмәйҙәр. Ултырғыс менән багаж түләүле, доступность һәм зарядка — бушлай."
+          "Отметь, что нужно в салоне. Подберём машину с нужным оборудованием.",
+          "Салонда нимә кәрәклеген билдәлә. Кәрәкле йыһазлы машина һайларбыҙ."
         )}
       </p>
+      {estimating ? (
+        <p className="act-card__text" role="status">
+          {appText("Уточняем цены опций…", "Өҫтәмә мөмкинлектәрҙең хаҡын асыҡлайбыҙ…")}
+        </p>
+      ) : !codes.size && (
+        <p className="act-card__text" role="status">
+          {appText("Опции сейчас недоступны.", "Өҫтәмә мөмкинлектәр әлегә юҡ.")}
+        </p>
+      )}
       <div className="chips">
-        {TAXI_OPTIONS.map((o) => {
-          const on = selected.includes(o.code);
-          const price = prices?.[o.code] ?? 0;
+        {Array.from(codes, (code) => {
+          const option = TAXI_OPTIONS.find((item) => item.code === code);
+          const on = selected.includes(code);
+          const price = prices?.get(code);
+          const label = option ? `${option.emoji} ${appText(option.ru, option.ba)}`
+            : appText("Сохранённая опция", "Һаҡланған өҫтәмә мөмкинлек");
+          const priceText = price === undefined
+            ? appText("Цена недоступна", "Хаҡы билдәһеҙ")
+            : price === 0 ? appText("Бесплатно", "Бушлай") : priceLabel(price, ru);
           return (
             <button
-              key={o.code}
+              key={code}
               type="button"
               className={"chip" + (on ? " chip--on" : "")}
               aria-pressed={on}
-              onClick={() => onToggle(o.code)}
+              disabled={busy || (!on && !canAdd)}
+              onClick={() => onToggle(code)}
             >
-              {o.emoji} {appText(o.ru, o.ba)}
-              {price > 0 ? (ru ? ` · ${price} ₽` : ` · ${price} һум`) : ""}
+              {label} · {priceText}
             </button>
           );
         })}

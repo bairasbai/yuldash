@@ -167,7 +167,7 @@ def test_close_and_rotate_share_the_user_lock(client, user_factory, monkeypatch,
     def invoke(operation):
         with Session(engine) as session:
             session.info["operation"] = operation
-            session.execute(text("SET lock_timeout = '5s'"))
+            session.execute(text("SET LOCAL lock_timeout = '5s'"))
             pid = session.execute(text("SELECT pg_backend_pid()")).scalar_one()
             if operation == "close":
                 return pid, security.revoke_auth_session(session, original_pair["logout_token"])
@@ -383,7 +383,7 @@ def test_waiting_global_logout_rechecks_closed_origin_session(client, user_facto
     def execute(kind):
         with Session(engine) as session:
             session.info["kind"] = kind
-            session.execute(text("SET lock_timeout = '5s'"))
+            session.execute(text("SET LOCAL lock_timeout = '5s'"))
             if kind == "scoped":
                 assert security.revoke_auth_session(session, old["logout_token"])
             else:
