@@ -6,18 +6,25 @@ internal object MeetingPointApi {
     suspend fun propose(
         bookingId: Int, kind: String, point: MeetingPointInput, baseVersion: Int, proposalId: String?,
         owner: Long, detourFallback: String?,
-    ): Result<JSONObject> = ApiClient.authorized(
-        "POST", "/bookings/$bookingId/meeting-point",
-        JSONObject()
-            .put("kind", kind)
-            .put("point", if (point.clear) JSONObject().put("clear", true) else point.toJson())
-            .put("base_version", baseVersion)
-            .apply {
-                if (proposalId != null) put("proposal_id", proposalId)
-                if (detourFallback != null) put("detour_fallback", detourFallback)
-            },
-        owner, oneShot = detourFallback != null, retryOnNetwork = detourFallback == null,
-    )
+    ): Result<JSONObject> {
+        val pointBody = when {
+            point.clear -> JSONObject().put("clear", true)
+            point.coordinatesValid -> point.toJson()
+            else -> return Result.failure(IllegalArgumentException())
+        }
+        return ApiClient.authorized(
+            "POST", "/bookings/$bookingId/meeting-point",
+            JSONObject()
+                .put("kind", kind)
+                .put("point", pointBody)
+                .put("base_version", baseVersion)
+                .apply {
+                    if (proposalId != null) put("proposal_id", proposalId)
+                    if (detourFallback != null) put("detour_fallback", detourFallback)
+                },
+            owner, oneShot = detourFallback != null, retryOnNetwork = detourFallback == null,
+        )
+    }
 
     suspend fun answer(
         bookingId: Int, proposalId: String, baseVersion: Int, accept: Boolean, owner: Long, detourProposal: Boolean,

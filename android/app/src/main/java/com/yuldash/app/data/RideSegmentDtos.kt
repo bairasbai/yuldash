@@ -31,7 +31,7 @@ internal fun JSONObject.toSegmentExtras() = SegmentExtras(
     seatsBooked = if (isNull("seats_booked")) null else optInt("seats_booked"),
     stopPrices = optJSONArray("stop_prices")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->
-            arr.optJSONObject(i)?.let { StopPriceDto(stop = it.optString("stop"), price = it.optInt("price")) }
+            arr.optJSONObject(i)?.let { StopPriceDto(stop = it.stopName().orEmpty(), price = it.optInt("price")) }
         }
     } ?: emptyList(),
     segmentPrice = if (isNull("segment_price")) null else optInt("segment_price"),
@@ -41,10 +41,15 @@ internal fun JSONObject.toSegmentExtras() = SegmentExtras(
 internal fun JSONObject.toStopHints(): List<StopHintDto> =
     optJSONArray("stops")?.let { arr ->
         (0 until arr.length()).mapNotNull { i ->
-            arr.optJSONObject(i)?.let { s ->
-                StopHintDto(stop = s.optString("stop"),
-                            distanceKm = if (s.isNull("distance_km")) null else s.optDouble("distance_km"),
-                            avg = s.optInt("avg"), count = s.optInt("count"))
-            }
+            val stop = arr.optJSONObject(i) ?: return@mapNotNull null
+            val name = stop.stopName() ?: return@mapNotNull null
+            StopHintDto(
+                stop = name,
+                distanceKm = stop.optDouble("distance_km").takeIf { it.isFinite() && it >= 0.0 },
+                avg = stop.optInt("avg"),
+                count = stop.optInt("count"),
+            )
         }
     } ?: emptyList()
+
+private fun JSONObject.stopName(): String? = optNullableString("stop")?.takeIf { opt("stop") is String }

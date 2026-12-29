@@ -59,6 +59,9 @@ internal suspend fun submitDisplayedBooking(
         val body = roadwayPin.quote.bookingBody(rideId, seats, payMethod, frontSeat, expectedBookingMode, expectedCodriverVersion)
         return BookingCommandApi.book(rideId, body, generation, recovery.slot?.key, recovery.retry, onPrepared, canSend = canSend)
     }
+    if (meeting?.coordinatesValid == false || alighting?.coordinatesValid == false) {
+        return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Rejected, rejectionCode = "meeting_point_bad"))
+    }
     if (baggageSurcharge != null) {
         val shown = baggageSurcharge.terms
         if (!canSend() || childRestraintMode != null && childRestraintMode != BookingChildRestraintMode.NotNeeded) {

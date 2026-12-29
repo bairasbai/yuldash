@@ -84,6 +84,8 @@ internal fun DriverBookingDto.applyBoardingResult(result: BoardingResult, nowEla
 /** Бронь глазами водителя. */
 internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null): DriverBookingDto {
     val status = o.optString("status")
+    val meet = o.readBookingPin("meet_lat", "meet_lng")
+    val alight = o.readBookingPin("alight_lat", "alight_lng")
     return DriverBookingDto(
         bookingId = o.optInt("booking_id"),
         noShowWaitSec = o.optInt("no_show_wait_sec").coerceAtLeast(0),
@@ -92,7 +94,7 @@ internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null
         },
         passengerName = o.optString("passenger_name"),
         traveler = parsePrivateBookingTraveler(o, startedElapsedMs),
-        passengerRating = if (o.isNull("passenger_rating")) null else o.optDouble("passenger_rating"),
+        passengerRating = o.optDouble("passenger_rating").takeIf { it in 1.0..5.0 },
         route = o.optString("route"),
         status = status,
         childRestraintMode = readBookingChildRestraint(o, status),
@@ -118,12 +120,12 @@ internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null
         rideId = o.optInt("ride_id"),
         seats = o.optInt("seats"),
         price = o.optInt("price"),
-        meetLat = if (o.isNull("meet_lat")) null else o.optDouble("meet_lat"),
-        meetLng = if (o.isNull("meet_lng")) null else o.optDouble("meet_lng"),
+        meetLat = meet?.first,
+        meetLng = meet?.second,
         meetNote = o.optString("meet_note"),
         meetLandmarkRu = o.optString("meet_landmark_ru"), meetLandmarkBa = o.optString("meet_landmark_ba"),
-        alightLat = if (o.isNull("alight_lat")) null else o.optDouble("alight_lat"),
-        alightLng = if (o.isNull("alight_lng")) null else o.optDouble("alight_lng"),
+        alightLat = alight?.first,
+        alightLng = alight?.second,
         alightNote = o.optString("alight_note"),
         alightLandmarkRu = o.optString("alight_landmark_ru"), alightLandmarkBa = o.optString("alight_landmark_ba"),
         meetingPointSet = o.optBoolean("meeting_point_set"),
@@ -133,4 +135,10 @@ internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null
         pausedMeetingPoints = o.readDetourSides("paused_points"),
         completedContactDeadlineElapsedMs = if (status == "done") parseCompletedContactDeadline(o, startedElapsedMs) else null,
     )
+}
+
+private fun JSONObject.readBookingPin(latKey: String, lngKey: String): Pair<Double, Double>? {
+    val lat = optDouble(latKey)
+    val lng = optDouble(lngKey)
+    return if (isValidMeetingPin(lat, lng)) lat to lng else null
 }

@@ -1,9 +1,11 @@
 package com.yuldash.app
 
+import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.MeetingPointInput
 import com.yuldash.app.data.MeetingPointInputSaver
 import com.yuldash.app.data.decodeMeetingPoint
 import com.yuldash.app.data.encodeMeetingPoint
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,6 +21,40 @@ import org.junit.Test
  * сейвер состояния восстанавливает точку после смерти процесса.
  */
 class MeetingPointTest {
+    @Test
+    fun saverRejectsPartialAndInvalidGeographicPoints() {
+        assertEquals("0", encodeMeetingPoint(MeetingPointInput(lat = Double.POSITIVE_INFINITY, lng = 58.6)))
+        assertEquals("0", encodeMeetingPoint(MeetingPointInput(lat = 52.0, note = "ворота")))
+        assertNull(decodeMeetingPoint("""1{"lat":52.0,"note":"ворота"}"""))
+        assertNull(decodeMeetingPoint("""1{"lat":52.0,"lng":181.0,"lid":7}"""))
+        assertNull(decodeMeetingPoint("""1{"lat":0.0,"lng":0.0}"""))
+        val anchored = MeetingPointInput(lat = 52.0, lng = 58.6, note = "ворота", landmarkId = 7)
+        assertEquals(anchored, decodeMeetingPoint(encodeMeetingPoint(anchored)))
+    }
+
+    @Test
+    fun invalidBookingPointFailsBeforePreparingTheSubmission() = runBlocking {
+        val ride = Ride(id = "7", from = "Сибай", to = "Акъяр", time = "", driver = "Водитель", car = "",
+            price = 500, seats = 3, rating = 5.0, verified = true, boosted = false)
+        val recovery = BookingRecoveryState(42)
+        var prepared = false
+        val result = submitDisplayedBooking(
+            ride = ride, rideId = 7, generation = 42, recovery = recovery, original = null,
+            seats = 1, payMethod = "negotiate", payAmount = null, minor = false, guardianName = "",
+            guardianPhone = "", frontSeat = false, pickupStop = null, dropoffStop = null,
+            meeting = MeetingPointInput(lat = Double.NaN, lng = 58.6), alighting = null, travelerName = null,
+            largeBaggage = false, routeDetour = false, boardingAssistance = false, baggageSeats = 0,
+            expectedBookingMode = null, baggageSurcharge = null, roadwayPin = null, canSend = { true },
+            onPrepared = { _, _ -> prepared = true },
+        )
+        val error = result.exceptionOrNull() as CommandIntent.Failure
+        assertEquals(CommandIntent.Problem.Rejected, error.problem)
+        assertEquals("meeting_point_bad", error.rejectionCode)
+        recovery.failed(error)
+        assertTrue(recovery.canSubmit)
+        assertFalse(prepared)
+    }
+
 
     @Test
     fun `пустая точка — пустое тело и isEmpty`() {

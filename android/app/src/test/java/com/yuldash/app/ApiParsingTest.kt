@@ -58,6 +58,8 @@ import com.yuldash.app.data.parseResponseDto
 import com.yuldash.app.data.parseReviewItem
 import com.yuldash.app.data.toRequestNearDto
 import com.yuldash.app.data.toRideDto
+import com.yuldash.app.data.toSegmentExtras
+import com.yuldash.app.data.toStopHints
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -67,6 +69,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ApiParsingTest {
+    @Test
+    fun driverBookingOnlyExposesValidRatingAndCompletePoints() {
+        val malformed = parseDriverBookingDto(JSONObject("""{
+            "passenger_rating":"not-a-rating","meet_lat":"Infinity","meet_lng":58.6,
+            "alight_lat":91.0,"alight_lng":58.7
+        }"""))
+        assertNull(malformed.passengerRating)
+        assertNull(malformed.meetLat)
+        assertNull(malformed.meetLng)
+        assertNull(malformed.alightLat)
+        assertNull(malformed.alightLng)
+        assertNull(parseDriverBookingDto(JSONObject("""{"passenger_rating":5.1}""")).passengerRating)
+        assertNull(parseDriverBookingDto(JSONObject("""{"meet_lat":52.0}""")).meetLat)
+
+        val valid = parseDriverBookingDto(JSONObject("""{
+            "passenger_rating":4.7,"meet_lat":90.0,"meet_lng":-180.0,"alight_lat":-90.0,"alight_lng":180.0
+        }"""))
+        assertEquals(4.7, valid.passengerRating!!, 0.0)
+        assertEquals(90.0, valid.meetLat!!, 0.0)
+        assertEquals(-180.0, valid.meetLng!!, 0.0)
+        assertEquals(-90.0, valid.alightLat!!, 0.0)
+        assertEquals(180.0, valid.alightLng!!, 0.0)
+    }
+
+    @Test
+    fun segmentStopNamesDoNotChangePriceOrderAndInvalidDistancesStayAbsent() {
+        val payload = JSONObject("""{
+            "stop_prices":[{"stop":null,"price":410},{"stop":"Сибай","price":520}],
+            "stops":[{"stop":null,"distance_km":2.0},{"stop":" ","distance_km":5.0},
+                     {"stop":"Сибай","distance_km":"Infinity","avg":112,"count":3},
+                     {"stop":"Акъяр","distance_km":0.0}]
+        }""")
+        val prices = payload.toSegmentExtras().stopPrices
+        assertEquals(listOf("", "Сибай"), prices.map { it.stop })
+        assertEquals(listOf(410, 520), prices.map { it.price })
+
+        val hints = payload.toStopHints()
+        assertEquals(listOf("Сибай", "Акъяр"), hints.map { it.stop })
+        assertNull(hints[0].distanceKm)
+        assertEquals(112, hints[0].avg)
+        assertEquals(3, hints[0].count)
+        assertEquals(0.0, hints[1].distanceKm!!, 0.0)
+    }
+
 
     @Test
     fun parseMessageDto_readsTextMessageFlagsAndSender() {
