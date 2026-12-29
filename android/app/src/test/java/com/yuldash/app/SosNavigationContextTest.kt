@@ -10,6 +10,9 @@ import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.Outbox
+import com.yuldash.app.data.TripPassStore
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
@@ -40,7 +43,7 @@ class SosNavigationContextTest {
         context.getSharedPreferences("yuldash_prefs", Context.MODE_PRIVATE)
             .edit().putBoolean("onboarding_completed", false).commit()
         ApiClient.resetForTest()
-        NavSignals.openSosForOrder.value = 0
+        NavSignals.openSosForOrder.value = null
         NavSignals.openSosWithNote.value = null
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -68,12 +71,51 @@ class SosNavigationContextTest {
     @After fun cleanup() {
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
-        NavSignals.openSosForOrder.value = 0
+        NavSignals.openSosForOrder.value = null
         NavSignals.openSosWithNote.value = null
         owner.viewModelStore.clear()
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
         server.shutdown()
+    }
+
+    @Test fun queuedTaxiSosDoesNotFollowLogoutOrRelogin() {
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                YuldashTheme { YuldashApp() }
+            }
+        }
+        val previous = NavSignals.TaxiSos(42, ApiClient.queueSessionGeneration())
+        compose.runOnIdle {
+            NavSignals.openSosForOrder.value = previous
+            ApiClient.logout()
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(isRoot()).fetchSemanticsNodes()
+            NavSignals.openSosForOrder.value == null && TripPassStore.ensureResetCommitted() &&
+                Outbox.ensureResetCommitted() && OfflineTripSnapshots.ensureResetCommitted()
+        }
+        compose.runOnIdle {
+            assertNotEquals(Screen.Sos, vm.screen.value)
+            assertFalse(ApiClient.isLoggedIn())
+            ApiClient.saveToken("local-sos-context-next-account")
+            assertTrue(ApiClient.isLoggedIn())
+            NavSignals.openSosForOrder.value = previous
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(isRoot()).fetchSemanticsNodes()
+            NavSignals.openSosForOrder.value == null
+        }
+        compose.runOnIdle {
+            assertNotEquals(Screen.Sos, vm.screen.value)
+            assertTrue(sent.isEmpty())
+            NavSignals.openSosForOrder.value = NavSignals.TaxiSos(43, ApiClient.queueSessionGeneration())
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(isRoot()).fetchSemanticsNodes()
+            vm.screen.value == Screen.Sos && NavSignals.openSosForOrder.value == null
+        }
+        assertTrue(sent.isEmpty())
     }
 
     @Test fun taxiSosDoesNotReuseThePreviousCourierNote() {
@@ -94,10 +136,10 @@ class SosNavigationContextTest {
             vm.screen.value = Screen.Notifications
         }
         compose.waitForIdle()
-        compose.runOnIdle { NavSignals.openSosForOrder.value = 42 }
+        compose.runOnIdle { NavSignals.openSosForOrder.value = NavSignals.TaxiSos(42, ApiClient.queueSessionGeneration()) }
         compose.waitUntil(10_000) {
             compose.onAllNodes(isRoot()).fetchSemanticsNodes()
-            vm.screen.value == Screen.Sos && NavSignals.openSosForOrder.value == 0
+            vm.screen.value == Screen.Sos && NavSignals.openSosForOrder.value == null
         }
         val sendButton = hasText("Сообщить поддержке") and hasClickAction()
         compose.onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(sendButton)

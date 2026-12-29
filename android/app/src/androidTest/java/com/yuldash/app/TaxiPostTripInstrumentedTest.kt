@@ -2,15 +2,20 @@ package com.yuldash.app
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.InstantReceiptDto
+import com.yuldash.app.ui.theme.YuldashTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -66,6 +71,33 @@ class TaxiPostTripInstrumentedTest {
         holdIfRequested()
     }
 
+    @Test
+    fun savedRatingAllowsLeavingTheCompletedTripInBothLanguagesAndThemes() {
+        val appearance = mutableStateOf(AppLanguage.Ru to false)
+        val order = previewOrder().copy(myStars = 4, canRate = false)
+        var exits = 0
+        composeRule.setContent {
+            val (language, dark) = appearance.value
+            CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                YuldashTheme(darkTheme = dark) {
+                    TaxiPassengerCompletedScreen(
+                        order = order,
+                        onClose = {}, onNewOrder = { exits++ }, onOpenReceipt = {}, onOpenChat = {},
+                        rateOrder = { _, _, _ -> error("The saved rating must not trigger a write") },
+                    )
+                }
+            }
+        }
+        for (language in AppLanguage.entries) for (dark in listOf(false, true)) {
+            composeRule.runOnIdle { appearance.value = language to dark }
+            val ru = language == AppLanguage.Ru
+            composeRule.onNodeWithText(if (ru) "4 звезды" else "4 йондоҙ").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText(if (ru) "Отправить оценку" else "Баһаны ебәреү").assertDoesNotExist()
+            composeRule.onNodeWithText(if (ru) "Готово" else "Әҙер").performScrollTo().assertIsDisplayed().performClick()
+        }
+        composeRule.runOnIdle { assertEquals(4, exits) }
+    }
+
     private fun holdIfRequested() {
         val holdMs = InstrumentationRegistry.getArguments()
             .getString("holdMs")
@@ -114,6 +146,7 @@ class TaxiPostTripInstrumentedTest {
         driverPhone = "+7 927 000-00-00",
         passengerName = "Александр",
         passengerPhone = "+7 927 111-11-11",
+        canRate = true,
         driverTrips = 312,
         driverFrom = "Баймак",
         driverPlate = "А123ВС 02",

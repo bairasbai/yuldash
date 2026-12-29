@@ -134,7 +134,11 @@ def _resolve_share(session: Session, token: str) -> TripShare:
     share = session.exec(select(TripShare).where(TripShare.token == token)).first()
     if not share:
         raise herr(404, "Ссылка не найдена", "Һылтанма табылманы")
-    if share.expires_at and share.expires_at < utcnow():   # ссылка «сгорела» по TTL — гео не отдаём
+    deadline, now = share.expires_at, utcnow()
+    expired = (deadline is None or deadline <= now) if share.order_id is not None else (
+        deadline is not None and deadline < now
+    )
+    if expired:
         raise herr(404, "Ссылка не найдена", "Һылтанма табылманы")
     return share
 
@@ -142,7 +146,7 @@ def _resolve_share(session: Session, token: str) -> TripShare:
 def _shared_taxi_order(session: Session, share: TripShare) -> InstantOrder:
     order = session.exec(select(InstantOrder).join(TripShare, TripShare.order_id == InstantOrder.id).where(
         TripShare.id == share.id, TripShare.token == share.token,
-        (TripShare.expires_at.is_(None)) | (TripShare.expires_at >= utcnow()),
+        TripShare.expires_at > utcnow(),
     ).execution_options(populate_existing=True)).first()
     if not order:
         raise herr(404, "Ссылка не найдена", "Һылтанма табылманы")

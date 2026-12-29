@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import com.yuldash.app.data.ApiClient
@@ -238,16 +239,21 @@ internal fun PassengerModeHome(
                         onReturnPlanSupport = onReturnPlanSupport,
                         onSeasonalPublish = onSeasonalPublish,
                     ) }
-                    RideMode.Taxi -> InstantOrderScreen(
-                        onBack = { selectMode(RideMode.Pooling) },   // «назад» из встроенного такси → к попутке
-                        onLoginRequired = onInstantLogin,
-                        embedded = true,
-                        onTaxiOnboarding = onTaxiOnboarding,
-                        onOpenScheduled = onOpenScheduled,
-                        onSavedPlaces = onSavedPlaces,
-                        payMethod = payMethod,
-                        onOpenPayments = onOpenPayments,
-                    )
+                    RideMode.Taxi -> {
+                        val ownsScreen = LocalTaxiCompletionActive.current
+                        CompositionLocalProvider(LocalTaxiCompletionActive provides { id -> mode == RideMode.Taxi && ownsScreen(id) }) {
+                            InstantOrderScreen(
+                                onBack = { selectMode(RideMode.Pooling) },
+                                onLoginRequired = onInstantLogin,
+                                embedded = true,
+                                onTaxiOnboarding = onTaxiOnboarding,
+                                onOpenScheduled = onOpenScheduled,
+                                onSavedPlaces = onSavedPlaces,
+                                payMethod = payMethod,
+                                onOpenPayments = onOpenPayments,
+                            )
+                        }
+                    }
                     // Курьер: раньше «Посылки» лежали 9-м пунктом профиля — до отправки было 9–11 касаний.
                     // Теперь это равноправный режим хаба: два касания от старта приложения.
                     // Пока посылки и курьеры не запущены (волна 1 — только попутки), вкладка

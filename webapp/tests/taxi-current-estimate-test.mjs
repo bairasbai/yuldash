@@ -37,8 +37,8 @@ async function run(lang, scenario) {
       mocks: {
         "/i18n/lang": langMock(lang),
         "/useTaxiNearbyMap": "export const useTaxiNearbyMap = () => [];",
-        "/api/client": "export const ApiError = globalThis.__taxiQuote.ApiError; export const getSessionGeneration = () => 1;",
-        "react-router-dom": "export const useNavigate = () => () => {};",
+        "/api/client": "export const ApiError = globalThis.__taxiQuote.ApiError; export const getSessionGeneration = () => 1, getAccountSession = () => null;",
+        "react-router-dom": "export const useNavigate = () => () => {}, useLocation = () => ({});",
         "/components/PayMethodPicker": `
           export default "PayMethodPicker";
           export const rememberedPayMethod = () => "cash";
@@ -55,7 +55,7 @@ async function run(lang, scenario) {
           export const fetchNearbyDrivers = async () => ({ drivers: [] });
           export const ACTIVE_PASSENGER_STATUSES = [];
           export const fetchTaxiAvailability = unexpected, fetchMyOrders = unexpected,
-            fetchInstantOrder = unexpected, cancelInstantOrder = unexpected, isUnlocked = unexpected,
+            fetchInstantOrder = unexpected, isPassengerOrderSnapshot = unexpected, cancelInstantOrder = unexpected, isUnlocked = unexpected,
             fetchAlternatives = unexpected, addAlternative = unexpected;
           function unexpected() { throw new Error("Unexpected taxi API"); }
         `,
@@ -198,11 +198,11 @@ await checks.test("Восстановление без точки подачи �
         export const ACTIVE_PASSENGER_STATUSES = [], fetchTaxiAvailability = unexpected, instantEstimate = unexpected,
           createInstantOrder = unexpected, pendingTaxiAttempt = unexpected, acknowledgeTaxiAttempt = unexpected,
           createScheduledOrder = unexpected, fetchNearbyDrivers = unexpected, fetchMyOrders = unexpected,
-          fetchInstantOrder = unexpected, cancelInstantOrder = unexpected, addAlternative = unexpected;
+          fetchInstantOrder = unexpected, isPassengerOrderSnapshot = unexpected, cancelInstantOrder = unexpected, addAlternative = unexpected;
         export class TaxiAttemptUnknown extends Error {}
         function unexpected() { throw new Error("Unexpected taxi API"); }
       `,
-      "react-router-dom": "export const useNavigate = () => () => {};",
+      "react-router-dom": "export const useNavigate = () => () => {}, useLocation = () => ({});",
       "/components/usePassengerCancellation": "export const usePassengerCancellation = ({ enabled }) => ({ open: () => enabled, busy:false });",
     },
   });

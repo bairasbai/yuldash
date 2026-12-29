@@ -179,7 +179,7 @@ def _my_profile(session: Session, user_id: int) -> Optional[CourierProfile]:
     return session.exec(select(CourierProfile).where(CourierProfile.user_id == user_id)).first()
 
 
-def _guard_courier_debt(session: Session, courier_id: int) -> None:
+def _guard_courier_debt(session: Session, courier_id: int, *, settle_wallet: bool = True) -> None:
     """Неоплаченная комиссия ≥ порога → новых заказов не берём.
 
     У такси такая блокировка была с самого начала, у курьера — не было ВООБЩЕ: можно было
@@ -189,7 +189,8 @@ def _guard_courier_debt(session: Session, courier_id: int) -> None:
     """
     # Сначала зачёт (волна 216): снимать человека с работы за долг, который его же деньги
     # в кошельке покрывают, — то же самое, что отобрать заработок за свои деньги.
-    settle_courier_commission_from_wallet(session, courier_id)
+    if settle_wallet:
+        settle_courier_commission_from_wallet(session, courier_id)
     owed = _commission_owed_kop(session, courier_id)
     if owed < settings.courier_debt_block_threshold_kop:
         return

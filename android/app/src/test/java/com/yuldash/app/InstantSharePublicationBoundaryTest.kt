@@ -68,7 +68,7 @@ class InstantSharePublicationBoundaryTest : ShareHelpBoundaryHarness() {
     private fun visible(s: String) = compose.onAllNodesWithText(s).fetchSemanticsNodes().isNotEmpty()
     private fun response(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
     private fun order() = """{"id":91,"status":"onboard","role":"passenger","driver_name":"$driver","driver_car":"Машина","driver_plate":"ТЕСТ","from_text":"Пункт А","to_text":"Пункт Б","price_estimate":250,"payment_method":"cash"}"""
-    private fun row() = """{"id":501,"order_id":91,"contact_id":7,"token":"${if (fresh) "fresh-publication" else "old-publication"}"}"""
+    private fun row() = """{"id":501,"order_id":91,"contact_id":7,"token":"${if (fresh) "fresh-publication" else "old-publication"}","expires_at":"2099-01-01T00:00:00Z"}"""
     override fun customResponse(request: RecordedRequest, path: String): MockResponse? {
         val op = when {
             path == "/trusted-contacts" -> Op.CONTACTS

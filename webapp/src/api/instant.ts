@@ -399,8 +399,8 @@ export function activateScheduled(id: number): Promise<InstantOrder> {
 }
 
 /** POST /instant/scheduled/{id}/cancel — отменить предзаказ (до поиска, без штрафа). */
-export function cancelScheduled(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/scheduled/${id}/cancel`, undefined);
+export function cancelScheduled(id: number, generation: string): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(`/instant/scheduled/${id}/cancel`, undefined, { _generation: generation, oneShot: true });
 }
 
 /** GET /instant/orders/mine — заказы пассажира (свежие сверху). */
@@ -426,12 +426,15 @@ export function cancelPassengerOrder(
 ): Promise<InstantOrder> {
   if (!Number.isSafeInteger(maxCancelFeeKop) || maxCancelFeeKop < 0) throw new RangeError("max_cancel_fee_kop");
   return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`,
-    { reason, max_cancel_fee_kop: maxCancelFeeKop }, { _generation: generation, signal });
+    { reason, max_cancel_fee_kop: maxCancelFeeKop }, { _generation: generation, signal, oneShot: true });
 }
 
 /** POST /instant/orders/{id}/cancel — отмена водителем. */
-export function cancelInstantOrder(id: number, reason = ""): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`, { reason });
+type DriverCancellation = InstantOrder | {
+  id: number; role: "driver"; status: "cancelled"; driver_released: true; from_text: ""; to_text: "";
+};
+export function cancelInstantOrder(id: number, reason: "driver_cancel" | "no_show", generation: string, signal: AbortSignal) {
+  return apiPost<DriverCancellation>(`/instant/orders/${id}/cancel`, { reason }, { _generation: generation, signal, oneShot: true });
 }
 
 /** POST /instant/orders/{id}/rate — оценить вторую сторону завершённого заказа (1..5). */
@@ -482,11 +485,14 @@ export function acceptOrder(id: number, signal?: AbortSignal, generation?: strin
  */
 export type DeclineReason = "far" | "cheap" | "direction" | "busy" | "break" | "other";
 
-export function declineOrder(id: number, reason?: DeclineReason): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(
-    `/instant/orders/${id}/decline`,
-    reason ? { reason } : undefined
-  );
+export function declineOrder(id: number, expiresAt: string, trackReason: boolean, generation: string, signal: AbortSignal) {
+  return apiPost<{ id: number; decline_event_id?: number }>(`/instant/orders/${id}/decline`,
+    { offer_expires_at: expiresAt, track_reason: trackReason }, { oneShot: true, _generation: generation, signal });
+}
+
+export function recordDeclineReason(id: number, declineId: number, reason: DeclineReason, generation: string, signal: AbortSignal) {
+  return apiPost<unknown>(`/instant/orders/${id}/decline-reason`,
+    { decline_id: declineId, reason }, { oneShot: true, _generation: generation, signal });
 }
 
 /** Подписи причин. Порядок неслучаен: сверху то, что называют чаще всего. */
@@ -966,8 +972,8 @@ export interface WaitResult {
  * В райцентре ночью на линии две-три машины, и обе заняты — это норма, а не сбой.
  * Заказ встаёт в очередь, фоновый воркер продолжает искать и пушит, когда найдётся.
  */
-export function waitForDriver(orderId: number): Promise<WaitResult> {
-  return apiPost<WaitResult>(`/instant/orders/${orderId}/wait`);
+export function waitForDriver(orderId: number, generation: string, signal: AbortSignal): Promise<WaitResult> {
+  return apiPost<WaitResult>(`/instant/orders/${orderId}/wait`, undefined, { _generation: generation, signal, oneShot: true });
 }
 
 /**
@@ -1048,8 +1054,8 @@ export function changeDestination(
 }
 
 /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
-export function ackDestination(orderId: number): Promise<{ ok: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/destination/ack`);
+export function ackDestination(orderId: number, destinationChanges: number): Promise<{ ok: boolean; order?: InstantOrder }> {
+  return apiPost(`/instant/orders/${orderId}/destination/ack`, { destination_changes: destinationChanges });
 }
 
 /** Водитель согласился на крупную смену (межгород / тройная цена). */

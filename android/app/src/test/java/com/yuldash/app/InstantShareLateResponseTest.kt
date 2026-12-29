@@ -64,7 +64,7 @@ class InstantShareLateResponseTest : ShareHelpBoundaryHarness() {
     private val closeLabel get() = if (language == AppLanguage.Ru) "Закрыть" else "Ябыу"
     private val retryLabel get() = if (language == AppLanguage.Ru) "Повторить" else "Ҡабатлау"
     private val titleLabel get() = if (language == AppLanguage.Ru) "Ссылка для близкого" else "Яҡын кеше өсөн һылтанма"
-    private fun row(id: Int) = """{"id":${410 + id},"contact_id":7,"order_id":$id,"token":"${tokens[id] ?: "stored-$id"}"}"""
+    private fun row(id: Int) = """{"id":${410 + id},"contact_id":7,"order_id":$id,"token":"${tokens[id] ?: "stored-$id"}","expires_at":"2099-01-01T00:00:00Z"}"""
     override fun customResponse(request: RecordedRequest, path: String): MockResponse? {
         val match = Regex("/instant/orders/(\\d+)/(shares|share(?:/\\d+)?)").matchEntire(path) ?: return null
         val id = match.groupValues[1].toInt()

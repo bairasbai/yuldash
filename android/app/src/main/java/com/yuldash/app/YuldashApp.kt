@@ -162,8 +162,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.Saver
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -386,6 +384,11 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
     // Not inferred from a link's completed flag: only a server status from this login and booking.
     var activeTripTerminalHint by remember(screenStateOwner, navigationSession) { mutableStateOf<ActiveTripTerminalHint?>(null) }
     var instantTripOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("instantTripOrderId", screenStateOwner)) { mutableStateOf(0) }   // «Быстрый заказ»: id заказа для экрана поездки водителя
+    var scheduledTaxiResultId by rememberSaveable(screenStateOwner, navigationSession,
+        saver = rootNavigationStateSaver<Int>("scheduledTaxiResultId", screenStateOwner)) { mutableStateOf(0) }
+    LaunchedEffect(screen) {
+        if (screen != Screen.InstantOrder) scheduledTaxiResultId = 0
+    }
     val taxiLaunchPending = rememberTaxiLaunchPending(vm, prefs, taxiRecovery) { instantTripOrderId = it }
     var instantChatOrderId by vm.instantChatOrderId   // ID чата сохраняется вместе с маршрутом.
     var sosOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("sosOrderId", screenStateOwner)) { mutableStateOf(0) }           // SOS с контекстом такси-заказа (B7b-2); 0 = без заказа
@@ -536,15 +539,22 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         }
     }
     val wantSosForOrder by NavSignals.openSosForOrder
-    LaunchedEffect(wantSosForOrder, screen) {
-        if (wantSosForOrder <= 0) return@LaunchedEffect
-        // P3: тот же guard — тап по пушу SOS на холодном старте не должен теряться под сплэшем.
-        if (screen == Screen.Splash || screen == Screen.Intro || screen == Screen.Onboarding) return@LaunchedEffect
-        sosOrderId = wantSosForOrder
-        sosBookingId = 0
-        sosContextNote = ""
-        NavSignals.openSosForOrder.value = 0
-        screen = Screen.Sos
+    LaunchedEffect(wantSosForOrder, screen, navigationSession) {
+        val request = wantSosForOrder ?: return@LaunchedEffect
+        if (NavSignals.openSosForOrder.value !== request) return@LaunchedEffect
+        if (!ApiClient.isCurrentSession(request.generation) || request.orderId <= 0) {
+            NavSignals.openSosForOrder.value = null
+            return@LaunchedEffect
+        }
+        if (navigationSession != request.generation || screen == Screen.Splash ||
+            screen == Screen.Intro || screen == Screen.Onboarding) return@LaunchedEffect
+        NavSignals.openSosForOrder.value = null
+        ApiClient.runIfCurrentSession(request.generation) {
+            sosOrderId = request.orderId
+            sosBookingId = 0
+            sosContextNote = ""
+            screen = Screen.Sos
+        }
     }
     // Красная кнопка курьера: он глубоко внутри вкладки «Доставка», колбэк тянуть незачем.
     // Подпись с маршрутом уходит дежурному в заметке сигнала — поля под доставку у события нет.
@@ -1197,6 +1207,9 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         // Состояние экрана переживает уход с него: ушёл в «Способы оплаты» и вернулся —
         // маршрут, цена и введённый текст на месте. Обычный `when` уничтожает композицию
         // ушедшего экрана вместе с его состоянием, и человек вводил адрес заново.
+        CompositionLocalProvider(LocalTaxiCompletionActive provides { id ->
+            vm.screen.value.contentScreen() == scr && (scr != Screen.InstantDriverTrip || instantTripOrderId == id)
+        }) {
         screenStates.SaveableStateProvider(if (scr == Screen.CreateRide) createRideStateKey(screenStateOwner, createRidePrefill) else "$screenStateOwner:${scr.name}") {
         when (scr) {
             // Кабинет админа — двадцать один экран, и все просят одно и то же:
@@ -1245,6 +1258,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             Screen.Courier -> OrdersNav(
                 screen = scr,
                 instantTripOrderId = instantTripOrderId,
+                scheduledTaxiResultId = scheduledTaxiResultId,
                 instantChatOrderId = instantChatOrderId,
                 taxiReceiptOrderId = taxiReceiptOrderId,
                 isCurrentReceipt = { id -> screen == Screen.TaxiReceipt && taxiReceiptOrderId == id },
@@ -1737,8 +1751,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             ) }
             Screen.ScheduledOrders -> ScheduledOrdersScreen(
                 onBack = { goBack() },
-                // Активировал предзаказ → в обычный экран заказа: он восстановит заказ в поиске.
-                onActivated = { screen = Screen.InstantOrder }
+                onActivated = { id ->
+                    scheduledTaxiResultId = id
+                    screen = Screen.InstantOrder
+                },
             )
             Screen.SupportTickets -> SupportTicketsScreen(
                 onBack = { goBack() },
@@ -1905,21 +1921,9 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         }
         }
         }
+        }
     }
 }
-
-/** Field identity prevents same-type legacy ID collisions as well as invalid casts.
- * Anonymous pre-schema root state is intentionally discarded; owner-scoped screen drafts are separate. */
-private inline fun <reified T> rootNavigationStateSaver(field: String, ownerId: Int? = null): Saver<MutableState<T>, Any> = Saver(
-    save = { arrayListOf("yuldash-root-navigation-v1", field, ownerId, it.value) },
-    restore = { stored ->
-        val record = stored as? List<*>
-        if (record?.size == 4 && record[0] == "yuldash-root-navigation-v1" && record[1] == field &&
-            record[2] == ownerId && record[3] is T)
-            mutableStateOf(record[3] as T)
-        else null
-    },
-)
 
 @Composable
 private fun OnboardingScreen(

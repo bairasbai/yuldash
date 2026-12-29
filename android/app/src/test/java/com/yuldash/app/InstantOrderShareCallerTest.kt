@@ -67,7 +67,7 @@ class InstantOrderShareCallerTest : ShareHelpBoundaryHarness() {
     private val retry get() = if (language == AppLanguage.Ru) "Повторить" else "Ҡабатлау"
     private val title get() = if (language == AppLanguage.Ru) "Ссылка для близкого" else "Яҡын кеше өсөн һылтанма"
     private fun order(id: Int = 91) = """{"id":$id,"status":"$status","role":"passenger","driver_name":"${if (id == 91) driver else "Водитель Б"}","driver_car":"Машина","driver_plate":"ТЕСТ","from_text":"Пункт А","to_text":"Пункт Б","price_estimate":250,"payment_method":"cash"}"""
-    private fun row() = """{"id":501,"order_id":91,"contact_id":7,"token":"$token"}"""
+    private fun row() = """{"id":501,"order_id":91,"contact_id":7,"token":"$token","expires_at":"2099-01-01T00:00:00Z"}"""
     private fun response(body: String, code: Int = 200) = MockResponse().setHeader("Content-Type", "application/json").setResponseCode(code).setBody(body)
     override fun customResponse(request: RecordedRequest, path: String): MockResponse? = when {
         path.startsWith("/ws/instant/") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {

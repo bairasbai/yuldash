@@ -34,6 +34,7 @@ class TaxiDriverCompletedGuestTest {
         other: Boolean,
         hasBreakdown: Boolean = true,
         canRate: Boolean = true,
+        myStars: Int = 0,
     ) {
         val order = InstantOrderDto(
             id = 42, status = "done", role = "driver",
@@ -44,6 +45,7 @@ class TaxiDriverCompletedGuestTest {
             waitingStartedAt = null, waitingFeeKop = 0, cancelFeeKop = 0, noShow = false,
             waitFreeMin = 3, waitFeeRubPerMin = 7, noShowAt = null, cancelFeeNowKop = 0,
             canRate = canRate,
+            myStars = myStars,
             passengerRating = 4.9, passengerTrips = 48, driverName = "", driverCar = "",
             driverVerified = false, driverRating = 0.0, driverPhone = "", passengerPhone = "",
             passengerName = if (other) "Тестовый гость" else "Тестовый пассажир", forOther = other,
@@ -92,6 +94,13 @@ class TaxiDriverCompletedGuestTest {
         compose.onNodeWithContentDescription("2 звезды", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("Отправить оценку").assertDoesNotExist()
         compose.onNodeWithText("Чек и детали").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, ratings.size) }
+    }
+
+    @Test fun driverSeesSavedRatingWhenServerClosesRatingWindow() {
+        mount(AppLanguage.Ru, dark = false, other = false, canRate = false, myStars = 4)
+        compose.onNodeWithText("4 звезды").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Отправить оценку").assertDoesNotExist()
         compose.runOnIdle { assertEquals(0, ratings.size) }
     }
 

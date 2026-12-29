@@ -35,7 +35,7 @@ class InstantShareReconciliationTest : ShareHelpBoundaryHarness() {
     private val recheckStarted = CountDownLatch(1)
     private val recheckRelease = CountDownLatch(1)
     private val recheckReturned = CountDownLatch(1)
-    private val row = """{"id":501,"contact_id":7,"order_id":91,"token":"recovered-link"}"""
+    private val row = """{"id":501,"contact_id":7,"order_id":91,"token":"recovered-link","expires_at":"2099-01-01T00:00:00Z"}"""
     override fun customResponse(request: RecordedRequest, path: String): MockResponse? {
         if (!path.startsWith("/instant/orders/")) return null
         if (path.endsWith("/shares")) {
@@ -114,7 +114,7 @@ class InstantShareReconciliationTest : ShareHelpBoundaryHarness() {
     }
     @Test fun absentOldIdKeepsNewRecordForSameContactAndRetiresOldRevoke() {
         startExisting(); val old = text("Отозвать")
-        listBody = """[{"id":502,"contact_id":7,"order_id":91,"token":"new-record"}]"""
+        listBody = """[{"id":502,"contact_id":7,"order_id":91,"token":"new-record","expires_at":"2099-01-01T00:00:00Z"}]"""
         compose.runOnIdle { dispatch(old) }; await { checks() == 2 && ShadowToast.getTextOfLatestToast() == "Ссылка отозвана" && shown("Отозвать") }
         assertTrue(shown("Отозвать")); compose.runOnIdle { dispatch(old) }; pump(); assertEquals(1, count("DELETE", "/share/501"))
         mutationFails = false; click("Отозвать"); await { count("DELETE", "/share/502") == 1 }

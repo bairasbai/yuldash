@@ -22,7 +22,7 @@ const reads = {
     osago_url: null, created_at: "2026-01-01", inn: "", permit_number: "", birth_date: "1990-01-01",
     license_since_year: 2010, osago_until: null, permit_until: null, inspection_until: null,
   },
-  "/driver/status": { online: true },
+  "/driver/status": { online: true, verified: true, docs_status: "verified" },
   "/taxi/pretrip": { confirmed: true },
   "/driver/debt": { pay_now_kop: 0 },
   "/instant/workday": { net_today_kop: 0, seconds_online: 120, remaining_sec: 3600, orders_today: 0 },
@@ -36,12 +36,17 @@ const money = {
   ba: ["Пассажир өсөн сумма", "Сәфәр хаҡы", "Сәфәрҙән таҙа килем"],
 };
 
-async function run(browser, lang, theme, forOther, hasBreakdown) {
-  const context = await browser.newContext({ serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 } });
+async function run(browser, lang, theme, forOther, hasBreakdown, nextOrder = false) {
+  const context = await browser.newContext({
+    serviceWorkers: "block", colorScheme: theme, viewport: { width: 320, height: 750 },
+    ...(nextOrder && { geolocation: { latitude: 54.72, longitude: 55.95 }, permissions: ["geolocation"] }),
+  });
   const page = await context.newPage();
   const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
   const writes = [];
   const ratings = [];
+  let nextOffer = null;
+  let acceptedNext = null;
   const legacyReceipt = forOther && !hasBreakdown;
   const closedWindow = !forOther && !hasBreakdown;
   let order = {
@@ -71,6 +76,15 @@ async function run(browser, lang, theme, forOther, hasBreakdown) {
       if (!url.pathname.startsWith(api + "/")) return method === "GET" ? route.continue() : route.abort();
       const path = url.pathname.slice(api.length);
       if (path === "/me" || path === "/me/update") return route.fulfill({ json: reads["/me"] });
+      if (method === "GET" && path === "/instant/driver/offer" && nextOffer) {
+        return route.fulfill({ json: { offer: acceptedNext ? null : nextOffer } });
+      }
+      if (method === "GET" && path === "/instant/driver/assignment" && nextOffer) {
+        return route.fulfill({ json: { order_id: acceptedNext?.id ?? null } });
+      }
+      if (method === "GET" && path === "/instant/orders/702" && acceptedNext) {
+        return route.fulfill({ json: acceptedNext });
+      }
       if (method === "GET" && Object.hasOwn(reads, path)) return route.fulfill({ json: reads[path] });
       if (method === "GET" && path === "/instant/orders/701/receipt") {
         return route.fulfill({ json: {
@@ -93,6 +107,10 @@ async function run(browser, lang, theme, forOther, hasBreakdown) {
       if (method === "POST" && path === "/instant/orders/701/rate") {
         ratings.push(request.postDataJSON());
         return route.fulfill({ json: { ratee_id: 11, rating: 2, count: 1 } });
+      }
+      if (method === "POST" && path === "/instant/orders/702/accept" && nextOffer) {
+        acceptedNext = { ...nextOffer, status: "accepted", passenger_name: "Следующий пассажир" };
+        return route.fulfill({ json: acceptedNext });
       }
       return route.abort();
     });
@@ -134,6 +152,22 @@ async function run(browser, lang, theme, forOther, hasBreakdown) {
       assert.deepEqual(ratings, [{ stars: 2, tags: "late" }]);
       assert.deepEqual(writes, ["/instant/orders/701/done", "/instant/orders/701/rate"]);
     }
+    if (nextOrder) {
+      nextOffer = {
+        ...order, id: 702, status: "searching", offer_expires_at: new Date(Date.now() + 60000).toISOString(),
+        from_text: "Следующая точка подачи", to_text: "Следующее назначение",
+        passenger_name: "", passenger_phone: "", can_rate: false, my_stars: 0,
+      };
+      await page.getByRole("button", { name: back, exact: true }).click();
+      const offer = page.getByRole("dialog");
+      await offer.getByText("Следующая точка подачи", { exact: true }).waitFor();
+      await offer.getByRole("button", { name: lang === "ru" ? "Принять" : "Ҡабул итеү", exact: true }).click();
+      await page.getByText("Следующий пассажир", { exact: true }).first().waitFor();
+      assert.equal(await page.getByRole("heading", { name: completed, exact: true }).count(), 0);
+      assert.deepEqual(writes, ["/instant/orders/701/done", "/instant/orders/701/rate", "/instant/orders/702/accept"]);
+      console.log(lang, theme, "returned to the line and accepted a different order");
+      return;
+    }
     await page.getByRole("button", { name: new RegExp(receipt) }).click();
     await page.getByText("Заказ № 701", { exact: true }).waitFor();
     const cash = lang === "ru" ? "Наличные получил" : "Аҡсаны алдым";
@@ -171,6 +205,9 @@ try {
     for (const theme of ["light", "dark"])
       for (const other of [true, false])
         for (const hasBreakdown of [true, false]) await run(browser, lang, theme, other, hasBreakdown);
+  for (const lang of ["ru", "ba"]) {
+    for (const theme of ["light", "dark"]) await run(browser, lang, theme, false, true, true);
+  }
 } finally {
   await browser?.close();
   await new Promise(resolve => server.httpServer.close(resolve));

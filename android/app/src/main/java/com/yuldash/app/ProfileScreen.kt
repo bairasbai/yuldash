@@ -1856,7 +1856,7 @@ internal fun DriverCabinetScreen(
     LaunchedEffect(admission, taxiOn, online, admission.onlineKnown, taxiAllowed, admission.failed, admission.loaded, appLang) {
         // Не сбрасываем работающую смену во время чтения. При отказе прекращаем фоновый поиск.
         if (admission.preserveServiceWhileLoading(taxiOn, ApiClient.isCurrentSession(meetingSession))) return@LaunchedEffect
-        if (online && taxiAllowed && ApiClient.isCurrentSession(meetingSession)) TaxiLineService.start(ctx, appLang)
+        if (online && taxiAllowed && ApiClient.isCurrentSession(meetingSession)) TaxiLineService.start(ctx, appLang, meetingSession)
         else TaxiLineService.stop(ctx)
     }
     // Выключение «женщина за рулём» = стереть пол везде. Пользовательница нажимала тумблер

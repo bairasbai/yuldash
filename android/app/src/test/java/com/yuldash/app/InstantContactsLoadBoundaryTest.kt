@@ -64,7 +64,7 @@ class InstantContactsLoadBoundaryTest : ShareHelpBoundaryHarness() {
     private val copy get() = if (language == AppLanguage.Ru) "Скопировать" else "Күсереү"
     private val send get() = if (language == AppLanguage.Ru) "Отправить" else "Ебәреү"
     private fun response(body: String, code: Int = 200) = MockResponse().setHeader("Content-Type", "application/json").setResponseCode(code).setBody(body)
-    private fun row(orderId: Int = 91) = """{"id":601,"order_id":$orderId,"contact_id":7,"token":"initial-current-91"}"""
+    private fun row(orderId: Int = 91) = """{"id":601,"order_id":$orderId,"contact_id":7,"token":"initial-current-91","expires_at":"2099-01-01T00:00:00Z"}"""
     override fun customResponse(request: RecordedRequest, path: String): MockResponse? = when {
         path.startsWith("/ws/instant/") -> MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.close(1008, "synthetic forbidden") }

@@ -101,7 +101,7 @@ def _guard_papers_not_expired(session: Session, user_id: int) -> None:
         raise herr(403, taxi_mod.MSG_DOCS_EXPIRED["ru"], taxi_mod.MSG_DOCS_EXPIRED["ba"])
 
 
-def _guard_courier_can_take(session: Session, user: User) -> None:
+def _guard_courier_can_take(session: Session, user: User, *, settle_wallet: bool = True) -> None:
     """ВЕСЬ список проверок ЧЕЛОВЕКА на приёме курьерского заказа (волна 223).
 
     Зачем отдельной функцией. Волна 222 донесла до рассылки «новая доставка рядом» ОДНУ
@@ -143,7 +143,7 @@ def _guard_courier_can_take(session: Session, user: User) -> None:
     quality_mod.guard_not_under_severe_review(session, user.id)
     # Комиссия платформы копится долгом (Модель А). У такси блокировка была с начала,
     # у курьера — не было вообще: можно было возить месяцами и не платить (аудит 2026-07-26).
-    _guard_courier_debt(session, user.id)
+    _guard_courier_debt(session, user.id, settle_wallet=settle_wallet)
 
 
 def courier_can_take_now(session: Session, user_id: int) -> bool:
@@ -1151,20 +1151,16 @@ def parcel_arrived(parcel_id: int, user: User = Depends(current_user),
     }
 
 
-@router.post("/parcels/{parcel_id}/accept")
-def parcel_accept(parcel_id: int, body: Optional[ParcelAcceptIn] = None,
-                  user: User = Depends(current_user), session: Session = Depends(get_session)):
-    """Стать курьером заявки (created→accepted). Нельзя принять свою (409) или уже принятую/иную (409).
-    Отменённой/несуществующей нет → 404. После принятия курьер видит телефоны отправителя и получателя.
-
-    pickup_photo_url (опц.) — фото «взял целой». Принимаем ТОЛЬКО свой URL (/media, /secure/evidence):
-    чужой хост при открытии у оппонента слил бы его IP. Чужой/пустой — молча игнорируем."""
-    # Приостановленный за нарушения не берёт новые посылки (см. комментарий в parcel_create).
-    ensure_active(session, user.id)
-    # H1: под row-lock — иначе два курьера параллельно проходят проверку `created` и оба «берут»
-    # посылку (last-write-wins на courier_id). FOR UPDATE сериализует: второй ждёт коммита первого
-    # и видит уже `accepted` → 409. (На SQLite no-op, но тесты однопоточные.)
-    parcel = session.exec(select(ParcelDelivery).where(ParcelDelivery.id == parcel_id).with_for_update()).one_or_none()
+def _lock_and_check_parcel_accept(
+        session: Session, courier_id: int, parcel_id: int, *, settle_wallet: bool) -> tuple[ParcelDelivery, bool]:
+    # Такси и доставка берут общий замок водителя до проверки действующего назначения.
+    user = session.exec(select(User).where(User.id == courier_id).with_for_update(key_share=True)
+                        .execution_options(populate_existing=True)).one_or_none()
+    if user is None:
+        raise herr(404, "Пользователь не найден", "Ҡулланыусы табылманы")
+    transaction = session.get_transaction()
+    ensure_active(session, courier_id, refresh=False)
+    parcel = session.get(ParcelDelivery, parcel_id, with_for_update=True, populate_existing=True)
     if not parcel or parcel.status == "canceled":
         raise herr(404, "Посылка не найдена", "Бандероль табылманы")
     # Протухшая: из ленты она уже ушла, но прямая ссылка (старый пуш, открытый экран) обходила
@@ -1207,7 +1203,27 @@ def parcel_accept(parcel_id: int, body: Optional[ParcelAcceptIn] = None,
         # «новая доставка рядом» (`courier_can_take_now`). Два списка расходятся всегда:
         # волна 222 донесла до рассылки одну проверку из восьми, остальные остались за бортом
         # (отдых, готовность к рейсу, живой заказ такси, документы, разбор жалобы) — волна 223.
-        _guard_courier_can_take(session, user)
+        _guard_courier_can_take(session, user, settle_wallet=settle_wallet)
+    return parcel, session.get_transaction() is transaction
+
+
+@router.post("/parcels/{parcel_id}/accept")
+def parcel_accept(parcel_id: int, body: Optional[ParcelAcceptIn] = None,
+                  user: User = Depends(current_user), session: Session = Depends(get_session)):
+    """Стать курьером заявки (created→accepted). Нельзя принять свою (409) или уже принятую/иную (409).
+    Отменённой/несуществующей нет → 404. После принятия курьер видит телефоны отправителя и получателя.
+
+    pickup_photo_url (опц.) — фото «взял целой». Принимаем ТОЛЬКО свой URL (/media, /secure/evidence):
+    чужой хост при открытии у оппонента слил бы его IP. Чужой/пустой — молча игнорируем."""
+    courier_id = user.id
+    ensure_active(session, courier_id)
+    parcel, holds_locks = _lock_and_check_parcel_accept(session, courier_id, parcel_id, settle_wallet=True)
+    if not holds_locks:
+        # Зачёт мог освободить замки. Сверяем состояние заново без второго удержания.
+        parcel, holds_locks = _lock_and_check_parcel_accept(session, courier_id, parcel_id, settle_wallet=False)
+    if not holds_locks:
+        raise herr(503, "Не получилось принять посылку. Повтори.",
+                   "Бандеролде алып булманы. Ҡабатла.")
     # Проверяем фото до назначения: отказ 403 не должен оставлять заказ принятым.
     photo = ((body.pickup_photo_url if body else "") or "").strip()
     guard_own_evidence([photo] if photo else None, user.id, already=parcel.pickup_photo_url or "")

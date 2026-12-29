@@ -168,6 +168,9 @@ import com.yuldash.app.data.InstantAlternativeDto
 import com.yuldash.app.data.InstantEstimateDto
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.TaxiOrderAttempt
+import com.yuldash.app.data.TaxiDeclineEvent
+import com.yuldash.app.data.instantDecline
+import com.yuldash.app.data.instantDeclineReason
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -1397,12 +1400,14 @@ internal fun InstantOrderScreen(
         ApiClient.getInstantShares(id, expectedGeneration = generation)
     },
     shareOperations: InstantShareOperations = DefaultInstantShareOperations,
+    scheduledResultId: Int = 0,
 ) {
     val generation by ApiClient.sessionChanges.collectAsState()
     key(generation) {
         InstantOrderContent(
             generation, onBack, onLoginRequired, embedded, onTaxiOnboarding, onOpenScheduled,
             onSavedPlaces, payMethod, onOpenPayments, renderNativeMap, winterArmAfterMs, readShares, shareOperations,
+            scheduledResultId,
         )
     }
 }
@@ -1422,6 +1427,7 @@ private fun InstantOrderContent(
     winterArmAfterMs: Long,
     readShares: suspend (Int, Long) -> Result<List<com.yuldash.app.data.TripShareDto>>,
     shareOperations: InstantShareOperations,
+    scheduledResultId: Int,
 ) {
     val publisher = remember { Any() }
     DisposableEffect(generation, publisher) {
@@ -1431,8 +1437,8 @@ private fun InstantOrderContent(
     val scope = rememberCoroutineScope()
     val loggedIn = ApiClient.isCurrentSession(generation)
     var order by remember { mutableStateOf<InstantOrderDto?>(null) }
-    fun receive(delivery: TaxiOrderAttempt.Delivery?) {
-        if (delivery != null) ApiClient.taxiDraft(generation)?.discard()
+    fun receive(delivery: TaxiOrderAttempt.Delivery?, keepDraft: Boolean = false) {
+        if (delivery != null && !keepDraft) ApiClient.taxiDraft(generation)?.discard()
         order = delivery?.order
         if (delivery != null) scope.launch { delivery.acknowledge() }
     }
@@ -1547,7 +1553,7 @@ private fun InstantOrderContent(
     }
 
     // Восстановление активного заказа при входе на экран + проверка доступности такси в точке.
-    LaunchedEffect(generation, restoreTick) {
+    LaunchedEffect(generation, restoreTick, scheduledResultId) {
         if (!loggedIn || !TaxiNavigationState.isScreenOwner(generation, publisher)) { checking = false; return@LaunchedEffect }
         checking = true
         restoreError = false
@@ -1560,7 +1566,7 @@ private fun InstantOrderContent(
                 // Доступность: сеть упала → решает общий флаг (taxiOffByFlag); сервер всё равно гейтит.
                 val availabilityJob = async { ApiClient.getTaxiAvailability(lat, lng) }
                 // А вот список заказов важен: не загрузился — НЕ роняем в пикер молча, вдруг есть живой заказ.
-                val ordersJob = async { ApiClient.restoreTaxiOrder(generation) }
+                val ordersJob = async { restorePassengerTaxiOrder(generation, scheduledResultId) }
                 availabilityJob.await().onSuccess { fresh ->
                     ApiClient.runIfCurrentSession(generation) {
                         if (TaxiNavigationState.isScreenOwner(generation, publisher)) availability = fresh
@@ -1575,7 +1581,10 @@ private fun InstantOrderContent(
                     // Не уложились в бюджет — это тоже сбой связи, показываем ошибку с «Повторить».
                     restored == null -> restoreError = true
                     else -> restored
-                        .onSuccess { receive(it) }
+                        .onSuccess { delivery ->
+                            val keepDraft = delivery?.order?.let { it.id == scheduledResultId && it.isTerminal && !it.isWaitingQueue } == true
+                            receive(delivery, keepDraft)
+                        }
                         .onFailure { restoreError = true }
                 }
                 checking = false
@@ -1592,6 +1601,7 @@ private fun InstantOrderContent(
     //
     // Запрос идёт ПЕРЕД паузой: вернулся на экран — данные свежие сразу, а не через три секунды.
     val activeId = order?.takeIf { !it.isTerminal || it.isWaitingQueue }?.id
+    val queue = remember(generation, order?.id) { TaxiPassengerQueue(generation) }
     val pollLifecycleOwner = LocalLifecycleOwner.current
     var confirming by remember(activeId) { mutableStateOf(false) }
     var consentError by remember(activeId, order?.priceConsent) { mutableStateOf(false) }
@@ -1615,26 +1625,35 @@ private fun InstantOrderContent(
             }
         }
     }
-    LaunchedEffect(generation, activeId, pollLifecycleOwner, consentRevision) {
-        if (confirming) return@LaunchedEffect
+    LaunchedEffect(generation, activeId, pollLifecycleOwner, consentRevision, queue.revision) {
+        if (confirming || queue.busy) return@LaunchedEffect
+        val queueRevision = queue.revision
         val revision = consentRevision
         val id = activeId ?: return@LaunchedEffect
         pollLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 if (!TaxiNavigationState.isScreenOwner(generation, publisher)) return@repeatOnLifecycle
-                ApiClient.getInstantOrder(id, expectedGeneration = generation)
+                // После назначения wait_until может остаться от очереди. У поездки уже свой итог, включая неявку.
+                val inQueue = order?.let { it.status == "expired" || (it.isSearching && it.waitUntil != null) } == true
+                ApiClient.getInstantOrder(id, expectedGeneration = generation, freshRead = inQueue)
                     .onSuccess { fresh ->
                         ApiClient.runIfCurrentSession(generation) {
-                            if (revision == consentRevision && TaxiNavigationState.isScreenOwner(generation, publisher) &&
+                            if (isActive && revision == consentRevision && queueRevision == queue.revision &&
+                                TaxiNavigationState.isScreenOwner(generation, publisher) &&
                                 order?.id == id && fresh.id == id) {
-                                order = fresh
-                                pollOffline = false
+                                if (inQueue) {
+                                    pollOffline = !queue.receive(fresh, id) { order = it }
+                                } else {
+                                    order = fresh
+                                    pollOffline = false
+                                }
                             }
                         }
                     }
                     .onFailure {
                         ApiClient.runIfCurrentSession(generation) {
-                            if (revision == consentRevision && TaxiNavigationState.isScreenOwner(generation, publisher)) pollOffline = true
+                            if (isActive && revision == consentRevision && queueRevision == queue.revision &&
+                                TaxiNavigationState.isScreenOwner(generation, publisher)) pollOffline = true
                         }
                     }   // связь потеряна — не глотаем, показываем баннер
                 val o = order
@@ -1826,9 +1845,14 @@ private fun InstantOrderContent(
                     "expired" -> current?.let { o ->
                         InstantNoDriversCard(
                             order = o,
-                            onRetry = { order = null },
+                            queue = queue,
+                            isCurrent = {
+                                scope.isActive && ApiClient.isCurrentSession(generation) &&
+                                    TaxiNavigationState.isScreenOwner(generation, publisher) &&
+                                    order?.id == o.id && order?.status == "expired"
+                            },
                             onDone = onBack,
-                            onOrderUpdated = { order = it },
+                            onOrderUpdated = { order = it; pollOffline = false },
                         )
                     }
                     "cancelled" -> current?.let { o ->
@@ -1847,7 +1871,8 @@ private fun InstantOrderContent(
                     }
                     else -> current?.let { o ->   // done
                         TaxiPassengerCompletedScreen(
-                            order = o,
+                            order = o, generation = generation,
+                            ownsOrder = { TaxiNavigationState.isScreenOwner(generation, publisher) && order?.id == o.id && order?.status == "done" },
                             onClose = onBack,
                             onNewOrder = { order = null },
                             onOpenReceipt = { NavSignals.openTaxiReceipt.value = o.id },
@@ -4252,7 +4277,11 @@ internal fun InstantDriverEnRouteCard(
                 }
 
                 // Безопасность (B7b-2): SOS + «Поделиться поездкой с близким» — всю активную поездку.
-                InstantSafetyRow(orderId = order.id, onShare = { showShare = true })
+                InstantSafetyRow(orderId = order.id, onShare = { showShare = true }, onSos = {
+                    ApiClient.runIfCurrentSession(stopsSession) {
+                        NavSignals.openSosForOrder.value = NavSignals.TaxiSos(order.id, stopsSession)
+                    }
+                })
                 if (order.status != "onboard") {
                     OutlinedButton(
                         // Поздняя отмена платная (подача) — честно предупреждаем ДО тапа.
@@ -4512,10 +4541,14 @@ private fun InstantCancelReasonDialog(
 // ------------------------------ Безопасность в поездке (B7b-2) ------------------------------
 /** SOS + «Поделиться поездкой»: доверие = продукт (§8). Обе кнопки ≥48dp, спокойные цвета. */
 @Composable
-private fun InstantSafetyRow(orderId: Int, onShare: (() -> Unit)? = null) {
+private fun InstantSafetyRow(
+    orderId: Int,
+    onShare: (() -> Unit)? = null,
+    onSos: () -> Unit,
+) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(
-            onClick = { NavSignals.openSosForOrder.value = orderId },
+            onClick = onSos,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp),
             shape = InstantControlShape,
             border = BorderStroke(1.dp, CanonRed.copy(alpha = 0.5f)),
@@ -4559,309 +4592,6 @@ private fun InstantSafetyRow(orderId: Int, onShare: (() -> Unit)? = null) {
     }
 }
 
-/** Выбор близкого для шаринга такси-заказа: сервер заводит ссылку live-поездки (B7c), а пассажиру
- *  тут же показываем её — скопировать или отправить самому (share-sheet). SMS не обещаем: на проде они выключены.
- *  Состояния честные: загрузка / пусто (подсказка добавить контакт) / список / ошибка / ссылка. */
-@Composable
-internal fun InstantShareDialog(
-    orderId: Int, onDismiss: () -> Unit,
-    ownerGeneration: Long? = null,
-    isCurrentParent: () -> Boolean = { true },
-    readShares: suspend (Int, Long) -> Result<List<com.yuldash.app.data.TripShareDto>> = { id, generation ->
-        ApiClient.getInstantShares(id, expectedGeneration = generation)
-    },
-    operations: InstantShareOperations = DefaultInstantShareOperations,
-) {
-    val generation = remember { ownerGeneration ?: ApiClient.queueSessionGeneration() }
-    val session by ApiClient.sessionChanges.collectAsState()
-    if (session != generation || !ApiClient.isCurrentSession(generation) ||
-        (ownerGeneration != null && ownerGeneration != generation)) return
-    key(orderId, generation) { InstantShareContent(orderId, onDismiss, generation, isCurrentParent, readShares, operations) }
-}
-
-internal class InstantShareOperations(
-    val contacts: suspend (Long) -> Result<List<com.yuldash.app.data.ContactDto>> = { generation ->
-        com.yuldash.app.data.ContactsRepository.shared.read(generation)
-    },
-    val create: suspend (Int, Int, Long) -> Result<com.yuldash.app.data.TripShareDto?> = { id, contact, generation ->
-        ApiClient.shareInstantTrip(id, contact, expectedGeneration = generation)
-    },
-    val revoke: suspend (Int, Int, Long) -> Result<Unit> = { id, share, generation ->
-        ApiClient.revokeInstantShare(id, share, expectedGeneration = generation)
-    },
-)
-
-internal val DefaultInstantShareOperations = InstantShareOperations()
-
-private data class PendingInstantShareMutation(
-    val contactId: Int? = null,
-    val share: com.yuldash.app.data.TripShareDto? = null,
-    val error: Throwable,
-)
-
-@Composable
-private fun InstantShareContent(
-    orderId: Int,
-    onDismiss: () -> Unit,
-    generation: Long,
-    isCurrentParent: () -> Boolean,
-    readShares: suspend (Int, Long) -> Result<List<com.yuldash.app.data.TripShareDto>>,
-    operations: InstantShareOperations,
-) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val parentState = remember { mutableStateOf(isCurrentParent, referentialEqualityPolicy()) }
-    parentState.value = isCurrentParent
-    val currentParent by parentState
-    // Observe parent state in composition, including while the pending branch hides the link.
-    val parentIsCurrent = currentParent()
-    val parentContext = remember { object { var wasCurrent = true; var revision = 0L } }
-    SideEffect {
-        if (parentContext.wasCurrent && !parentIsCurrent) parentContext.revision++
-        parentContext.wasCurrent = parentIsCurrent
-    }
-    val readerState = remember { mutableStateOf(readShares, referentialEqualityPolicy()) }
-    readerState.value = readShares
-    val currentReadShares by readerState
-    val currentOperations by rememberUpdatedState(operations)
-    val dismiss by rememberUpdatedState(onDismiss)
-    var closed by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var loading by remember { mutableStateOf(true) }
-    fun isCurrent() = scope.isActive && !closed && ApiClient.isCurrentSession(generation) && currentParent()
-    fun commit(action: () -> Unit) { ApiClient.runIfCurrentSession(generation) { if (isCurrent()) action() } }
-    fun commitContext(revision: Long, action: () -> Unit) {
-        commit { if (parentContext.revision == revision) action() }
-    }
-    fun close() { commit { closed = true; dismiss() } }
-    var contacts by remember { mutableStateOf<List<com.yuldash.app.data.ContactDto>?>(null) }
-    var loadError by remember { mutableStateOf(false) }
-    var loadErrorText by remember { mutableStateOf<String?>(null) }   // объяснение сервера; null — обрыв сети
-    // Это единственный путь дать близкому live-ссылку во время поездки: ошибка без «Повторить»
-    // была тупиком прямо посреди дороги (аудит P1-7).
-    var contactsTick by remember { mutableIntStateOf(0) }
-    var liveLink by remember { mutableStateOf<String?>(null) }   // ссылка после share (B7c)
-    // Приватность: активные ссылки этого заказа (сервер отдаёт GET shares) + отозвать.
-    var activeShares by remember { mutableStateOf<List<com.yuldash.app.data.TripShareDto>>(emptyList()) }
-    var pending by remember { mutableStateOf<PendingInstantShareMutation?>(null) }
-    // SMS на проде выключены, поэтому не обещаем их: ссылка готова, а отправляет её сам пассажир (как в попутке).
-    val sharedMsg = appText("Ссылка готова", "Һылтанма әҙер")
-    val shareFailMsg = appText("Не получилось. Повтори.", "Булманы. Ҡабатла.")
-    val revokedMsg = appText("Ссылка отозвана", "Һылтанма кире алынды")
-    // A failed mutation may already be committed. Read the full list before allowing another action.
-    suspend fun recheck(attempt: PendingInstantShareMutation) {
-        if (!isCurrent() || pending !== attempt) return
-        val parentRevision = parentContext.revision
-        val fresh = currentReadShares(orderId, generation)
-        commit {
-            if (pending !== attempt || parentContext.revision != parentRevision) return@commit
-            fresh.onSuccess { shares ->
-                activeShares = shares
-                if (liveLink != null && shares.none { it.link == liveLink }) liveLink = null
-                pending = null
-                if (attempt.contactId != null) {
-                    val stored = shares.firstOrNull { it.contactId == attempt.contactId }
-                    if (stored != null) {
-                        // Existence does not prove SMS delivery; do not show the normal SMS toast.
-                        liveLink = stored.link
-                    } else {
-                        Toast.makeText(ctx, serverSaid(attempt.error, shareFailMsg), Toast.LENGTH_LONG).show()
-                        close()
-                    }
-                } else if (shares.none { it.id == attempt.share?.id }) {
-                    Toast.makeText(ctx, revokedMsg, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(ctx, serverSaid(attempt.error, shareFailMsg), Toast.LENGTH_LONG).show()
-                }
-            }
-            // Failed/schema-invalid GET keeps the pending state and retires all stale actions.
-        }
-    }
-    fun clearBusy() { ApiClient.runIfCurrentSession(generation) { if (scope.isActive) busy = false } }
-    fun retireUnsent(attempt: PendingInstantShareMutation) {
-        // Only call before entering the operation: no server result is unknown yet.
-        ApiClient.runIfCurrentSession(generation) {
-            if (scope.isActive && pending === attempt) pending = null
-        }
-    }
-    fun retryPending() {
-        var attempt: PendingInstantShareMutation? = null
-        commit { if (!busy && !loading && pending != null) { busy = true; attempt = pending } }
-        attempt?.let { current -> scope.launch { try { recheck(current) } finally { clearBusy() } } }
-    }
-    fun retireLoad() {
-        // Clearing private data is safe even while the mounted parent's lease is absent.
-        ApiClient.runIfCurrentSession(generation) {
-            if (scope.isActive && !closed) { contacts = emptyList(); loadError = true; loading = false }
-        }
-    }
-    LaunchedEffect(contactsTick) {
-        if (!isCurrent()) { retireLoad(); return@LaunchedEffect }
-        val parentRevision = parentContext.revision
-        commit { loading = true; contacts = null; loadError = false; loadErrorText = null }
-        val loaded = currentOperations.contacts(generation)
-        if (!isCurrent() || parentContext.revision != parentRevision) { retireLoad(); return@LaunchedEffect }
-        if (loaded.isFailure) {
-            commit { loadError = true; loadErrorText = serverText(loaded.exceptionOrNull()); contacts = emptyList(); loading = false }
-            return@LaunchedEffect
-        }
-        val shares = currentReadShares(orderId, generation)
-        if (!isCurrent() || parentContext.revision != parentRevision) { retireLoad(); return@LaunchedEffect }
-        commitContext(parentRevision) {
-            contacts = loaded.getOrThrow()
-            shares.onSuccess { activeShares = it }.onFailure { loadError = true; loadErrorText = serverText(it) }
-            loading = false
-        }
-    }
-    val shownLink = liveLink
-    AlertDialog(
-        onDismissRequest = ::close,
-        containerColor = CanonSurface,
-        title = {
-            Text(
-                if (liveLink != null) appText("Ссылка для близкого", "Яҡын кеше өсөн һылтанма")
-                else appText("Поделиться поездкой", "Сәфәр менән бүлешеү"),
-                color = CanonText, fontWeight = FontWeight.Bold,
-            )
-        },
-        text = {
-            val list = contacts
-            val link = liveLink
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                when {
-                    pending != null -> {
-                        if (busy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = CanonGreen2)
-                        else AppErrorState(
-                            onRetry = ::retryPending,
-                            title = appText("Не удалось проверить ссылку", "Һылтанманы тикшереп булманы"),
-                            text = appText("Доступ мог измениться. Повтори проверку перед новым действием.", "Инеү мөмкинлеге үҙгәргән булыуы мөмкин. Яңы ғәмәл алдынан ҡабат тикшер."),
-                        )
-                    }
-                    link != null -> LiveLinkCard(link, ownerGeneration = generation,
-                        isCurrentParent = { isCurrent() && !busy && !loading && !loadError && pending == null && liveLink == link && activeShares.any { it.link == link } })
-                    list == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = CanonGreen2)
-                        Spacer(Modifier.width(8.dp))
-                        Text(appText("Загружаем близких…", "Яҡындарҙы йөкләйбеҙ…"), color = CanonMuted, fontSize = 14.sp)
-                    }
-                    loadError -> AppErrorState(
-                        onRetry = { commit { if (!loading && !busy && loadError) { loading = true; contactsTick++ } } },
-                        title = appText("Не удалось загрузить близких", "Яҡындарҙы йөкләп булманы"),
-                        text = loadErrorText ?: appText(
-                            "Проверь интернет и повтори — список никуда не пропал.",
-                            "Интернетты тикшереп ҡабатла — исемлек юғалманы.",
-                        ),
-                    )
-                    list.isEmpty() -> Text(appText("Добавь близкого в «Доверенные контакты» в профиле — и делись поездкой в одно касание.",
-                        "Профилдә «Ышаныслы кешеләр»гә яҡыныңды өҫтә — сәфәр менән бер баҫыуҙа бүлеш."), color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp)
-                    else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        list.forEach { c ->
-                            Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                                    .clickable(enabled = !busy && !loading && !loadError && pending == null) {
-                                        var attempt: PendingInstantShareMutation? = null
-                                        var parentRevision = 0L
-                                        commit { if (!busy && !loading && !loadError && pending == null && liveLink == null && contacts?.contains(c) == true) {
-                                            busy = true; parentRevision = parentContext.revision
-                                            attempt = PendingInstantShareMutation(contactId = c.id, error = java.io.IOException())
-                                            pending = attempt
-                                        } }
-                                        attempt?.let { current -> scope.launch {
-                                            try {
-                                            if (!isCurrent() || parentContext.revision != parentRevision || pending !== current) { retireUnsent(current); return@launch }
-                                            currentOperations.create(orderId, c.id, generation)
-                                                .onSuccess { share ->
-                                                    commitContext(parentRevision) {
-                                                        if (pending !== current) return@commitContext
-                                                        if (share == null || share.contactId == c.id) {
-                                                            pending = null
-                                                            Toast.makeText(ctx, "$sharedMsg: ${c.name}", Toast.LENGTH_SHORT).show()
-                                                            if (share != null) {
-                                                                activeShares = activeShares.filterNot { it.id == share.id } + share
-                                                                if (!share.link.isNullOrBlank()) liveLink = share.link
-                                                            } else close()
-                                                        }
-                                                    }
-                                                }
-                                                .onFailure {
-                                                    val failed = current.copy(error = it)
-                                                    commitContext(parentRevision) { if (pending === current) pending = failed }
-                                                    recheck(failed)
-                                                }
-                                            } finally { clearBusy() }
-                                        } }
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Default.Person, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Column {
-                                    Text(c.name, color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                    if (c.relation.isNotBlank()) Text(c.relation, color = CanonMuted, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-                // Приватность (B7c): активные ссылки заказа + «Отозвать» (сгорит /t/{token}, SMS-статусы стоп).
-                if (!loadError && pending == null && activeShares.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(appText("Активные ссылки", "Әүҙем һылтанмалар"), color = CanonMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    activeShares.forEach { share ->
-                        val name = contacts?.firstOrNull { it.id == share.contactId }?.name
-                            ?: appText("Близкий", "Яҡын кеше")
-                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(name, color = CanonText, fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                            TextButton(enabled = !busy && !loading && !loadError && pending == null, onClick = {
-                                var attempt: PendingInstantShareMutation? = null
-                                var parentRevision = 0L
-                                commit { if (!busy && !loading && !loadError && pending == null && activeShares.contains(share)) {
-                                    busy = true; parentRevision = parentContext.revision
-                                    attempt = PendingInstantShareMutation(share = share, error = java.io.IOException())
-                                    pending = attempt
-                                } }
-                                attempt?.let { current -> scope.launch {
-                                    try {
-                                        if (!isCurrent() || parentContext.revision != parentRevision || pending !== current) { retireUnsent(current); return@launch }
-                                        currentOperations.revoke(orderId, share.id, generation)
-                                        .onSuccess {
-                                            commitContext(parentRevision) {
-                                                if (pending !== current) return@commitContext
-                                                pending = null
-                                                activeShares = activeShares.filterNot { it.id == share.id }
-                                                if (liveLink == share.link) liveLink = null
-                                                Toast.makeText(ctx, revokedMsg, Toast.LENGTH_SHORT).show()
-                                            }
-                                        }
-                                        .onFailure {
-                                            val failed = current.copy(error = it)
-                                            commitContext(parentRevision) { if (pending === current) pending = failed }
-                                            recheck(failed)
-                                        }
-                                    } finally { clearBusy() }
-                                } }
-                            }, modifier = Modifier.heightIn(min = 48.dp)) {
-                                Text(appText("Отозвать", "Кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (shownLink != null && pending == null && !loadError) TextButton(enabled = !busy, onClick = { commit { if (!busy && !loading && pending == null && !loadError && liveLink == shownLink) liveLink = null } }) {
-                Text(appText("Поделиться ещё", "Йәнә бүлешеү"), color = CanonGreen2, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = ::close) { Text(appText("Закрыть", "Ябыу"), color = CanonMuted) }
-        },
-    )
-}
-
 // ------------------------------ «Рядом никого» (expired) ------------------------------
 /**
  * Свободных водителей нет. Раньше это был тупик: отказ приходил за две секунды и всё, повтора
@@ -4874,17 +4604,18 @@ private fun InstantShareContent(
 @Composable
 private fun InstantNoDriversCard(
     order: InstantOrderDto,
-    onRetry: () -> Unit,
+    queue: TaxiPassengerQueue,
+    isCurrent: () -> Boolean,
     onDone: () -> Unit,
-    onOrderUpdated: (InstantOrderDto) -> Unit,
+    onOrderUpdated: (InstantOrderDto?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var busy by remember(order.id) { mutableStateOf(false) }
-    var waitAck by remember(order.id) { mutableStateOf<String?>(null) }
-    var err by remember(order.id) { mutableStateOf<String?>(null) }
-    val waiting = rememberTaxiQueueActive(order.waitUntil)
+    val waiting = rememberTaxiQueueActive(order.waitUntil) ||
+        order.waitUntil?.let { parseIsoUtcMillis(it) == null } == true
     val ambiguousExpiry = order.cancelBy == "system" && order.cancelReason == "stuck_timeout"
-    val errFallback = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
+    fun change(action: TaxiQueueAction) {
+        scope.launch { queue.change(action, order, isCurrent, onOrderUpdated) }
+    }
 
     InstantFinalCard(
         // Два РАЗНЫХ состояния, и выглядеть они обязаны по-разному. «Рядом никого» — тупик,
@@ -4898,7 +4629,7 @@ private fun InstantNoDriversCard(
             else -> appText("Рядом пока никого", "Яҡында әлегә бер кем дә юҡ")
         },
         subtitle = when {
-            waiting && waitAck == order.waitUntil -> appText("Ожидание подтверждено.", "Көтөү раҫланды.")
+            waiting && queue.waitAck == order.waitUntil -> appText("Ожидание подтверждено.", "Көтөү раҫланды.")
             waiting -> appText(
                 "Поиск продолжается. Как машина найдётся — сразу пришлём уведомление, приложение можно закрыть.",
                 "Эҙләү дауам итә. Машина табылыу менән хәбәр итәбеҙ, ҡулланманы ябырға була.",
@@ -4921,41 +4652,35 @@ private fun InstantNoDriversCard(
         },
         action = if (waiting) appText("Заказать заново", "Яңынан заказ итеү")
         else appText("Попробовать ещё раз", "Ҡабат итеп ҡарау"),
-        onAction = onRetry,
+        onAction = {
+            if (isCurrent() && !queue.busy && queue.pending == null) {
+                if (waiting || order.isWaitingQueue) change(TaxiQueueAction.Reorder) else onOrderUpdated(null)
+            }
+        },
+        actionEnabled = !queue.busy && queue.pending == null,
         onSecondary = onDone,
         extra = {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // Очередь ожидания: живая полоска — единственное доказательство, что поиск идёт,
                 // когда экран статичен, а телефон лежит в кармане.
                 if (waiting) InstantQueuePulse()
-                if (!waiting) {
-                    AppButton(
-                        text = appText("Подожду машину", "Машинаны көтәм"),
-                        onClick = {
-                            if (busy) return@AppButton
-                            busy = true; err = null
-                            scope.launch {
-                                ApiClient.waitForDriver(order.id)
-                                    .onSuccess { w ->
-                                        // Старый ответ подтверждал срок без вложенного заказа.
-                                        val confirmed = w.order ?: w.waitUntil.takeIf { parseIsoUtcMillis(it) != null }
-                                            ?.let { order.copy(waitUntil = it) }
-                                        if (confirmed != null && confirmed.id == order.id) {
-                                            waitAck = confirmed.waitUntil
-                                            onOrderUpdated(confirmed)
-                                        }
-                                    }
-                                    .onFailure { err = (it as? ApiException)?.message ?: errFallback }
-                                busy = false
-                            }
-                        },
-                        icon = Icons.Default.AccessTime,
-                        loading = busy,
-                    )
-                }
-                err?.let {
+                AppButton(
+                    text = when {
+                        queue.pending != null -> appText("Проверить заказ", "Заказды тикшерергә")
+                        waiting -> appText("Не ждать машину", "Машинаны көтмәҫкә")
+                        else -> appText("Подожду машину", "Машинаны көтәм")
+                    },
+                    onClick = { change(if (waiting) TaxiQueueAction.Stop else TaxiQueueAction.Wait) },
+                    icon = if (waiting) Icons.Default.Close else Icons.Default.AccessTime,
+                    loading = queue.busy,
+                )
+                queue.failure?.let { failure ->
+                    val message = if (failure == TaxiQueueAction.Wait) {
+                        appText("Не получилось встать в очередь. Попробуй ещё раз.", "Сиратҡа баҫып булманы. Тағы ҡабатла.")
+                    } else appText("Не удалось подтвердить остановку поиска. Проверь заказ и попробуй снова.",
+                        "Эҙләүҙең туҡтағанын раҫлап булманы. Заказды тикшер ҙә тағы ҡабатла.")
                     Text(
-                        it, color = CanonRed, fontSize = TxCaption, lineHeight = LhCaption,
+                        message, color = CanonRed, style = CanonCaption,
                         textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -5068,6 +4793,7 @@ private fun InstantFinalCard(
     action: String,
     onAction: () -> Unit,
     onSecondary: () -> Unit,
+    actionEnabled: Boolean = true,
     // Цвет кружка с иконкой. Good — зелёный (успех, ожидание), Bad — красный (отмена, «не найден»).
     tone: InstantTone = InstantTone.Good,
     extra: (@Composable () -> Unit)? = null,   // §9: блок оценки/жалобы после done
@@ -5108,6 +4834,7 @@ private fun InstantFinalCard(
         Spacer(Modifier.height(24.dp))
         Button(
             onClick = onAction,
+            enabled = actionEnabled,
             // heightIn, а не height: при системном крупном шрифте фиксированная высота срезает надпись.
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).appearIn(5),
             shape = InstantControlShape,
@@ -5192,87 +4919,6 @@ internal fun DriverPayMethodCard(
                 }
             }
         }
-    }
-}
-
-@Composable
-internal fun InstantRateAndReport(order: InstantOrderDto, isDriver: Boolean) {
-    val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
-    var stars by remember(order.id) { mutableIntStateOf(0) }
-    var rated by remember(order.id) { mutableStateOf(false) }
-    var showReport by remember(order.id) { mutableStateOf(false) }
-    val thanksMsg = appText("Спасибо за оценку!", "Баһа өсөн рәхмәт!")
-    val rateFail = appText("Не получилось оценить. Проверь сеть.", "Баһалап булманы. Селтәрҙе тикшер.")
-    val sentMsg = appText("Жалоба отправлена. Спасибо, разберёмся.", "Ялыу ебәрелде. Рәхмәт, тикшерербеҙ.")
-    val sendFail = appText("Не удалось отправить. Проверь сеть.", "Ебәреп булманы. Селтәрҙе тикшер.")
-    Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                if (isDriver) appText("Как прошла поездка с пассажиром?", "Пассажир менән сәфәр нисек үтте?")
-                else appText("Как прошла поездка?", "Сәфәр нисек үтте?"),
-                color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                (1..5).forEach { n ->
-                    val filled = n <= stars
-                    val scale by animateFloatAsState(if (filled) 1f else 0.86f, label = "star$n")
-                    val starCd = starsText(n)
-                    // Тач-цель ≥48dp (иконка визуально 40dp внутри), анимация масштаба сохранена.
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clickable {
-                                stars = n
-                                scope.launch {
-                                    ApiClient.rateInstantOrder(order.id, n)
-                                        .onSuccess { if (!rated) { rated = true; Toast.makeText(ctx, thanksMsg, Toast.LENGTH_SHORT).show() } }
-                                        .onFailure { Toast.makeText(ctx, serverSaid(it, rateFail), Toast.LENGTH_LONG).show() }
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Default.Star,
-                            contentDescription = starCd,
-                            tint = if (filled) CanonStar else CanonMuted,
-                            modifier = Modifier.size(40.dp).graphicsLayer { scaleX = scale; scaleY = scale },
-                        )
-                    }
-                }
-            }
-            Text(
-                appText("Оценка анонимна — видно только средний рейтинг.", "Баһа аноним — тик уртаса рейтинг күренә."),
-                color = CanonMuted, fontSize = 12.sp, textAlign = TextAlign.Center,
-            )
-            // «Рәхмәт» — сразу здесь, а не только в чеке: до чека нужно догадаться, а сказать
-            // спасибо хочется в ту же минуту. Денег не двигаем: это жест, а не чаевые, и кнопки
-            // с суммой у нас нет намеренно — платёж идёт мимо приложения, и такая кнопка врала бы.
-            if (!isDriver) InstantThanksRow(orderId = order.id)
-            TextButton(onClick = { showReport = true }) {
-                Text(
-                    if (isDriver) appText("Пожаловаться на пассажира", "Пассажирға ялыу")
-                    else appText("Пожаловаться на водителя", "Йөрөтөүсегә ялыу"),
-                    color = CanonMuted, fontSize = 14.sp,
-                )
-            }
-        }
-    }
-    if (showReport) {
-        ReportCategoryDialog(
-            title = if (isDriver) appText("Жалоба на пассажира", "Пассажирға ялыу")
-            else appText("Жалоба на водителя", "Йөрөтөүсегә ялыу"),
-            categories = if (isDriver) reportCategoriesPassenger() else reportCategoriesDriver(),
-            onDismiss = { showReport = false },
-            onSend = { category, details ->
-                showReport = false
-                scope.launch {
-                    ApiClient.reportUser(reason = details, category = category, orderId = order.id)
-                        .onSuccess { Toast.makeText(ctx, sentMsg, Toast.LENGTH_SHORT).show() }
-                        .onFailure { Toast.makeText(ctx, serverSaid(it, sendFail), Toast.LENGTH_LONG).show() }
-                }
-            },
-        )
     }
 }
 
@@ -5632,9 +5278,17 @@ internal fun InstantDriverOnlineController(
     var demandError by remember { mutableStateOf(false) }
     // Причину меняет только подтверждённый ответ текущей смены, не сбой опроса.
     var offerBlocked by remember(offerSession, online) { mutableStateOf<String?>(null) }
-    // Заказ, от которого водитель ТОЛЬКО ЧТО отказался и по которому мы необязательным шагом
-    // спрашиваем «почему». Отказ уже ушёл на сервер — тут остался один вопрос, не блокирующий.
-    var declineAskFor by remember(offerSession) { mutableStateOf<Int?>(null) }
+    var declined by remember(offerSession, online, resumeId) { mutableStateOf<Pair<Int, String?>?>(null) }
+    var question by remember(offerSession, online, resumeId) { mutableStateOf<TaxiDeclineEvent?>(null) }
+    fun skip(order: InstantOrderDto, manual: Boolean = false) {
+        val version = order.id to order.offerExpiresAt
+        declined = version
+        offer = null
+        scope.launch {
+            val event = ApiClient.instantDecline(order.id, order.offerExpiresAt, manual, offerSession).getOrNull()
+            if (isActive && stillOnline && declined === version && ApiClient.isCurrentSession(offerSession)) question = event
+        }
+    }
     val offerEndedMsg = appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел")
     val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
 
@@ -5665,7 +5319,6 @@ internal fun InstantDriverOnlineController(
     RepeatWhileVisible(online, offerSession, resumeId) {
         if (!online || resumeId != null) {
             offer = null
-            declineAskFor = null
             return@RepeatWhileVisible
         }
         while (isActive) {
@@ -5682,13 +5335,13 @@ internal fun InstantDriverOnlineController(
                     offerBlocked = состояние.blocked
                 }
                 val incoming = состояние?.offer
-                if (incoming != null && incoming.status == "offered") {
-                    if (instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L) {
-                        declineAskFor = null
-                        offer = incoming
-                    } else {
-                        // Битый или уже истёкший дедлайн не показываем и не даём принять.
-                        ApiClient.instantDecline(incoming.id, expectedGeneration = offerSession)
+                // Опрос может обогнать отказ. Та же версия уже закрыта, новая гасит старый вопрос.
+                if (incoming != null && declined != (incoming.id to incoming.offerExpiresAt)) {
+                    declined = null
+                    question = null
+                    val deadline = incoming.offerExpiresAt?.let(::isoUtcToEpochMs)
+                    if (incoming.status == "offered" && deadline != null) {
+                        if (deadline > System.currentTimeMillis()) offer = incoming else skip(incoming)
                     }
                 }
             }
@@ -5733,17 +5386,13 @@ internal fun InstantDriverOnlineController(
     // пришедший следом новый оффер обязан перекрыть панель целиком, а не наоборот — иначе она
     // на доли секунды висит над кнопкой «Взять заказ».
     InstantDeclineReasonPanel(
-        // Новый оффер на экране → вопрос про прошлый молча уходит: время водителя дороже статистики.
-        // Ушёл с линии — тем более: с выключенным тумблером отчитываться уже не перед кем.
-        orderId = declineAskFor.takeIf { current == null && resumeId == null && online && !zoneSheetOpen },
-        onPick = { id, code ->
-            if (id != declineAskFor || offer != null || !ApiClient.isCurrentSession(offerSession)) return@InstantDeclineReasonPanel
-            declineAskFor = null
-            // Причина досылается ВТОРЫМ запросом: сам отказ уже прошёл, заказ ушёл следующему.
-            // Упало — молчим: это диагностика матчинга, водителю про неё знать незачем.
-            scope.launch { ApiClient.instantDecline(id, reason = code, expectedGeneration = offerSession) }
+        event = question.takeIf { current == null && resumeId == null && online && !zoneSheetOpen },
+        onPick = { event, code ->
+            if (event !== question || offer != null || !stillOnline || !ApiClient.isCurrentSession(event.generation)) return@InstantDeclineReasonPanel
+            question = null
+            scope.launch { ApiClient.instantDeclineReason(event, code) }
         },
-        onDismiss = { declineAskFor = null },
+        onDismiss = { if (question === it) question = null },
     )
     val targetId = resumeId ?: current?.id
     if (online && targetId != null) {
@@ -5799,8 +5448,7 @@ internal fun InstantDriverOnlineController(
             onAccept = {
                 if (accepting || checkFailed || current.priceConsentWaiting || !stillOffered()) return@InstantOfferOverlay
                 if (instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L) {
-                    scope.launch { ApiClient.instantDecline(current.id, expectedGeneration = offerSession) }
-                    offer = null
+                    skip(current)
                     return@InstantOfferOverlay
                 }
                 accepting = true
@@ -5846,17 +5494,13 @@ internal fun InstantDriverOnlineController(
             // Дедлайн оффера истёк — отказ без вопросов: водитель ничего не решал, спрашивать нечего.
             onDecline = {
                 if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
-                scope.launch { ApiClient.instantDecline(current.id, expectedGeneration = offerSession) }
-                offer = null
+                skip(current)
             },
             // Водитель сам нажал «Пропустить». Сначала ОТКАЗ — заказ мгновенно уходит следующему
             // и не ждёт, пока водитель за рулём выберет причину. Вопрос — уже вдогонку.
             onSkipTap = {
                 if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
-                val declinedId = current.id
-                scope.launch { ApiClient.instantDecline(declinedId, expectedGeneration = offerSession) }
-                offer = null
-                declineAskFor = declinedId
+                skip(current, manual = true)
             },
         )
     }
@@ -6321,24 +5965,19 @@ private fun instantDeclineReasons(): List<Pair<String, String>> = listOf(
  * матчинга. Без причин видно только «не берут», и сервер продолжает слать те же заказы тем же
  * людям: «далеко подавать» и «мало денег» лечатся совершенно по-разному.
  *
- * @param orderId заказ, по которому спрашиваем; null — панели нет (и она плавно уходит).
+ * @param event подтверждённый отказ, по которому спрашиваем.
  */
 @Composable
 private fun InstantDeclineReasonPanel(
-    orderId: Int?,
-    onPick: (Int, String) -> Unit,
-    onDismiss: () -> Unit,
+    event: TaxiDeclineEvent?,
+    onPick: (TaxiDeclineEvent, String) -> Unit,
+    onDismiss: (TaxiDeclineEvent) -> Unit,
 ) {
-    // Последний заданный вопрос: во время анимации ухода orderId уже null, а чипы под пальцем
-    // ещё живут — им нужен тот же заказ, а не ноль.
-    var askId by remember { mutableIntStateOf(0) }
-    var picked by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(orderId) {
-        if (orderId == null) return@LaunchedEffect
-        askId = orderId
-        picked = null
+    var picked by remember(event) { mutableStateOf<String?>(null) }
+    LaunchedEffect(event) {
+        if (event == null) return@LaunchedEffect
         delay(10_000)
-        onDismiss()   // вопрос без ответа не висит над кабинетом: водитель работает, а не отчитывается
+        onDismiss(event)
     }
     val reasons = instantDeclineReasons()
     Box(
@@ -6346,7 +5985,7 @@ private fun InstantDeclineReasonPanel(
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
-            visible = orderId != null,
+            visible = event != null,
             // Панель выезжает снизу и так же спокойно уходит — как системные подсказки iOS.
             enter = fadeIn(tween(CanonMotion.NORMAL)) + slideInVertically(tween(CanonMotion.SLOW)) { it / 2 },
             exit = fadeOut(tween(CanonMotion.QUICK)) + shrinkVertically(tween(CanonMotion.QUICK)),
@@ -6376,7 +6015,7 @@ private fun InstantDeclineReasonPanel(
                         }
                         Spacer(Modifier.width(8.dp))
                         Surface(
-                            onClick = onDismiss,
+                            onClick = { event?.let(onDismiss) },
                             shape = CircleShape,
                             color = CanonBg,
                             modifier = Modifier.size(48.dp),
@@ -6398,9 +6037,9 @@ private fun InstantDeclineReasonPanel(
                                 InstantReasonChip(
                                     label = label,
                                     picked = picked == code,
-                                    enabled = picked == null,
+                                    enabled = event != null && picked == null,
                                     modifier = Modifier.weight(1f),
-                                    onClick = { picked = code; onPick(askId, code) },
+                                    onClick = { event?.let { picked = code; onPick(it, code) } },
                                 )
                             }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
@@ -6840,19 +6479,21 @@ internal fun InstantDriverTripScreen(
     var order by remember(orderId, initialOrder) { mutableStateOf(initialOrder) }
     val driverSession = remember(orderId) { ApiClient.queueSessionGeneration() }
     val activeGeneration by ApiClient.sessionChanges.collectAsState()
+    val currentOrderId by rememberUpdatedState(orderId)
+    var checkingCancel by remember(orderId) { mutableStateOf(false) }
     fun ownsTrip(snapshot: InstantOrderDto) = ApiClient.isCurrentSession(driverSession) &&
         snapshot.matchesDriverTrip(orderId, ApiClient.myUserId())
-    fun canAct(shown: InstantOrderDto) = shown.isActive && ownsTrip(shown) &&
+    fun canAct(shown: InstantOrderDto) = !checkingCancel && shown.isActive && ownsTrip(shown) &&
         order?.let { it.status == shown.status && ownsTrip(it) } == true
     val latestOrder by rememberUpdatedState(order)
     var decidingRoute by remember(orderId) { mutableStateOf(false) }
     var changingStop by remember(orderId) { mutableStateOf(false) }
     var orderReadRevision by remember(orderId) { mutableIntStateOf(0) }
     var loading by remember(orderId, initialOrder) { mutableStateOf(initialOrder == null) }
-    var busy by remember { mutableStateOf(false) }
-    var confirmNoShow by remember { mutableStateOf(false) }
-    var confirmCancel by remember { mutableStateOf(false) }
-    var actionError by remember { mutableStateOf<String?>(null) }
+    var busy by remember(orderId) { mutableStateOf(false) }
+    var confirmNoShow by remember(orderId) { mutableStateOf(false) }
+    var confirmCancel by remember(orderId) { mutableStateOf(false) }
+    var actionError by remember(orderId) { mutableStateOf<String?>(null) }
     val actionFailMsg = appText(
         "Не получилось обновить поездку. Проверь сеть и повтори.",
         "Сәфәрҙе яңыртып булманы. Селтәрҙе тикшереп ҡабатла.",
@@ -6861,8 +6502,14 @@ internal fun InstantDriverTripScreen(
     var loadError by remember { mutableStateOf(false) }
     var reloadTick by remember { mutableIntStateOf(0) }
 
+    fun releaseDriver() {
+        ApiClient.forgetTaxiDriverOrder(driverSession, orderId)
+        order = null
+        onFinished()
+    }
+
     // Первый GET, ручной повтор и опрос идут последовательно. Возврат на экран читает сразу.
-    RepeatWhileVisible(orderId, reloadTick, observeRemote, initialOrder) {
+    RepeatWhileVisible(orderId, reloadTick, observeRemote, initialOrder, checkingCancel) {
         if (!observeRemote) {
             order = initialOrder
             loading = false
@@ -6872,16 +6519,36 @@ internal fun InstantDriverTripScreen(
         if (order == null) loading = true
         fun canRefresh() = !busy && !decidingRoute && !changingStop
         while (isActive && ApiClient.isCurrentSession(driverSession)) {
-            if (canRefresh()) {
+            if (order?.isTerminal == true) break
+            if (checkingCancel && canRefresh()) {
+                val outcome = checkDriverCancellation(orderId, driverSession)
+                if (!isActive || currentOrderId != orderId || !ApiClient.isCurrentSession(driverSession)) return@RepeatWhileVisible
+                when (outcome) {
+                    DriverCancelCheck.Unknown -> Unit
+                    DriverCancelCheck.Released -> {
+                        releaseDriver()
+                        return@RepeatWhileVisible
+                    }
+                    is DriverCancelCheck.Owned -> {
+                        order = outcome.order
+                        checkingCancel = false
+                        return@RepeatWhileVisible
+                    }
+                }
+            } else if (canRefresh()) {
                 val revision = orderReadRevision
-                val result = ApiClient.getInstantOrder(orderId, driverSession)
+                val result = ApiClient.getInstantOrder(orderId, driverSession, freshRead = true)
                 if (!isActive || !ApiClient.isCurrentSession(driverSession)) return@RepeatWhileVisible
                 if (revision == orderReadRevision && canRefresh()) {
                     result.onSuccess { detail ->
                         order = detail.takeIf(::ownsTrip)
                         loadError = order == null
                     }.onFailure { e ->
-                        if (e is ApiException && e.status in setOf(401, 403, 404)) order = null
+                        if (order?.isActive == true && e is ApiException && e.status in setOf(403, 404)) {
+                            confirmCancel = false
+                            confirmNoShow = false
+                            checkingCancel = true
+                        } else if (e is ApiException && e.status in setOf(401, 403, 404)) order = null
                         loadError = (e as? ApiException)?.status?.let { it >= 500 || it == 408 || it == 429 } ?: true
                     }
                     loading = false
@@ -6909,11 +6576,38 @@ internal fun InstantDriverTripScreen(
 
     // Одни и те же действия нужны до посадки и в новом onboard-навигаторе.
     // API-вызовы определены один раз, чтобы ветки экрана не расходились снова.
-    val acknowledgeDestination: (InstantOrderDto) -> Unit = { ord ->
+    fun currentTripAction(shown: InstantOrderDto) = scope.isActive && currentOrderId == shown.id &&
+        latestOrder?.id == shown.id && canAct(shown)
+
+    fun withCurrentTrip(shown: InstantOrderDto, action: (InstantOrderDto) -> Unit) {
+        ApiClient.runIfCurrentSession(driverSession) {
+            if (currentTripAction(shown)) order?.let(action)
+        }
+    }
+    fun callPassenger(shown: InstantOrderDto) = withCurrentTrip(shown) { trip ->
+        if (trip.passengerPhone.isNotBlank()) runCatching {
+            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${trip.passengerPhone}")))
+        }
+    }
+    fun acknowledgeDestination(shown: InstantOrderDto) {
+        fun sameDestination(trip: InstantOrderDto) = trip.destinationChanges == shown.destinationChanges &&
+            trip.toLat == shown.toLat && trip.toLng == shown.toLng && trip.toText == shown.toText &&
+            !trip.hasPendingDestination
         scope.launch {
-            if (!canAct(ord)) return@launch
-            ApiClient.ackDestination(orderId)
-            openNavigator(ctx, ord.toLat, ord.toLng)
+            if (!currentTripAction(shown) || order?.let { sameDestination(it) && !it.destinationAck } != true) return@launch
+            val reply = ApiClient.ackDestination(orderId, driverSession, shown.destinationChanges).getOrNull()
+            if (!isActive) return@launch
+            withCurrentTrip(shown) { current ->
+                if (!sameDestination(current)) return@withCurrentTrip
+                if (reply == null || !ownsTrip(reply) || reply.status != current.status ||
+                    !reply.destinationAck || !sameDestination(reply)
+                ) {
+                    actionError = actionFailMsg
+                    return@withCurrentTrip
+                }
+                actionError = null
+                openNavigator(ctx, reply.toLat, reply.toLng)
+            }
         }
     }
     fun decideDestination(shown: InstantOrderDto, declineReason: String? = null) {
@@ -7022,7 +6716,8 @@ internal fun InstantDriverTripScreen(
                     tone = InstantTone.Bad,
                 )
                 current.status == "done" -> TaxiDriverCompletedScreen(
-                    order = current,
+                    order = current, generation = driverSession,
+                    ownsOrder = { currentOrderId == current.id && order?.let { it.status == "done" && ownsTrip(it) } == true },
                     onReturnToLine = onFinished,
                     onShiftFinished = onFinished,
                     onOpenReceipt = { NavSignals.openTaxiReceipt.value = current.id },
@@ -7038,14 +6733,12 @@ internal fun InstantDriverTripScreen(
                     busy = busy,
                     actionError = actionError,
                     onBack = onBack,
-                    onChat = { NavSignals.openInstantChat.value = current.id },
-                    onCall = {
-                        if (current.passengerPhone.isNotBlank()) runCatching {
-                            ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${current.passengerPhone}")))
-                        }
-                    },
-                    onSafety = { NavSignals.openSosForOrder.value = current.id },
-                    onOpenExternalNavigator = { openNavigator(ctx, current.toLat, current.toLng) },
+                    onChat = { withCurrentTrip(current) { NavSignals.openInstantChat.value = it.id } },
+                    onCall = { callPassenger(current) },
+                    onSafety = { withCurrentTrip(current) {
+                        NavSignals.openSosForOrder.value = NavSignals.TaxiSos(it.id, driverSession)
+                    } },
+                    onOpenExternalNavigator = { withCurrentTrip(current) { openNavigator(ctx, it.toLat, it.toLng) } },
                     onFinish = { advanceTrip(current) },
                     tripControls = {
                         DriverMutableTripControls(
@@ -7124,12 +6817,14 @@ internal fun InstantDriverTripScreen(
                                     Text("${current.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${current.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}", color = CanonMuted, fontSize = 14.sp, maxLines = 1)
                                 }
                                 // «Написать» (B7b-1): чат заказа — водителю удобнее коротким текстом на месте.
-                                Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { NavSignals.openInstantChat.value = current.id }, shape = CircleShape, color = CanonMint) {
+                                Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = {
+                                    withCurrentTrip(current) { NavSignals.openInstantChat.value = it.id }
+                                }, shape = CircleShape, color = CanonMint) {
                                     Icon(Icons.Default.ChatBubble, contentDescription = appText("Написать пассажиру", "Пассажирға яҙырға"), tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(20.dp))
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 if (current.passengerPhone.isNotBlank()) {
-                                    Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:${current.passengerPhone}"))) } }, shape = CircleShape, color = CanonGreen2) {
+                                    Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { callPassenger(current) }, shape = CircleShape, color = CanonGreen2) {
                                         Icon(Icons.Default.Phone, contentDescription = appText("Позвонить пассажиру", "Пассажирға шылтыратыу"), tint = CanonBg, modifier = Modifier.padding(12.dp).size(20.dp))
                                     }
                                 }
@@ -7181,7 +6876,7 @@ internal fun InstantDriverTripScreen(
                             // «Навигатор» (B7a-3): до посадки ведём к подаче (А), после — к назначению (Б).
                             // Яндекс Навигатор → Яндекс Карты → любое geo:-приложение.
                             OutlinedButton(
-                                onClick = { navigatorPoint?.let { openNavigator(ctx, it.latitude, it.longitude) } },
+                                onClick = { withCurrentTrip(current) { openNavigator(ctx, it.fromLat, it.fromLng) } },
                                 enabled = navigatorPoint != null,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(14.dp),
@@ -7206,20 +6901,28 @@ internal fun InstantDriverTripScreen(
                             AnimatedVisibility(visible = noShowReady, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                                 OutlinedButton(
                                     onClick = { confirmNoShow = true },
+                                    enabled = !busy && !checkingCancel,
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                 ) {
                                     Text(appText("Пассажир не вышел", "Пассажир сыҡманы"), color = CanonRed, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            if (actionError != null) {
+                            if (checkingCancel) {
+                                Text(appText("Уточняем, отменилась ли поездка. Проверь связь.",
+                                    "Сәфәрҙең кире алыныуын тикшерәбеҙ. Бәйләнеште тикшер."), color = CanonMuted, style = CanonCaption)
+                            } else if (actionError != null) {
                                 Text(actionError!!, color = CanonRed, fontSize = 14.sp)
                             }
                             // SOS (B7b-2): безопасность водителя — тоже продукт (обе стороны заказа).
-                            InstantSafetyRow(orderId = current.id)
+                            InstantSafetyRow(orderId = current.id, onSos = {
+                                withCurrentTrip(current) {
+                                    NavSignals.openSosForOrder.value = NavSignals.TaxiSos(it.id, driverSession)
+                                }
+                            })
                             TextButton(
-                                onClick = { if (!busy) confirmCancel = true },
-                                enabled = !busy,
+                                onClick = { if (!busy && !checkingCancel) confirmCancel = true },
+                                enabled = !busy && !checkingCancel,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             ) { Text(appText("Отменить заказ", "Заказды кире алыу"), color = CanonRed) }
                         }
@@ -7231,7 +6934,7 @@ internal fun InstantDriverTripScreen(
                         ) {
                             Button(
                                 onClick = { advanceTrip(current) },
-                                enabled = !busy && !decidingRoute && !changingStop && nextStatus.isNotBlank(),
+                                enabled = !busy && !checkingCancel && !decidingRoute && !changingStop && nextStatus.isNotBlank(),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                                 shape = InstantControlShape,
                                 colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
@@ -7251,95 +6954,41 @@ internal fun InstantDriverTripScreen(
         }
     }
     val activeOrder = order?.takeIf(::canAct)
-    if (confirmCancel && activeOrder != null) {
-        AlertDialog(
-            onDismissRequest = { if (!busy) confirmCancel = false },
-            containerColor = CanonSurface,
-            title = { Text(appText("Отменить поездку?", "Сәфәрҙе кире алаһыңмы?"), color = CanonText, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    if (activeOrder.status == "onboard") {
-                        appText(
-                            "Пассажир уже в машине. Отменяй только если продолжать небезопасно; после этого открой спор или поддержку.",
-                            "Пассажир машинала инде. Дауам итеү хәүефле булһа ғына кире ал; һуңынан бәхәс йәки ярҙам ас.",
+    if ((confirmCancel || confirmNoShow) && activeOrder != null) {
+        val noShow = confirmNoShow
+        TaxiDriverCancellationDialog(
+            noShow = noShow,
+            onboard = activeOrder.status == "onboard",
+            enabled = !busy && !decidingRoute && !changingStop,
+            onDismiss = { confirmCancel = false; confirmNoShow = false },
+            onConfirm = confirm@{
+                if (busy || decidingRoute || changingStop || !canAct(activeOrder)) return@confirm
+                confirmCancel = false
+                confirmNoShow = false
+                actionError = null
+                busy = true
+                val revision = ++orderReadRevision
+                scope.launch {
+                    try {
+                        if (currentOrderId != orderId || !canAct(activeOrder)) return@launch
+                        val result = ApiClient.instantCancel(
+                            orderId, if (noShow) "no_show" else "driver_cancel",
+                            expectedGeneration = driverSession, singleAttempt = true,
                         )
-                    } else {
-                        // Про паузу говорим ЗАРАНЕЕ (разбор №2): с этой версии несколько
-                        // отменённых принятых заказов подряд ставят офферы на паузу. Наказание,
-                        // о котором человек узнаёт постфактум, читается как поломка приложения —
-                        // а он всего лишь не знал правила. Один раз — ничего не будет, и это
-                        // тоже сказано прямо, чтобы честная отмена не выглядела угрозой.
-                        appText(
-                            "Пассажир получит уведомление, заказ закроется. Это действие нельзя отменить. " +
-                                "Один раз — ничего страшного, но если отменять принятые заказы часто, " +
-                                "новые заказы какое-то время приходить не будут.",
-                            "Пассажирға хәбәр бара, заказ ябыла. Был эште кире ҡайтарып булмай. " +
-                                "Бер тапҡыр — бер ни ҙә булмай, әммә ҡабул ителгән заказдарҙы йыш кире алһаң, " +
-                                "яңы заказдар бер аҙ ваҡыт килмәйәсәк.",
-                        )
-                    },
-                    color = CanonMuted,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    onClick = {
-                        if (busy || decidingRoute || changingStop) return@TextButton
-                        orderReadRevision++
-                        busy = true
-                        actionError = null
-                        scope.launch {
-                            if (!canAct(activeOrder)) { busy = false; return@launch }
-                            ApiClient.instantCancel(orderId, reason = "driver_cancel")
-                                .onSuccess { order = it; confirmCancel = false }
-                                .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
-                            busy = false
+                        if (!isActive || currentOrderId != orderId || revision != orderReadRevision ||
+                            !ApiClient.isCurrentSession(driverSession)) return@launch
+                        val final = result.getOrNull()?.takeIf { it.id == orderId && it.status == "cancelled" && it.role == "driver" }
+                        when {
+                            final?.driverReleased == true -> releaseDriver()
+                            final != null && ownsTrip(final) -> order = final
+                            else -> {
+                                actionError = (result.exceptionOrNull() as? ApiException)?.message ?: actionFailMsg
+                                checkingCancel = true
+                            }
                         }
-                    },
-                ) { Text(appText("Отменить поездку", "Сәфәрҙе кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(enabled = !busy, onClick = { confirmCancel = false }) {
-                    Text(appText("Продолжить поездку", "Сәфәрҙе дауам итеү"), color = CanonGreen2, fontWeight = FontWeight.Bold)
-                }
-            },
-        )
-    }
-    if (confirmNoShow && activeOrder != null) {
-        AlertDialog(
-            onDismissRequest = { confirmNoShow = false },
-            containerColor = CanonSurface,
-            title = { Text(appText("Пассажир не вышел?", "Пассажир сыҡманымы?"), color = CanonText, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    appText(
-                        "Заказ закроется, пассажиру зафиксируется плата за подачу. Позвони ему перед этим — вдруг уже бежит.",
-                        "Заказ ябыла, пассажирға килеү хаҡы яҙыла. Тәүҙә шылтыратып ҡара — бәлки, йүгереп килә лә.",
-                    ),
-                    color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (busy || decidingRoute || changingStop) return@TextButton
-                    busy = true
-                    orderReadRevision++
-                    confirmNoShow = false
-                    scope.launch {
-                        if (!canAct(activeOrder)) { busy = false; return@launch }
-                        ApiClient.instantCancel(orderId, reason = "no_show")
-                            .onSuccess { order = it; actionError = null }
-                            .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
+                    } finally {
                         busy = false
                     }
-                }) { Text(appText("Да, не вышел", "Эйе, сыҡманы"), color = CanonRed, fontWeight = FontWeight.Bold) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmNoShow = false }) {
-                    Text(appText("Ещё подожду", "Тағы көтәм"), color = CanonGreen2, fontWeight = FontWeight.Bold)
                 }
             },
         )
@@ -8031,77 +7680,6 @@ private fun OrderPointRow(
             TextButton(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(actionLabel, style = CanonBody, color = CanonGreen2, maxLines = 1)
             }
-        }
-    }
-}
-
-/**
- * «Сказать рәхмәт» водителю — строкой на экране завершения.
- *
- * Механизм существовал давно: ручка на сервере, метод в клиенте, кнопка в чеке. Но чек человек
- * открывает редко — сначала надо догадаться, что он есть. Тёплое спасибо жило за двумя тапами
- * от той минуты, когда его хочется сказать.
- *
- * Это же и наш ответ чаевым: кнопки с суммой у нас нет намеренно — платёж идёт мимо приложения,
- * и такая кнопка врала бы. Жест ничего не стоит и до водителя доходит.
- */
-@Composable
-private fun InstantThanksRow(orderId: Int) {
-    val scope = rememberCoroutineScope()
-    var thanked by remember(orderId) { mutableStateOf(false) }
-    var busy by remember(orderId) { mutableStateOf(false) }
-    // Спрашиваем сервер, не благодарил ли он уже: предлагать второй раз то, что человек
-    // сделал минуту назад, — мелкая, но обидная небрежность.
-    LaunchedEffect(orderId) {
-        ApiClient.getInstantTipInfo(orderId).onSuccess { thanked = it.alreadyThanked }
-    }
-    Surface(
-        onClick = {
-            if (thanked || busy) return@Surface
-            busy = true
-            scope.launch {
-                ApiClient.sayInstantThanks(orderId).onSuccess { thanked = true }
-                busy = false
-            }
-        },
-        color = if (thanked) CanonMint else CanonBg,
-        shape = CanonItemShape,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        // По центру, как и всё в карточке оценки: заголовок, звёзды, подпись и «пожаловаться»
-        // центрированы, и один блок, прижатый влево, ломал ось — глаз спотыкался именно
-        // на нём, хотя виноват был не он, а разнобой.
-        Column(
-            Modifier.fillMaxWidth().padding(CanonSpace.md).heightIn(min = 48.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(CanonSpace.xs),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
-            ) {
-                // Одно сердце, а не два: рядом с иконкой стояло ещё и эмодзи в тексте.
-                Icon(
-                    Icons.Default.Favorite,
-                    contentDescription = null,
-                    tint = CanonGreen2,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    if (thanked) appText("«Рәхмәт» сказан", "Рәхмәт әйтелде")
-                    else appText("Понравилось? Скажи «рәхмәт»", "Оҡшанымы? Рәхмәт әйт"),
-                    style = CanonBodyStrong,
-                    color = CanonText,
-                    textAlign = TextAlign.Center,
-                )
-            }
-            Text(
-                if (thanked) appText("Водитель это увидит", "Йөрөтөүсе быны күрер")
-                else appText("Тёплое спасибо водителю — без денег", "Йөрөтөүсегә йылы рәхмәт — аҡсаһыҙ"),
-                style = CanonCaption,
-                color = CanonMuted,
-                textAlign = TextAlign.Center,
-            )
         }
     }
 }

@@ -226,7 +226,7 @@ h.setStop = Instant.setStop;
 
 const Taxi = await load(
   "src/screens/InstantOrderScreen.tsx",
-  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {} export const getSessionGeneration=()=>"owner";`]], [...SHEET_EXIT, /\/utils\/format$/])
+  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {} export const getSessionGeneration=()=>"owner", getAccountSession=()=>null;`]], [...SHEET_EXIT, /\/utils\/format$/])
 );
 
 // ---------------------------------------------------------------- 5. код вручения (посылки)
@@ -638,6 +638,20 @@ await test("«почему не сможешь»: в экране водител
   assert.deepEqual(called("decline"), [["decline", 77, "shift_end", ""]]);
   assert.deepEqual(called("changed"), [["changed"]], "экран водителя обновлён");
   assert.ok(x.leaving());
+});
+
+await test("Подтверждение обычной смены адреса отправляет версию показанного адреса один раз", async () => {
+  reset(async () => ({}));
+  const order = { id: 77, status: "onboard", destination_changes: 3, destination_ack: false, to_text: "Сибай" };
+  const dest = mount(Driver.default, { order, onChanged: () => h.calls.push(["changed"]) });
+  const host = flat(dest.tree).find(n => /^DestinationChanged\d*$/.test(n.type?.name ?? ""));
+  const card = mount(host.type, host.props);
+  const ack = flat(card.tree).find(n => n.type === "button" && /Понял, вижу/.test(text(n)));
+  ack.props.onClick();
+  ack.props.onClick();
+  await settle(card);
+  assert.deepEqual(called("ack"), [["ack", 77, 3]]);
+  assert.deepEqual(called("changed"), [["changed"]]);
 });
 
 await test("Оба ответа на новый адрес привязаны к предложению, без времени доступно обновление", async () => {

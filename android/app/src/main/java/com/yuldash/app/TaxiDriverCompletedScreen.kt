@@ -46,7 +46,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -59,7 +58,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
-import kotlinx.coroutines.launch
 import java.util.Locale
 
 /**
@@ -75,19 +73,20 @@ internal fun TaxiDriverCompletedScreen(
     onReturnToLine: () -> Unit,
     onShiftFinished: () -> Unit,
     onOpenReceipt: () -> Unit,
+    generation: Long = remember { ApiClient.queueSessionGeneration() },
+    ownsOrder: () -> Boolean = { true },
     rateOrder: suspend (Int, Int, String) -> Result<Unit> = { id, stars, tags ->
-        ApiClient.rateInstantOrder(id, stars, tags)
+        ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation, expectedRole = "driver")
     },
-    finishShift: suspend () -> Result<Unit> = { ApiClient.setOnline(false) },
-) {
-    val scope = rememberCoroutineScope()
+    finishShift: suspend () -> Result<Unit> = { ApiClient.setOnline(false, owner = generation) },
+) = TaxiCompletionContent(order, generation, ownsOrder) { actions ->
     var stars by rememberSaveable(order.id) { mutableIntStateOf(0) }
     var selectedTags by rememberSaveable(order.id) { mutableStateOf(emptyList<String>()) }
     var ratingSending by remember(order.id) { mutableStateOf(false) }
-    var ratingSent by rememberSaveable(order.id) { mutableStateOf(false) }
+    var sentStars by rememberSaveable(order.id) { mutableIntStateOf(0) }
     var shiftEnding by remember(order.id) { mutableStateOf(false) }
     var errorText by remember(order.id) { mutableStateOf<String?>(null) }
-
+    val confirmedStars = order.myStars.takeIf { it in 1..5 } ?: sentStars
     val rateFail = appText(
         "Не получилось отправить оценку. Проверь сеть и повтори.",
         "Баһаны ебәреп булманы. Селтәрҙе тикшереп ҡабатла.",
@@ -111,7 +110,7 @@ internal fun TaxiDriverCompletedScreen(
             ) {
                 AppButton(
                     text = appText("Вернуться на линию", "Линияға ҡайтыу"),
-                    onClick = onReturnToLine,
+                    onClick = { actions.leave(onReturnToLine) },
                     enabled = !ratingSending && !shiftEnding,
                     height = 56.dp,
                 )
@@ -120,11 +119,9 @@ internal fun TaxiDriverCompletedScreen(
                         if (ratingSending || shiftEnding) return@TextButton
                         shiftEnding = true
                         errorText = null
-                        scope.launch {
-                            finishShift()
-                                .onSuccess { onShiftFinished() }
+                        actions.request(finishShift, { shiftEnding = false }) { result ->
+                            result.onSuccess { actions.leave(onShiftFinished) }
                                 .onFailure { errorText = serverSaid(it, shiftFail) }
-                            shiftEnding = false
                         }
                     },
                     enabled = !ratingSending && !shiftEnding,
@@ -193,10 +190,10 @@ internal fun TaxiDriverCompletedScreen(
 
             TaxiDriverPassengerRating(
                 order = order,
-                stars = stars,
+                stars = confirmedStars.takeIf { it > 0 } ?: stars,
                 selectedTags = selectedTags,
-                sending = ratingSending,
-                sent = ratingSent,
+                sending = ratingSending || shiftEnding || confirmedStars > 0,
+                sent = confirmedStars > 0,
                 onStars = { value ->
                     stars = value
                     selectedTags = emptyList()
@@ -206,14 +203,14 @@ internal fun TaxiDriverCompletedScreen(
                     selectedTags = if (code in selectedTags) selectedTags - code else selectedTags + code
                 },
                 onSubmit = {
-                    if (order.forOther || !order.canRate || stars <= 0 || ratingSending || ratingSent) return@TaxiDriverPassengerRating
+                    if (order.forOther || !order.canRate || stars <= 0 || ratingSending || shiftEnding || confirmedStars > 0) return@TaxiDriverPassengerRating
+                    val submittedStars = stars
+                    val submittedTags = selectedTags.joinToString(",")
                     ratingSending = true
                     errorText = null
-                    scope.launch {
-                        rateOrder(order.id, stars, selectedTags.joinToString(","))
-                            .onSuccess { ratingSent = true }
+                    actions.request({ rateOrder(order.id, submittedStars, submittedTags) }, { ratingSending = false }) { result ->
+                        result.onSuccess { sentStars = submittedStars }
                             .onFailure { errorText = serverSaid(it, rateFail) }
-                        ratingSending = false
                     }
                 },
                 modifier = Modifier.appearIn(4),
@@ -245,7 +242,7 @@ internal fun TaxiDriverCompletedScreen(
                     } else {
                         appText("Сумма, маршрут и помощь", "Сумма, юл һәм ярҙам")
                     },
-                    onClick = onOpenReceipt,
+                    onClick = { if (!ratingSending && !shiftEnding) actions.leave(onOpenReceipt) },
                 )
                 UnpaidReportButton(orderId = order.id)
             }
@@ -385,7 +382,7 @@ private fun TaxiDriverPassengerRating(
         ) {
             TaxiDriverPassengerIdentity(order)
             // У гостя нет аккаунта в заказе: оценка досталась бы заказчику.
-            if (order.forOther || !order.canRate) return@Column
+            if (order.forOther || (!order.canRate && !sent)) return@Column
             AnimatedContent(
                 targetState = sent,
                 transitionSpec = {

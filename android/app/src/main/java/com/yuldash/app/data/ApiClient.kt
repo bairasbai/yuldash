@@ -1334,11 +1334,6 @@ object ApiClient {
             .map { parseTripShare(it) }
             .onSuccess { Analytics.log("instant_share_trip") }
 
-    /** Live-ссылка близкого (B7c) из ответа share: {token} → "$BASE/t/{token}".
-     *  База — тот же хост, что API (прод: https://yulbash.ru). Токена нет (старый сервер) → null. */
-    private fun liveLinkOrNull(j: JSONObject): String? =
-        j.optString("token", "").takeIf { it.isNotBlank() }?.let { "$BASE/t/$it" }
-
     /** Ответ на «позвать помощь»: скольким близким сообщение реально уйдёт и сколько
      *  доверенных заведено всего (разбор — [parseRoadsideResult]). */
     data class RoadsideResult(val notified: Int, val contactsTotal: Int, val deliveryUnconfirmed: Boolean = false)
@@ -1428,14 +1423,31 @@ object ApiClient {
 
     /** Оценить вторую сторону завершённого быстрого заказа (1..5). Оценка анонимна —
      *  в рейтинг идёт только агрегат, «кто поставил» не раскрывается. */
-    suspend fun rateInstantOrder(orderId: Int, stars: Int, tags: String = "", expectedGeneration: Long? = null): Result<Unit> =
-        call(
+    suspend fun rateInstantOrder(
+        orderId: Int, stars: Int, tags: String = "", expectedGeneration: Long? = null, expectedRole: String? = null,
+    ): Result<Unit> {
+        val owner = expectedGeneration ?: queueSessionGeneration()
+        val written = call(
             "POST",
             "/instant/orders/$orderId/rate",
             JSONObject().put("stars", stars).put("tags", tags),
-            auth = true, expectedGeneration = expectedGeneration,
+            auth = true, expectedGeneration = owner,
+            retryOnNetwork = false, singleAttemptMutation = true,
         ).map { }
-            .onSuccess { Analytics.log("instant_order_rate") }
+        if (written.isSuccess) return written.onSuccess { Analytics.log("instant_order_rate") }
+        val failure = written.exceptionOrNull()
+        if (failure !is IOException && !(failure is ApiException && failure.status in 500..599)) return written
+        if (!isCurrentSession(owner)) return written
+        // Ответ потерян: подтверждаем запись чтением того же заказа и аккаунта.
+        val saved = getInstantReceipt(orderId, expectedGeneration = owner, retryOnNetwork = false)
+            .getOrNull() ?: return written
+        if (!isCurrentSession(owner) || saved.role !in setOf("passenger", "driver") ||
+            (expectedRole != null && saved.role != expectedRole) || stars !in 1..5 ||
+            saved.myStars != stars || (tags.isNotEmpty() && saved.myRatingTags != tags)
+        ) return written
+        Analytics.log("instant_order_rate")
+        return Result.success(Unit)
+    }
 
     suspend fun blockUser(userId: Int): Result<Unit> =
         call("POST", "/blocks", JSONObject().put("blocked_user_id", userId), auth = true).map { }
@@ -1782,15 +1794,20 @@ object ApiClient {
 
     // ---------- Чат такси-заказа (B7b-1): та же механика, привязка к order_id ----------
     /** История чата заказа. После done/отмены сервер отдаёт read-only историю. */
-    suspend fun getOrderMessages(orderId: Int): Result<List<MessageDto>> =
-        call("GET", "/instant/orders/$orderId/messages", null, auth = true).map { obj ->
+    suspend fun getOrderMessages(orderId: Int, expectedGeneration: Long = queueSessionGeneration()): Result<List<MessageDto>> =
+        call("GET", "/instant/orders/$orderId/messages", null, auth = true, expectedGeneration = expectedGeneration).mapCatching { obj ->
             val arr = obj.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { i -> parseMessageDto(arr.getJSONObject(i)) }
         }
 
     /** Отправить текст в чат заказа (REST-фолбэк, когда WS лежит). */
-    suspend fun sendOrderMessage(orderId: Int, text: String): Result<Unit> =
-        call("POST", "/instant/orders/$orderId/messages", JSONObject().put("text", text), auth = true).map { }
+    suspend fun sendOrderMessage(
+        orderId: Int, text: String, expectedGeneration: Long = queueSessionGeneration(),
+        canSend: () -> Boolean = { true },
+    ): Result<Unit> =
+        call("POST", "/instant/orders/$orderId/messages", JSONObject().put("text", text), auth = true,
+            expectedGeneration = expectedGeneration, singleAttemptMutation = true, retryOnNetwork = false,
+            admitWire = { isCurrentSession(expectedGeneration) && canSend() }).map { }
 
     // ---------- Чат доставки: отправитель ↔ курьер (привязка к parcel_id) ----------
     // До этого по посылке можно было только позвонить. «Оставь у соседей», «я на работе до шести»,
@@ -2365,17 +2382,6 @@ object ApiClient {
         }
             .onSuccess { Analytics.log("revoke_share") }
 
-    /** Разбор TripShare с сервера → id/contact_id/token + готовый live-URL (или null, старый сервер). */
-    private fun parseTripShare(j: JSONObject): TripShareDto? {
-        val id = j.optInt("id", 0)
-        if (id == 0) return null
-        return TripShareDto(
-            id = id,
-            contactId = j.optInt("contact_id", 0),
-            link = liveLinkOrNull(j),
-        )
-    }
-
     /** Оценить вторую сторону поездки (1..5 звёзд) + опц. текстовый отзыв (≤500, идёт на модерацию)
      *  и быстрые метки («вежливый», «вовремя») — коды из закрытого списка, сервер их фильтрует. */
     suspend fun rateBooking(
@@ -2667,10 +2673,13 @@ object ApiClient {
             )
         }
 
-    suspend fun instantPresence(lat: Double, lng: Double, canSend: () -> Boolean): Result<Boolean> =
+    suspend fun instantPresence(
+        lat: Double, lng: Double, expectedGeneration: Long = queueSessionGeneration(), canSend: () -> Boolean,
+    ): Result<Boolean> =
         call(
             "POST", "/instant/presence", JSONObject().put("lat", lat).put("lng", lng), auth = true,
-            retryOnNetwork = false, singleAttemptMutation = true, admitWire = canSend,
+            expectedGeneration = expectedGeneration, retryOnNetwork = false, singleAttemptMutation = true,
+            admitWire = { isCurrentSession(expectedGeneration) && canSend() },
         ).map { it.optBoolean("ok") }
 
     /**
@@ -2969,8 +2978,12 @@ object ApiClient {
     }
 
     /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
-    suspend fun ackDestination(orderId: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$orderId/destination/ack", null, auth = true)
+    suspend fun ackDestination(
+        orderId: Int, expectedGeneration: Long = queueSessionGeneration(), destinationChanges: Int? = null,
+    ): Result<InstantOrderDto> =
+        call("POST", "/instant/orders/$orderId/destination/ack",
+            destinationChanges?.let { JSONObject().put("destination_changes", it) },
+            auth = true, expectedGeneration = expectedGeneration)
             .mapCatching { it.getJSONObject("order").toInstantOrderDto().also { order -> require(order.id == orderId) } }
 
     /** Водитель согласился на крупную смену (межгород / тройная цена). */
@@ -3060,8 +3073,8 @@ object ApiClient {
             .mapCatching { it.toInstantOrderSnapshot() }
 
     /** Активный оффер для водителя (поллинг-фолбэк к пушу). null = нет входящего заказа. */
-    suspend fun getDriverOffer(): Result<InstantOrderDto?> =
-        call("GET", "/instant/driver/offer", null, auth = true).map { o ->
+    suspend fun getDriverOffer(expectedGeneration: Long = queueSessionGeneration()): Result<InstantOrderDto?> =
+        call("GET", "/instant/driver/offer", null, auth = true, expectedGeneration = expectedGeneration).map { o ->
             if (o.isNull("offer")) null else o.optJSONObject("offer")?.toInstantOrderDto()
         }
 
@@ -3088,16 +3101,6 @@ object ApiClient {
         taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration, timeoutMs = readMs.toLong())
             .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
-
-    /** Водитель пропускает оффер → matcher предлагает следующему. */
-    /** Водитель не берёт заказ. `reason` (far|cheap|direction|busy|break|other) — не наказание,
-     *  а диагностика: без причины видно только «не берут», и матчинг продолжает слать те же
-     *  заказы тем же людям. Пусто = старое поведение, отказ проходит в любом случае. */
-    suspend fun instantDecline(id: Int, reason: String = "", expectedGeneration: Long): Result<InstantOrderDto> {
-        val body = JSONObject()
-        if (reason.isNotBlank()) body.put("reason", reason)
-        return call("POST", "/instant/orders/$id/decline", body, auth = true, expectedGeneration = expectedGeneration).map { it.toInstantOrderDto() }
-    }
 
     /** Водитель поехал к пассажиру: accepted → arriving. */
     suspend fun instantArrived(id: Int): Result<InstantOrderDto> =
@@ -3133,6 +3136,7 @@ object ApiClient {
         reason: String = "",
         expectedGeneration: Long? = null,
         maxCancelFeeKop: Int? = null, // Водитель отменяет без согласования цены пассажира.
+        singleAttempt: Boolean = false,
     ): Result<InstantOrderDto> {
         val body = JSONObject().put("reason", reason)
         if (maxCancelFeeKop != null) {
@@ -3140,8 +3144,8 @@ object ApiClient {
             body.put("max_cancel_fee_kop", maxCancelFeeKop)
         }
         return call("POST", "/instant/orders/$id/cancel", body, auth = true,
-            expectedGeneration = expectedGeneration, retryOnNetwork = maxCancelFeeKop == null,
-            singleAttemptMutation = maxCancelFeeKop != null)
+            expectedGeneration = expectedGeneration, retryOnNetwork = !singleAttempt && maxCancelFeeKop == null,
+            singleAttemptMutation = singleAttempt || maxCancelFeeKop != null, withoutAuthReplay = singleAttempt)
             .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_cancel") }
     }
@@ -3811,7 +3815,8 @@ object ApiClient {
                     navigation?.release(navigationCall)
                     val refreshed = tryRefresh(usedToken, generation, admitWire.takeIf { mutationTimeoutMs > 0 }, navigation)
                     snapshotRead?.refresh()
-                    if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true, expectedGeneration = generation,
+                    if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true,
+                        retryOnNetwork = retryOnNetwork, expectedGeneration = generation, singleRead = singleRead,
                         idempotencyKey = idempotencyKey, singleAttemptMutation = singleAttemptMutation, snapshotRead = snapshotRead,
                         wireBody = wireBody, expectedBase = expectedBase, onDeletionConfirmed = onDeletionConfirmed,
                         admitWire = admitWire, freshRead = freshRead, mutationTimeoutMs = mutationTimeoutMs, claimBody = claimBody,
@@ -5108,31 +5113,42 @@ object ApiClient {
     }
 
     /** «Подожду машину» после «рядом никого»: заказ встаёт в очередь, воркер продолжит поиск. */
-    suspend fun waitForDriver(orderId: Int): Result<InstantWaitDto> =
-        call("POST", "/instant/orders/$orderId/wait", JSONObject(), auth = true).map { o ->
+    suspend fun waitForDriver(orderId: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantWaitDto> =
+        taxiAttemptPost("/instant/orders/$orderId/wait", JSONObject(), expectedGeneration).mapCatching { o ->
             InstantWaitDto(
-                waitUntil = o.optString("wait_until"),
+                waitUntil = if (!o.has("ok") || o.opt("ok") == true) o.getString("wait_until") else "",
                 waitMinutes = o.optInt("wait_minutes"),
-                order = o.optJSONObject("order")?.toInstantOrderDto(),
+                order = if (o.has("order")) o.getJSONObject("order").toInstantOrderSnapshot() else null,
             )
         }
 
     /** Квитанция за такси-поездку (обе стороны, только после done). Телефонов в чеке нет. */
-    suspend fun getInstantReceipt(orderId: Int, expectedGeneration: Long? = null): Result<InstantReceiptDto> =
+    suspend fun getInstantReceipt(
+        orderId: Int, expectedGeneration: Long? = null, retryOnNetwork: Boolean = true,
+    ): Result<InstantReceiptDto> =
         call("GET", "/instant/orders/$orderId/receipt", null, auth = true,
-            expectedGeneration = expectedGeneration, freshRead = true).map { o ->
+            expectedGeneration = expectedGeneration, freshRead = true,
+            retryOnNetwork = retryOnNetwork, singleRead = !retryOnNetwork).mapCatching { o ->
+            require(orderId > 0 && o.opt("order_id") == orderId) { "Wrong taxi receipt order" }
+            // Старые чеки передавали целые рубли. Явный ноль валиден, отсутствующая сумма — ошибка.
+            val hasKop = o.has("amount_kop")
+            val total = when (val value = o.opt(if (hasKop) "amount_kop" else "amount")) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> error("Invalid taxi receipt total")
+            }
+            val scale = if (hasKop) 1 else 100
+            require(total in 0L..(Int.MAX_VALUE / scale).toLong())
+            val amountKop = total.toInt() * scale
             InstantReceiptDto(
-                orderId = o.optInt("order_id"),
+                orderId = orderId,
                 role = o.optString("role"),
                 fromText = o.optString("from_text"), toText = o.optString("to_text"),
                 doneAt = o.optString("done_at"),
                 distanceKm = o.optDouble("distance_km", 0.0),
                 amount = o.optInt("amount"),
-                // Точная сумма с копейками. Сервер отдаёт её давно, но чек читал только
-                // округлённое `amount` и показывал 188,50 ₽ как «188 ₽». Фолбэк на старое
-                // поле — на случай сервера, который ещё не отдаёт amount_kop.
-                amountKop = o.optInt("amount_kop", o.optInt("amount") * 100),
-                priceKop = o.optInt("price_kop", o.optInt("amount_kop", o.optInt("amount") * 100)),
+                amountKop = amountKop,
+                priceKop = o.optInt("price_kop", amountKop),
                 promoDiscountKop = o.optInt("promo_discount_kop"),
                 waitingFeeKop = o.optInt("waiting_fee_kop"),
                 paymentMethod = o.optString("payment_method"),
@@ -5142,7 +5158,7 @@ object ApiClient {
                 driverVerified = o.optBoolean("driver_verified"),
                 counterpartyId = o.optInt("counterparty_id"),
                 counterpartyName = o.optString("counterparty_name"),
-                myStars = o.optInt("my_stars"),
+                myStars = (o.opt("my_stars") as? Int)?.takeIf { it in 1..5 } ?: 0,
                 myRatingTags = o.optString("my_rating_tags"),
                 ratingAllowed = o.allowsInstantReceiptRating(),
                 ridePrice = o.optInt("ride_price"),
@@ -6020,6 +6036,8 @@ data class InstantOrderDto(
     val priceConsentWaiting: Boolean = false,
     val priceConsentApprovedKop: Int? = null,
     val stopRevision: Int? = null,
+    val driverReleased: Boolean = false,
+    val validQueueResult: Boolean = false,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100
@@ -6671,13 +6689,6 @@ data class RestrictionsDto(
     val items: List<RestrictionDto> = emptyList(),
     val supportRu: String = "", val supportBa: String = "",
 )
-/** Активный шаринг поездки близкому (B7c): id для отзыва, к какому контакту, готовая live-ссылка. */
-data class TripShareDto(
-    val id: Int,
-    val contactId: Int,
-    val link: String? = null,
-)
-
 /** Диалог в инбоксе: бронь, с кем и последнее сообщение. */
 
 

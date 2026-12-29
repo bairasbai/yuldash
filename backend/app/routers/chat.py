@@ -216,6 +216,15 @@ def _parcel_for_chat(session: Session, parcel_id: int, user_id: int, write: bool
     return parcel
 
 
+def _taxi_chat_writable(order: InstantOrder | None) -> bool:
+    if order is None or order.driver_id is None:
+        return False
+    if order.status in ORDER_CHAT_WRITABLE:
+        return True
+    until = getattr(order, "lost_item_until", None)
+    return until is not None and until > utcnow()
+
+
 def _order_for_chat(session: Session, order_id: int, user_id: int, write: bool, *,
                     lock: bool = False) -> InstantOrder:
     """Доступ к чату заказа: ТОЛЬКО участники (пассажир + НАЗНАЧЕННЫЙ водитель — кандидат
@@ -235,10 +244,8 @@ def _order_for_chat(session: Session, order_id: int, user_id: int, write: bool, 
     # Забытые вещи: участник завершённого заказа нажал «забыл вещь» → чат снова открыт на запись
     # до lost_item_until (48ч). Иначе связаться было НЕЧЕМ: телефон виден только пока заказ
     # активен, а чат после done — только на чтение. Телефон в машине = потерян навсегда.
-    if write and order.status not in allowed:
-        until = getattr(order, "lost_item_until", None)
-        if until is not None and until > utcnow():
-            return order
+    if write and _taxi_chat_writable(order):
+        return order
     if order.status not in allowed:
         # До accept — чата ещё нет; после done/отмены запись закрыта (история читается).
         if write and order.status in ORDER_CHAT_READABLE:
@@ -496,7 +503,7 @@ async def instant_chat_ws(websocket: WebSocket, order_id: int):
         websocket, token,
         lambda s2: (lambda o: _окно_моё(
             s2, user_id, other_id,
-            участник=_same_taxi_chat_pair(o, passenger_id, driver_id),
+            участник=_same_taxi_chat_pair(o, passenger_id, driver_id) and _taxi_chat_writable(o),
         ))(s2.get(InstantOrder, order_id)),
         on_close=lambda: manager.disconnect(key, websocket))
     msgs = 0

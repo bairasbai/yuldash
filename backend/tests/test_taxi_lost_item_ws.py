@@ -202,3 +202,27 @@ def test_taxi_chat_pair_matches_current_assignment():
     order.driver_id = None
     assert not chat._same_taxi_chat_pair(order, 83, 123)
     assert not chat._same_taxi_chat_pair(None, 83, 123)
+
+@pytest.mark.parametrize("end_window", ["trip_finished", "lost_item_expired"])
+def test_idle_taxi_socket_closes_when_writing_window_ends(client, case, monkeypatch, end_window):
+    monkeypatch.setattr("app.ws_guard.RECHECK_SEC", 0.02)
+    now = utcnow()
+    monkeypatch.setattr(chat, "utcnow", lambda: now)
+    if end_window == "trip_finished":
+        change(case, status=InstantOrderStatus.accepted, lost_item_until=None)
+
+    with client.websocket_connect(f"/ws/instant/{case['oid']}/chat") as ws:
+        auth(ws, case)
+        if end_window == "trip_finished":
+            change(case, status=InstantOrderStatus.done)
+        else:
+            change(case, lost_item_until=now)
+
+        assert case["disconnected"].wait(2), "Silent chat must close without an outbound message"
+        with pytest.raises(WebSocketDisconnect) as error:
+            ws.receive_json()
+        assert error.value.code == 1008
+
+    history = client.get(f"/instant/orders/{case['oid']}/messages", headers=case["passenger"]["auth"])
+    assert history.status_code == 200
+    assert not rows(case) and not case["pushes"]
