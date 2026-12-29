@@ -80,7 +80,7 @@ export default function TaxiDriverOnboardNavigator({
       header={
         <div className="tdn-head">
           <h1>{eta > 0 ? appText(`В пути · ${eta} мин`, `Юлда · ${eta} мин`) : appText("В пути", "Юлда")}</h1>
-          <p>{arrival ? appText(`Приедем около ${arrival}`, `Яҡынса ${arrival}-тә барып етәбеҙ`) : appText("Следим за маршрутом", "Юлды күҙәтәбеҙ")}</p>
+          <p>{arrival ? appText(`Приедем около ${arrival}`, `${arrival} тирәһендә барып етәбеҙ`) : appText("Следим за маршрутом", "Юлды күҙәтәбеҙ")}</p>
         </div>
       }
       body={

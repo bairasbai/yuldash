@@ -48,6 +48,7 @@ async function run(browser, role, lang, theme) {
   const writes = [];
   try {
     await context.addInitScript(({ lang, theme, token, driver }) => {
+      Object.defineProperty(navigator, "geolocation", { configurable: true, value: undefined });
       localStorage.setItem("yuldash.lang", lang);
       localStorage.setItem("yuldash.theme", theme);
       localStorage.setItem("yuldash.session", "synthetic-taxi-wait-cap");
@@ -63,7 +64,10 @@ async function run(browser, role, lang, theme) {
       const method = request.method();
       if (!url.pathname.startsWith(api + "/")) return method === "GET" ? route.continue() : route.abort();
       const path = url.pathname.slice(api.length);
-      if (path === "/me" || path === "/me/update") return route.fulfill({ json: { id: 19, role, verified: true } });
+      if (method === "GET" && path === "/config/features") return route.fulfill({ json: { taxi: true } });
+      if (method === "GET" && path === "/instant/availability") return route.fulfill({ json: { enabled: true } });
+      if (path === "/me/update") return route.fulfill({ json: { ok: true, language: lang } });
+      if (path === "/me") return route.fulfill({ json: { id: 19, role, verified: true } });
       if (method === "GET" && path === "/instant/orders/mine") return route.fulfill({ json: [order] });
       if (method === "GET" && path === "/instant/orders/42") return route.fulfill({ json: order });
       if (method === "GET" && Object.hasOwn(driverReads, path)) return route.fulfill({ json: driverReads[path] });

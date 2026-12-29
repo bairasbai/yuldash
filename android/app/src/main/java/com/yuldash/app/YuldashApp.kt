@@ -1266,8 +1266,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 parcelChatId = parcelChatId,
                 parcelChatPeerIsCourier = parcelChatPeerIsCourier,
                 parcelChatStatus = parcelChatStatus,
+                passengerPayMethod = payMethod,
                 onBack = { goBack() },
                 onOpen = { screen = it },
+                onOpenPassengerOrderOption = passengerOrderOptionHandler(vm, navigationSession),
                 onOpenTaxiChat = { id -> instantChatOrderId = id; screen = Screen.InstantChat },
                 onOpenReceipt = { id -> taxiReceiptOrderId = id; screen = Screen.TaxiReceipt },
                 onOpenCarPhoto = { mode -> carPhotoMode = mode; screen = Screen.CarPhoto },
@@ -1656,8 +1658,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 current = payMethod,
                 // Идёт поездка → смена способа уходит и на сервер, а не только в память телефона.
                 activeOrderId = NavSignals.activeTaxiTrip.value,
-                // Выбор помним между заказами: человек платит одинаково изо дня в день,
-                // и заставлять его каждый раз выбирать заново — мелкая, но ежедневная работа.
+                // Сохраняем выбор для следующих заказов.
                 onPick = { m ->
                     payMethod = m
                     prefs.edit().putString(PAY_METHOD_PREF, m).apply()

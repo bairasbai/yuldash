@@ -154,7 +154,9 @@ try {
   picker(tree,true).props.onUseMyLocation();
   tree=render(ComposeView,props(),compose);
   assert.equal(from,null);
-  assert.ok(all(tree).some(n=>[n.props.children].flat(Infinity).some(v=>typeof v==='string'&&v.includes('Введи адрес подачи'))),'Отказ GPS объясняет ручной ввод');
+  const pickupWithWarning = render(PlacePicker, picker(tree, true).props, bucket());
+  const warning = all(pickupWithWarning).find(node => node.props?.role === 'status');
+  assert.match(warning?.props.children.flat(Infinity).join(' ') ?? '', /Введи адрес подачи/, 'Отказ GPS объясняет ручной ввод в поле подачи');
   async function chooseSaved(pickerProps,index) {
     const state=bucket();let view=render(PlacePicker,pickerProps,state);
     const cleanups=state.effects.map(fn=>fn());

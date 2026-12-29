@@ -193,7 +193,7 @@ export default function PassengerCabinetScreen() {
           />
           <SettingsNavRow
             icon={<IconHome size={24} />}
-            title={appText("Мои адреса", "Минең адрестар")}
+            title={appText("Мои адреса", "Адрестарым")}
             subtitle={appText("Дом, работа и любимые места", "Өй, эш һәм яратҡан урындар")}
             onClick={() => navigate("/places")}
           />

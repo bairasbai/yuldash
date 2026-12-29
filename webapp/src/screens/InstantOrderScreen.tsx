@@ -59,12 +59,12 @@ import TaxiTripActions, { isQueueSnapshot, WaitForCarCard } from "../components/
 import PriceComplaint from "../components/PriceComplaint";
 import PriceFactors from "../components/PriceFactors";
 import TaxiPriceConsent from "../components/TaxiPriceConsent";
-import PayMethodPicker, { PAY_METHODS_OPEN, rememberedPayMethod } from "../components/PayMethodPicker";
+import PayMethodPicker, { rememberedPayMethod } from "../components/PayMethodPicker";
 import { TaxiOptions, TaxiRoundTrip, TaxiStops, type OrderStop } from "../components/TaxiOrderExtras";
 import WaitlistForm from "../components/WaitlistForm";
 import { LoadingList } from "../components/States";
 import YandexMap, { type GeoPoint } from "../components/YandexMap";
-import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, IconClock, IconBolt, IconChevron, IconClose, IconProfile, IconShield, IconWallet } from "../components/Icons";
+import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, IconClock, IconBolt, IconChevron, IconClose, IconProfile, IconShield } from "../components/Icons";
 import { YuMoon, YuWomenOnly } from "../components/BrandIcons";
 import { priceLabel, kopExactLabel } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
@@ -759,7 +759,7 @@ export function ComposeView({
   /* Как в Android: форма заказа живёт в шторке над картой (TaxiSheetScaffold, halfBodyFraction 0.32).
      Пока нет назначения — шторка развёрнута, после выбора — наполовину, карта важнее длинной формы. */
   return (
-    <>
+    <div className="taxi-passenger-order">
       <TaxiSheet
         stop={sheetStop}
         onStopChange={(next) => { sheetTouched.current = true; setSheetStop(next); }}
@@ -787,14 +787,28 @@ export function ComposeView({
         <PlacePicker
           origin
           value={from}
+          locationNote={geoNote}
           onPick={(p) => { pickupEdit.current++; setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
             from
               ? undefined
               : () => {
-                  if (!navigator.geolocation) return;
                   const request = ++pickupEdit.current;
-                  navigator.geolocation.getCurrentPosition(
+                  const reportFailure = () => {
+                    if (request !== pickupEdit.current) return;
+                    setGeoNote(
+                      appText(
+                        "Не видим твоё место. Введи адрес подачи в поле «Откуда».",
+                        "Урыныңды билдәләй алманыҡ. «Ҡайҙан» яланына адрес яҙ."
+                      )
+                    );
+                  };
+                  const geolocation = navigator.geolocation;
+                  if (!geolocation) {
+                    reportFailure();
+                    return;
+                  }
+                  geolocation.getCurrentPosition(
                     (p) => {
                       if (request !== pickupEdit.current) return;
                       setGeoNote("");
@@ -805,16 +819,7 @@ export function ComposeView({
                         text: appText("Моё место", "Урыным"),
                       }, false);
                     },
-                    // Раньше отказ проходил молча: человек жал «моё место»,
-                    // ничего не менялось, а кнопка «Вызвать» оставалась серой —
-                    // и было непонятно, что вообще не так.
-                    () =>
-                      setGeoNote(
-                        appText(
-                          "Не видим твоё место. Введи адрес подачи в поле «Откуда».",
-                          "Урыныңды күрмәйбеҙ. «Ҡайҙан» яланына килеү адресын яҙ."
-                        )
-                      ),
+                    reportFailure,
                     { timeout: 8000, maximumAge: 60000 }
                   );
                 }
@@ -825,11 +830,6 @@ export function ComposeView({
         }
         body={
           <>
-      {geoNote && (
-        <div className="notice" role="status">
-          {geoNote}
-        </div>
-      )}
       {draft && saving && (
         <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>
       )}
@@ -1284,15 +1284,7 @@ export function ComposeView({
               )}
               <div className="taxi-order-footer">
                 {/* Чип способа оплаты 54dp (InstantControlShape) + «Заказать» CanonGreen2/CanonOnFilled, как в Android. */}
-                <button
-                  type="button"
-                  className="taxi-order-footer__pay"
-                  onClick={() => navigate("/payment-methods")}
-                  aria-label={appText("Способ оплаты", "Түләү ысулы")}
-                >
-                  <IconWallet size={20} />
-                  <span>{PAY_METHODS_OPEN.find((m) => m.code === payMethod)?.[ru ? "shortRu" : "shortBa"] ?? ""}</span>
-                </button>
+                <PayMethodPicker value={payMethod} onChange={setPayMethod} orderFooter />
                 <button
                   type="button"
                   className="btn-primary submit-btn taxi-order-footer__cta"
@@ -1318,7 +1310,7 @@ export function ComposeView({
           )
         }
       />
-    </>
+    </div>
   );
 }
 
@@ -1327,11 +1319,13 @@ function PlacePicker({
   value,
   onPick,
   onUseMyLocation,
+  locationNote,
   origin = false,
 }: {
   value: Point | null;
   onPick: (p: Point | null) => void;
   onUseMyLocation?: () => void;
+  locationNote?: string;
   origin?: boolean;
 }) {
   const { appText } = useLang();
@@ -1421,7 +1415,7 @@ function PlacePicker({
 
   return (
     <div
-      className="taxi-route__row taxi-route__row--pick"
+      className={"taxi-route__row taxi-route__row--pick" + (locationNote ? " taxi-route__row--location-note" : "")}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setFocus(false);
       }}
@@ -1447,6 +1441,7 @@ function PlacePicker({
         )}
       </div>
 
+      {locationNote && <div className="notice" role="status" tabIndex={-1}>{locationNote}</div>}
       {!value && focus && (hits.length > 0 || saved.length > 0 || onUseMyLocation) && (
         <div className="taxi-suggest" onMouseDown={(e) => e.preventDefault()}>
           {hits.map((h, i) => (
