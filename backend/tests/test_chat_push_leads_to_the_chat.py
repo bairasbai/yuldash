@@ -16,6 +16,8 @@ from datetime import timedelta
 from sqlmodel import Session
 
 import app.routers.chat as chat_router
+from app import services
+from app.config import settings
 from app.db import engine
 from app.models import (
     Booking, BookingStatus, InstantOrder, InstantOrderStatus, ParcelDelivery, Ride, RideStatus, UserRole,
@@ -24,12 +26,14 @@ from app.timeutil import utcnow
 
 
 def _capture_push(monkeypatch):
-    """Что именно уходит на телефон: (title, body, data)."""
+    """Перехват вызова отправки и из роутера, и из центра уведомлений."""
     sent = []
-    monkeypatch.setattr(
-        chat_router, "send_push",
-        lambda session, uid, title, body, data=None, **kw: sent.append((uid, title, body, data)),
-    )
+
+    def capture(session, uid, title, body, data=None, **kw):
+        sent.append((uid, title, body, data))
+
+    monkeypatch.setattr(chat_router, "send_push", capture)
+    monkeypatch.setattr(services, "send_push", capture)
     return sent
 
 
@@ -66,15 +70,11 @@ def test_taxi_chat_push_has_its_own_type(client, user_factory, monkeypatch):
     pax = user_factory("PushChatPax")
     order = _live_order(drv["id"], pax["id"])
     sent = _capture_push(monkeypatch)
+    text = "Буду у входа через пять минут. " * 5
 
-    r = client.post(f"/instant/orders/{order.id}/messages", headers=pax["auth"],
-                    json={"text": "я у синих ворот"})
+    r = client.post(f"/instant/orders/{order.id}/messages", headers=pax["auth"], json={"text": text})
     assert r.status_code in (200, 201), r.text
-
-    assert sent, "водителю не ушёл пуш о сообщении"
-    data = sent[0][3] or {}
-    assert data.get("type") == "order_chat", f"тип чата такси перепутан с попуткой: {data}"
-    assert int(data.get("id")) == order.id, f"в пуше не тот номер: {data}"
+    assert sent == [(drv["id"], "PushChatPax", text[:120], {"type": "order_chat", "id": order.id})]
 
 
 def test_rideshare_chat_push_carries_the_booking(client, user_factory, monkeypatch):
@@ -82,18 +82,13 @@ def test_rideshare_chat_push_carries_the_booking(client, user_factory, monkeypat
     drv = user_factory("PushChatDrv2", role=UserRole.driver)
     pax = user_factory("PushChatPax2")
     b = _live_booking(drv["id"], pax["id"])
-    sent = []
-    monkeypatch.setattr(
-        chat_router, "push_notification",
-        lambda *a, **kw: sent.append(kw.get("data") or {}),
-    )
+    sent = _capture_push(monkeypatch)
+    monkeypatch.setattr(settings, "chat_receipts_since", None)
+    text = "выхожу"
 
-    r = client.post(f"/bookings/{b.id}/messages", headers=pax["auth"], json={"text": "выхожу"})
+    r = client.post(f"/bookings/{b.id}/messages", headers=pax["auth"], json={"text": text})
     assert r.status_code in (200, 201), r.text
-
-    assert sent, "второй стороне не ушло уведомление о сообщении"
-    assert sent[0].get("type") == "chat", f"тип чата попутки изменился: {sent[0]}"
-    assert int(sent[0].get("id")) == b.id, f"в пуше не номер брони: {sent[0]}"
+    assert sent == [(drv["id"], "PushChatPax2", text, {"type": "chat", "id": b.id})]
 
 
 def test_parcel_chat_push_stays_separate(client, user_factory, monkeypatch):
@@ -108,12 +103,8 @@ def test_parcel_chat_push_stays_separate(client, user_factory, monkeypatch):
         s.commit()
         s.refresh(p)
     sent = _capture_push(monkeypatch)
+    text = "положил в пакет"
 
-    r = client.post(f"/parcels/{p.id}/messages", headers=sender["auth"],
-                    json={"text": "положил в пакет"})
+    r = client.post(f"/parcels/{p.id}/messages", headers=sender["auth"], json={"text": text})
     assert r.status_code in (200, 201), r.text
-
-    assert sent, "курьеру не ушёл пуш о сообщении"
-    data = sent[0][3] or {}
-    assert data.get("type") == "parcel_chat", f"чат посылки схлопнулся с другим: {data}"
-    assert int(data.get("id")) == p.id, f"в пуше не номер посылки: {data}"
+    assert sent == [(courier["id"], "PushChatSender", text, {"type": "parcel_chat", "id": p.id})]
