@@ -19,7 +19,7 @@ const applications = applicants.map((name, index) => ({
 }));
 const labels = {
   ru: { cabinet: "Кабинет админа", taxi: "Таксисты", approved: "Одобрены", edit: "Изменить классы", cancel: "Отмена" },
-  ba: { cabinet: "Админ кабинеты", taxi: "Таксистар", approved: "Раҫланған", edit: "Кластарҙы үҙгәртергә", cancel: "Бөтөрөү" },
+  ba: { cabinet: "Админ кабинеты", taxi: "Таксистар", approved: "Раҫланған", edit: "Кластарҙы үҙгәртергә", cancel: "Баш тартыу" },
 };
 
 async function verify(browser, lang, theme, width) {

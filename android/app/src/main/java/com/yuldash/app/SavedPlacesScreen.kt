@@ -230,7 +230,7 @@ internal fun QuickPlacesBlock(
             Icon(Icons.Default.Bookmark, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                appText("Мои адреса", "Минең адрестар"),
+                appText("Мои адреса", "Адрестарым"),
                 color = CanonGreen2, fontSize = 14.sp, fontWeight = FontWeight.Bold,
             )
         }
@@ -244,7 +244,7 @@ internal fun QuickPlacesBlock(
             text = {
                 Text(appText(
                     "Адрес исчезнет из списка. Завести заново можно в «Мои адреса».",
-                    "Адрес исемлектән юғала. Яңынан «Минең адрестар»ҙа өҫтәп була.",
+                    "Адрес исемлектән юғала. «Адрестарым» бүлегендә уны яңынан өҫтәп була.",
                 ))
             },
             confirmButton = {
@@ -423,7 +423,7 @@ internal fun SavedPlacesScreen(onBack: () -> Unit) {
 
     Scaffold(
         containerColor = CanonBg,
-        topBar = { ScreenTopBar(appText("Мои адреса", "Минең адрестар"), onBack) },
+        topBar = { ScreenTopBar(appText("Мои адреса", "Адрестарым"), onBack) },
     ) { padding ->
         LazyColumn(
             modifier = Modifier.padding(padding).padding(horizontal = 16.dp),

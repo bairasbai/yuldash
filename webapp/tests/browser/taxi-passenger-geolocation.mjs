@@ -101,7 +101,9 @@ async function run(browser, { lang, theme, width, height }, permission) {
       exact: true,
     });
     const notice = page.getByRole("status").filter({
-      hasText: ru ? "Не видим твоё место." : "Урыныңды күрмәйбеҙ.",
+      hasText: ru
+        ? "Не видим твоё место. Введи адрес подачи в поле «Откуда»."
+        : "Урыныңды билдәләй алманыҡ. «Ҡайҙан» яланына адрес яҙ.",
     });
     await address.focus();
     if (permission === "late-denial") {

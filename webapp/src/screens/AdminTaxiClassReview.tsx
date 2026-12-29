@@ -164,7 +164,7 @@ function ClassReviewForm({ application, busy, disabled, currentYear, onSave, onC
       </button>
       {approved && (
         <button type="button" className="abtn abtn--48 abtn--outline" disabled={busy} onClick={onCancel}>
-          {appText("Отмена", "Бөтөрөү")}
+          {appText("Отмена", "Баш тартыу")}
         </button>
       )}
     </form>

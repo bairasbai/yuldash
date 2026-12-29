@@ -217,7 +217,7 @@ private fun DriverNavigatorHeader(order: InstantOrderDto) {
             color = CanonText,
         )
         Text(
-            arrival?.let { appText("Приедем около $it", "Яҡынса $it-тә барып етәбеҙ") }
+            arrival?.let { appText("Приедем около $it", "$it тирәһендә барып етәбеҙ") }
                 ?: appText("Следим за маршрутом", "Юлды күҙәтәбеҙ"),
             style = CanonCaption,
             color = CanonGreen2,

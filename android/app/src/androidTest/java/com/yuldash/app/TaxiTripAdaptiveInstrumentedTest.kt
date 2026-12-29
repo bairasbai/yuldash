@@ -258,7 +258,7 @@ class TaxiTripAdaptiveInstrumentedTest {
         val previousMotion = CanonMotion.enabled
         val ru = language == AppLanguage.Ru
         val heading = if (ru) "В пути · 23 мин" else "Юлда · 23 мин"
-        val arrival = if (ru) "Приедем около" else "Яҡынса"
+        val arrival = if (ru) "Приедем около" else "тирәһендә барып етәбеҙ"
         val recenter = if (ru) "Камера следует за машиной" else "Камера машина артынан бара"
         val navigator = if (ru) "Открыть голосовой навигатор" else "Тауышлы навигаторҙы асыу"
         val finish = if (ru) "Завершить поездку" else "Сәфәрҙе тамамлау"
