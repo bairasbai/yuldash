@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Card
@@ -45,7 +44,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -833,6 +831,9 @@ internal fun isParcelTerminal(status: String): Boolean =
     status == "delivered" || status == "returned" ||
         status == "canceled" || status == "cancelled"
 
+internal fun canShowParcelRecipientSettlement(status: String): Boolean =
+    status == "delivered" || (status != "returning" && !isParcelTerminal(status))
+
 /** Цена доставки включает комиссию; курьеру остаётся разница, но никогда не отрицательная. */
 internal fun courierNetKop(priceKop: Int, commissionKop: Int): Int =
     (priceKop - commissionKop).coerceAtLeast(0)
@@ -857,7 +858,6 @@ internal fun canCourierResolveParcelTrouble(status: String): Boolean =
 internal fun canOpenParcelDispute(status: String): Boolean =
     status == "accepted" || status == "in_transit" || status == "returning" ||
         status == "delivered" || status == "returned"
-
 
 @Composable
 internal fun CourierDeliveryProgress(status: String, modifier: Modifier = Modifier) {

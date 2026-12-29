@@ -86,7 +86,10 @@ await t.test("authoritative terminal A немедленно закрывает A
  r.rows=[row(101),row(102)];gate.resolve();await settle();assert.equal(r.started().id,102);assert.equal(r.share.snapshot().grantId,grant);assert.equal(r.ids,1);
  a.hooks.onState("sharing");a.hooks.onEnd("trip");assert.equal(r.started().id,102,"старые callback A не закрывают B");
  r.gate=null;r.rows=[row(101,"cancelled"),row(102,"done")];r.share.terminal(102);assert.equal(r.activeWatches().length,0,"последний carrier закрыт до сверки");
- await settle();assert.equal(r.share.snapshot().ride,false);assert.equal(r.activeWatches().length,0);r.share.retry();assert.equal(r.started().id,102);r.share.stop();
+ await settle();assert.equal(r.share.snapshot().ride,false);assert.equal(r.activeWatches().length,0);
+ const starts=r.starts.length, fetches=r.fetches;
+ r.share.retry();await settle();
+ assert.equal(r.starts.length,starts);assert.equal(r.fetches,fetches);assert.equal(r.activeWatches().length,0);r.share.stop();
 });
 await t.test("terminal вне carrier не закрывает живую B; cold terminal не создаёт grant/запрос/GPS",async()=>{
  const cold=gpsRig();cold.share.open(101);cold.share.terminal(101);assert.equal(cold.ids,0);assert.equal(cold.fetches,0);assert.equal(cold.watches.length,0);cold.share.stop();

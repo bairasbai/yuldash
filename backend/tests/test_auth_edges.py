@@ -16,6 +16,9 @@ from app.services import public_media_url
 from app.timeutil import utcnow
 
 
+TELEGRAM_FIXTURE_ADMIN_ID = 9_000_000_000_001
+
+
 def _assert_verified_login_chain(client, pair, method):
     raw = pair["refresh_token"]
     body = {"refresh_token": raw, "rotation_id": "b" * 64}
@@ -238,7 +241,7 @@ def test_telegram_webhook_secret_contact_and_unknown_start(monkeypatch, client):
 
 def test_admin_telegram_callback_moderates_driver(monkeypatch, client, user_factory):
     monkeypatch.setattr(settings, "telegram_webhook_secret", "secret")
-    monkeypatch.setattr(settings, "admin_telegram_chat_id", "5141534025")
+    monkeypatch.setattr(settings, "admin_telegram_chat_id", str(TELEGRAM_FIXTURE_ADMIN_ID))
     monkeypatch.setattr("app.routers.auth._telegram_api", lambda method, payload: None)
     with Session(engine) as session:
         driver = User(phone="+79990005050", name="Driver", verified=False)
@@ -275,9 +278,9 @@ def test_admin_telegram_callback_moderates_driver(monkeypatch, client, user_fact
         json={
             "callback_query": {
                 "id": "cb1",
-                "from": {"id": 5141534025},
+                "from": {"id": TELEGRAM_FIXTURE_ADMIN_ID},
                 "data": f"drv:ok:{driver_id}:{version}",
-                "message": {"message_id": 11, "chat": {"id": 5141534025}},
+                "message": {"message_id": 11, "chat": {"id": TELEGRAM_FIXTURE_ADMIN_ID}},
             }
         },
     )
@@ -291,7 +294,7 @@ def test_admin_telegram_callback_moderates_driver(monkeypatch, client, user_fact
 
 def test_admin_telegram_callback_moderates_ad(monkeypatch, client):
     monkeypatch.setattr(settings, "telegram_webhook_secret", "secret")
-    monkeypatch.setattr(settings, "admin_telegram_chat_id", "5141534025")
+    monkeypatch.setattr(settings, "admin_telegram_chat_id", str(TELEGRAM_FIXTURE_ADMIN_ID))
     monkeypatch.setattr("app.routers.auth._telegram_api", lambda method, payload: None)
     # Пуш больше не глушим: решение по рекламе теперь ОСТАВЛЯЕТ ЗАПИСЬ в Центре уведомлений
     # (аудит 2026-08-12, волна 24), и это как раз то, что стоит проверить, — см. конец теста.
@@ -338,9 +341,9 @@ def test_admin_telegram_callback_moderates_ad(monkeypatch, client):
         json={
             "callback_query": {
                 "id": "ad1",
-                "from": {"id": 5141534025},
+                "from": {"id": TELEGRAM_FIXTURE_ADMIN_ID},
                 "data": f"ad:ok:{ad_id}",
-                "message": {"message_id": 21, "chat": {"id": 5141534025}},
+                "message": {"message_id": 21, "chat": {"id": TELEGRAM_FIXTURE_ADMIN_ID}},
             }
         },
     )
@@ -361,7 +364,7 @@ def test_admin_telegram_callback_moderates_ad(monkeypatch, client):
 
 def test_admin_telegram_callback_confirms_and_rejects_payment(monkeypatch, client):
     monkeypatch.setattr(settings, "telegram_webhook_secret", "secret")
-    monkeypatch.setattr(settings, "admin_telegram_chat_id", "5141534025")
+    monkeypatch.setattr(settings, "admin_telegram_chat_id", str(TELEGRAM_FIXTURE_ADMIN_ID))
     monkeypatch.setattr("app.routers.auth._telegram_api", lambda method, payload: None)
     with Session(engine) as session:
         driver = User(phone="+79990007070", name="Pay Driver", verified=True)
@@ -417,9 +420,9 @@ def test_admin_telegram_callback_confirms_and_rejects_payment(monkeypatch, clien
         json={
             "callback_query": {
                 "id": "pay1",
-                "from": {"id": 5141534025},
+                "from": {"id": TELEGRAM_FIXTURE_ADMIN_ID},
                 "data": f"pay:ok:{boost_payment_id}",
-                "message": {"message_id": 31, "chat": {"id": 5141534025}},
+                "message": {"message_id": 31, "chat": {"id": TELEGRAM_FIXTURE_ADMIN_ID}},
             }
         },
     )
@@ -436,9 +439,9 @@ def test_admin_telegram_callback_confirms_and_rejects_payment(monkeypatch, clien
         json={
             "callback_query": {
                 "id": "pay2",
-                "from": {"id": 5141534025},
+                "from": {"id": TELEGRAM_FIXTURE_ADMIN_ID},
                 "data": f"pay:no:{donate_payment_id}",
-                "message": {"message_id": 32, "chat": {"id": 5141534025}},
+                "message": {"message_id": 32, "chat": {"id": TELEGRAM_FIXTURE_ADMIN_ID}},
             }
         },
     )

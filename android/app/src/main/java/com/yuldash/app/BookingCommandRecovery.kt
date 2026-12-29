@@ -35,12 +35,14 @@ import org.json.JSONObject
 
 internal class PreparedBookingRequest(val rideId: Int, val key: String, val wireBody: String)
 
-internal class BookingRecoveryState(val generation: Long) {
+internal class BookingRecoveryState(val generation: Long, private val rideId: Int? = null) {
     var slot by mutableStateOf<CommandIntent.Slot?>(null)
-    var loading by mutableStateOf(false)
+    var loading by mutableStateOf(rideId != null)
     var outcome by mutableStateOf<BookingCommandOutcome?>(null)
     var problem by mutableStateOf<CommandIntent.Problem?>(null)
     var rejectionCode by mutableStateOf<String?>(null)
+    var lookupFailed by mutableStateOf(false)
+        private set
     var needsFreshTerms by mutableStateOf(false)
         private set
     var refreshingTerms by mutableStateOf(false)
@@ -53,7 +55,7 @@ internal class BookingRecoveryState(val generation: Long) {
     val needsOriginalBody: Boolean get() = retry &&
         (slot?.bookingTerms?.let { it.forAnother || it.hasComposition || it.childRestraintMode != null || it.roadwayPin } == true) &&
         preparedRetry == null
-    val canSubmit: Boolean get() = !loading && !needsFreshTerms && !needsOriginalBody &&
+    val canSubmit: Boolean get() = !loading && !lookupFailed && !needsFreshTerms && !needsOriginalBody &&
         knownBooking?.status.let { it == null || it == "cancelled" }
     val guardianPhoneRejected: Boolean get() = !loading && when (problem) {
         CommandIntent.Problem.Rejected -> rejectionCode == "guardian_phone_invalid"
@@ -118,35 +120,57 @@ internal class BookingRecoveryState(val generation: Long) {
     fun freshTermsShown() {
         needsFreshTerms = false
     }
+
+    suspend fun refresh(current: () -> Boolean) {
+        val target = rideId ?: return
+        if (!current()) {
+            loading = false
+            return
+        }
+        loading = true
+        try {
+            val saved = BookingCommandApi.savedBookingCommands(generation).getOrElse { error ->
+                if (current()) {
+                    lookupFailed = true
+                    failed(error)
+                }
+                return
+            }.firstOrNull { it.rideId == target }
+            if (!current()) return
+            restore(saved)
+            if (saved == null) {
+                val active = BookingCommandApi.findActiveBooking(target, generation)
+                if (!current()) return
+                active.onSuccess {
+                    lookupFailed = false
+                    existingBooking = it
+                    problem = null
+                    rejectionCode = null
+                }.onFailure {
+                    lookupFailed = true
+                    failed(it)
+                }
+                return
+            }
+            lookupFailed = false
+            if (saved.state != CommandIntent.State.Closed) {
+                val result = BookingCommandApi.reconcileBookingCommand(generation, saved, close = false)
+                if (current()) result.onSuccess(::apply).onFailure {
+                    failed(it)
+                    // A stored refusal can still be about stale price or route terms.
+                    if (saved.state == CommandIntent.State.Rejected) requireFreshTerms()
+                }
+            }
+        } finally { loading = false }
+    }
 }
 
 @Composable
 internal fun rememberBookingRecovery(rideId: Int?, generation: Long, current: () -> Boolean): BookingRecoveryState {
-    val state = remember(rideId, generation) { BookingRecoveryState(generation) }
+    val state = remember(rideId, generation) { BookingRecoveryState(generation, rideId) }
     val currentScreen by rememberUpdatedState(current)
     LaunchedEffect(rideId, generation, current()) {
-        if (rideId == null || !currentScreen()) return@LaunchedEffect
-        state.loading = true
-        try {
-            val saved = BookingCommandApi.savedBookingCommands(generation).getOrElse { error ->
-                if (currentScreen()) {
-                    state.problem = CommandIntent.Problem.Unknown
-                    state.failed(error)
-                }
-                return@LaunchedEffect
-            }.firstOrNull { it.rideId == rideId }
-            if (!currentScreen()) return@LaunchedEffect
-            state.restore(saved)
-            if (saved?.state in setOf(CommandIntent.State.Unknown, CommandIntent.State.Applied, CommandIntent.State.Rejected)) {
-                val command = checkNotNull(saved)
-                val result = BookingCommandApi.reconcileBookingCommand(generation, command, close = false)
-                if (currentScreen()) result.onSuccess(state::apply).onFailure {
-                    state.failed(it)
-                    // An unverified refusal can still be about stale price or route terms.
-                    if (command.state == CommandIntent.State.Rejected) state.requireFreshTerms()
-                }
-            }
-        } finally { state.loading = false }
+        state.refresh { currentScreen() }
     }
     return state
 }
@@ -185,11 +209,13 @@ internal fun BookingRecoveryActions(
             } finally { state.loading = false }
         }
     }
-    AnimatedVisibility(state.retry || state.outcome != null || state.problem != null || state.loading) {
+    AnimatedVisibility(state.retry || state.outcome != null || state.problem != null || state.loading ||
+        state.knownBooking != null || state.lookupFailed) {
         Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs), modifier = Modifier.fillMaxWidth()) {
             val result = state.outcome
             val message = when {
                 state.loading -> appText("Проверяем запрос…", "Һорауҙы тикшерәбеҙ…")
+                state.lookupFailed -> appText("Проверь сеть и попробуй снова.", "Селтәрҙе тикшереп ҡабатла.")
                 state.problem != null -> bookingCommandMessage(checkNotNull(state.problem), state.rejectionCode)
                 result?.state == CommandIntent.State.Rejected -> bookingCommandMessage(CommandIntent.Problem.Rejected, result.rejectionCode)
                 result?.state == CommandIntent.State.Closed -> bookingCommandMessage(CommandIntent.Problem.Closed)
@@ -203,6 +229,12 @@ internal fun BookingRecoveryActions(
             if (state.needsFreshTerms && onRefreshTerms != null) {
                 TextButton(onClick = { if (active()) onRefreshTerms() },
                     modifier = Modifier.heightIn(min = 48.dp), enabled = !busy && !state.refreshingTerms) {
+                    Text(appText("Повторить", "Ҡабатлау"), color = CanonGreen, style = CanonBody)
+                }
+            }
+            if (state.lookupFailed) {
+                TextButton(onClick = { if (active()) scope.launch { state.refresh(::active) } },
+                    modifier = Modifier.heightIn(min = 48.dp), enabled = !busy && !state.loading) {
                     Text(appText("Повторить", "Ҡабатлау"), color = CanonGreen, style = CanonBody)
                 }
             }

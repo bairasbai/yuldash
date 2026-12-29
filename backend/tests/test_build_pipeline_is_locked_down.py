@@ -33,7 +33,14 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 
 
 def _git(*args: str) -> str:
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True).stdout
+    return subprocess.run(
+        ["git", *args], cwd=ROOT, capture_output=True, text=True, check=True, timeout=30,
+    ).stdout
+
+
+def test_сбой_git_не_засчитывается_как_пустой_результат():
+    with pytest.raises(subprocess.CalledProcessError):
+        _git("rev-parse", "--verify", "refs/heads/.invalid-guard-check")
 
 
 def test_у_сборки_только_право_читать_код():

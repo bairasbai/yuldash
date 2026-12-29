@@ -653,6 +653,84 @@ def test_legacy_share_without_token_gets_one_on_reshare(client, user_factory, fa
     again = _share(client, pax, order["id"], cid)
     assert again["id"] == share["id"] and again["token"] and len(again["token"]) >= 22
 
+
+@pytest.mark.parametrize(("kind", "missing_token"), [
+    ("booking", False), ("parcel", False), ("parcel", True),
+])
+def test_non_taxi_legacy_link_requires_a_deadline(client, user_factory, monkeypatch, kind, missing_token):
+    from app.routers import family, share
+
+    sent = []
+    monkeypatch.setattr(family, "send_text", lambda *_: sent.append("sms"))
+    owner = user_factory("LegacyLinkOwner")
+    if kind == "booking":
+        driver = user_factory("LegacyLinkRideDriver", role=UserRole.driver)
+        ride_id = _ride(client, driver)
+        booking = client.post("/bookings", headers=owner["auth"], json={"ride_id": ride_id, "seats": 1})
+        assert booking.status_code == 200
+        booking_id = booking.json()["id"]
+        endpoint = f"/bookings/{booking_id}/share"
+        params = {"json": {"contact_id": _contact(client, owner, phone="+79990001011")}}
+        stranger = driver
+    else:
+        parcel = _create_parcel(client, owner, receiver_phone="+79990001011")
+        assert parcel.status_code == 200
+        endpoint = f"/parcels/{parcel.json()['id']}/track-link"
+        params = {}
+        stranger = user_factory("LegacyLinkStranger")
+
+    created = client.post(endpoint, headers=owner["auth"], **params)
+    assert created.status_code == 200
+    previous_token = created.json()["token"]
+    assert client.get(f"/t/{previous_token}/state.json").status_code == 200
+    sent.clear()
+    now = utcnow().replace(microsecond=0)
+    monkeypatch.setattr(family, "utcnow", lambda: now)
+    monkeypatch.setattr(share, "utcnow", lambda: now)
+
+    with Session(engine) as session:
+        row = session.exec(select(TripShare).where(TripShare.token == previous_token)).one()
+        share_id = row.id
+        row.expires_at = None
+        if missing_token:
+            row.token = None
+        session.commit()
+        if kind == "booking":
+            expected = max(now, session.get(Ride, ride_id).depart_at) + timedelta(hours=24)
+        else:
+            expected = now + timedelta(hours=72)
+
+    refused = client.post(endpoint, headers=stranger["auth"], **params)
+    assert refused.status_code == (403 if kind == "booking" else 404)
+    if kind == "booking":
+        listed = client.get(f"/bookings/{booking_id}/shares", headers=owner["auth"])
+        assert listed.status_code == 200
+        assert listed.json()[0]["expires_at"] is None
+
+    def public_statuses(token):
+        return [client.get(f"/t/{token}{suffix}").status_code for suffix in ("", "/state.json")]
+
+    assert public_statuses(previous_token) == [404, 404]
+    reissued = client.post(endpoint, headers=owner["auth"], **params)
+    assert reissued.status_code == 200
+    token = reissued.json()["token"]
+    if missing_token:
+        assert token and token != previous_token
+    else:
+        assert token == previous_token
+    same = client.post(endpoint, headers=owner["auth"], **params)
+    assert same.status_code == 200 and same.json()["token"] == token
+    assert sent == []
+    with Session(engine) as session:
+        record = session.get(TripShare, share_id)
+        assert record.token == token and record.expires_at == expected
+
+    monkeypatch.setattr(share, "utcnow", lambda: expected - timedelta(seconds=1))
+    assert public_statuses(token) == [200, 200]
+    monkeypatch.setattr(share, "utcnow", lambda: expected)
+    assert public_statuses(token) == [404, 404]
+
+
 @pytest.mark.parametrize("missing_deadline", [False, True])
 def test_taxi_inactive_link_can_be_reissued_without_reopening_the_old_url(
     client, user_factory, fake_redis, monkeypatch, missing_deadline,

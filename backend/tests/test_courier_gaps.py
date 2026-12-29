@@ -286,3 +286,164 @@ def test_admin_close_rejects_bad_status(client, user_factory):
     pid = _order(client, sender)["id"]
     assert client.post(f"/admin/parcels/{pid}/close", headers=admin["auth"],
                        json={"status": "летит"}).status_code == 422
+
+
+
+def _admin_close_fixture(client, user_factory, monkeypatch):
+    from app.routers import parcels
+
+    sender, courier, admin = user_factory(), user_factory(), user_factory(role=UserRole.admin)
+    parcel_id = _order(client, sender)["id"]
+    with Session(engine) as session:
+        parcel = session.get(M.ParcelDelivery, parcel_id)
+        parcel.status = "accepted"
+        parcel.courier_id = courier["id"]
+        parcel.commission_kop = 1750
+        parcel.return_fee_kop = 1100
+        parcel.cancel_fee_kop = 800
+        session.commit()
+    notices, actions = [], []
+    monkeypatch.setattr(parcels, "_notify_parties",
+                        lambda session, parcel, *args: notices.append((parcel.id, parcel.status, parcel.return_reason)))
+    monkeypatch.setattr(parcels, "admin_action",
+                        lambda user_id, action, **details: actions.append((user_id, action, details)))
+    return parcel_id, sender, admin, notices, actions
+
+
+def _close_result(parcel_id):
+    parcel = _parcel(parcel_id)
+    return (
+        parcel.status, parcel.return_reason, parcel.delivered_at, parcel.returned_at,
+        parcel.commission_kop, parcel.commission_paid, parcel.return_fee_kop,
+        parcel.cancel_fee_kop, parcel.waiting_started_at, parcel.waiting_sender_kop,
+        parcel.waiting_receiver_kop,
+    )
+
+
+@pytest.mark.parametrize("initial", ["delivered", "returned", "canceled"])
+def test_admin_close_replay_keeps_initial_result_and_side_effects(client, user_factory, monkeypatch, initial):
+    parcel_id, sender, admin, notices, actions = _admin_close_fixture(client, user_factory, monkeypatch)
+    url = f"/admin/parcels/{parcel_id}/close"
+    body = {"status": initial, "reason": "Первое решение"}
+    assert client.post(url, headers=sender["auth"], json=body).status_code == 403
+    assert client.post("/admin/parcels/99999999/close", headers=admin["auth"], json=body).status_code == 404
+    first = client.post(url, headers=admin["auth"], json=body)
+    assert first.status_code == 200, first.text
+    before = _close_result(parcel_id)
+    assert before[:2] == (initial, "Первое решение")
+    assert (before[2] is not None) == (initial == "delivered")
+    assert (before[3] is not None) == (initial == "returned")
+    assert before[4:8] == ((1750, False, 1100, 800) if initial == "delivered" else (0, True, 1100, 800))
+
+    replay = client.post(url, headers=admin["auth"], json={"status": initial, "reason": "Другая причина"})
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == {"ok": True, **body, "already": True}
+    assert _close_result(parcel_id) == before
+    assert notices == [(parcel_id, initial, "Первое решение")]
+    assert actions == [(admin["id"], "parcel.close", {"parcel_id": parcel_id, "status": initial})]
+
+
+@pytest.mark.parametrize(("initial", "other"), [
+    ("delivered", "returned"), ("delivered", "canceled"),
+    ("returned", "delivered"), ("returned", "canceled"),
+    ("canceled", "delivered"), ("canceled", "returned"),
+])
+def test_admin_close_rejects_new_outcome_after_finalization(client, user_factory, monkeypatch, initial, other):
+    parcel_id, _, admin, notices, actions = _admin_close_fixture(client, user_factory, monkeypatch)
+    url = f"/admin/parcels/{parcel_id}/close"
+    first = client.post(url, headers=admin["auth"], json={"status": initial, "reason": "Первое решение"})
+    assert first.status_code == 200, first.text
+    before = _close_result(parcel_id)
+    rejected = client.post(url, headers=admin["auth"], json={"status": other, "reason": "Новая причина"})
+    assert rejected.status_code == 409, rejected.text
+    detail = rejected.json()["detail"]
+    assert (detail["code"], detail["parcel_status"]) == ("parcel_close_conflict", initial)
+    assert detail["ru"] and detail["ba"]
+    assert _close_result(parcel_id) == before
+    assert len(notices) == len(actions) == 1
+
+
+@pytest.mark.parametrize("other", ["delivered", "returned"])
+def test_admin_close_serializes_competing_finalizations(client, user_factory, monkeypatch, other):
+    from concurrent.futures import ThreadPoolExecutor
+    from queue import Queue
+    from threading import Event
+    from time import monotonic, sleep
+
+    from fastapi import HTTPException
+    from sqlalchemy import event, text, update
+
+    from app.routers import parcels
+
+    parcel_id, _, admin, notices, actions = _admin_close_fixture(client, user_factory, monkeypatch)
+    sqlite = engine.dialect.name == "sqlite"
+    worker_connection = Queue(maxsize=1)
+    reached_update = Event()
+
+    def mark_update(connection, cursor, statement, parameters, context, executemany):
+        if connection is second_connection and statement.lstrip().upper().startswith("UPDATE PARCELDELIVERY SET"):
+            reached_update.set()
+
+    def close(session, status, reason):
+        account = session.get(M.User, admin["id"])
+        try:
+            return parcels.admin_close_parcel(parcel_id, parcels.AdminCloseIn(status=status, reason=reason),
+                                              account, session)
+        except HTTPException as error:
+            return {"error": error.status_code, "parcel_status": error.detail.get("parcel_status")}
+
+    def second_close():
+        with Session(engine) as session:
+            if not sqlite:
+                session.execute(text("SET LOCAL lock_timeout = '8s'"))
+                worker_connection.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            else:
+                worker_connection.put(session.connection())
+                assert listener_ready.wait(timeout=5)
+            return close(session, other, "Второе решение")
+
+    second_connection = None
+    listener_ready = Event()
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as first, Session(engine) as observer:
+        if sqlite:
+            first.execute(update(M.ParcelDelivery).where(M.ParcelDelivery.id == parcel_id)
+                          .values(status=M.ParcelDelivery.status))
+            event.listen(engine, "before_cursor_execute", mark_update)
+        else:
+            first.get(M.ParcelDelivery, parcel_id, with_for_update=True)
+            first_pid = first.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        second = pool.submit(second_close)
+        try:
+            connection = worker_connection.get(timeout=5)
+            if sqlite:
+                second_connection = connection
+                listener_ready.set()
+                assert reached_update.wait(timeout=5)
+                assert not second.done()
+            else:
+                deadline = monotonic() + 5
+                while monotonic() < deadline:
+                    blockers = observer.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": connection}).scalar_one()
+                    if first_pid in blockers:
+                        break
+                    assert not second.done()
+                    sleep(0.02)
+                else:
+                    pytest.fail("The second close did not wait for the held parcel row")
+            assert close(first, "delivered", "Первое решение") == {
+                "ok": True, "status": "delivered", "reason": "Первое решение",
+            }
+            response = second.result(timeout=10)
+        finally:
+            first.rollback()
+            if sqlite:
+                event.remove(engine, "before_cursor_execute", mark_update)
+
+    if other == "delivered":
+        assert response == {"ok": True, "status": "delivered", "reason": "Первое решение", "already": True}
+    else:
+        assert response == {"error": 409, "parcel_status": "delivered"}
+    assert _close_result(parcel_id)[0:2] == ("delivered", "Первое решение")
+    assert _close_result(parcel_id)[4:6] == (1750, False)
+    assert notices == [(parcel_id, "delivered", "Первое решение")]
+    assert actions == [(admin["id"], "parcel.close", {"parcel_id": parcel_id, "status": "delivered"})]

@@ -4,6 +4,7 @@ Synthetic account/code fixtures enter the real auth routes. External providers a
 disabled by the runner; no real SMS or Telegram webhook is used here.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import timedelta
 import threading
 from time import monotonic
@@ -85,19 +86,20 @@ def test_telegram_promotion_revokes_previous_login_only_after_new_pair_commits(c
     def reject_signature(*args, **kwargs):
         raise RuntimeError("synthetic signing failure")
 
-    with TestClient(app, raise_server_exceptions=False) as requester:
+    # The session fixture owns the shared app lifespan.
+    with closing(TestClient(app, raise_server_exceptions=False)) as requester:
         with monkeypatch.context() as patch:
             patch.setattr(security, "make_token", reject_signature)
             assert requester.post(path, json=challenge).status_code == 500
-        with Session(engine) as session:
-            user = session.get(User, user_id)
-            assert (user.role, user.auth_epoch, user.tokens_valid_from) == (UserRole.passenger, 0, None)
-            assert session.get(AuthSession, old["session_id"]).revoked_at is None
-            assert session.exec(select(TgAuth).where(
-                TgAuth.request_id == challenge["request_id"],
-            )).one().status == "sent"
-            records = session.exec(select(RefreshToken).where(RefreshToken.user_id == user_id)).all()
-            assert len(records) == 2 and sum(not token.revoked for token in records) == 1
+            with Session(engine) as session:
+                user = session.get(User, user_id)
+                assert (user.role, user.auth_epoch, user.tokens_valid_from) == (UserRole.passenger, 0, None)
+                assert session.get(AuthSession, old["session_id"]).revoked_at is None
+                assert session.exec(select(TgAuth).where(
+                    TgAuth.request_id == challenge["request_id"],
+                )).one().status == "sent"
+                records = session.exec(select(RefreshToken).where(RefreshToken.user_id == user_id)).all()
+                assert len(records) == 2 and sum(not token.revoked for token in records) == 1
         assert requester.get("/me", headers=bearer).status_code == 200
         assert requester.post("/auth/refresh", json=old_request).status_code == 200
         promoted = requester.post(path, json=challenge)
@@ -156,11 +158,14 @@ def test_telegram_promotion_and_refresh_share_the_user_lock(client, monkeypatch,
 
     monkeypatch.setattr(auth, "lock_refresh_user", lambda session, uid: lock_for("telegram", session, uid))
     monkeypatch.setattr(security, "lock_refresh_user", lambda session, uid: lock_for("refresh", session, uid))
+
     def promote():
-        return client.post(path, json=challenge)
+        with closing(TestClient(app)) as requester:
+            return requester.post(path, json=challenge)
 
     def refresh():
-        return client.post("/auth/refresh", json={"refresh_token": old["refresh_token"], "rotation_id": "f" * 64})
+        with closing(TestClient(app)) as requester:
+            return requester.post("/auth/refresh", json={"refresh_token": old["refresh_token"], "rotation_id": "f" * 64})
 
     actions = {"telegram": promote, "refresh": refresh}
     second = "refresh" if first == "telegram" else "telegram"

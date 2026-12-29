@@ -14,7 +14,7 @@ from sqlmodel import Session, select
 from app import models as M
 from app.db import engine
 from app.models import BookingStatus, UserRole
-from app.timeutil import utcnow
+from app.timeutil import local_date, utcnow
 
 
 def _booking(passenger_id, driver_id, status=BookingStatus.done):
@@ -193,9 +193,10 @@ def test_suspension_blocks_new_activity(client, user_factory):
                       json={"respondent_id": drv["id"], "type": "rude", "booking_id": bid}).json()["id"]
     client.post(f"/admin/incidents/{iid}/resolve", headers=admin["auth"],
                 json={"resolution": "suspend", "fault": "respondent", "note": "пауза"})
+    depart_at = f"{(local_date(utcnow()) + timedelta(days=1)).isoformat()}T10:00:00"
     r = client.post("/rides", headers=drv["auth"], json={
         "from_city": "Баймак", "to_city": "Сибай",
-        "depart_at": "2030-01-01T10:00:00", "seats_total": 3, "price": 300,
+        "depart_at": depart_at, "seats_total": 3, "price": 300,
     })
     assert r.status_code == 403
     assert client.post("/requests", headers=drv["auth"],
@@ -204,7 +205,7 @@ def test_suspension_blocks_new_activity(client, user_factory):
     clean = user_factory("CleanDrv", role=UserRole.driver)
     ok = client.post("/rides", headers=clean["auth"], json={
         "from_city": "Баймак", "to_city": "Сибай",
-        "depart_at": "2030-01-01T10:00:00", "seats_total": 3, "price": 300,
+        "depart_at": depart_at, "seats_total": 3, "price": 300,
     })
     assert ok.status_code == 200
     with Session(engine) as s:
@@ -359,7 +360,8 @@ def test_cancel_reason_whitelist(client, user_factory):
     drv = user_factory("CrDrv", role=UserRole.driver)
     rid = client.post("/rides", headers=drv["auth"], json={
         "from_city": "Баймак", "to_city": "Сибай",
-        "depart_at": "2030-01-01T10:00:00", "seats_total": 3, "price": 300,
+        "depart_at": f"{(local_date(utcnow()) + timedelta(days=1)).isoformat()}T10:00:00",
+        "seats_total": 3, "price": 300,
     }).json()["id"]
     pax = user_factory("CrPax")
     bid = client.post("/bookings", headers=pax["auth"], json={"ride_id": rid, "seats": 1}).json()["id"]
@@ -437,7 +439,8 @@ def test_taxi_docs_expiry_blocks_taxi_only(client, user_factory):
     # Попутка не завязана на разрешение такси — публикация проходит.
     ok = client.post("/rides", headers=drv["auth"], json={
         "from_city": "Баймак", "to_city": "Сибай",
-        "depart_at": "2030-01-01T10:00:00", "seats_total": 3, "price": 300,
+        "depart_at": f"{(local_date(utcnow()) + timedelta(days=1)).isoformat()}T10:00:00",
+        "seats_total": 3, "price": 300,
     })
     assert ok.status_code == 200
 

@@ -1,5 +1,7 @@
 package com.yuldash.app
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -70,43 +72,63 @@ fun ParcelReceiptDialog(parcelId: Int?, onDismiss: () -> Unit) {
                     color = CanonMuted, style = CanonCaption,
                 )
                 else -> Column(
-                    Modifier.fillMaxWidth(),
+                    Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
                 ) {
                     ReceiptRow(appText("Куда", "Ҡайҙа"), "${r.fromCity} → ${r.toCity}")
+                    val quotedPrice = r.quotedDeliveryPriceKop
+                    val returned = r.status == "returned"
+                    val agreedSenderPrice = r.role == "sender" && r.status == "delivered" &&
+                        r.owedToCourierKop == 0 && quotedPrice != null && quotedPrice != r.deliveryPriceKop
+                    if (quotedPrice != null && (returned || quotedPrice != r.deliveryPriceKop)) {
+                        ReceiptRow(
+                            if (agreedSenderPrice) appText("Согласованная цена доставки", "Килешелгән илтеү хаҡы")
+                            else appText("Цена для отправителя", "Ебәреүсе өсөн хаҡ"),
+                            rublesOf(quotedPrice),
+                            strong = agreedSenderPrice,
+                        )
+                    }
                     ReceiptRow(
-                        appText("Доставка", "Илтеү"),
-                        rublesOf(r.deliveryPriceKop),
+                        if (returned || quotedPrice != null) appText("Оплата за доставку", "Илтеү өсөн түләү")
+                        else appText("Доставка", "Илтеү"),
+                        rublesOf(if (returned) 0 else r.deliveryPriceKop),
                     )
+                    if (quotedPrice != null) {
+                        Text(
+                            appText(
+                                "Подачу и ожидание курьеров поддержка разбирает отдельно.",
+                                "Курьерҙарҙың килеүен һәм көтөүен ярҙам хеҙмәте айырым ҡарай.",
+                            ),
+                            color = CanonMuted, style = CanonCaption,
+                        )
+                    }
                     // Товар показываем только у «купи и привези»: в обычной доставке строки
                     // с нулём нет — пустые нули в чеке путают.
                     if (r.goodsKop > 0) {
                         ReceiptRow(appText("Товар", "Тауар"), rublesOf(r.goodsKop))
                     }
-                    // Вернувшаяся покупка — это не «итого за услугу», а чужие деньги,
-                    // которые надо отдать. Раньше здесь стояло «Итого 5 094 ₽» — счёт за
-                    // доставку, которой не было, плюс товар: отправитель читал число как
-                    // решение спора и не понимал, что должен курьеру (волна 185).
-                    if (r.owedToCourierKop > 0) {
+                    if (r.returnFeeKop > 0) {
                         ReceiptRow(
-                            appText("Вернуть курьеру за товар", "Тауар өсөн курьерға ҡайтарырға"),
-                            rublesOf(r.owedToCourierKop),
-                            strong = true,
+                            appText("Компенсация за возврат", "Кире ҡайтарыу өсөн компенсация"),
+                            rublesOf(r.returnFeeKop),
                         )
+                    }
+                    ReceiptRow(
+                        when {
+                            r.owedToCourierKop > 0 -> appText("Вернуть курьеру", "Курьерға ҡайтарырға")
+                            agreedSenderPrice -> appText("Расчёт с курьером", "Курьер менән иҫәпләшеү")
+                            else -> appText("Итого", "Барыһы")
+                        },
+                        rublesOf(r.totalKop),
+                        strong = !agreedSenderPrice,
+                    )
+                    if (r.owedToCourierKop > 0) {
                         Text(
                             appText(
-                                "Курьер купил на свои деньги, а получателя не оказалось — " +
-                                    "покупка у тебя. Не сошлись — открой спор в доставке.",
-                                "Курьер үҙ аҡсаһына һатып алған, ә алыусы табылманы — " +
-                                    "һатып алыу һиндә. Килешмәһәгеҙ — илтеүҙә бәхәс ас.",
+                                "Если не договорились, открой спор в доставке.",
+                                "Килешмәһәгеҙ, илтеүҙә бәхәс ас.",
                             ),
                             color = CanonMuted, style = CanonCaption,
-                        )
-                    } else {
-                        ReceiptRow(
-                            appText("Итого", "Барыһы"),
-                            rublesOf(r.totalKop),
-                            strong = true,
                         )
                     }
                     if (r.commissionKop > 0) {
@@ -142,8 +164,8 @@ fun ParcelReceiptDialog(parcelId: Int?, onDismiss: () -> Unit) {
 
 @Composable
 private fun ReceiptRow(label: String, value: String, strong: Boolean = false) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, color = CanonMuted, style = CanonCaption)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+        Text(label, modifier = Modifier.weight(1f), color = CanonMuted, style = CanonCaption)
         Text(
             value,
             color = CanonText,
