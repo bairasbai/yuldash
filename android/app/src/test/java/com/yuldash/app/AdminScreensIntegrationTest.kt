@@ -481,7 +481,7 @@ class AdminScreensIntegrationTest {
     }
 
     @Test
-    fun responsesScreen_emptyResponsesAndFailedOwnerRead_canRetryAndShowsWheelchairRestriction() {
+    fun responsesScreen_cancelledWheelchairRequestKeepsHelpAfterOwnerReadRetry() {
         ApiClient.saveToken("synthetic-responses-passenger")
         ApiClient.saveRole("passenger")
         enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}"""))
@@ -498,7 +498,7 @@ class AdminScreensIntegrationTest {
 
         enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[]}"""))
         enqueue(MockResponse().setResponseCode(200).setBody(
-            """{"items":[{"id":1,"category":"regular","status":"active","wheelchair":true,"wheelchair_type":"folded"}]}"""
+            """{"items":[{"id":1,"category":"regular","status":"cancelled","wheelchair":true,"wheelchair_type":"folded"}]}"""
         ))
         composeRule.onNodeWithText("Повторить").performClick()
         waitForText("Подходящая машина пока не подтверждена")

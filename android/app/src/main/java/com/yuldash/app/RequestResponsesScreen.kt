@@ -101,7 +101,7 @@ internal fun ResponsesScreen(
             responses = resps,
             accepting = accepting,
             acceptingId = acceptingId,
-            wheelchairVehicleUnconfirmed = myRequest?.let { it.status == "active" && it.wheelchairVehicleUnconfirmed } == true,
+            wheelchairVehicleUnconfirmed = myRequest?.wheelchairVehicleUnconfirmed == true,
             onSupport = onSupport,
             onRetry = { reloadTick++ },
             maxPrice = myRequest?.maxPrice ?: 0,
