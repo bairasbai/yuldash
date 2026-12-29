@@ -261,17 +261,22 @@ assert.deepEqual(publicPosts[0], publicPosts[1]);
 assert.equal((await restarted.readBookingCommand(ownerA(), body.ride_id)).publicSelection, undefined);
 console.log("PASS public booking replays its saved segment and never replaces the confirmed terms");
 
+const numberedRoute = ["Сибай", "Мукасово 1-е (Баймакский р-н)", "1-е Туркменево (Баймакский р-н)", "Кусеево"];
+const numberedSegment = { ...publicSegment, pickup_stop: numberedRoute[1], dropoff_stop: numberedRoute[2] };
 for (const [privateInput, route] of [
-  [{ meeting: { lat: 52.3, lng: 58.6, note: "test point" } }, publicRoute],
-  [{ alighting: { note: "test dropoff" } }, publicRoute],
-  [{ minor_passenger: true, minor_guardian_name: "Test adult", minor_guardian_phone: "+79990300000" }, publicRoute],
-  [{ future_field: null }, publicRoute],
-  [{}, ["Сибай", "Ургаза", "Баймак", "Акъяр"]],
+  [{ meeting: { lat: 52.3, lng: 58.6, note: "test point" } }, numberedRoute],
+  [{ alighting: { note: "test dropoff" } }, numberedRoute],
+  [{ minor_passenger: true, minor_guardian_name: "Test adult", minor_guardian_phone: "+79990300000" }, numberedRoute],
+  [{ future_field: null }, numberedRoute],
+  [{ pickup_stop: "3-е Иткулово" }, numberedRoute],
+  [{ pickup_stop: "Мукасово 1-е" }, numberedRoute],
+  [{ pickup_stop: "Сибай 17" }, ["Сибай 17", numberedRoute[2]]],
+  [{}, [...numberedRoute].reverse()],
   [{}, undefined],
 ]) {
   await restore();
   globalThis.fetch = async () => { throw new TypeError("cut before forward"); };
-  await assert.rejects(api.createBooking({ ...publicSegment, ...privateInput }, signal(), ownerA(),
+  await assert.rejects(api.createBooking({ ...numberedSegment, ...privateInput }, signal(), ownerA(),
     undefined, false, undefined, route), problem("unknown"));
   const saved = await restarted.readBookingCommand(ownerA(), body.ride_id);
   assert.equal(saved.publicSelection, undefined);
@@ -314,25 +319,34 @@ await assert.rejects(api.createBooking({ ...legacyBody, expected_terms_version: 
   problem("changed"));
 console.log("PASS replay keeps the exact original terms after seat changes and rejects edited bookings");
 
-for (const originalMode of ["instant", undefined]) {
+for (const [originalMode, options] of [
+  ["instant", {}], ["manual", { large_baggage: true }],
+  ["manual", { route_detour: true }], [undefined, { large_baggage: true, route_detour: true }],
+  ["manual", { seats: 2, large_baggage: true, route_detour: true, expected_price: 250, expected_terms_version: 3, pay_method: "cash", pay_amount: 500 }],
+]) {
   await restore();
   const requests = [];
-  const route = ["1-е Туркменево", "Сибай"];
-  const intent = { ride_id: body.ride_id, seats: 1, pickup_stop: route[0], dropoff_stop: route[1],
-    ...(originalMode && { expected_booking_mode: originalMode }) };
-  globalThis.fetch = async (url, options) => {
-    requests.push({ path: new URL(url).pathname, body: options.body, key: options.headers["Idempotency-Key"] });
+  const intent = { ride_id: body.ride_id, seats: 1, pickup_stop: numberedRoute[1], dropoff_stop: numberedRoute[2],
+    ...options, ...(originalMode && { expected_booking_mode: originalMode }) };
+  globalThis.fetch = async (url, init) => {
+    assert.equal(init.method, "POST");
+    assert.equal(new URL(url).pathname, "/bookings/commands/v1");
+    requests.push({ path: new URL(url).pathname, body: JSON.parse(init.body), key: init.headers["Idempotency-Key"] });
     if (requests.length === 1) throw new TypeError("connection closed before forwarding");
     return reply(booking);
   };
-  await assert.rejects(api.createBooking(intent, signal(), ownerA(), undefined, false, undefined, route), problem("unknown"));
+  await assert.rejects(api.createBooking(intent, signal(), ownerA(), undefined, false, undefined, numberedRoute), problem("unknown"));
   const persisted = await restarted.readBookingCommand(ownerA(), body.ride_id);
   assert.equal(persisted.expectedMode, originalMode);
-  assert.equal(persisted.publicSelection, undefined);
-  await restarted.createBooking({ ...intent, expected_booking_mode: "manual" }, signal(), ownerA(), persisted, true);
+  const restored = await restarted.restorePublicBookingInput(persisted);
+  assert.ok(restored, "a published numbered segment can be recovered after reload");
+  assert.deepEqual(JSON.parse(JSON.stringify(restored)), intent);
+  await restarted.createBooking({ ...restored, expected_booking_mode: "manual", ...(intent.expected_terms_version !== undefined && { expected_terms_version: 999 }) }, signal(), ownerA(), persisted, true);
+  assert.equal(requests.length, 2);
   assert.deepEqual(requests[1], requests[0]);
+  assert.equal((await restarted.readBookingCommand(ownerA(), body.ride_id)).publicSelection, undefined);
 }
-console.log("PASS cold replay of a numbered stop keeps the original booking mode and key");
+console.log("PASS cold replay for numbered stops keeps the original booking mode, options, payload and key");
 
 for (const crewVersion of [0, undefined]) {
   for (const route of [publicRoute, undefined]) {
