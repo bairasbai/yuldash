@@ -4,6 +4,7 @@ import { fetchRide, type Ride } from "../api/rides";
 import type { ReplacementRideChoice } from "../api/rideshareReplacement";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
+import { useOwnBookingQuery } from "../booking/OwnBookingsProvider";
 import { useLang } from "../i18n/lang";
 import RideSheet from "../components/RideSheet";
 import { BookingCommandRecovery } from "../components/BookingCommandRecovery";
@@ -19,7 +20,8 @@ export default function RideDetailScreen() {
   const navigate = useNavigate();
   const location = useLocation();
   // Subscribe to session changes even when this public route stays mounted.
-  const { isAuthed, user } = useAuth();
+  const { isAuthed, user, status: authStatus, retrySession } = useAuth();
+  const { booking: ownBooking, status: ownBookingStatus, retry: retryOwnBooking } = useOwnBookingQuery(rideId);
   const ownerGeneration = getSessionGeneration();
   const { appText } = useLang();
   const [ride, setRide] = useState<Ride | null>(null);
@@ -83,8 +85,12 @@ export default function RideDetailScreen() {
   }, [load]);
   const close = () => navigate("/map");
   const currentRoute = loadedRoute.owner === ownerGeneration && Object.is(loadedRoute.rideId, rideId);
-  const available = ride && (!ride.status || ride.status === "active") &&
-    ((isAuthed && user && user.id === ride.driver_id) || ride.seats_left > 0 || ride.seats_by_leg?.some((free) => free > 0));
+  const activeRide = ride && (!ride.status || ride.status === "active");
+  const isDriver = activeRide && isAuthed && user?.id === ride.driver_id;
+  const available = activeRide && (isDriver || ride.seats_left > 0 || ride.seats_by_leg?.some(free => free > 0) ||
+    (ride.boarding_closed && ownBooking !== null));
+  const lookupStatus = authStatus === "loading" || authStatus === "unavailable" ? authStatus : ownBookingStatus;
+  const closedRideLookup = activeRide && ride.boarding_closed && !isDriver && !ownBooking ? lookupStatus : "idle";
   const showRecovery = currentRoute && Number.isSafeInteger(rideId) && rideId > 0 &&
     (status === "gone" || status === "error" || (status === "ready" && !available));
   // A changed route invalidates the old span and its points, while the passenger and seat choices still apply.
@@ -121,8 +127,11 @@ export default function RideDetailScreen() {
     {currentRoute && status === "ready" && ride && staleExactRideMatch(ride, location.state, ownerGeneration) &&
       <p role="status" className="notice">{appText("Маршрут после поиска изменился. Снова проверь остановки.",
         "Эҙләгәндән һуң маршрут үҙгәрҙе. Туҡталыштарҙы яңынан тикшер.")}</p>}
-    {currentRoute && status === "ready" && ride && (available
-      ? <RideSheet key={ownerGeneration + ":" + ride.id} ride={ride} onClose={close}
+    {currentRoute && status === "ready" && ride && (
+      closedRideLookup === "loading" ? <LoadingList count={1} />
+      : closedRideLookup === "unavailable" ? <ErrorState onRetry={retrySession} />
+      : closedRideLookup === "error" ? <ErrorState onRetry={retryOwnBooking} />
+      : available ? <RideSheet key={ownerGeneration + ":" + ride.id} ride={ride} onClose={close}
           initialSeats={restoredSelection?.seats ?? currentReplacement?.seats}
           initialSelection={guestSelection ?? replacementSelection} initialGuestOptions={initialGuestOptions}
           initialRouteChanged={(restoredSelection !== null && guestSelection === null) ||
