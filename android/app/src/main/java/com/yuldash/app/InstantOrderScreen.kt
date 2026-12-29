@@ -267,16 +267,6 @@ private fun isoUtcToEpochMs(iso: String): Long? {
         }.getOrNull()
 }
 
-/**
- * Остаток серверного окна оффера. null/пустая/битая дата = 0: в спорной ситуации заказ
- * не принимаем, потому что сервер мог уже отдать его другому водителю.
- */
-internal fun instantOfferRemainingMillis(offerExpiresAt: String?, nowMillis: Long): Long {
-    val expiresAt = offerExpiresAt?.let(::isoUtcToEpochMs) ?: return 0L
-    if (expiresAt <= nowMillis) return 0L
-    return expiresAt - nowMillis
-}
-
 /** Целые секунды для UI, округлённые вверх, чтобы «1 с» не исчезала раньше дедлайна. */
 internal fun instantOfferSecondsLeft(offerExpiresAt: String?, nowMillis: Long): Int {
     val remaining = instantOfferRemainingMillis(offerExpiresAt, nowMillis)
@@ -5278,15 +5268,18 @@ internal fun InstantDriverOnlineController(
     var demandError by remember { mutableStateOf(false) }
     // Причину меняет только подтверждённый ответ текущей смены, не сбой опроса.
     var offerBlocked by remember(offerSession, online) { mutableStateOf<String?>(null) }
-    var declined by remember(offerSession, online, resumeId) { mutableStateOf<Pair<Int, String?>?>(null) }
+    val declines = remember(offerSession, online, resumeId) { TaxiOfferDeclineState() }
     var question by remember(offerSession, online, resumeId) { mutableStateOf<TaxiDeclineEvent?>(null) }
-    fun skip(order: InstantOrderDto, manual: Boolean = false) {
-        val version = order.id to order.offerExpiresAt
-        declined = version
+    fun skip(order: InstantOrderDto) {
         offer = null
+        if (instantOfferRemainingMillis(order.offerExpiresAt, System.currentTimeMillis()) <= 0L) return
+        val version = declines.begin(order.id to order.offerExpiresAt)
+        question = null
         scope.launch {
-            val event = ApiClient.instantDecline(order.id, order.offerExpiresAt, manual, offerSession).getOrNull()
-            if (isActive && stillOnline && declined === version && ApiClient.isCurrentSession(offerSession)) question = event
+            val result = ApiClient.instantDecline(order.id, order.offerExpiresAt, trackReason = true, expectedGeneration = offerSession)
+            if (!isActive || !stillOnline || declines.current !== version || !ApiClient.isCurrentSession(offerSession)) return@launch
+            result.onSuccess { question = it }
+                .onFailure { declines.failed(version, (it as? ApiException)?.status) }
         }
     }
     val offerEndedMsg = appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел")
@@ -5327,22 +5320,23 @@ internal fun InstantDriverOnlineController(
                 // Спрашиваем СОСТОЯНИЕ, а не только оффер: в том же ответе приходит
                 // причина, почему заказов не будет. Без неё полоса-объяснение молчит
                 // и экран снова обещает заказ, которого не дождаться.
+                val declineRevision = declines.pollRevision
                 val состояние = ApiClient.getDriverOfferState(offerSession).getOrNull()
                 if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@RepeatWhileVisible
-                if (previous !== offer) continue
+                if (previous !== offer || declineRevision != declines.pollRevision) continue
                 if (состояние != null) {
                     if (previous != null) offer = null
                     offerBlocked = состояние.blocked
                 }
                 val incoming = состояние?.offer
                 // Опрос может обогнать отказ. Та же версия уже закрыта, новая гасит старый вопрос.
-                if (incoming != null && declined != (incoming.id to incoming.offerExpiresAt)) {
-                    declined = null
+                if (incoming?.status == "offered" &&
+                    declines.current != (incoming.id to incoming.offerExpiresAt) &&
+                    instantOfferRemainingMillis(incoming.offerExpiresAt, System.currentTimeMillis()) > 0L
+                ) {
+                    declines.clear()
                     question = null
-                    val deadline = incoming.offerExpiresAt?.let(::isoUtcToEpochMs)
-                    if (incoming.status == "offered" && deadline != null) {
-                        if (deadline > System.currentTimeMillis()) offer = incoming else skip(incoming)
-                    }
+                    offer = incoming
                 }
             }
             delay(4_000)
@@ -5448,7 +5442,7 @@ internal fun InstantDriverOnlineController(
             onAccept = {
                 if (accepting || checkFailed || current.priceConsentWaiting || !stillOffered()) return@InstantOfferOverlay
                 if (instantOfferRemainingMillis(current.offerExpiresAt, System.currentTimeMillis()) <= 0L) {
-                    skip(current)
+                    offer = null
                     return@InstantOfferOverlay
                 }
                 accepting = true
@@ -5491,16 +5485,13 @@ internal fun InstantDriverOnlineController(
                     accepting = false
                 }
             },
-            // Дедлайн оффера истёк — отказ без вопросов: водитель ничего не решал, спрашивать нечего.
-            onDecline = {
-                if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
-                skip(current)
+            onExpire = {
+                if (!accepting && !checkFailed && stillOffered()) offer = null
             },
-            // Водитель сам нажал «Пропустить». Сначала ОТКАЗ — заказ мгновенно уходит следующему
-            // и не ждёт, пока водитель за рулём выберет причину. Вопрос — уже вдогонку.
+            // Вопрос о причине появляется только после подтверждённого отказа.
             onSkipTap = {
                 if (accepting || checkFailed || !stillOffered()) return@InstantOfferOverlay
-                skip(current, manual = true)
+                skip(current)
             },
         )
     }
@@ -6064,8 +6055,8 @@ internal fun InstantOfferOverlay(
     accepting: Boolean = false,
     mapContent: (@Composable (Modifier) -> Unit)? = null,
     onAccept: () -> Unit,
-    onDecline: () -> Unit,
-    onSkipTap: (() -> Unit)? = null,
+    onExpire: () -> Unit,
+    onSkipTap: () -> Unit,
     aboveSheet: Boolean = false,
 ) {
     // Водитель за рулём смотрит на дорогу, а не в телефон: у оффера в приложении не было
@@ -6080,12 +6071,9 @@ internal fun InstantOfferOverlay(
     val remainingMillis = instantOfferRemainingMillis(order.offerExpiresAt, nowMillis)
     val secondsLeft = instantOfferSecondsLeft(order.offerExpiresAt, nowMillis)
     val canAccept = remainingMillis > 0L
-    var expiryHandled by remember(order.id, order.offerExpiresAt) { mutableStateOf(false) }
-    LaunchedEffect(canAccept, order.id, order.offerExpiresAt) {
-        if (!canAccept && !expiryHandled) {
-            expiryHandled = true
-            onDecline() // серверный дедлайн истёк (или был некорректным) — безопасно пропускаем
-        }
+    val expire by rememberUpdatedState(onExpire)
+    LaunchedEffect(canAccept, accepting, order.id, order.offerExpiresAt) {
+        if (!canAccept && !accepting) expire()
     }
     val timerProgress = (remainingMillis.toDouble() / initialWindowMillis.toDouble())
         .toFloat().coerceIn(0f, 1f)
@@ -6210,7 +6198,7 @@ internal fun InstantOfferOverlay(
                 ) {
                     AppButton(
                         text = appText("Пропустить", "Үткәреп ебәреү"),
-                        onClick = { if (onSkipTap != null) onSkipTap() else onDecline() },
+                        onClick = onSkipTap,
                         modifier = Modifier.weight(1f),
                         style = AppButtonStyle.Secondary,
                         enabled = !accepting,

@@ -13,12 +13,14 @@
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 
+from app import geo
 from app.config import settings
 from app.db import engine
 from app.models import CourierProfile, ParcelDelivery, Settlement
-from app.routers import courier as cr
+from app.routers import courier as cr, parcels
 from app.timeutil import utcnow
 
 
@@ -126,6 +128,127 @@ def test_unknown_work_city_costs_the_sender_nothing(client, user_factory):
     assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
     p = _посылка(pid)
     assert p.pickup_fee_kop == 0 and p.pickup_pending is False
+
+
+@pytest.fixture
+def pickup_namesakes(user_factory):
+    sender = user_factory("Отправитель для проверки района")
+    place = f"Синтетическое село {sender['id']}"
+    home = "Первый р-н"
+    outside = "Второй р-н"
+    with Session(engine) as session:
+        row = Settlement(name_ru=place, district=home, region="РБ", kind="village", lat=54.2, lng=56.0)
+        session.add_all([
+            row,
+            Settlement(name_ru=place, district=outside, region="РБ", kind="village", lat=53.8, lng=56.0),
+        ])
+        session.commit()
+        home_id = row.id
+    return sender, f"{place} ({home})", f"{place} ({outside})", f"{place} (Другой р-н)", home_id
+
+
+@pytest.mark.parametrize("case", ["wrong-district", "inactive", "valid"])
+def test_pickup_uses_only_a_current_work_district(client, user_factory, pickup_namesakes, case, monkeypatch):
+    sender, home, _, unknown, home_id = pickup_namesakes
+    courier = _make_courier(client, user_factory, name=f"Профиль для подачи {case}")
+    _куда(courier["id"], unknown if case == "wrong-district" else home)
+    if case == "inactive":
+        with Session(engine) as session:
+            assert geo.area_by_parcel_name(session, home).settlement.id == home_id
+            row = session.get(Settlement, home_id)
+            row.active = False
+            session.add(row)
+            session.commit()
+
+    monkeypatch.setattr(parcels, "push_notification", lambda *_args, **_kwargs: None)
+    response = _order(client, sender, from_lat=54.735, from_lng=55.958,
+                      to_lat=54.750, to_lng=55.970)
+    assert response.status_code == 200, response.text
+    pid = response.json()["id"]
+    assert _посылка(pid).pickup_pending is True
+
+    accepted = client.post(f"/parcels/{pid}/accept", headers=courier["auth"])
+    assert accepted.status_code == 200, accepted.text
+    parcel = _посылка(pid)
+    assert parcel.pickup_pending is False
+    assert parcel.delivery_price_kop == response.json()["price_kop"] + parcel.pickup_fee_kop
+    if case == "valid":
+        assert parcel.pickup_fee_kop > 0 and parcel.pickup_km > 0
+    else:
+        assert parcel.pickup_fee_kop == 0 and not parcel.pickup_km
+
+
+def test_work_district_is_confirmed_before_saving(client, user_factory, pickup_namesakes):
+    _, home, _, unknown, _ = pickup_namesakes
+    courier = _make_courier(client, user_factory, name="Точный район курьера")
+    online = "/courier/online"
+    denied = client.post(online, headers=courier["auth"], json={"zone": "city", "work_city": unknown})
+    assert denied.status_code == 422, denied.text
+    detail = denied.json()["detail"]
+    assert detail["code"] == "settlement_district_unresolved" and detail["field"] == "work_city"
+    assert detail["ru"] and detail["ba"]
+    with Session(engine) as session:
+        profile = session.exec(select(CourierProfile).where(CourierProfile.user_id == courier["id"])).one()
+        assert profile.online and profile.work_city == ""
+
+    allowed = client.post(online, headers=courier["auth"], json={"zone": "city", "work_city": home})
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["work_city"] == home
+
+
+def test_work_district_selects_the_same_settlement_in_feed_and_push(
+    client, user_factory, pickup_namesakes, monkeypatch,
+):
+    sender, home, outside, _, _ = pickup_namesakes
+    courier = _make_courier(client, user_factory, name="Курьер точной базы")
+    other = _make_courier(client, user_factory, name="Курьер тёзки в другом районе")
+    sent = []
+    monkeypatch.setattr(parcels, "push_notification", lambda _s, uid, *a, **kw: sent.append((uid, kw["ref_id"])))
+    for person, base in ((courier, home), (other, outside)):
+        allowed = client.post("/courier/online", headers=person["auth"], json={"zone": "city", "work_city": base})
+        assert allowed.status_code == 200, allowed.text
+        assert allowed.json()["work_city"] == base
+
+    first = _order(client, sender, from_city=home, to_city=home)
+    second = _order(client, sender, from_city=outside, to_city=outside)
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    home_order, outside_order = first.json()["id"], second.json()["id"]
+    for person, eligible, ineligible in ((courier, home_order, outside_order), (other, outside_order, home_order)):
+        feed = client.get("/courier/available", headers=person["auth"])
+        assert feed.status_code == 200, feed.text
+        ids = {row["id"] for row in feed.json()}
+        assert eligible in ids and ineligible not in ids
+        assert (person["id"], eligible) in sent and (person["id"], ineligible) not in sent
+
+
+def test_qualified_courier_bases_use_one_catalog_for_a_dispatch(pickup_namesakes):
+    _, home, outside, unknown, _ = pickup_namesakes
+    with Session(engine) as session:
+        area = geo.area_by_parcel_name(session, home)
+        queries = []
+
+        def track(_connection, _cursor, statement, _params, _context, _many):
+            if "from settlement" in " ".join(statement.lower().split()):
+                queries.append(statement)
+
+        event.listen(engine, "before_cursor_execute", track)
+        try:
+            resolve = geo.parcel_work_settlement_lookup(session)
+            outcomes = [
+                geo.zone_allows(
+                    session, zone="city", work_city=label, work_district=None,
+                    intercity=False, regions=False, direction_id=None, a=area, b=area,
+                    resolve_work_settlement=resolve,
+                )
+                for label in (area.settlement.name_ru, home, outside, unknown, home)
+            ]
+        finally:
+            event.remove(engine, "before_cursor_execute", track)
+
+    assert outcomes == [True, True, False, False, True]
+    assert len(queries) == 1
+    assert "count(" in queries[0].lower()
 
 
 # ============================ 2. Платное ожидание ============================

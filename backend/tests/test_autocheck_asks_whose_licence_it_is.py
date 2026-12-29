@@ -17,7 +17,7 @@
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -43,6 +43,8 @@ GARBAGE = "фото кота"
 @pytest.fixture
 def ocr(monkeypatch):
     """Подменяем распознавание: ключа OCR в тестах нет, а проверять надо решение, а не Яндекс."""
+    monkeypatch.setattr(driver_check, "utcnow", lambda: datetime(2026, 8, 14, 12))
+
     def _use(text: str):
         monkeypatch.setattr(driver_check, "_ocr_text", lambda img, ext: text)
         monkeypatch.setattr(driver_check, "get_storage",

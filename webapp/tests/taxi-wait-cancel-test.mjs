@@ -359,7 +359,11 @@ await historyCheck.test("Предзаказ остаётся в списке п�
           export const getAccountSession = () => ({ generation: h.owner, userId: 5 }), isAccountSession = () => false;
           export const getSessionGeneration = () => h.owner;
           export class ApiError extends Error {}
-          export const apiGet = async (path,opts) => h.get(path,opts);
+          export const apiGet = async (path, opts) => {
+            const status = h.readFailure?.[path];
+            if (status) throw Object.assign(new ApiError("Synthetic read failure"), { status });
+            return h.get(path, opts);
+          };
           export const apiPost = async (path, body, opts) => {
             h.posts.push(path);
             if (!opts?.oneShot) throw new Error("Automatic retry of activation");
@@ -568,6 +572,29 @@ await historyCheck.test("Предзаказ остаётся в списке п�
     await refresh();
     assert.match(historyText(view.tree),/Поиск завершён/);
     assert.equal(cards().length,2);
+
+    h.owner = "read-errors";
+    h.history = [];
+    const scheduledRequest = "/instant/scheduled";
+    const recentRequest = "/instant/orders/mine?limit=5&active_first=true";
+    for (const [path, status] of [[scheduledRequest, 404], [scheduledRequest, 401], [recentRequest, 401]]) {
+      h.pending = [{ ...row, id: 91 }];
+      await refresh();
+      assert.ok(findCancel(), "успешное чтение подтверждает действие");
+      h.readFailure = { [path]: status };
+      await refresh();
+      assert.equal(findCancel(), undefined);
+      const error = () => historyNodes(view.tree).find(node => node.type === "ErrorState");
+      const empty = () => historyNodes(view.tree).find(node => node.type === "EmptyStateCard");
+      assert.equal(error()?.props.title, "Не удалось загрузить предзаказы");
+      assert.equal(empty(), undefined);
+      h.readFailure = null;
+      h.pending = [];
+      await refresh();
+      assert.equal(empty()?.props.title, "Пока предзаказов нет");
+      assert.equal(error(), undefined);
+    }
+
     assert.deepEqual(h.posts.slice(posts),["/instant/scheduled/21/cancel"],"опрос не повторяет команды");
   } finally {
     view?.unmount();

@@ -293,26 +293,28 @@ def warn_soon(session: Session, dry_run: bool = False) -> list:
 def remind_missing(session: Session, dry_run: bool = False) -> list:
     """Одобрен, но сроки не заполнены → мягко попросить. Допуск НЕ снимаем."""
     now = utcnow()
-    apps = session.exec(
-        select(TaxiApplication).where(
-            TaxiApplication.status == TaxiApplicationStatus.approved,
-            TaxiApplication.docs_expired == False,      # noqa: E712
-        )
-    ).all()
+    remind_before = now - timedelta(days=settings.docs_remind_missing_days)
+    filters = (
+        TaxiApplication.docs_expired.is_(False),
+        *(getattr(TaxiApplication, field).is_(None) for field in _DOC_NAMES),
+        or_(TaxiApplication.docs_warned_at.is_(None),
+            TaxiApplication.docs_warned_at <= remind_before),
+    )
+    if dry_run:
+        return list(session.exec(select(TaxiApplication.id).where(
+            TaxiApplication.status == TaxiApplicationStatus.approved, *filters,
+        )))
+
     touched = []
-    for app in apps:
-        if _dates(app):
-            continue          # хоть одна дата есть — человек в курсе, не дёргаем
-        if app.docs_warned_at and (now - app.docs_warned_at) < timedelta(days=settings.docs_remind_missing_days):
-            continue
-        touched.append(app.id)
-        if dry_run:
-            continue
+    for app in _current_applications(session, False, *filters):
+        app_id = app.id
+        user_id = app.user_id
         app.docs_warned_at = now
         session.add(app)
         session.commit()
+        touched.append(app_id)
         _push(
-            session, app.user_id,
+            session, user_id,
             "Укажи сроки документов", "Документтар ваҡытын күрһәт",
             "Добавь даты ОСАГО, разрешения и диагностической карты в профиле — "
             "мы напомним заранее, чтобы такси не встало неожиданно.",

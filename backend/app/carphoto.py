@@ -215,14 +215,16 @@ def current(session: Session, user_id: int, mode: str) -> Optional[CarPhotoCheck
 
 
 def current_complaint(session: Session, user_id: int,
-                      mode: Optional[str] = None) -> Optional[CarPhotoCheck]:
+                      mode: Optional[str] = None, *, for_update: bool = False) -> Optional[CarPhotoCheck]:
     """Открытое требование фото по жалобе. `mode=None` — в любом режиме."""
     условия = [CarPhotoCheck.user_id == user_id, CarPhotoCheck.kind == COMPLAINT,
                CarPhotoCheck.status.in_(OPEN)]
     if mode is not None:
         условия.append(CarPhotoCheck.mode == mode)
-    return session.exec(select(CarPhotoCheck).where(*условия)
-                        .order_by(CarPhotoCheck.id.desc())).first()
+    query = select(CarPhotoCheck).where(*условия).order_by(CarPhotoCheck.id.desc()).limit(1)
+    if for_update:
+        query = query.with_for_update().execution_options(populate_existing=True)
+    return session.exec(query).first()
 
 
 def last_closed(session: Session, user_id: int, mode: str) -> Optional[CarPhotoCheck]:
@@ -363,25 +365,32 @@ def expire_demands(session: Session, now: Optional[datetime] = None,
     Возврат: id людей, которых коснулись.
     """
     now = now or utcnow()
-    строки = session.exec(select(CarPhotoCheck).where(
-        CarPhotoCheck.kind == COMPLAINT, CarPhotoCheck.status == WAITING,
-        CarPhotoCheck.due_at <= now)).all()
+    overdue = (CarPhotoCheck.kind == COMPLAINT, CarPhotoCheck.status == WAITING, CarPhotoCheck.due_at <= now)
+    candidates = session.exec(select(CarPhotoCheck.id, CarPhotoCheck.user_id)
+                              .where(*overdue).order_by(CarPhotoCheck.id)).all()
+    if dry_run:
+        return [user_id for _, user_id in candidates]
     тронули = []
-    for строка in строки:
-        тронули.append(строка.user_id)
-        if dry_run:
-            continue
+    for check_id, user_id in candidates:
         try:
-            _close(session, строка, False, now=now,
-                   reason="Фото салона не пришло за сутки")
-            _push(session, строка.user_id,
-                  "Фото салона не пришло", "Салон фотоһы килмәне",
-                  "Сутки прошли, фото мы не получили — жалобу пришлось засчитать. "
-                  "Если считаешь это ошибкой, напиши в поддержку: разберём.",
-                  "Бер тәүлек үтте, фото килмәне — ялыуҙы иҫәпкә алырға тура килде. "
-                  "Хата тип уйлаһаң, ярҙам хеҙмәтенә яҙ: тикшерербеҙ.")
+            check = session.exec(
+                select(CarPhotoCheck).where(CarPhotoCheck.id == check_id, *overdue)
+                .with_for_update().execution_options(populate_existing=True)
+            ).first()
+            if check is None:
+                continue
+            _, settled = _close(session, check, False, now=now, reason="Фото салона не пришло за сутки")
+            тронули.append(user_id)
+            if settled:
+                _push(session, user_id,
+                      "Фото салона не пришло", "Салон фотоһы килмәне",
+                      "Сутки прошли, фото мы не получили — жалобу пришлось засчитать. "
+                      "Если считаешь это ошибкой, напиши в поддержку: разберём.",
+                      "Бер тәүлек үтте, фото килмәне — ялыуҙы иҫәпкә алырға тура килде. "
+                      "Хата тип уйлаһаң, ярҙам хеҙмәтенә яҙ: тикшерербеҙ.")
         except Exception as e:  # noqa: BLE001 — один человек не валит обход остальных
-            log.warning(f"[carphoto] требование {строка.id}: {type(e).__name__}: {e}")
+            session.rollback()
+            log.warning("[carphoto] требование %s: %s", check_id, type(e).__name__)
     return тронули
 
 
@@ -424,6 +433,20 @@ def blocked(session: Session, user_id: int, mode: str, now: Optional[datetime] =
     return stage(current(session, user_id, mode), now) == "blocked"
 
 
+def stages_for(session: Session, user_ids: list[int], mode: str,
+               now: Optional[datetime] = None) -> dict[int, str]:
+    """Ступени последних плановых фотопроверок одним запросом."""
+    if not user_ids or not enabled(mode):
+        return {}
+    rows = session.exec(select(CarPhotoCheck).where(
+        CarPhotoCheck.user_id.in_(list(user_ids)), CarPhotoCheck.mode == mode,
+        CarPhotoCheck.kind == PERIODIC,
+        CarPhotoCheck.status.in_(OPEN)).order_by(CarPhotoCheck.id.desc())).all()
+    свежий: dict = {}
+    for c in rows:                     # строки отсортированы: первая на человека — самая свежая
+        свежий.setdefault(c.user_id, c)
+    return {uid: stage(c, now) for uid, c in свежий.items()}
+
 def blocked_user_ids(session: Session, user_ids: list, mode: str,
                      now: Optional[datetime] = None) -> set:
     """Кто из этих людей на паузе до фото — ОДНИМ запросом на весь круг (волна 221).
@@ -433,16 +456,7 @@ def blocked_user_ids(session: Session, user_ids: list, mode: str,
     что и одиночный `blocked`, и берётся тот же ПЛАНОВЫЙ контроль, — разъехаться они
     не могут (урок волны 60).
     """
-    if not user_ids or not enabled(mode):
-        return set()
-    rows = session.exec(select(CarPhotoCheck).where(
-        CarPhotoCheck.user_id.in_(list(user_ids)), CarPhotoCheck.mode == mode,
-        CarPhotoCheck.kind == PERIODIC,
-        CarPhotoCheck.status.in_(OPEN)).order_by(CarPhotoCheck.id.desc())).all()
-    свежий: dict = {}
-    for c in rows:                     # строки отсортированы: первая на человека — самая свежая
-        свежий.setdefault(c.user_id, c)
-    return {uid for uid, c in свежий.items() if stage(c, now) == "blocked"}
+    return {uid for uid, value in stages_for(session, user_ids, mode, now).items() if value == "blocked"}
 
 
 def slow(session: Session, user_id: int, mode: str, now: Optional[datetime] = None) -> bool:
@@ -642,7 +656,7 @@ def missing_slots(check: CarPhotoCheck) -> list:
 
 
 def _close(session: Session, check: CarPhotoCheck, ok: bool, *, now: datetime,
-           reason: str = "", admin_id: Optional[int] = None) -> CarPhotoCheck:
+           reason: str = "", admin_id: Optional[int] = None) -> tuple[CarPhotoCheck, bool]:
     """Закрыть контроль и сразу назначить следующий — цепочка не должна прерываться.
 
     Принят  → следующий по расписанию (3 дня для первых двух, дальше 14).
@@ -650,28 +664,28 @@ def _close(session: Session, check: CarPhotoCheck, ok: bool, *, now: datetime,
     один и тот же контроль, просто со второй попытки.
 
     У требования по жалобе цепочки нет: оно разовое, и вместо следующего контроля закрывает
-    саму жалобу (`_settle_complaint`).
+    саму жалобу (`_settle_complaint`). Второе значение показывает, было ли принято решение по жалобе.
     """
     check.status = PASSED if ok else FAILED
     check.reviewed_at = now
     check.reviewed_by = admin_id
     check.reject_reason = "" if ok else (reason or "")[:200]
     session.add(check)
-    session.commit()
     if getattr(check, "kind", PERIODIC) == COMPLAINT:
-        _settle_complaint(session, check, ok, now=now)
+        settled = _settle_complaint(session, check, ok, now=now)
         session.refresh(check)
-        return check
+        return check, settled
+    session.commit()
     следующий_номер = check.seq + 1 if ok else check.seq
     дней = _period_after(check.seq) if ok else int(settings.car_photo_intro_days)
     _open_check(session, check.user_id, check.mode, следующий_номер,
                 now + timedelta(days=дней), now)
     session.refresh(check)
-    return check
+    return check, False
 
 
 def _settle_complaint(session: Session, check: CarPhotoCheck, clean: bool, *,
-                      now: datetime) -> None:
+                      now: datetime) -> bool:
     """Чем кончилось требование по жалобе «грязная машина».
 
     Салон чистый → жалоба ОТКЛОНЕНА: никакого наказания, ни следа в лестнице. Одна жалоба
@@ -682,22 +696,33 @@ def _settle_complaint(session: Session, check: CarPhotoCheck, clean: bool, *,
     наказания за грязь мы не придумываем — у нас уже есть общая, и она известна людям.
     """
     from . import quality
-    from .models import Report
-    жалоба = session.get(Report, check.report_id) if check.report_id else None
+    report_id = check.report_id
+    жалоба = session.get(Report, report_id, with_for_update=True, populate_existing=True) if report_id else None
     if жалоба is None or жалоба.status in ("resolved", "rejected"):
-        return
+        session.commit()
+        return False
     жалоба.status = "rejected" if clean else "resolved"
     жалоба.resolved_at = now
     жалоба.resolution = ("Фото салона: чисто" if clean
                          else (check.reject_reason or "Фото салона: подтверждена грязь"))[:1000]
     session.add(жалоба)
+    target_id = жалоба.target_user_id
+    paused = not clean and target_id is not None and quality.apply_ladder_after_resolve(
+        session, target_id, now, defer_commit=True,
+    )
     session.commit()
     try:
         quality.tell_report_decision(session, жалоба, confirmed=not clean)
-        if not clean and жалоба.target_user_id is not None:
-            quality.apply_ladder_after_resolve(session, жалоба.target_user_id, now)
-    except Exception as e:  # noqa: BLE001 — письмо или лестница не должны отменять решение
-        log.warning(f"[carphoto] разбор жалобы {жалоба.id}: {type(e).__name__}: {e}")
+    except Exception as e:  # noqa: BLE001 — решение уже сохранено
+        session.rollback()
+        log.warning("[carphoto] уведомление по жалобе %s: %s", report_id, type(e).__name__)
+    if paused:
+        try:
+            quality.tell_ladder_pause(session, target_id)
+        except Exception as e:  # noqa: BLE001 — пауза уже сохранена
+            session.rollback()
+            log.warning("[carphoto] уведомление о паузе по жалобе %s: %s", report_id, type(e).__name__)
+    return True
 
 
 def submit(session: Session, check: CarPhotoCheck, *, now: Optional[datetime] = None) -> dict:
@@ -727,11 +752,11 @@ def decide(session: Session, check: CarPhotoCheck, ok: bool, *, reason: str = ""
     """Решение человека по контролю, лежавшему на просмотре."""
     now = now or utcnow()
     жалоба = getattr(check, "kind", PERIODIC) == COMPLAINT
-    строка = _close(session, check, ok, now=now, reason=reason, admin_id=admin_id)
+    строка, settled = _close(session, check, ok, now=now, reason=reason, admin_id=admin_id)
     if жалоба:
         # Про снятое обвинение человеку говорит сам разбор жалобы (`_settle_complaint`
         # → `quality.tell_report_decision`). Второе письмо подряд про то же — это шум.
-        if not ok:
+        if not ok and settled:
             хвост = f" {reason}" if reason else ""
             хвост_ba = f" {reason}" if reason else ""
             _push(session, check.user_id,

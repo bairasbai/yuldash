@@ -55,15 +55,15 @@ export default class StorageBoundary extends Component<{ children: ReactNode }, 
   };
   componentDidMount() {
     this.unsubscribe = subscribeStorageFailure(this.failed);
-    if (!this.state.blocked) void initializeSessionStorage().then(async () => {
-      const pending = await pendingDeletedAccountCleanup();
+    if (!this.state.blocked) void initializeSessionStorage().then(async session => {
+      const pending = await pendingDeletedAccountCleanup(Boolean(session.access));
       if (pending.some(owner => owner.generation === getSessionGeneration())) {
         reportStorageFailure();
         return;
       }
       if (this.unsubscribe) this.setState({ initialized: true });
       if (pending.length) void retryDeletedAccountCleanup();
-    }).catch(() => { if (this.unsubscribe) this.failed(); });
+    }).catch(() => { if (this.unsubscribe) reportStorageFailure(false); });
     window.addEventListener("error", this.asyncError); window.addEventListener("unhandledrejection", this.asyncError);
     window.addEventListener("focus", this.resumeCleanup); window.addEventListener("online", this.resumeCleanup);
     document.addEventListener("visibilitychange", this.resumeCleanup);

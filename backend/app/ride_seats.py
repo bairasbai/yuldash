@@ -148,11 +148,24 @@ def _write_cas(session, ride, legs: Sequence[int], extra_where=()) -> bool:
     return True
 
 
+def _retry_snapshot(session, ride_id: int) -> list[int]:
+    """При конфликте собрать снимок из броней под свежей версией рейса."""
+    ride = session.exec(select(Ride).where(Ride.id == ride_id).with_for_update()
+                        .execution_options(populate_existing=True)).first()
+    if ride is not None:
+        legs = occupancy_snapshot(session, ride)
+        if _write_cas(session, ride, legs):
+            return legs
+    raise herr(409, "Места в поездке обновляются. Попробуй ещё раз.",
+               "Сәфәрҙәге урындар яңыртыла. Тағы ҡабатла.", code="ride_seats_conflict")
+
+
 def recompute(session, ride) -> list[int]:
-    """Пересчитать снимок из живых броней и записать одной CAS-попыткой. Без commit."""
+    """Пересчитать снимок из живых броней с одним повтором при конфликте. Без commit."""
     legs = occupancy_snapshot(session, ride)
-    _write_cas(session, ride, legs)
-    return legs
+    if _write_cas(session, ride, legs):
+        return legs
+    return _retry_snapshot(session, ride.id)
 
 
 def write_terms(session, ride, legs: Sequence[int], extra_where=()) -> bool:
@@ -205,7 +218,8 @@ def release(session, ride_id: int, sp: Tuple[int, int], seats: int) -> None:
     new_legs = legs_free(ride)
     for i in range(a, b):
         new_legs[i] = min(ride.seats_total, new_legs[i] + seats)
-    _write_cas(session, ride, new_legs)
+    if not _write_cas(session, ride, new_legs):
+        _retry_snapshot(session, ride_id)
 
 
 def any_free_sql(n: int = 1):

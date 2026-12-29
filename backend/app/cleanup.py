@@ -76,6 +76,7 @@ FAMILY_SMS_DAYS = 30
 # применяются и при ночной чистке, и при удалении аккаунта.
 CLEANED_BY_CASCADE = {
     "routewatchoneshot": {"watch_id": "routewatch.id"},
+    "parcel_courier_release": {"parcel_id": "parceldelivery.id"},  # расходы живут вместе с посылкой
     "ridecodriverinvitation": {"ride_id": "ride.id"},  # приглашение живёт до очистки рейса
     "detourcapreceipt": {"booking_id": "booking.id"},
     "jointdetourcapreceipt": {"booking_id": "booking.id"},
@@ -956,25 +957,28 @@ def _clean_stale_presence() -> None:
     Удаляем ТОЛЬКО тех, у кого heartbeat уже нет: кто сейчас на линии, останется на месте.
     """
     try:
-        from .instant_service import PRESENCE_KEY, _member_driver_id, _redis, presence_alive
+        from .instant_service import PRESENCE_KEY, _member_driver_id, _redis, clean_stale_presence
         r = _redis()
         if r is None:
             print("  presence: Redis недоступен — пропуск")
             return
         members = r.zrange(PRESENCE_KEY, 0, -1)
-        stale = []
-        for m in members:
+        removed = 0
+        malformed = []
+        for member in members:
             try:
-                did = _member_driver_id(m)
+                name = member.decode() if isinstance(member, bytes) else member
+                driver_id = _member_driver_id(name)
+                if name != f"driver:{driver_id}":
+                    raise ValueError(name)
             except (ValueError, IndexError, AttributeError):
-                stale.append(m)      # мусорный ключ — тоже нечего хранить
+                malformed.append(member)
                 continue
-            if not presence_alive(r, did):
-                stale.append(m)
-        if stale and not DRY:
-            r.zrem(PRESENCE_KEY, *stale)
+            removed += clean_stale_presence(r, driver_id, dry_run=DRY)
+        if malformed:
+            removed += len(malformed) if DRY else r.zrem(PRESENCE_KEY, *malformed)
         verb = "удалилось бы" if DRY else "удалено"
-        print(f"  presence без heartbeat: {verb} {len(stale)} из {len(members)}")
+        print(f"  presence без heartbeat: {verb} {removed} из {len(members)}")
     except Exception as e:  # noqa: BLE001 — уборка кэша не вправе ронять всю чистку
         print(f"  presence: пропуск ({type(e).__name__}: {e})")
 

@@ -932,7 +932,7 @@ private fun classMissingText(code: String): String = when (code) {
     "no_leather" -> appText("нужен кожаный или светлый салон", "күн йәки яҡты салон кәрәк")
     "not_verified_premium" -> appText("нужен осмотр машины — напиши нам", "машинаны ҡарау кәрәк — беҙгә яҙ")
     "too_many_seats" -> appText("больше 8 мест — нужна лицензия на автобус", "8-ҙән күп урын — автобус лицензияһы кәрәк")
-    else -> code
+    else -> appText("уточни требования у поддержки", "талаптарҙы ярҙам хеҙмәтенән асыҡла")
 }
 
 /**
@@ -1046,7 +1046,7 @@ private fun TaxiClassRow(title: String, cls: DriverClassDto, enabled: Boolean, o
                     fontWeight = FontWeight.Bold,
                 )
                 // Причины считаем ДО when: appText — @Composable, внутри joinToString его не вызвать.
-                val missingText = cls.missing.take(2).map { classMissingText(it) }.joinToString(" · ")
+                val missingText = cls.missing.map { classMissingText(it) }.joinToString(" · ")
                 when {
                     // Машина не подходит — говорим ЧЕМ именно, а не «недоступно».
                     !cls.available -> Text(

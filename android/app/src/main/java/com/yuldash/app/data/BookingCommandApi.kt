@@ -174,7 +174,12 @@ internal object BookingCommandApi {
 
     suspend fun repeatPrepared(
         rideId: Int, wireBody: String, generation: Long, key: String,
-    ): Result<BookingCreatedDto> = book(rideId, JSONObject(wireBody), generation, key, retry = true)
+    ): Result<BookingCreatedDto> {
+        val body = runCatching { JSONObject(wireBody) }.getOrElse {
+            return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Storage))
+        }
+        return book(rideId, body, generation, key, retry = true)
+    }
 
     internal suspend fun commandOwner(generation: Long): Result<CommandOwner> {
         val (base, userId) = withGeneration(generation) {
@@ -268,6 +273,33 @@ internal object BookingCommandApi {
     internal suspend fun savedBookingCommands(generation: Long): Result<List<CommandIntent.Slot>> {
         val owner = commandOwner(generation).getOrElse { return Result.failure(it) }
         return withBookingCommands(owner) { list(owner.account) }
+    }
+
+    internal suspend fun findActiveBooking(rideId: Int, generation: Long): Result<BookingCreatedDto?> {
+        val owner = commandOwner(generation).getOrElse { return Result.failure(it) }
+        val response = ApiClient.authorized("GET", "/bookings/mine", null, owner.generation,
+            arrayResponse = true, freshRead = true)
+            .getOrElse { return Result.failure(it) }
+        return withBookingCommands(owner) {
+            val slot = list(owner.account).firstOrNull { it.rideId == rideId }
+            if (slot != null) throw CommandIntent.Failure(CommandIntent.Problem.Superseded, slot)
+            require(!response.optBoolean("_partial"))
+            val rows = response.getJSONArray("items")
+            var booking: BookingCreatedDto? = null
+            for (index in 0 until rows.length()) {
+                val row = rows.getJSONObject(index)
+                val bookingId = row.get("id") as Int
+                val rowRideId = row.get("ride_id") as Int
+                require(bookingId > 0 && rowRideId > 0)
+                when (val status = row.getString("status")) {
+                    "pending", "confirmed", "onboard" ->
+                        if (rowRideId == rideId && booking == null) booking = BookingCreatedDto(bookingId, status)
+                    "done", "cancelled" -> Unit
+                    else -> error("Unexpected booking status")
+                }
+            }
+            booking
+        }
     }
 
     internal suspend fun reconcileBookingCommand(

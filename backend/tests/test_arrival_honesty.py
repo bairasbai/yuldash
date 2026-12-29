@@ -48,25 +48,36 @@ def _trip(client, user_factory):
     drv = user_factory("ArrDrv", role=UserRole.driver)
     pax = user_factory("ArrPax")
     ride = _publish(client, drv)
-    r = client.post("/bookings", headers=pax["auth"], json={"ride_id": ride["id"], "seats": 1})
-    assert r.status_code == 200, r.text
-    assert client.post(f"/bookings/{r.json()['id']}/confirm", headers=drv["auth"]).status_code == 200
-    return drv, pax, ride, r.json()
+    return drv, pax, ride, _confirmed_booking(client, drv, pax, ride["id"])
+
+
+def _confirmed_booking(client, driver, passenger, ride_id):
+    created = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id, "seats": 1})
+    assert created.status_code == 200, created.text
+    booking = created.json()
+    confirmed = client.post(f"/bookings/{booking['id']}/confirm", headers=driver["auth"])
+    assert confirmed.status_code == 200, confirmed.text
+    return booking
+
+
+def _booking_role(client, passenger, booking_id):
+    response = client.get(f"/bookings/{booking_id}/role", headers=passenger["auth"])
+    assert response.status_code == 200, response.text
+    return response.json()
 
 
 @pytest.fixture
-def at():
+def at(monkeypatch):
     """Поставить водителя в точку (или «позиции нет» через None) — тем же кэшем, что пишет канал
     координат водителя по брони `bid` (`location.py` → `livepos_set`)."""
     r = fakeredis.FakeStrictRedis(decode_responses=True)
-    isv._redis_override = r
+    monkeypatch.setattr(isv, "_redis_override", r)
 
     def place(point, bid):
         r.flushall()
         if point is not None:
             livepos.livepos_set("booking", bid, point[0], point[1])
-    yield place
-    isv._redis_override = None
+    return place
 
 
 def test_arriving_from_far_away_is_refused(client, user_factory, at):
@@ -78,8 +89,7 @@ def test_arriving_from_far_away_is_refused(client, user_factory, at):
     assert r.status_code == 409, r.text
     assert "км" in r.json()["detail"]["ru"]
     # Пассажиру ложный пуш не ушёл: фаза осталась прежней.
-    assert client.get(f"/bookings/{booking['id']}/role",
-                      headers=pax["auth"]).json()["driver_phase"] == ""
+    assert _booking_role(client, pax, booking["id"])["driver_phase"] == ""
 
 
 def test_arriving_from_nearby_is_accepted_and_verified(client, user_factory, at):
@@ -89,7 +99,7 @@ def test_arriving_from_nearby_is_accepted_and_verified(client, user_factory, at)
     r = client.post(f"/bookings/{booking['id']}/driver-status",
                     headers=drv["auth"], json={"status": "arriving"})
     assert r.status_code == 200, r.text
-    role = client.get(f"/bookings/{booking['id']}/role", headers=pax["auth"]).json()
+    role = _booking_role(client, pax, booking["id"])
     assert role["driver_phase"] == "arriving"
     assert role["arrival_verified"] is True      # пассажир увидит «подтверждено по GPS»
 
@@ -105,7 +115,7 @@ def test_no_position_still_works_but_unverified(client, user_factory, at):
     r = client.post(f"/bookings/{booking['id']}/driver-status",
                     headers=drv["auth"], json={"status": "arriving"})
     assert r.status_code == 200, r.text
-    role = client.get(f"/bookings/{booking['id']}/role", headers=pax["auth"]).json()
+    role = _booking_role(client, pax, booking["id"])
     assert role["driver_phase"] == "arriving"
     assert role["arrival_verified"] is False     # честно: «не подтверждено», а не ложная галочка
 
@@ -114,13 +124,14 @@ def test_departed_is_never_blocked_and_clears_the_badge(client, user_factory, at
     """«Выехал» — не заявка о близости, его не проверяем и галочку снимаем."""
     drv, pax, ride, booking = _trip(client, user_factory)
     at(BAYMAK, booking["id"])
-    client.post(f"/bookings/{booking['id']}/driver-status",
-                headers=drv["auth"], json={"status": "arriving"})
+    arrived = client.post(f"/bookings/{booking['id']}/driver-status",
+                          headers=drv["auth"], json={"status": "arriving"})
+    assert arrived.status_code == 200, arrived.text
     at(FAR, booking["id"])
     r = client.post(f"/bookings/{booking['id']}/driver-status",
                     headers=drv["auth"], json={"status": "departed"})
     assert r.status_code == 200, r.text
-    role = client.get(f"/bookings/{booking['id']}/role", headers=pax["auth"]).json()
+    role = _booking_role(client, pax, booking["id"])
     assert role["driver_phase"] == "departed"
     assert role["arrival_verified"] is False
 
@@ -148,11 +159,7 @@ def test_ride_without_pickup_pin_is_not_blocked(client, user_factory, at):
                           "depart_at": _soon(), "seats_total": 3, "price": 300})
     assert r.status_code == 200, r.text
     ride = r.json()
-    booking = client.post("/bookings", headers=pax["auth"],
-                          json={"ride_id": ride["id"], "seats": 1}).json()
-    # Подтверждённая: точку водителя проверка читает только по подтверждённым броням (приёмка PR0) —
-    # без этого тест прошёл бы и при «центре города вместо пина».
-    assert client.post(f"/bookings/{booking['id']}/confirm", headers=drv["auth"]).status_code == 200
+    booking = _confirmed_booking(client, drv, pax, ride["id"])
     at(FAR, booking["id"])
     assert client.post(f"/bookings/{booking['id']}/driver-status",
                        headers=drv["auth"], json={"status": "arriving"}).status_code == 200
@@ -165,7 +172,7 @@ def test_nan_point_gives_no_badge(client, user_factory, at):
     at((float("nan"), float("nan")), booking["id"])
     r = client.post(f"/bookings/{booking['id']}/driver-status", headers=drv["auth"], json={"status": "arriving"})
     assert r.status_code == 200, r.text
-    assert client.get(f"/bookings/{booking['id']}/role", headers=pax["auth"]).json()["arrival_verified"] is False
+    assert _booking_role(client, pax, booking["id"])["arrival_verified"] is False
 
 
 def test_nan_point_does_not_hide_a_real_far_point(client, user_factory, at):
@@ -175,9 +182,7 @@ def test_nan_point_does_not_hide_a_real_far_point(client, user_factory, at):
     ids = []
     for i in range(2):
         pax = user_factory(f"ArrNanPax{i}")
-        b = client.post("/bookings", headers=pax["auth"], json={"ride_id": ride["id"], "seats": 1}).json()
-        assert client.post(f"/bookings/{b['id']}/confirm", headers=drv["auth"]).status_code == 200
-        ids.append(b["id"])
+        ids.append(_confirmed_booking(client, drv, pax, ride["id"])["id"])
     at(FAR, ids[0])
     livepos.livepos_set("booking", ids[1], float("nan"), float("inf"))
     r = client.post(f"/bookings/{ids[1]}/driver-status", headers=drv["auth"], json={"status": "arriving"})
