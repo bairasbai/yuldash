@@ -57,6 +57,7 @@ class ActiveTripPassengerStatusFailureTest {
     @Volatile private var receiptShowsCancellation = false
     @Volatile private var cancellationRoleReads = 0
     @Volatile private var profileDelayMs = 0L
+    @Volatile private var unavailableTripReads = emptySet<String>()
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -68,6 +69,7 @@ class ActiveTripPassengerStatusFailureTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path
                     requests += "${request.method} ${request.requestUrl?.encodedPath}"
+                    if (path != null && path in unavailableTripReads) return MockResponse().setResponseCode(503)
                     if (path == "/bookings/42/commands/v1/trip-status") {
                         keys += requireNotNull(request.getHeader("Idempotency-Key"))
                         posted += request.body.readUtf8()
@@ -125,17 +127,18 @@ class ActiveTripPassengerStatusFailureTest {
         server.shutdown()
     }
 
-    private fun open(ready: String = "Доехал") {
-        // Resolve the actual session through the fixture before testing mutations on an open trip.
-        runBlocking { BookingCommandApi.commandOwner(ApiClient.queueSessionGeneration()).getOrThrow() }
-        profileDelayMs = 0L
-        mounted.value = true
-        compose.setContent {
-            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
-                ActiveTripScreen(ride = null, contacts = emptyList(), bookingId = 42,
-                    onBack = {}, onTripEnd = {}, onSos = {})
-            }
+    private fun open(ready: String = "Доехал", expectedStatus: String = "onboard") {
+        runBlocking {
+            BookingCommandApi.commandOwner(ApiClient.queueSessionGeneration()).getOrThrow()
+            profileDelayMs = 0L
+            // The guarded destination obtains role and details before mounting ActiveTripScreen.
+            val role = readBookingNavigation(42).live.getOrThrow()
+            assertEquals("passenger", role.role)
+            assertEquals(expectedStatus, role.status)
+            assertEquals(expectedStatus, ApiClient.getBookingDetails(42).getOrThrow().status)
+            assertTrue(OfflineTripSnapshots.allowsLive(42))
         }
+        mountTrip()
         try {
             waitFor(ready)
         } catch (failure: ComposeTimeoutException) {
@@ -144,8 +147,19 @@ class ActiveTripPassengerStatusFailureTest {
                 compose.onAllNodesWithText("Не удалось прочитать сохранённые отметки.")
                     .fetchSemanticsNodes().isNotEmpty()
             }.getOrNull()
-            throw AssertionError("Missing '$ready' on trip opening (live=$live, " +
-                "statusReadFailed=$savedStatusReadFailed, requests=${requests.takeLast(16)})", failure)
+            throw AssertionError("Missing '$ready' on trip opening (live=$live, statusReadFailed=$savedStatusReadFailed, " +
+                "requests=${requests.takeLast(16)})", failure)
+        }
+        compose.onNodeWithText(ready).assertIsDisplayed()
+    }
+
+    private fun mountTrip() {
+        mounted.value = true
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                ActiveTripScreen(ride = null, contacts = emptyList(), bookingId = 42,
+                    onBack = {}, onTripEnd = {}, onSos = {})
+            }
         }
     }
 
@@ -177,6 +191,26 @@ class ActiveTripPassengerStatusFailureTest {
         waitFor("Отметка сохранена.", expectedPosts = 2)
         assertEquals(2, keys.distinct().size)
         posted.forEach { assertEquals("arrived", JSONObject(it).getString("status")) }
+    }
+
+    @Test fun openingWithLiveAuthorityCanRetryMissingTripDetails() {
+        runBlocking {
+            BookingCommandApi.commandOwner(ApiClient.queueSessionGeneration()).getOrThrow()
+            assertEquals("onboard", readBookingNavigation(42).live.getOrThrow().status)
+            assertTrue(OfflineTripSnapshots.allowsLive(42))
+        }
+        val rolePath = "/bookings/42/role"
+        val detailsPath = "/bookings/42/details"
+        unavailableTripReads = setOf(rolePath, detailsPath)
+        mountTrip()
+        waitFor("Повторить загрузку данных", expectedPosts = 0)
+        compose.onNodeWithText("Доехал").assertDoesNotExist()
+        assertTrue(OfflineTripSnapshots.allowsLive(42))
+
+        unavailableTripReads = setOf(rolePath)
+        compose.onNodeWithText("Повторить загрузку данных").assertIsEnabled().performClick()
+        waitFor("Доехал", expectedPosts = 0)
+        compose.onNodeWithText("Доехал").assertIsDisplayed()
     }
 
     @Test fun forbiddenArrivalRevokesLiveAndRejectsRetainedRetry() {
@@ -303,7 +337,7 @@ class ActiveTripPassengerStatusFailureTest {
     /** Посадку отмечает водитель: подтверждённому пассажиру нажимать нечего — и на сервер ничего не уходит. */
     @Test fun confirmedPassengerWaitsForTheDriverAndPostsNothing() {
         bookingStatus = "confirmed"
-        open(ready = "Водитель отметит посадку")
+        open(ready = "Водитель отметит посадку", expectedStatus = "confirmed")
         compose.onAllNodesWithText("Я сел").assertCountEquals(0)
         compose.onAllNodesWithText("Доехал").assertCountEquals(0)
         repeat(20) { settle(); Thread.sleep(50) }

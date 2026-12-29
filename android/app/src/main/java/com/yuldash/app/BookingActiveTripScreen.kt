@@ -1860,8 +1860,8 @@ internal fun ActiveTripContent(
             passengerStatus = passengerStatusContent, detourReport = detourReport)
         return
     }
-    // Данные поездки и действия открываются по действующему допуску. Загрузчики и повтор остаются доступны.
-    if (bookingId != null && (bookingStatus == "cancelled" || !liveTripAccess)) {
+    // Первый показ списка ждёт роль и статус: вставка действий сверху сохраняет старый якорь прокрутки.
+    if (bookingId != null && (bookingStatus == "cancelled" || !liveTripAccess || role.isBlank() || bookingStatus.isBlank())) {
         val completingAcceptedDriverTrip = driverFinishing && showDriverFinishConfirmation &&
             role == "driver" && isTripSessionCurrent() &&
             OfflineTripSnapshots.terminal(bookingId)?.let {
@@ -1872,7 +1872,12 @@ internal fun ActiveTripContent(
             return
         }
         ActiveTripUnverifiedScreen(tripDetails.loading || tripDetails.needsReload,
-            tripDetails.failure ?: IllegalStateException(), { if (isTripDetailsCurrent()) tripDetails.retryUnverified() },
+            tripDetails.failure ?: IllegalStateException(), {
+                if (isTripDetailsCurrent()) {
+                    if ((role.isBlank() || bookingStatus.isBlank()) && OfflineTripSnapshots.allowsLive(bookingId)) tripDetails.refresh()
+                    else tripDetails.retryUnverified()
+                }
+            },
             onBack, cancelled = bookingStatus == "cancelled",
             passengerStatus = if (bookingStatus == "cancelled" && role == "passenger") { {
                 passengerStatusContent?.invoke()
