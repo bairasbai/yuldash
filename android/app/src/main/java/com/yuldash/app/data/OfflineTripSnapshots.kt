@@ -345,8 +345,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
                 if (olderThanPublished(proof) || !proofCurrent(proof)) return false
                 gate.invalidate(proof.request.ticket, value.bookingId); revoked(proof.owner, value.bookingId)
             }
-            val old = details[value.bookingId]
-            if (old != null && old.proof.request.ticket.sequence > proof.request.ticket.sequence) return false
+            if (hasNewerDetails(proof.request)) return false
             permit = gate.acceptRead(proof, state, value.rideId, route.takeIf { it.valid }, value.contactUnlocked,
                 privateTripFingerprint(value, pass).takeIf { value.contactUnlocked })
             // pending grants only current own-details UI; no live/private/cache permission.
@@ -486,6 +485,9 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         proof.verified() && current(proof.owner) && gate.current(proof.request.ticket) &&
             gate.beginRead(proof.request.bookingId, proof.request.kind)?.takeIf { it.ticket.owner == proof.owner }?.epoch == epoch
 
+    private fun hasNewerDetails(request: SnapshotReadTicket): Boolean =
+        (details[request.bookingId]?.proof?.request?.ticket?.sequence ?: 0L) > request.ticket.sequence
+
     private suspend fun acceptTerminalRead(
         proof: SnapshotNetworkProof, status: String, role: String, inTransit: Boolean,
         terminalDetails: BookingDetailsDto? = null,
@@ -493,7 +495,8 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         val request = proof.request
         val id = request.bookingId
         val epoch = synchronized(this) {
-            if (!proofCurrent(proof) || !recordTerminal(request.ticket, id, status, role, inTransit)) return false
+            if (!proofCurrent(proof) || (terminalDetails != null && hasNewerDetails(request))) return false
+            if (!recordTerminal(request.ticket, id, status, role, inTransit)) return false
             // Our first terminal read can advance the epoch itself. A later denial still supersedes it.
             gate.beginRead(id, request.kind)?.epoch ?: return false
         }
@@ -501,6 +504,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         return synchronized(this) {
             if (!matchesReadEpoch(proof, epoch)) return false
             terminalDetails?.let {
+                if (hasNewerDetails(request)) return false
                 details[id] = TripPrivateProjection(proof.owner, it, tripPassFromDetails(it), proof, null, processClock())
                 changed()
             }

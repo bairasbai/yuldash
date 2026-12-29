@@ -129,6 +129,46 @@ internal class SnapshotAccessDenialOrderingTest : SnapshotWiringFixture() {
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
     }
 
+    @Test fun olderTerminalDetailsCannotReplaceNewerDetailsFromTheSameEpoch() = runBlocking {
+        tripStatus = "cancelled"
+        ApiClient.testTimeoutMs = 15000
+        ApiClient.getTripStateForNavigation(11).result.getOrThrow()
+        val firstOnWire = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val detailsReads = AtomicInteger()
+        handler = { request ->
+            if (request.path != "/bookings/11/details") {
+                defaultResponse(request)
+            } else if (detailsReads.incrementAndGet() == 1) {
+                firstOnWire.countDown()
+                check(releaseFirst.await(10, TimeUnit.SECONDS))
+                MockResponse().setBody(detailsJson().put("driver_plate", "QA-stale-plate")
+                    .put("cancelled_in_transit", true).put("cancelled_car_remaining_ms", 60_000)
+                    .toString())
+            } else {
+                MockResponse().setBody(detailsJson().put("driver_plate", "").toString())
+            }
+        }
+
+        val old = async(Dispatchers.IO) { ApiClient.getBookingDetails(11) }
+        try {
+            assertTrue(firstOnWire.await(10, TimeUnit.SECONDS))
+            val fresh = ApiClient.getBookingDetails(11).getOrThrow()
+            val terminal = requireNotNull(OfflineTripSnapshots.terminal(11))
+            assertEquals("", fresh.driverPlate)
+            assertFalse(terminal.inTransit)
+            assertTrue(OfflineTripSnapshots.currentAcceptedDetails(fresh))
+
+            releaseFirst.countDown()
+            assertSuperseded(old.await())
+            assertTrue(OfflineTripSnapshots.currentAcceptedDetails(fresh))
+            assertSame(terminal, OfflineTripSnapshots.terminal(11))
+            assertEquals(2, detailsReads.get())
+        } finally {
+            releaseFirst.countDown()
+        }
+    }
+
     private fun forbidden() = MockResponse().setResponseCode(403).setBody("{}")
 
     private fun assertSuperseded(result: Result<*>) {
