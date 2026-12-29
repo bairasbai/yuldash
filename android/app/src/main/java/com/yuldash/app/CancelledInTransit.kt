@@ -1,5 +1,6 @@
 package com.yuldash.app
 
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -54,6 +55,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.OfflineTripSnapshots
@@ -78,12 +82,17 @@ import kotlinx.coroutines.withContext
 // об отмене в пути на этот вход ([InTransitCancels]): человек на трассе часто без сети.
 
 /** Машина, в которой человек ехал: «серая Лада Веста» и госномер. Телефона водителя здесь нет. */
-internal data class InTransitCar(val car: String, val plate: String) {
+internal data class InTransitCar(val car: String, val plate: String, val untilElapsedMs: Long? = null) {
     val known: Boolean get() = car.isNotBlank() || plate.isNotBlank()
+
+    fun visible(): Boolean = known && untilElapsedMs?.let { SystemClock.elapsedRealtime() < it } == true
+
+    fun withinWindow(): InTransitCar = if (visible()) this else InTransitCar("", "")
 }
 
 internal fun inTransitCarOf(d: BookingDetailsDto): InTransitCar =
-    InTransitCar(listOf(d.driverCarColor, d.driverCar).filter { it.isNotBlank() }.joinToString(" "), d.driverPlate)
+    InTransitCar(listOf(d.driverCarColor, d.driverCar).filter { it.isNotBlank() }.joinToString(" "),
+        d.driverPlate, d.cancelledCarUntilElapsedMs).withinWindow()
 
 /** «Детали поездки» показывают экран отмены в пути: только пассажиру и только по слову сервера. */
 internal fun showsCancelledInTransit(d: BookingDetailsDto): Boolean =
@@ -132,11 +141,8 @@ internal class CancelledInTransitState(initial: Boolean, val access: InTransitCa
     fun accept(d: BookingDetailsDto) {
         if (d.status == "cancelled" && d.cancelledInTransit) cancelled = true
         if (d.driverName.isNotBlank()) driverName = d.driverName
-        val receivedCar = inTransitCarOf(d)
         if (d.status == "cancelled" && d.role == "passenger") {
-            car = receivedCar
-        } else if (!cancelled && receivedCar.known) {
-            car = receivedCar
+            car = inTransitCarOf(d)
         }
         if (d.status == "cancelled") { canRate = d.canRate; if (d.myStars in 1..5) myStars = d.myStars }
     }
@@ -146,10 +152,9 @@ internal class CancelledInTransitState(initial: Boolean, val access: InTransitCa
         if (stars in 1..5) myStars = stars
     }
 
-    /** Перед удалением офлайн-паспорта: машина и номер из него остаются на экране, телефон — нет. */
+    /** Перед удалением офлайн-паспорта: имя для помощи. Срок машины выдаёт только сервер после отмены. */
     fun keep(pass: TripPass?) {
         if (pass == null) return
-        if (car == null) InTransitCar(pass.driverCar, pass.driverPlate).takeIf { it.known }?.let { car = it }
         if (driverName.isBlank()) driverName = pass.driverName
     }
 
@@ -159,13 +164,17 @@ internal class CancelledInTransitState(initial: Boolean, val access: InTransitCa
     /** Эта отмена уже была видна этому входу ([InTransitCancels]): экран помощи — сразу, без сети. */
     fun restore(knownCar: InTransitCar?, knownDriver: String) {
         cancelled = true
-        if (car == null) car = knownCar
+        if (car == null) car = knownCar?.withinWindow()
         if (driverName.isBlank()) driverName = knownDriver
     }
 
     /** Окно разбора вышло по часам («Детали поездки» читают /role один раз — без этого кнопка висела бы). */
     fun expireReport() {
         reportSec = 0
+    }
+
+    fun expireCar(deadline: Long) {
+        car?.takeIf { it.untilElapsedMs == deadline }?.let { car = it.withinWindow() }
     }
 }
 
@@ -343,8 +352,7 @@ internal fun CancelledInTransitScreen(
     var carLoading by remember(bookingId, state) { mutableStateOf(state.car == null && currentDetails == null) }
     var carFailed by remember(bookingId, state) { mutableStateOf(false) }
     var retry by remember(bookingId) { mutableIntStateOf(0) }
-    // Детали брони дочитываем, если не знаем машину — или можно ли оценить водителя (машина бывает известна
-    // из паспорта, а оценка — только из деталей отменённой брони). Сбой ради оценки экран помощи не трогает.
+    // Детали дочитываем, если ещё не знаем разрешение на показ машины или состояние оценки.
     LaunchedEffect(bookingId, state, retry) {
         if (currentDetails != null || (state.car != null && state.canRate != null) || !isCurrent()) { carLoading = false; return@LaunchedEffect }
         carLoading = true; carFailed = false
@@ -367,7 +375,19 @@ internal fun CancelledInTransitScreen(
     // SideEffect, а не LaunchedEffect: запись — в том же кадре, что экран помощи. Корутина эффекта стартует
     // кадром позже, и SOS, нажатый сразу, уводил с экрана раньше записи (CI PR207).
     val showPrivateFields = access == observed && allowsPrivateFields()
-    val car = if (showPrivateFields) currentDetails?.let(::inTransitCarOf) ?: state.car else null
+    val observedCar = if (showPrivateFields) currentDetails?.let(::inTransitCarOf) ?: state.car else null
+    val carDeadline = observedCar?.untilElapsedMs
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var carExpired by remember(carDeadline) { mutableStateOf(false) }
+    LaunchedEffect(lifecycle, carDeadline) {
+        val deadline = carDeadline ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            carExpired = true
+            state.expireCar(deadline)
+        }
+    }
+    val car = if (carExpired) InTransitCar("", "") else observedCar?.withinWindow()
     val driverName = if (showPrivateFields) currentDetails?.driverName ?: state.driverName else ""
     SideEffect {
         if (showPrivateFields && allowsPrivateFields()) InTransitCancels.record(bookingId, ownerGeneration, car, driverName, observed)
@@ -388,7 +408,7 @@ internal fun CancelledInTransitScreen(
         ) {
             CancelledInTransitHeader(Modifier.appearIn(0))
             InTransitCarCard(car, carLoading, carFailed, onRetry = { if (!carLoading) retry++ },
-                modifier = Modifier.appearIn(1).tripAuthorityDraw { car?.known != true || allowsPrivateFields() })
+                modifier = Modifier.appearIn(1).tripAuthorityDraw { car == null || !car.known || allowsPrivateFields() && car.visible() })
             AppButton(
                 appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"), onClick = onSos,
                 style = AppButtonStyle.Danger, icon = Icons.Default.Shield, modifier = Modifier.appearIn(2),
@@ -469,7 +489,7 @@ private fun InTransitCarCard(car: InTransitCar?, loading: Boolean, failed: Boole
                             AppButton(appText("Повторить", "Ҡабатлау"), onClick = onRetry, style = AppButtonStyle.Secondary, icon = Icons.Default.Refresh)
                         }
                         CarView.Empty -> Text(
-                            appText("Водитель не указал машину и госномер", "Йөрөтөүсе машинаһын һәм дәүләт номерын күрһәтмәгән"),
+                            appText("Машина и госномер недоступны", "Машина һәм дәүләт номеры күрһәтелмәй"),
                             style = CanonCaption, color = CanonMuted,
                         )
                     }

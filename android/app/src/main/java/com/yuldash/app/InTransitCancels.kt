@@ -9,7 +9,8 @@ import com.yuldash.app.data.SnapshotOwner
  * без телефона. Память процесса: переживает уход на SOS и обратно и поворот экрана — а офлайн-паспорт
  * к этому моменту уже удалён, и сети на трассе может не быть. Пуш без сети сюда не смотрит: переход по
  * нему сначала спрашивает сервер (не покрыто, docs/tasks.md). Выход из аккаунта
- * стирает всё. Отзыв доступа к брони закрывает запись и не даёт старому экрану сохранить её снова.
+ * стирает всё. Отзыв доступа к брони закрывает запись. Данные машины действуют до срока,
+ * полученного из текущих деталей отменённой брони, даже при возврате без сети.
  */
 internal object InTransitCancels {
     internal data class Access(val bookingId: Int, val owner: SnapshotOwner, val epoch: Long)
@@ -33,7 +34,7 @@ internal object InTransitCancels {
     fun record(bookingId: Int, owner: Long, car: InTransitCar?, driverName: String, observed: Access? = access(bookingId, owner)) {
         if (observed == null || observed != access(bookingId, owner)) return
         val old = entries[bookingId]?.takeIf { it.access == observed }
-        entries[bookingId] = Entry(observed, car ?: old?.car, driverName.ifBlank { old?.driverName.orEmpty() })
+        entries[bookingId] = Entry(observed, (car ?: old?.car)?.withinWindow(), driverName.ifBlank { old?.driverName.orEmpty() })
     }
 
     @Synchronized
@@ -41,9 +42,13 @@ internal object InTransitCancels {
         entries.values.removeAll { it.access.owner.generation != owner }
         val id = bookingId ?: return null
         val value = entries[id] ?: return null
-        if (value.access == access(id, owner)) return value
-        entries.remove(id)
-        return null
+        if (value.access != access(id, owner)) {
+            entries.remove(id)
+            return null
+        }
+        val currentCar = value.car?.withinWindow()
+        if (currentCar == value.car) return value
+        return value.copy(car = currentCar).also { entries[id] = it }
     }
 
     /** Подсказка экрану поездки: отменённая в пути бронь пассажира — экран помощи сразу, без опроса. */

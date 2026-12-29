@@ -249,7 +249,11 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         coldPassport.revokeColdDurably(owner, bookingId)
     fun retryRemovedPassports(bookingIds: Set<Int>) = coldPassport.retryRemovedPassports(bookingIds)
 
-    override fun revoked(owner: SnapshotOwner, bookingId: Int) = synchronized(this) {
+    @Synchronized override fun denied(request: SnapshotReadTicket, status: Int) {
+        gate.denied(request, status)
+        revoked(request.ticket.owner, request.bookingId)
+    }
+    @Synchronized fun revoked(owner: SnapshotOwner, bookingId: Int) {
         if (current(owner)) { live.remove(bookingId); details.remove(bookingId); driverCodes.remove(bookingId); histories.remove(bookingId); terminals.remove(bookingId); warmFallbacks.remove(bookingId); changed() }
     }
     override suspend fun coldDenied(ticket: SnapshotTicket, bookingId: Int): SnapshotPersistence =
@@ -308,16 +312,14 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     suspend fun acceptRole(proof: SnapshotNetworkProof, value: TripStateDto): Boolean {
         val id = proof.request.bookingId
         if (value.status in setOf("done", "cancelled")) {
-            if (!proofCurrent(proof)) return false
-            terminal(proof.request.ticket, id, value.status, value.role, value.cancelledInTransit)
-            return true
+            return acceptTerminalRead(proof, value.status, value.role, value.cancelledInTransit)
         }
         if (value.status == "pending") {
             val accepted = synchronized(this) { if (olderThanPublished(proof) || !proofCurrent(proof)) false else {
                 gate.invalidate(proof.request.ticket, id); revoked(proof.owner, id); true
             } }
             if (accepted && value.role == "passenger") revokeColdDurably(proof.owner, id)
-            return accepted
+            return accepted && matchesReadEpoch(proof, proof.request.epoch + 1)
         }
         val state = snapshotState(value.role, value.status, value.driverPhase, value.boardingUndo)
         val permit = synchronized(this) {
@@ -332,22 +334,17 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     suspend fun acceptDetails(proof: SnapshotNetworkProof, value: BookingDetailsDto): Boolean {
         if (!proof.verified() || !current(proof.owner) || proof.request.bookingId != value.bookingId) return false
         if (value.status in setOf("done", "cancelled")) {
-            if (!proofCurrent(proof)) return false
-            terminal(proof.request.ticket, value.bookingId, value.status, value.role, value.cancelledInTransit)
-            if (current(proof.owner)) synchronized(this) {
-                details[value.bookingId] = TripPrivateProjection(proof.owner, value, tripPassFromDetails(value), proof, null, processClock()); changed()
-            }
-            return true
-        }
-        if (value.status == "pending") synchronized(this) {
-            if (olderThanPublished(proof) || !proofCurrent(proof)) return false
-            gate.invalidate(proof.request.ticket, value.bookingId); revoked(proof.owner, value.bookingId)
+            return acceptTerminalRead(proof, value.status, value.role, value.cancelledInTransit, value)
         }
         val state = snapshotState(value.role, value.status, null, value.boardingUndo)
         val route = SnapshotRoute(value.fromCity, value.toCity, value.departAt, value.pickupStop, value.dropoffStop, value.rideHasStops)
         val pass = tripPassFromDetails(value)
         var permit: SnapshotAuthorityPermit? = null
         synchronized(this) {
+            if (value.status == "pending") {
+                if (olderThanPublished(proof) || !proofCurrent(proof)) return false
+                gate.invalidate(proof.request.ticket, value.bookingId); revoked(proof.owner, value.bookingId)
+            }
             val old = details[value.bookingId]
             if (old != null && old.proof.request.ticket.sequence > proof.request.ticket.sequence) return false
             permit = gate.acceptRead(proof, state, value.rideId, route.takeIf { it.valid }, value.contactUnlocked,
@@ -483,8 +480,33 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     @Synchronized fun allowsHistory(value: TripReceiptDto): Boolean = histories[value.bookingId]?.let {
         it.first === value && gate.allowsHistory(it.second, value.bookingId, receiptFingerprint(value))
     } == true
-    private fun proofCurrent(proof: SnapshotNetworkProof): Boolean = proof.verified() && current(proof.owner) &&
-        gate.current(proof.request.ticket) && gate.beginRead(proof.request.bookingId, proof.request.kind)?.epoch == proof.request.epoch
+    private fun proofCurrent(proof: SnapshotNetworkProof): Boolean = matchesReadEpoch(proof, proof.request.epoch)
+
+    private fun matchesReadEpoch(proof: SnapshotNetworkProof, epoch: Long): Boolean =
+        proof.verified() && current(proof.owner) && gate.current(proof.request.ticket) &&
+            gate.beginRead(proof.request.bookingId, proof.request.kind)?.takeIf { it.ticket.owner == proof.owner }?.epoch == epoch
+
+    private suspend fun acceptTerminalRead(
+        proof: SnapshotNetworkProof, status: String, role: String, inTransit: Boolean,
+        terminalDetails: BookingDetailsDto? = null,
+    ): Boolean {
+        val request = proof.request
+        val id = request.bookingId
+        val epoch = synchronized(this) {
+            if (!proofCurrent(proof) || !recordTerminal(request.ticket, id, status, role, inTransit)) return false
+            // Our first terminal read can advance the epoch itself. A later denial still supersedes it.
+            gate.beginRead(id, request.kind)?.epoch ?: return false
+        }
+        closeWithPersistence(request.ticket, id, false)
+        return synchronized(this) {
+            if (!matchesReadEpoch(proof, epoch)) return false
+            terminalDetails?.let {
+                details[id] = TripPrivateProjection(proof.owner, it, tripPassFromDetails(it), proof, null, processClock())
+                changed()
+            }
+            true
+        }
+    }
     @Synchronized fun terminal(bookingId: Int): SnapshotTerminal? = terminals[bookingId]?.takeIf {
         timeCurrent(it.owner, bookingId, it.stamp, "terminal:$bookingId:${it.stamp}")
     }
@@ -493,17 +515,23 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     }
     suspend fun terminalWithPersistence(ticket: SnapshotTicket?, bookingId: Int, status: String, role: String?, inTransit: Boolean = false): SnapshotPersistence {
         ticket ?: return SnapshotPersistence.STALE
-        if (!gate.current(ticket) || status !in setOf("done", "cancelled")) return SnapshotPersistence.STALE
-        val actualRole = role ?: synchronized(this) { live[bookingId]?.permit?.state?.role }
-        if (!gate.close(ticket, bookingId)) return SnapshotPersistence.STALE
-        if (current(ticket.owner) && actualRole in setOf("driver", "passenger")) synchronized(this) {
+        if (!synchronized(this) { recordTerminal(ticket, bookingId, status, role, inTransit) }) return SnapshotPersistence.STALE
+        return closeWithPersistence(ticket, bookingId, false)
+    }
+
+    /** Caller holds the same monitor as the header-time access denial. */
+    private fun recordTerminal(ticket: SnapshotTicket, bookingId: Int, status: String, role: String?, inTransit: Boolean): Boolean {
+        if (!gate.current(ticket) || status !in setOf("done", "cancelled")) return false
+        val actualRole = role ?: live[bookingId]?.permit?.state?.role
+        if (!gate.close(ticket, bookingId)) return false
+        if (current(ticket.owner) && actualRole in setOf("driver", "passenger")) {
             terminals[bookingId] = SnapshotTerminal(
                 ticket.owner, requireNotNull(actualRole), status, inTransit, processClock(), ticket.sequence,
                 gate.beginRead(bookingId, SnapshotAuthorityKind.ROLE)?.epoch,
             )
             changed()
         }
-        return closeWithPersistence(ticket, bookingId, false)
+        return true
     }
     /** The passenger list can close a known terminal booking. It cannot grant trip authority. */
     suspend fun closeListedTerminalBookings(ticket: SnapshotTicket?, bookingIds: Set<Int>) {
@@ -524,7 +552,15 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         }
     }
 
-    override suspend fun close(ticket: SnapshotTicket?, bookingId: Int) { close(ticket, bookingId, false) }
+    override suspend fun persistDenial(ticket: SnapshotTicket?, bookingId: Int) {
+        ticket ?: return
+        if (closeWithPersistence(ticket, bookingId, false) != SnapshotPersistence.NOT_DURABLE) return
+        // If both closure writes fail, retain the independent cold barrier without reopening live authority.
+        val revocation = gate.revokeCold(ticket, bookingId) ?: return
+        val store = repo(ticket.owner) ?: return
+        publish(durableAck = true) { store.revokeCold(revocation) }
+    }
+    suspend fun close(ticket: SnapshotTicket?, bookingId: Int) { close(ticket, bookingId, false) }
     suspend fun closeBookingWithPersistence(ticket: SnapshotTicket?, bookingId: Int): SnapshotPersistence =
         closeWithPersistence(ticket, bookingId, false)
     suspend fun close(ticket: SnapshotTicket?, id: Int, ride: Boolean) { closeWithPersistence(ticket, id, ride) }

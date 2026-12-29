@@ -2,6 +2,7 @@ package com.yuldash.app
 
 import android.app.Application
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
@@ -46,15 +47,15 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
         Snapshot.sendApplyNotifications()
     }
 
-    private fun mount(vm: YuldashViewModel) {
+    private fun mount(vm: YuldashViewModel, onSos: () -> Unit = {}, onUnverifiedSos: (() -> Unit)? = null) {
         compose.mainClock.autoAdvance = true
         mounted.value = true
         compose.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 val session = ApiClient.sessionChanges.collectAsState(initial = ApiClient.queueSessionGeneration()).value
                 if (mounted.value) GuardedActiveTripDestination(vm, session, emptyList(), null, false,
-                    onBack = {}, onTripEnd = {}, onSos = {}, onSupport = {}, onTrustedContacts = {}, onTripStopped = {},
-                    onOpenReceipt = {}, currentReceiptBookingId = { 0 })
+                    onBack = {}, onTripEnd = {}, onSos = onSos, onSupport = {}, onTrustedContacts = {}, onTripStopped = {},
+                    onOpenReceipt = {}, currentReceiptBookingId = { 0 }, onUnverifiedSos = onUnverifiedSos)
             }
         }
     }
@@ -192,7 +193,7 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
         val help = "Поездку отменили в пути"
         fun cancelledDetails(vehiclePlate: String) = MockResponse().setBody(detailsJson(status = "cancelled")
             .put("cancelled_in_transit", true).put("driver_phone", "")
-            .put("driver_plate", vehiclePlate).toString())
+            .put("driver_plate", vehiclePlate).put("cancelled_car_remaining_ms", 60_000).toString())
         handler = { request -> when (request.path) {
             "/bookings/11/role" -> if (denyRole.get()) MockResponse().setResponseCode(403).setBody("{}")
                 else MockResponse().setBody(roleJson(status = "cancelled")
@@ -254,7 +255,8 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
             compose.onNodeWithText(help).assertIsDisplayed()
             compose.onAllNodesWithText(plate).assertCountEquals(0)
             assertNotEquals(previousAccess, InTransitCancels.access(11, generation))
-            InTransitCancels.record(11, generation, InTransitCar("QA-car", plate), "", previousAccess)
+            InTransitCancels.record(11, generation, InTransitCar("QA-car", plate, SystemClock.elapsedRealtime() + 60_000L),
+                "", previousAccess)
             val reopened = CancelledInTransitState(false)
             InTransitCancels.restoreInto(11, generation, reopened)
             assertFalse(reopened.car?.known == true)
@@ -268,5 +270,41 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
         } finally {
             releaseDetails.countDown()
         }
+    }
+
+    @Test fun coldOfflineReentryAfterCancellationOffersOnlyUnverifiedSos(): Unit = runBlocking {
+        tripStatus = "onboard"
+        warm()
+        val rolePath = "/bookings/11/role"
+        handler = { request ->
+            if (request.path == rolePath) MockResponse().setBody(
+                roleJson(status = "cancelled").put("cancelled_in_transit", true).toString())
+            else defaultResponse(request)
+        }
+        assertTrue(ApiClient.getTripState(11).getOrThrow().cancelledInTransit)
+        assertTrue(OfflineTripSnapshots.terminal(11)?.inTransit == true)
+        InTransitCancels.clearForTest()
+        reopenAuthority()
+        assertNull(OfflineTripSnapshots.terminal(11))
+        assertNull(OfflineTripSnapshots.privatePass(11))
+        server.shutdown()
+
+        val vm = YuldashViewModel(SavedStateHandle()).apply {
+            activeBookingId.value = 11
+            selectedRide.value = bookingLinkStubRide(11)
+            screen.value = Screen.ActiveTrip
+        }
+        var bookingSos = 0
+        var genericSos = 0
+        mount(vm, onSos = { bookingSos++ }, onUnverifiedSos = { genericSos++ })
+        compose.waitUntil(15_000) {
+            settle()
+            compose.onAllNodesWithText("Повторить загрузку данных").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodesWithText("QA-plate").assertCountEquals(0)
+        compose.onAllNodesWithText("Поездку отменили в пути").assertCountEquals(0)
+        compose.onNodeWithText("SOS — нужна помощь").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, genericSos)
+        assertEquals(0, bookingSos)
     }
 }

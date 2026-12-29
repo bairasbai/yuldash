@@ -24,7 +24,7 @@
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlmodel import Session, select
@@ -351,21 +351,21 @@ def cancelled_in_transit(booking) -> bool:
             and getattr(booking, "cancelled_by", None) != booking.passenger_id)
 
 
-def transit_cancel_car_open(booking, now=None) -> bool:
-    """Госномер и цвет машины пассажиру после отмены в пути (решение 23.10.2026): для SOS, разбора
-    и заявления. Окно то же, что у связи после поездки (`chat_after_trip_hours`), только от момента
-    отмены: через год это уже не помощь на трассе, а архив чужой машины (приёмка PR205)."""
-    from datetime import timedelta
-
+def transit_cancel_car_deadline(booking) -> datetime | None:
+    """Окно данных машины для SOS и разбора от момента отмены в пути (PR205)."""
     from .config import settings
-    from .timeutil import utcnow
 
     if not cancelled_in_transit(booking):
-        return False
+        return None
     когда = getattr(booking, "cancelled_at", None)
-    if когда is None:
-        return False
-    return (now or utcnow()) <= когда + timedelta(hours=settings.chat_after_trip_hours)
+    return когда + timedelta(hours=settings.chat_after_trip_hours) if когда is not None else None
+
+
+def transit_cancel_car_open(booking, now=None) -> bool:
+    from .timeutil import utcnow
+
+    deadline = transit_cancel_car_deadline(booking)
+    return deadline is not None and (now or utcnow()) <= deadline
 
 
 # За сколько до выезда точка на карте открывается сама, даже если водитель ещё не нажал

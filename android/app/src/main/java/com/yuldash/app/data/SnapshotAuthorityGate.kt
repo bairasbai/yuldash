@@ -339,7 +339,12 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
     @Synchronized fun denied(request: SnapshotReadTicket, status: Int) {
         if (!current(request.ticket)) return
         if (status in setOf(403, 404, 410)) {
-            entry(request.ticket.owner, request.bookingId).let { it.history = null; it.historyEpoch++ }
+            entry(request.ticket.owner, request.bookingId).let {
+                it.history = null
+                it.historyEpoch++
+                // A new access denial supersedes in-flight reads even after an idempotent terminal close.
+                if (it.closed) it.epoch++
+            }
             close(request.ticket, request.bookingId)
         }
         else if (status == 401) invalidate(request.ticket, request.bookingId)

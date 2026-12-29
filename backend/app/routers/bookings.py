@@ -58,7 +58,7 @@ from ..schemas import ChildRestraintCount, CodriverPublicOut
 from ..security import bearer, current_user, gen_otp, lock_authenticated_user, normalize_guardian_phone
 from ..logs import log
 from ..visibility import (LIVE_GEO_LEAD_HOURS, PROBLEM_REPORT_WINDOW, booking_contacts_open, cancelled_in_transit,
-                          completed_booking_contacts_deadline, transit_cancel_car_open)
+                          completed_booking_contacts_deadline, transit_cancel_car_deadline)
 from ..services import (booking_and_ride_for_user, geocode_city, haversine_km, is_blocked,
                         lock_booking_and_ride_for_user, notify_map_changed, push_notification,
                         send_recorded_notification, stage_notification, user_rating)
@@ -618,6 +618,7 @@ class BookingDetailsOut(BaseModel):
     # подтверждения брони (ПДн). Дефолты держат старый клиент: он поля просто не читает.
     driver_plate: str = ""
     driver_car_color: str = ""
+    cancelled_car_remaining_ms: Optional[int] = None
     # Несовершеннолетний пассажир. Флаг видят ОБЕ стороны (пассажир — что отметил, водитель —
     # кого везёт). Контакты взрослого — только водителю этой брони: это чужие ПДн.
     minor_passenger: bool = False
@@ -1481,7 +1482,14 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # Машина и госномер остаются у пассажира, которого высадили в пути (23.10.2026): по ним родные
     # и полиция ищут машину — в окне связи после поездки, не навсегда. Телефон водителя — нет:
     # связь после отмены — через SOS и разбор.
-    car_open = unlocked or (not is_driver and transit_cancel_car_open(booking))
+    car_deadline = transit_cancel_car_deadline(booking)
+    transit_car_open = car_deadline is not None and now <= car_deadline
+    passenger_in_transit = in_transit and not is_driver
+    car_open = transit_car_open if passenger_in_transit else unlocked
+    cancelled_car_remaining_ms = (
+        (car_deadline - now) // timedelta(milliseconds=1)
+        if passenger_in_transit and car_deadline is not None and transit_car_open else None
+    )
     # Контакты взрослого за подростка — водителю, пока бронь ЖИВАЯ. Отменённая ничего не
     # открывает: см. комментарий у полей ниже.
     # Завершённая поездка тоже перестаёт открывать контакты взрослого (волна 160). Отменённую
@@ -1513,7 +1521,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # пауза). Живую бронь не считаем вовсе — её детали опрашивают по ходу поездки, лишние запросы ни к чему.
     rateable = booking_rating_open(booking, ride, user.id)
     my_rating = _my_rating_of(session, booking.id, user.id) if rateable else None
-    show_crew = booking.status != BookingStatus.cancelled or transit_cancel_car_open(booking)
+    show_crew = booking.status != BookingStatus.cancelled or transit_car_open
     crew_fields = private_crew_cards(session, [ride.id]).get(ride.id, {}) if show_crew else {}
     return {
         "booking_id": booking.id,
@@ -1549,7 +1557,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "declined": booking.cancel_reason == "driver_declined",
         "driver_verified": bool(driver.verified) if driver else False,
         "driver_phone": (driver.phone if (unlocked and driver) else ""),
-        "driver_car": driver_car,
+        "driver_car": driver_car if not passenger_in_transit or car_open else "",
         # Госномер — как в такси (instant_service), где это уже закрыто: «белая Гранта» у подъезда
         # ничего не доказывает. В попутке риск выше: у такси машину назначает сервер, а тут
         # пассажир идёт к машине, которую выбрал сам по объявлению. Разбор конкурентов
@@ -1557,6 +1565,7 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         # было нечем. Отдаём только участникам и только после подтверждения брони (ПДн).
         "driver_plate": ((profile.car_plate or "") if (car_open and profile) else ""),
         "driver_car_color": ((profile.car_color or "") if (car_open and profile) else ""),
+        "cancelled_car_remaining_ms": cancelled_car_remaining_ms,
         # Пометку видят оба; контакты взрослого — только водителю (и сразу, ещё до подтверждения:
         # именно на этих данных он и решает, берёт ли ответственность).
         #

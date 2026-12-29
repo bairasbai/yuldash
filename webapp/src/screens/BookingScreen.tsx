@@ -67,11 +67,15 @@ export default function BookingScreen() {
   const [loadedGeneration, setLoadedGeneration] = useState(generation);
   const [detourScope, setDetourScope] = useState<{ bookingId: number; driverId: number; options?: DetourReference[] } | null>(null);
   const deadline = d?.status === "done" ? d.completedContactDeadline : undefined;
-  useCompletedContactExpiry([deadline]);
+  const cancelledInTransit = d?.status === "cancelled" && d.cancelled_in_transit === true;
+  const cancelledCarDeadline = cancelledInTransit ? d.cancelledCarDeadline : undefined;
+  useCompletedContactExpiry([deadline, cancelledCarDeadline]);
   const completedAccess = d?.status !== "done" || completedContactsVisible(deadline);
+  const passengerCarAccess = !cancelledInTransit || completedContactsVisible(cancelledCarDeadline);
   const contactUnlocked = d?.contact_unlocked && completedAccess;
-  const driverCarColor = completedAccess ? d?.driver_car_color : undefined;
-  const driverPlate = completedAccess ? d?.driver_plate : undefined;
+  const driverCar = passengerCarAccess ? d?.driver_car : undefined;
+  const driverCarColor = completedAccess && passengerCarAccess ? d?.driver_car_color : undefined;
+  const driverPlate = completedAccess && passengerCarAccess ? d?.driver_plate : undefined;
   const requestVersion = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
   const latest = useRef({ bookingId, status, d, cancelling: false });
@@ -255,11 +259,11 @@ export default function BookingScreen() {
             onChanged={() => { load(); refreshOwnBookings(); }} />}
           <div className="info-list">
             <BookingDriverRows driverName={d.driver_name} driverVerified={d.driver_verified} codriver={d.codriver} />
-            {(d.driver_car || driverCarColor) && (
+            {(driverCar || driverCarColor) && (
               <div className="info-row">
                 <span className="info-row__k">{appText("Машина", "Машина")}</span>
                 <span className="info-row__v">
-                  {[driverCarColor, d.driver_car].filter(Boolean).join(" ")}
+                  {[driverCarColor, driverCar].filter(Boolean).join(" ")}
                 </span>
               </div>
             )}

@@ -107,7 +107,7 @@ internal class CancelledCarDetailsAdmissionTest : SnapshotWiringFixture() {
         .put("booking_id", 11).put("ride_id", 33).put("role", "passenger").put("status", "cancelled")
         .put("contact_unlocked", false).put("cancelled_in_transit", flag).put("driver_phone", "")
         .put("driver_name", "QA Driver").put("driver_car", "QA car-" + plate).put("driver_car_color", "gray")
-        .put("driver_plate", plate).toString()
+        .put("driver_plate", plate).put("cancelled_car_remaining_ms", 60_000).toString()
 
     private fun scenario(mode: Int, flag: Boolean = true) = runBlocking {
         check(ApiClient.testTimeoutMs == 500) { "CONTROL_NETWORK_TIMEOUT_CHANGED" }

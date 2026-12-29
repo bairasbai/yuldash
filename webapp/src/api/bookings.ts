@@ -13,7 +13,7 @@ import type { CodriverSummary } from "./rides";
 import type { FareReceipt } from "./detourFareAgreement";
 import type { BaggageFareReceipt } from "./baggageFareAgreement";
 import { emitDriverAction } from "../utils/driverActions";
-import { readContactClock, setCompletedContactDeadline, type CompletedContactWindow } from "../utils/completedBookingPrivacy";
+import { contactDeadline, readContactClock, setCompletedContactDeadline, type CompletedContactWindow } from "../utils/completedBookingPrivacy";
 
 export type BookingStatus =
   | "pending"
@@ -205,6 +205,8 @@ export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindo
    */
   cancelled_in_transit?: boolean;
   cancelled_in_transit_at?: string | null;
+  cancelled_car_remaining_ms?: number | null;
+  cancelledCarDeadline?: ReturnType<typeof contactDeadline>;
   /**
    * RS-03 А: точное место встречи/высадки брони. Пассажир видит своё; водитель — только при
    * confirmed/onboard (и теряет сразу после done/cancelled, даже в окне связи). Иначе null/"".
@@ -388,6 +390,8 @@ export async function fetchBookingDetails(
   const details = await readParticipantBooking<BookingDetails>(id, "details", owner, signal);
   setCompletedContactDeadline(details, started);
   setTravelerNameDeadline(details, started.monotonic);
+  details.cancelledCarDeadline = details.status === "cancelled" && details.role === "passenger"
+    ? contactDeadline(details.cancelled_car_remaining_ms, started) : undefined;
   if (details.booking_id === id && (details.role === "driver" || details.role === "passenger")) {
     const customPickup = !details.paused_points?.includes("pickup") && (
       details.meet_lat != null || details.meet_lng != null || details.meet_note ||
