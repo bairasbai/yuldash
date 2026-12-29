@@ -176,13 +176,19 @@ def fetch_yookassa_payment(provider_id: str) -> dict:
     if settings.payments_provider not in {"yookassa", "sbp_manual"} or not _yookassa_credentials_present():
         raise PaymentsUnavailable("Сверка реального платежа ЮKassa недоступна")
     import httpx
-    r = httpx.get(
-        f"{YOOKASSA_API}/{provider_id}",
-        auth=(settings.yookassa_shop_id, settings.yookassa_secret_key),
-        timeout=15,
-    )
-    r.raise_for_status()
-    data = r.json()
+    try:
+        response = httpx.get(
+            f"{YOOKASSA_API}/{provider_id}",
+            auth=(settings.yookassa_shop_id, settings.yookassa_secret_key),
+            timeout=15,
+        )
+        response.raise_for_status()
+        data = response.json()
+    except (httpx.HTTPError, ValueError):
+        raise PaymentsUnavailable("Не удалось получить данные платежа ЮKassa") from None
+    if not isinstance(data, dict):
+        raise PaymentsUnavailable("Не удалось получить данные платежа ЮKassa")
+
     return {
         "id": data.get("id"),
         **({"status": data["status"]} if "status" in data else {}),
