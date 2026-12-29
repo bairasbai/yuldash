@@ -539,9 +539,9 @@ await test("booking auth fallback offers only general help for its own cancellat
     status: "cancelled", role: "passenger", cancelled_in_transit: true,
     cancelled_in_transit_at: new Date().toISOString(),
   }, undefined);
-  await fallback.settle();
-  assert.equal(fallback.tree?.props.bookingId, id);
-  const help = await viewOf(fallback.tree.type, fallback.tree.props);
+  const afterRestart = await viewOf(Fallback, { helpOnly: true });
+  assert.equal(afterRestart.tree?.props.bookingId, id);
+  const help = await viewOf(afterRestart.tree.type, afterRestart.tree.props);
   assert(all(help.tree).some(node => node.type === "a" && node.props.href === "tel:112"));
   assert(!all(help.tree).some(node => node.type === "a" && node.props.href?.startsWith("/sos")));
   for (const secret of [snapshot.driverPlate, snapshot.driverPhone, snapshot.driverCar]) {
