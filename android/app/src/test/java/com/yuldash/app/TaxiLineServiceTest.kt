@@ -2,10 +2,18 @@ package com.yuldash.app
 
 import android.app.Service
 import android.content.Context
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import com.yuldash.app.data.MemoryDiskPreferences
 import com.yuldash.app.data.OfflineTripSnapshots
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -133,6 +141,36 @@ class TaxiLineServiceTest {
         ApiClient::class.java.getDeclaredMethod("clearLocalSession").apply { isAccessible = true }.invoke(ApiClient)
         assertTrue(!secure.contains("taxi_line_owner"))
         runService(null, Service.START_NOT_STICKY)
+    }
+
+    @Test fun destroyDuringLateLocationCallbackKeepsRestartMarker() = withStores { _, secure ->
+        val svc = service()
+        val namespace = requireNotNull(OfflineTripSnapshots.currentOwner()).namespace
+        var delivered = false
+        try {
+            assertEquals(Service.START_STICKY, svc.onStartCommand(intent(), 0, 1))
+            assertEquals(namespace, secure.getString("taxi_line_owner", null))
+            val line = requireNotNull(TaxiLineService::class.java.getDeclaredField("line")
+                .apply { isAccessible = true }.get(svc))
+            val scope = line.javaClass.getDeclaredField("scope")
+                .apply { isAccessible = true }.get(line) as CoroutineScope
+            val listener = TaxiLineService::class.java.getDeclaredField("listener")
+                .apply { isAccessible = true }.get(svc) as LocationListener
+            // Доставляем запоздавший GPS прямо при отмене scope, без ожидания по таймеру.
+            scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    delivered = true
+                    listener.onLocationChanged(Location(LocationManager.GPS_PROVIDER))
+                }
+            }
+        } finally {
+            svc.onDestroy()
+        }
+        assertTrue("The location callback must run during teardown", delivered)
+        assertEquals(namespace, secure.getString("taxi_line_owner", null))
+        runService(null, Service.START_STICKY)
     }
 
     @Test fun noProtectedStoreAllowsExplicitStartOnly() = withStores(secure = false) { plain, _ ->
