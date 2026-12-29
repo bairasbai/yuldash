@@ -101,9 +101,12 @@ class ActiveTripBoardingCodeSaveTest {
     @Test fun failedCodeSaveShowsWarningAndRetryPersistsAfterRestart() {
         secure.failWriteOf = "pass_42"
         openScreen()
-        waitForText("Код не сохранён на телефоне")
-        compose.onNodeWithText("Код не сохранён на телефоне").assertIsDisplayed()
-        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).performScrollToNode(hasText("Сохранить код ещё раз"))
+        val warning = "Код не сохранён на телефоне"
+        waitForText(warning)
+        val scroll = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        scroll.performScrollToNode(hasText(warning))
+        compose.onNodeWithText(warning).assertIsDisplayed()
+        scroll.performScrollToNode(hasText("Сохранить код ещё раз"))
         compose.onNodeWithText("Сохранить код ещё раз").assertIsDisplayed()
         // commit(false) can mutate process memory; only the independent disk model proves loss.
         assertEquals("1234", diskCode())
