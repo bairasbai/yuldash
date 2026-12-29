@@ -275,7 +275,7 @@ function SavedPlacesForAccount({ account }: { account: Owner }) {
     <>
       <SubHeader
         title={appText("Мои адреса", "Адрестарым")}
-        subtitle={appText("Дом, работа и любимые места", "Өй, эш һәм яҡын нөктәләр")}
+        subtitle={appText("Дом, работа и любимые места", "Өй, эш һәм яратҡан урындар")}
         onBack={() => navigate(-1)}
       />
 

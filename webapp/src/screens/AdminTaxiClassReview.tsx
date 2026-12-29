@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { TaxiApplication, TaxiClassDecision } from "../api/admin";
 import { useLang } from "../i18n/lang";
 
@@ -28,16 +28,32 @@ interface ReviewProps {
 export function AdminTaxiClassReview(props: ReviewProps) {
   const { appText } = useLang();
   const [open, setOpen] = useState(false);
+  const restoreFocus = useRef(false);
 
   if (props.application.status === "approved" && !open) {
     return (
-      <button type="button" className="abtn abtn--48 abtn--outline" disabled={props.disabled} onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className="abtn abtn--48 abtn--outline"
+        disabled={props.disabled}
+        onClick={() => setOpen(true)}
+        ref={(button) => {
+          if (button && restoreFocus.current) {
+            restoreFocus.current = false;
+            const target = button.disabled ? button.closest("article") : button;
+            target?.focus();
+          }
+        }}
+      >
         {appText("Изменить классы", "Кластарҙы үҙгәртергә")}
       </button>
     );
   }
 
-  return <ClassReviewForm {...props} onCancel={() => setOpen(false)} />;
+  return <ClassReviewForm {...props} onCancel={() => {
+    restoreFocus.current = true;
+    setOpen(false);
+  }} />;
 }
 
 function ClassReviewForm({ application, busy, disabled, currentYear, onSave, onCancel }: ReviewProps & { onCancel: () => void }) {
@@ -148,7 +164,7 @@ function ClassReviewForm({ application, busy, disabled, currentYear, onSave, onC
       </button>
       {approved && (
         <button type="button" className="abtn abtn--48 abtn--outline" disabled={busy} onClick={onCancel}>
-          {appText("Отмена", "Бөтөрөү")}
+          {appText("Отмена", "Баш тартыу")}
         </button>
       )}
     </form>

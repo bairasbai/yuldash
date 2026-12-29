@@ -16,6 +16,8 @@ import {
   fetchMyResponses,
   withdrawResponse,
   respondToRequest,
+  fetchChildRestraintOffer,
+  type ChildRestraintOfferPreview,
   type RequestFeedItem,
 } from "../api/requests";
 import { fetchDriverRides } from "../api/driver";
@@ -33,6 +35,9 @@ import { dayMonthClock, formatWhen, parseWholeRubles, pluralRu, rideshareFareLab
 import { useScrollMemory } from "../utils/useScrollMemory";
 import { track } from "../analytics";
 import PartialFeedNotice from "../components/PartialFeedNotice";
+import { BookingChildRestraintSummary } from "../components/BookingChildRestraint";
+import { RestraintOfferStatus, useRestraintOfferCapability } from "../components/RequestChildRestraint";
+import { validChildRestraintCount } from "../utils/childRestraint";
 
 const PREF_LABEL: Record<string, [string, string]> = {
   women: ["Только женщины", "Тик ҡатын-ҡыҙ"],
@@ -444,6 +449,35 @@ export function RespondSheet({
   const [error, setError] = useState<string | null>(null);
   const [tripChoice, setTripChoice] = useState<"ride" | "separate" | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
+  const restraintCapability = useRestraintOfferCapability();
+  const restraintRequired = item.child_seat === true || item.child_restraint_request != null;
+  const restraintDetails = restraintRequired && validChildRestraintCount(item.child_restraint_request) &&
+    item.child_restraint_request.seats + item.child_restraint_request.boosters > 0;
+  const restraintScope = JSON.stringify([generation, item.id, tripChoice, item.matched_ride_id, offerPrice, item.child_restraint_request]);
+  const [restraintPreview, setRestraintPreview] = useState<{ scope: string; data: ChildRestraintOfferPreview } | null>(null);
+  const [restraintConsent, setRestraintConsent] = useState<{ scope: string; version: string } | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewAttempt, setPreviewAttempt] = useState(0);
+  const preview = restraintPreview?.scope === restraintScope ? restraintPreview.data : null;
+  const restraintAccepted = preview !== null && restraintConsent?.scope === restraintScope && restraintConsent.version === preview.version;
+  useEffect(() => {
+    const ac = new AbortController();
+    setRestraintPreview(null); setRestraintConsent(null); setPreviewError(null);
+    if (!restraintRequired || !restraintDetails || restraintCapability.state !== "on" ||
+        tripChoice !== "ride" || !item.matched_ride_id || offerPrice === null) return () => ac.abort();
+    fetchChildRestraintOffer(item.id, item.matched_ride_id, offerPrice, ac.signal).then(data => {
+      if (ac.signal.aborted || generation !== getSessionGeneration()) return;
+      if (data.ride_id !== item.matched_ride_id || data.price !== offerPrice || typeof data.version !== "string" ||
+          !data.version || typeof data.vehicle !== "string" || !validChildRestraintCount(data.child_restraint_request) ||
+          data.child_restraint_request.seats !== item.child_restraint_request?.seats ||
+          data.child_restraint_request.boosters !== item.child_restraint_request?.boosters) throw new Error("Changed restraint offer");
+      setRestraintPreview({ scope: restraintScope, data });
+    }).catch(e => {
+      if (!ac.signal.aborted) setPreviewError(e instanceof ApiError && e.message ? e.message : appText(
+        "Не удалось проверить устройства и машину. Повтори проверку.", "Ҡулайламаларҙы һәм машинаны тикшереп булманы. Ҡабат тикшер."));
+    });
+    return () => ac.abort();
+  }, [restraintScope, restraintCapability.state, restraintDetails, restraintRequired, previewAttempt, lang]);
   const mounted = useRef(true);
   const inFlight = useRef(false);
   const requestAbort = useRef<AbortController | null>(null);
@@ -468,6 +502,7 @@ export function RespondSheet({
     if (matched && tripChoice === null) {
       setError(appText("Выбери свой рейс или отдельную поездку.", "Үҙ сәфәреңде йәки айырым сәфәрҙе һайла.")); return;
     }
+    if (restraintRequired && (!restraintAccepted || !preview || tripChoice !== "ride" || restraintCapability.state !== "on")) return;
     inFlight.current = true;
     const ac = new AbortController(); requestAbort.current = ac;
     setBusy(true);
@@ -478,7 +513,8 @@ export function RespondSheet({
         offerPrice,
         comment.trim(),
         matched && tripChoice === "ride" ? item.matched_ride_id! : undefined,
-        ac.signal
+        ac.signal,
+        restraintRequired && preview ? { child_restraint_confirmed: true, child_restraint_offer_version: preview.version } : undefined,
       );
       if (!mounted.current || ac.signal.aborted || generation !== getSessionGeneration()) return;
       track("respond_request");
@@ -491,6 +527,7 @@ export function RespondSheet({
       // отправлен с другим рейсом) — показываем слово сервера. Выбор рейса не запираем: сервер каждый
       // раз проверяет заново, а «Обновить заявки» даёт свежие данные. Выбор снимаем — выбрать надо осознанно.
       const conflict = e instanceof ApiError && e.status === 409 && tripChoice === "ride";
+      if (restraintRequired) { setRestraintConsent(null); setRestraintPreview(null); setPreviewAttempt(value => value + 1); }
       if (conflict) { setNeedsRefresh(true); setTripChoice(null); }
       setError(
         e instanceof ApiError && e.message
@@ -555,6 +592,27 @@ export function RespondSheet({
             {appText("Введи целую сумму до 1 000 000 ₽.", "Бөтөн сумманы 1 000 000 һумға тиклем индер.")}
           </p>
         )}
+        {restraintRequired && <>
+          <RestraintOfferStatus capability={restraintCapability} />
+          {!restraintDetails && <p role="status">{appText("Тип и количество устройств не указаны. Попроси пассажира уточнить заявку.",
+            "Ҡулайламаларҙың төрө һәм һаны күрһәтелмәгән. Юлсынан ғаризаны аныҡлауын һора.")}</p>}
+          {(!matched || tripChoice !== "ride") && <p role="status">{appText("Для обещания устройств выбери свой существующий рейс.",
+            "Ҡулайламаларҙы вәғәҙә итеү өсөн үҙеңдең булған рейсыңды һайла.")}</p>}
+          {restraintDetails && tripChoice === "ride" && restraintCapability.state === "on" && !preview && !previewError &&
+            <p role="status">{appText("Проверяем устройства, участок и машину…", "Ҡулайламаларҙы, юл өлөшөн һәм машинаны тикшерәбеҙ…")}</p>}
+          {previewError && <div role="alert"><p>{previewError}</p><button type="button" className="btn-ghost"
+            disabled={busy} onClick={() => setPreviewAttempt(value => value + 1)}>{appText("Повторить проверку", "Ҡабат тикшерергә")}</button></div>}
+          {preview && <fieldset disabled={busy}>
+            <BookingChildRestraintSummary mode="driver" request={preview.child_restraint_request} status="selected" />
+            <p>{preview.pickup_stop} → {preview.dropoff_stop}</p>
+            <p>{appText("Машина", "Машина")}: {preview.vehicle}</p>
+            <p>{appText("Цена", "Хаҡ")}: {rideshareFareLabel(preview.price)}</p>
+            <label className="list-row list-row--check"><span>{appText("Подтверждаю устройства в этой машине на этом участке",
+              "Был машинала ошо юл өлөшөндә ҡулайламалар булыуын раҫлайым")}</span>
+              <input type="checkbox" className="checkbox" checked={restraintAccepted} onChange={event =>
+                setRestraintConsent(event.target.checked ? { scope: restraintScope, version: preview.version } : null)} /></label>
+          </fieldset>}
+        </>}
         <label className="field" style={{ marginTop: 12 }}>
           <span className="field__label">{appText("Комментарий", "Аңлатма")}</span>
           <textarea
@@ -567,7 +625,7 @@ export function RespondSheet({
         </label>
         {error && <div className="auth__error">{error}</div>}
         {needsRefresh && <button type="button" className="btn-soft" onClick={() => { if (!inFlight.current) { if (onRefresh) onRefresh(); else onClose(); } }}>{appText("Обновить заявки", "Заявкаларҙы яңыртыу")}</button>}
-        <button type="button" className="btn-primary sheet__cta" onClick={submit} disabled={busy || offerPrice === null || exit.leaving || (matched && tripChoice === null)}>
+        <button type="button" className="btn-primary sheet__cta" onClick={submit} disabled={busy || offerPrice === null || exit.leaving || (matched && tripChoice === null) || (restraintRequired && !restraintAccepted)}>
           {busy ? appText("Отправляем…", "Ебәрәбеҙ…") : appText("Отправить отклик", "Яуап ебәрергә")}
         </button>
       </div>

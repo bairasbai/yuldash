@@ -4,10 +4,13 @@ import android.content.Context
 import android.widget.Toast
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.BookingChildRestraintMode
 import com.yuldash.app.data.BookingCommandApi
 import com.yuldash.app.data.BookingCreatedDto
+import com.yuldash.app.data.ChildRestraintCount
 import com.yuldash.app.data.CommandIntent
 import com.yuldash.app.data.MeetingPointInput
+import com.yuldash.app.data.bookWithStatus
 import com.yuldash.app.data.bookingPayload
 
 /** Демо-поездка не бронируется; человек видит причину вместо молчащей кнопки. */
@@ -38,15 +41,30 @@ internal suspend fun submitDisplayedBooking(
     seats: Int, payMethod: String, payAmount: Int?, minor: Boolean, guardianName: String, guardianPhone: String,
     frontSeat: Boolean, pickupStop: String?, dropoffStop: String?, meeting: MeetingPointInput?, alighting: MeetingPointInput?,
     travelerName: String?, largeBaggage: Boolean, routeDetour: Boolean, boardingAssistance: Boolean, baggageSeats: Int,
-    expectedBookingMode: String?, baggageSurcharge: BookingBaggageConsent?, canSend: () -> Boolean,
+    expectedBookingMode: String?, baggageSurcharge: BookingBaggageConsent?, roadwayPin: RoadwayBookingConsent?, canSend: () -> Boolean,
+    childRestraintMode: BookingChildRestraintMode? = null,
+    childRestraintRequest: ChildRestraintCount? = null,
     onPrepared: (String, String) -> Unit,
 ): Result<BookingCreatedDto> {
     if (original != null) return BookingCommandApi.repeatPrepared(rideId, original.wireBody, generation, original.key)
     val expectedPrice = segmentPriceRub(ride, pickupStop, dropoffStop) ?: ride.price
     val expectedCodriverVersion = ride.codriverCrewVersion.takeIf { ride.codriver != null }
+    if (roadwayPin != null) {
+        if (!canSend() || minor || travelerName != null || largeBaggage || routeDetour || boardingAssistance ||
+            baggageSeats != 0 || meeting?.isEmpty == false || alighting?.isEmpty == false ||
+            childRestraintRequest != null || (childRestraintMode != null && childRestraintMode != BookingChildRestraintMode.NotNeeded) ||
+            roadwayPin != RoadwayBookingConsent(roadwayPin.quote, seats, payMethod, frontSeat, expectedBookingMode)) {
+            return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
+        }
+        val body = roadwayPin.quote.bookingBody(rideId, seats, payMethod, frontSeat, expectedBookingMode, expectedCodriverVersion)
+        return BookingCommandApi.book(rideId, body, generation, recovery.slot?.key, recovery.retry, onPrepared, canSend = canSend)
+    }
     if (baggageSurcharge != null) {
         val shown = baggageSurcharge.terms
-        if (!canSend() || shown != bookingBaggageTerms(ride, seats, pickupStop, dropoffStop, meeting, alighting,
+        if (!canSend() || childRestraintMode != null && childRestraintMode != BookingChildRestraintMode.NotNeeded) {
+            return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
+        }
+        if (shown != bookingBaggageTerms(ride, seats, pickupStop, dropoffStop, meeting, alighting,
                 routeDetour, payMethod)) return Result.failure(CommandIntent.Failure(CommandIntent.Problem.Changed))
         val body = bookingPayload(rideId, shown.seats, shown.payMethod, null, minor, guardianName, guardianPhone,
             frontSeat, shown.pickupStop, shown.dropoffStop, shown.pricePerSeat, shown.termsVersion, shown.meeting, shown.alighting,
@@ -70,5 +88,7 @@ internal suspend fun submitDisplayedBooking(
         boardingAssistance = boardingAssistance,
         baggageSeats = baggageSeats.takeIf { !recovery.retry && travelerName == null && ride.travelerCountAvailable },
         publishedRoute = routePlaces(ride),
+        childRestraintMode = childRestraintMode,
+        childRestraintRequest = childRestraintRequest,
     )
 }

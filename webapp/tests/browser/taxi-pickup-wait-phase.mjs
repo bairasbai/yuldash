@@ -43,6 +43,7 @@ async function run(browser, lang, theme, scene) {
       localStorage.setItem("yuldash.taxi.attempt.v1.19", k);
     }, key);
     await context.addInitScript(({ lang, theme, token }) => {
+      Object.defineProperty(navigator, "geolocation", { configurable: true, value: undefined });
       localStorage.setItem("yuldash.lang", lang);
       localStorage.setItem("yuldash.theme", theme);
       localStorage.setItem("yuldash.session", "synthetic-taxi-wait-phase");
@@ -57,11 +58,14 @@ async function run(browser, lang, theme, scene) {
       const method = request.method();
       if (!url.pathname.startsWith(api + "/")) return method === "GET" ? route.continue() : route.abort();
       const path = url.pathname.slice(api.length);
+      if (method === "GET" && path === "/config/features") return route.fulfill({ json: { taxi: true } });
+      if (method === "GET" && path === "/instant/availability") return route.fulfill({ json: { enabled: true } });
+      if (path === "/me/update") return route.fulfill({ json: { ok: true, language: lang } });
       if (method === "POST" && path === "/instant/orders/close-attempt/v1") {
         recovery.push(request.postDataJSON());
         return route.fulfill({ json: { status: "committed", order_id: 42 } });
       }
-      if (path === "/me" || path === "/me/update") return route.fulfill({ json: { id: 19, role: "passenger", verified: true } });
+      if (path === "/me") return route.fulfill({ json: { id: 19, role: "passenger", verified: true } });
       if (method === "GET" && path === "/instant/orders/mine") return route.fulfill({ json: [order] });
       if (method === "GET" && path === "/instant/orders/42") {
         polls.push(order.status);

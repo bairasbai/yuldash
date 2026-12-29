@@ -14,18 +14,21 @@ from __future__ import annotations
 
 import json
 import math
-from typing import Optional
+from decimal import Decimal
+from typing import Literal, Optional
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 from datetime import datetime
 
-from . import ride_booking_policy, ride_stops
+from . import ride_booking_policy, ride_stops, ride_timetable, rideshare_child_restraint_stock
+from .ride_control_call import require_no_review, review_hides_trip
 from . import rideshare_detour_seasonal as seasonal
 from .antifraud import moderate_open_text
 from .config import settings
 from .errors import herr
-from .models import Booking, BookingStatus, PayMethod, PickupPoint, Ride
+from .models import Booking, BookingChildRestraintMode, BookingStatus, PayMethod, PickupPoint, Ride
+from .schemas import ChildRestraintCount
 from .timeutil import utcnow
 
 
@@ -37,6 +40,7 @@ def meeting_point_values(kind: str, validated: tuple | None) -> dict:
 
 
 def reset_pickup_arrival(booking: Booking) -> dict:
+    require_no_review(booking)
     return {
         "driver_phase": "departed" if booking.driver_phase == "departed" else "",
         "arriving_at": None, "arrival_verified": False,
@@ -172,7 +176,7 @@ def validate_meeting(session, ride: Ride, kind: str,
 
 def gps_target(ride: Ride, booking: Booking, entry=None) -> Optional[tuple[float, float]]:
     """Цель «Подъезжаю»: своя точка встречи брони, иначе None (прежний путь по остановке/пину)."""
-    if not settings.arrival_verify_meeting_enabled:
+    if not settings.arrival_verify_meeting_enabled and not ride_timetable.roadway_has_pin(booking, "pickup"):
         return None
     if booking is None or booking.meet_lat is None or booking.meet_lng is None:
         return None
@@ -217,9 +221,19 @@ def _safe_proposal(raw: str) -> Optional[dict]:
     return result
 
 
-def booking_party_fields(booking: Booking) -> dict[str, int | None]:
+def booking_party_fields(booking: Booking, *, child_restraint_terms_version: int | None = None) -> dict[str, int | str | dict[str, int] | None]:
     count = booking.traveler_count
-    return {"traveler_count": count, "baggage_seats": None if count is None else booking.seats - count}
+    fields = {"traveler_count": count, "baggage_seats": None if count is None else booking.seats - count}
+    if booking.child_restraint_mode is not None and booking.status in (
+        BookingStatus.pending, BookingStatus.confirmed, BookingStatus.onboard,
+    ):
+        fields["child_restraint_mode"] = booking.child_restraint_mode
+        if booking.child_restraint_mode == "driver":
+            fields["child_restraint_request"] = rideshare_child_restraint_stock.request_count(booking).model_dump()
+            fields["child_restraint_confirmed"] = booking.status != BookingStatus.pending
+            if booking.status == BookingStatus.pending and child_restraint_terms_version is not None:
+                fields["child_restraint_terms_version"] = child_restraint_terms_version
+    return fields
 
 
 def _project_seasonal_availability(session, booking: Booking, ride: Ride | None, out: dict,
@@ -261,9 +275,12 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     is_driver = ride.driver_id == viewer_id
     out["boarding_assistance"] = (is_passenger or is_driver) and ride_booking_policy.boarding_assistance_visible(booking)
     if is_passenger or is_driver:
-        out.update(booking_party_fields(booking))
+        out.update(booking_party_fields(
+            booking, child_restraint_terms_version=ride.terms_version if is_driver else None,
+        ))
         out["baggage_surcharge_requested"] = booking.baggage_surcharge_rubles is not None
-    open_for_driver = is_driver and status in ("confirmed", "onboard")
+    hidden_for_review = is_driver and review_hides_trip(booking, ride)
+    open_for_driver = is_driver and status in ("confirmed", "onboard") and not hidden_for_review
     see_points = is_passenger or open_for_driver
 
     has_meet = booking.meet_lat is not None or booking.meet_note or booking.meet_landmark_id is not None
@@ -284,6 +301,8 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
             "meeting_version": booking.meet_version,
             "meeting_proposal": proposal,
         })
+        if booking.roadway_pin is not None and status in ("pending", "confirmed", "onboard"):
+            out.update(roadway_pin=booking.roadway_pin)
     else:
         # До подтверждения и после закрытия — только факты «указано/есть предложение» (§3.6:
         # водителю при pending/terminal — булевы, формы предложения нет даже без координат).
@@ -299,8 +318,8 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     out["meeting_proposal_pending"] = proposal is not None
     if is_passenger or is_driver:
         _project_seasonal_availability(session, booking, ride, out, "pickup", "dropoff")
-    if status in (BookingStatus.cancelled.value, BookingStatus.done.value):
-        # Сделки больше нет: контакты взрослого не читаются повторами закрытой брони (PR150),
+    if hidden_for_review or status in (BookingStatus.cancelled.value, BookingStatus.done.value):
+        # Спорное место и закрытая бронь не дают водителю контакты взрослого при повторе,
         # а водитель теряет и остановки, и точные точки сразу (RS-03 §3.6) — независимо от окна связи.
         out["minor_guardian_name"] = ""
         out["minor_guardian_phone"] = ""
@@ -330,7 +349,7 @@ def details_meeting_fields(session, booking: Booking, ride: Ride, viewer_id: int
     status = booking.status.value if hasattr(booking.status, "value") else str(booking.status)
     is_passenger = booking.passenger_id == viewer_id
     is_driver = ride.driver_id == viewer_id
-    see = is_passenger or (is_driver and status in ("confirmed", "onboard"))
+    see = is_passenger or (is_driver and status in ("confirmed", "onboard") and not review_hides_trip(booking, ride))
     proposal = _safe_proposal(booking.meet_proposal)
     if not see:
         return {
@@ -352,6 +371,8 @@ def details_meeting_fields(session, booking: Booking, ride: Ride, viewer_id: int
         "meeting_version": booking.meet_version,
         "meeting_proposal": proposal,
     }
+    if booking.roadway_pin is not None and status in ("pending", "confirmed", "onboard"):
+        out["roadway_pin"] = booking.roadway_pin
     _project_seasonal_availability(session, booking, ride, out, "meet", "alight")
     return out
 
@@ -362,7 +383,7 @@ def driver_row_meeting_fields(session, booking: Booking, ride: Optional[Ride]) -
     status = booking.status.value if hasattr(booking.status, "value") else str(booking.status)
     has_meet = booking.meet_lat is not None or booking.meet_note or booking.meet_landmark_id is not None
     has_alight = booking.alight_lat is not None or booking.alight_note or booking.alight_landmark_id is not None
-    open_now = status in ("confirmed", "onboard")
+    open_now = status in ("confirmed", "onboard") and not review_hides_trip(booking, ride)
     out = {
         "meeting_point_set": bool(has_meet or has_alight),
         "meeting_proposal_pending": bool(booking.meet_proposal),
@@ -379,6 +400,8 @@ def driver_row_meeting_fields(session, booking: Booking, ride: Optional[Ride]) -
             "alight_lat": booking.alight_lat, "alight_lng": booking.alight_lng,
             "alight_note": booking.alight_note, "alight_landmark_ru": a_ru, "alight_landmark_ba": a_ba,
         })
+        if booking.roadway_pin is not None:
+            out["roadway_pin"] = booking.roadway_pin
     _project_seasonal_availability(session, booking, ride, out, "meet", "alight")
     return out
 
@@ -417,6 +440,25 @@ def same_point(stored: tuple, validated: Optional[tuple]) -> bool:
             and (stored[2] or "") == (note or "") and stored[3] == landmark_id)
 
 
+class RoadwayBookingPointOut(BaseModel):
+    id: str
+    kind: Literal["anchor", "roadway_stop"]
+    name_ru: str
+    name_ba: str
+    scheduled_at: datetime | None
+    time_source: Literal["driver_schedule", "roadway_catalog"] | None
+
+
+class RoadwayBookingOut(BaseModel):
+    catalog_version: str
+    ride_terms_version: int
+    pickup: RoadwayBookingPointOut
+    dropoff: RoadwayBookingPointOut
+    price_rub: int
+    surcharge_rub: Literal[0]
+    extra_m: Decimal
+
+
 class BookingPublicOut(BaseModel):
     """Явная схема ответа брони (RS-03 А): ключи = выходу booking_public_dto.
 
@@ -436,6 +478,10 @@ class BookingPublicOut(BaseModel):
     baggage_surcharge_requested: bool = False
     route_detour: bool = False
     boarding_assistance: bool = False
+    child_restraint_mode: BookingChildRestraintMode | None = None
+    child_restraint_request: ChildRestraintCount | None = None
+    child_restraint_confirmed: bool | None = None
+    child_restraint_terms_version: int | None = None
     driver_phase: str = ""
     minor_passenger: bool = False
     minor_guardian_name: str = ""
@@ -485,3 +531,4 @@ class BookingPublicOut(BaseModel):
     paused_points: list[str] = Field(default_factory=list)
     meeting_point_set: bool = False
     meeting_proposal_pending: bool = False
+    roadway_pin: RoadwayBookingOut | None = None

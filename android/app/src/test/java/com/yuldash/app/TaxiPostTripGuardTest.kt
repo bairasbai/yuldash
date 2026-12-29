@@ -27,8 +27,9 @@ class TaxiPostTripGuardTest {
         assertTrue(host.contains("openTaxiReceipt.value = o.id"))
         assertTrue(completed.contains("Как прошла поездка?"))
         assertTrue(completed.contains("Чек и детали"))
-        assertTrue(completed.contains("ApiClient.rateInstantOrder(id, stars, tags)"))
-        assertTrue(completed.contains("ApiClient.instantLostItem(id)"))
+        assertTrue(completed.contains("""ApiClient.rateInstantOrder(id, stars, tags, expectedGeneration = generation, expectedRole = "passenger")"""))
+        assertTrue(completed.contains("ApiClient.instantLostItem(id, expectedGeneration = generation)"))
+        assertTrue(completed.contains("val canSubmit = order.canRate && confirmedStars == 0"))
     }
 
     @Test
@@ -37,7 +38,7 @@ class TaxiPostTripGuardTest {
         assertTrue(receipt.contains("TaxiReceiptDocument(r,"))
         assertTrue(receipt.contains("MobilityRouteTimeline("))
         assertTrue(receipt.contains("mutableIntStateOf(r.myStars)"))
-        assertTrue(receipt.contains("ApiClient.rateInstantOrder(r.orderId, value, r.myRatingTags, expectedGeneration = generation)"))
+        assertTrue(receipt.contains("ApiClient.rateInstantOrder(r.orderId, value, r.myRatingTags, expectedGeneration = generation, expectedRole = r.role)"))
         assertTrue(receipt.contains("Поделиться чеком"))
         // «Забыл», а не «Забыли»: тон Юлдаша — на «ты» (CLAUDE.md §9). Сторож тона это
         // вежливое прошедшее раньше не ловил, поэтому «вы» дожило до чека (2026-09-06).

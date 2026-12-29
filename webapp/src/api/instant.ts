@@ -10,6 +10,8 @@
 //  release-2026-07 → до этого 404/405 ловим мягкой деградацией.
 // ================================================================
 import { apiCommand, apiGet, apiPost, getAccountSession } from "./client";
+import { serverMs } from "../utils/serverTime";
+import { validTaxiPoints } from "../utils/taxiPoints";
 
 // ------------------------------- Статусы -------------------------------
 /** InstantOrderStatus (models.py). scheduled — предзаказ «на время». */
@@ -397,13 +399,20 @@ export function activateScheduled(id: number): Promise<InstantOrder> {
 }
 
 /** POST /instant/scheduled/{id}/cancel — отменить предзаказ (до поиска, без штрафа). */
-export function cancelScheduled(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/scheduled/${id}/cancel`, undefined);
+export function cancelScheduled(id: number, generation: string): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(`/instant/scheduled/${id}/cancel`, undefined, { _generation: generation, oneShot: true });
 }
 
 /** GET /instant/orders/mine — заказы пассажира (свежие сверху). */
-export function fetchMyOrders(limit = 20, signal?: AbortSignal, activeFirst = false): Promise<InstantOrder[]> {
-  return apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}${activeFirst ? "&active_first=true" : ""}`, { signal });
+export async function fetchMyOrders(limit = 20, signal?: AbortSignal, activeFirst = false): Promise<InstantOrder[]> {
+  const owner = activeFirst ? getAccountSession() : null;
+  const rows = await apiGet<InstantOrder[]>(`/instant/orders/mine?limit=${limit}${activeFirst ? "&active_first=true" : ""}`,
+    activeFirst ? { signal, cache: "no-store", _generation: owner?.generation } : { signal });
+  // Неизвестная запись может быть текущей поездкой. Пропускать её и открывать форму нельзя.
+  if (activeFirst && (!Array.isArray(rows) || rows.some(row => !isPassengerOrderSnapshot(row, owner?.userId)))) {
+    throw new TypeError("Invalid passenger recovery response");
+  }
+  return rows;
 }
 
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */
@@ -417,12 +426,15 @@ export function cancelPassengerOrder(
 ): Promise<InstantOrder> {
   if (!Number.isSafeInteger(maxCancelFeeKop) || maxCancelFeeKop < 0) throw new RangeError("max_cancel_fee_kop");
   return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`,
-    { reason, max_cancel_fee_kop: maxCancelFeeKop }, { _generation: generation, signal });
+    { reason, max_cancel_fee_kop: maxCancelFeeKop }, { _generation: generation, signal, oneShot: true });
 }
 
 /** POST /instant/orders/{id}/cancel — отмена водителем. */
-export function cancelInstantOrder(id: number, reason = ""): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`, { reason });
+type DriverCancellation = InstantOrder | {
+  id: number; role: "driver"; status: "cancelled"; driver_released: true; from_text: ""; to_text: "";
+};
+export function cancelInstantOrder(id: number, reason: "driver_cancel" | "no_show", generation: string, signal: AbortSignal) {
+  return apiPost<DriverCancellation>(`/instant/orders/${id}/cancel`, { reason }, { _generation: generation, signal, oneShot: true });
 }
 
 /** POST /instant/orders/{id}/rate — оценить вторую сторону завершённого заказа (1..5). */
@@ -462,8 +474,8 @@ export function fetchDriverOffer(signal?: AbortSignal): Promise<{ offer: Instant
   return apiGet<{ offer: InstantOrder | null; blocked?: string | null }>("/instant/driver/offer", { signal });
 }
 
-export function acceptOrder(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/accept`, undefined, { oneShot: true });
+export function acceptOrder(id: number, signal?: AbortSignal, generation?: string): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(`/instant/orders/${id}/accept`, undefined, { oneShot: true, signal, _generation: generation });
 }
 /**
  * Водитель не взял заказ. Причина необязательна, но её стоит спросить ПОСЛЕ отказа:
@@ -473,11 +485,14 @@ export function acceptOrder(id: number): Promise<InstantOrder> {
  */
 export type DeclineReason = "far" | "cheap" | "direction" | "busy" | "break" | "other";
 
-export function declineOrder(id: number, reason?: DeclineReason): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(
-    `/instant/orders/${id}/decline`,
-    reason ? { reason } : undefined
-  );
+export function declineOrder(id: number, expiresAt: string, trackReason: boolean, generation: string, signal: AbortSignal) {
+  return apiPost<{ id: number; decline_event_id?: number }>(`/instant/orders/${id}/decline`,
+    { offer_expires_at: expiresAt, track_reason: trackReason }, { oneShot: true, _generation: generation, signal });
+}
+
+export function recordDeclineReason(id: number, declineId: number, reason: DeclineReason, generation: string, signal: AbortSignal) {
+  return apiPost<unknown>(`/instant/orders/${id}/decline-reason`,
+    { decline_id: declineId, reason }, { oneShot: true, _generation: generation, signal });
 }
 
 /** Подписи причин. Порядок неслучаен: сверху то, что называют чаще всего. */
@@ -641,6 +656,18 @@ export const ACTIVE_PASSENGER_STATUSES: InstantStatus[] = [
   "arriving",
   "onboard",
 ];
+
+const PASSENGER_ORDER_STATUSES = new Set<InstantStatus>([
+  ...ACTIVE_PASSENGER_STATUSES, "scheduled", "done", "cancelled", "expired",
+]);
+
+export function isPassengerOrderSnapshot(order: InstantOrder, userId?: number): boolean {
+  return Number.isSafeInteger(order?.id) && order.id > 0 && order.role === "passenger" &&
+    (order.passenger_id == null || order.passenger_id === userId) && PASSENGER_ORDER_STATUSES.has(order.status) &&
+    validTaxiPoints(order) &&
+    (order.status !== "expired" || order.wait_until === null ||
+      (typeof order.wait_until === "string" && Number.isFinite(serverMs(order.wait_until))));
+}
 
 /** Раскрыты ли контакты (телефоны/точная точка) — после accept и до завершения. */
 export function isUnlocked(s: InstantStatus): boolean {
@@ -945,8 +972,8 @@ export interface WaitResult {
  * В райцентре ночью на линии две-три машины, и обе заняты — это норма, а не сбой.
  * Заказ встаёт в очередь, фоновый воркер продолжает искать и пушит, когда найдётся.
  */
-export function waitForDriver(orderId: number): Promise<WaitResult> {
-  return apiPost<WaitResult>(`/instant/orders/${orderId}/wait`);
+export function waitForDriver(orderId: number, generation: string, signal: AbortSignal): Promise<WaitResult> {
+  return apiPost<WaitResult>(`/instant/orders/${orderId}/wait`, undefined, { _generation: generation, signal, oneShot: true });
 }
 
 /**
@@ -1027,8 +1054,8 @@ export function changeDestination(
 }
 
 /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
-export function ackDestination(orderId: number): Promise<{ ok: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/destination/ack`);
+export function ackDestination(orderId: number, destinationChanges: number): Promise<{ ok: boolean; order?: InstantOrder }> {
+  return apiPost(`/instant/orders/${orderId}/destination/ack`, { destination_changes: destinationChanges });
 }
 
 /** Водитель согласился на крупную смену (межгород / тройная цена). */

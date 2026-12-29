@@ -7,12 +7,13 @@ globalThis.window = { ...globalThis.window, location: { href: "https://pwa.examp
 const h = globalThis.__requestRoute = { generation: "a", sent: [], feed: [], routes: [], done: [], closed: 0 };
 const item = { id: 22, passenger_name: "Тест", from_city: "Ургаза", to_city: "Бурибай", seats: 1, prefs: [], responded: false,
   matched_ride_id: 7, matched_ride_from_city: "Сибай", matched_ride_to_city: "Акъяр", matched_ride_depart_at: "2030-01-02T10:00:00Z", matched_pickup_stop: "Ургаза", matched_dropoff_stop: "Бурибай", detour_km: 0 };
-const apiMock = `export const withdrawResponse=(...args)=>globalThis.__requestRoute.withdraw(...args);
+const apiMock = `export const fetchChildRestraintOffer=()=>{};export const withdrawResponse=(...args)=>globalThis.__requestRoute.withdraw(...args);
   export const fetchMyResponses=(...args)=>globalThis.__requestRoute.history(...args);
   export const fetchRequestsFeed=(signal,onRoute)=>{globalThis.__requestRoute.feed.push({signal,onRoute});return Promise.resolve(globalThis.__requestRoute.fetch?.()??globalThis.__requestRoute.items??[]).then(items=>({items,partial:false}))};
   export const respondToRequest=(...args)=>{globalThis.__requestRoute.sent.push(args);return globalThis.__requestRoute.send?.()??Promise.resolve({id:82})};`;
 const clientMock = `export class ApiError extends Error {constructor(status,message='fixture',code=''){super(message);this.status=status;this.code=code;}} globalThis.__requestRoute.ApiError=ApiError; export const getSessionGeneration=()=>globalThis.__requestRoute.generation; export const isAccountSession=o=>o.userId===8&&o.generation===getSessionGeneration(); export const API_BASE="https://api.example.test";`;
 const mocks = lang => ({ "/features": "export const getFeatures=()=>({rides:true,ready:true,...globalThis.__requestRoute.flags}); export const useFeatures=getFeatures;", "/auth/AuthProvider": "export const useAuth=()=>({user:{id:8,role:globalThis.__requestRoute.role??'driver'}});", "/api/driver": "export const fetchDriverRides=async()=>[{status:'active'}];", "/i18n/lang": langMock(lang), "/api/requests": apiMock, "/api/client": clientMock,
+  "/RequestChildRestraint": "export const useRestraintOfferCapability=()=>({state:'off'});export const RestraintOfferStatus='RestraintOfferStatus',RequestRestraintEditor='RequestRestraintEditor',ResponseRestraintPromise='ResponseRestraintPromise';export const canAcceptRestraintOffer=()=>true;",
   "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__requestRoute.routes.push(a);export const useParams=()=>({id:'22'});`,
   "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,dialogProps:{},close:()=>globalThis.__requestRoute.closed++});`,
   "/utils/requestPassengerAvatar": `export * from ${JSON.stringify(fileURLToPath(new URL("../src/utils/requestPassengerAvatar.ts", import.meta.url)))};`,

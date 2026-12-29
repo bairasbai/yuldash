@@ -99,18 +99,28 @@ def mode_changed(ride: Ride, now: datetime, *, passenger_needs_review: bool = Fa
                 **public_booking_timing(ride, now))
 
 
-def manual_request_deadline(ride: Ride, pickup_stop: str | None, now: datetime, entry=None) -> datetime:
+def require_unchanged_roadway_pin(booking: Booking) -> None:
+    if booking.roadway_pin is not None:
+        raise herr(409, "В этой брони уже согласованы безопасная точка, цена и время. Для новых условий нужна новая бронь.",
+                   "Был брондә хәүефһеҙ нөктә, хаҡ һәм ваҡыт килешелгән. Яңы шарттар өсөн яңы бронь кәрәк.",
+                   code="roadway_pin_booking_fixed")
+
+
+def manual_request_deadline(ride: Ride, pickup_stop: str | None, now: datetime, entry=None, *,
+                            agreed_pickup_at: datetime | None = None) -> datetime:
     if ride.actual_departed_at is not None:
         raise herr(*RIDE_ALREADY_DEPARTED, code="manual_booking_ride_departed")
-    if pickup_stop is None:
-        raise herr(*PICKUP_REQUIRED, code="manual_booking_pickup_required")
-    pickup_at = ride.depart_at
-    if pickup_stop:
-        stops = parse_stops(ride, entry)
-        offsets = boarding_minutes(ride, entry)
-        if not offsets or pickup_stop not in stops:
-            raise herr(*PICKUP_TIME_MISSING, code="manual_booking_pickup_time_missing")
-        pickup_at += timedelta(minutes=offsets[stops.index(pickup_stop)])
+    pickup_at = agreed_pickup_at
+    if pickup_at is None:
+        if pickup_stop is None:
+            raise herr(*PICKUP_REQUIRED, code="manual_booking_pickup_required")
+        pickup_at = ride.depart_at
+        if pickup_stop:
+            stops = parse_stops(ride, entry)
+            offsets = boarding_minutes(ride, entry)
+            if not offsets or pickup_stop not in stops:
+                raise herr(*PICKUP_TIME_MISSING, code="manual_booking_pickup_time_missing")
+            pickup_at += timedelta(minutes=offsets[stops.index(pickup_stop)])
     deadline = min(now + timedelta(hours=2), pickup_at - timedelta(minutes=10))
     if deadline <= now:
         raise herr(*WINDOW_CLOSED, code="manual_booking_window_closed")

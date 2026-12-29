@@ -1354,7 +1354,7 @@ internal fun PassengerCabinetContent(
                 // справка на работу, спор по сумме, «забыл вещь в машине».
                 if (taxiOn) SettingsNavRow(Icons.Default.History, appText("Мои поездки на такси", "Такситағы сәфәрҙәрем"), appText("История и чек за каждую поездку", "Тарих һәм һәр сәфәр өсөн чек"), onClick = onMyTaxiTrips)
                 SettingsNavRow(Icons.Default.AddRoad, appText("Создать заявку", "Заявка булдырыу"), appText("Если готовой поездки нет", "Әҙер сәфәр булмаһа"), onClick = onCreateRequest)
-                SettingsNavRow(Icons.Default.Bookmark, appText("Мои адреса", "Минең адрестар"), appText("Дом, работа и любимые места", "Өй, эш һәм яратҡан урындар"), onClick = onSavedPlaces)
+                SettingsNavRow(Icons.Default.Bookmark, appText("Мои адреса", "Адрестарым"), appText("Дом, работа и любимые места", "Өй, эш һәм яратҡан урындар"), onClick = onSavedPlaces)
                 SettingsNavRow(Icons.Default.AccountBalanceWallet, appText("Кошелёк", "Янсыҡ"), appText("Баланс и история операций", "Баланс һәм операциялар тарихы"), onClick = onWallet)
                 SettingsNavRow(Icons.Default.Shield, appText("Безопасность поездки", "Сәфәр хәүефһеҙлеге"), appText("SOS, скрытый номер и доверенные контакты", "SOS, йәшерен номер һәм ышаныслы контакттар"), onClick = onSafety)
             }
@@ -1611,6 +1611,7 @@ internal fun DriverCabinetScreen(
             ridesError = ridesError,
             ridesLoading = ridesLoading,
             onRetryRides = { ridesReload++ },
+            childRestraintStock = rememberDriverRestraintStockSlot(driverRides, meetingSession, ridesReload) { ridesReload++ },
             driverBookings = driverBookings,
             boardingScope = rateScope,
             boardingOwner = meetingSession,
@@ -1847,6 +1848,7 @@ internal fun DriverCabinetScreen(
         online = online && taxiAllowed,
         workday = workday,
         zone = zone,
+        zoneSheetOpen = showZoneSheet,
         onGoOffline = { goOffline() },
         onOpenTrip = onInstantTrip,
     )
@@ -1854,7 +1856,7 @@ internal fun DriverCabinetScreen(
     LaunchedEffect(admission, taxiOn, online, admission.onlineKnown, taxiAllowed, admission.failed, admission.loaded, appLang) {
         // Не сбрасываем работающую смену во время чтения. При отказе прекращаем фоновый поиск.
         if (admission.preserveServiceWhileLoading(taxiOn, ApiClient.isCurrentSession(meetingSession))) return@LaunchedEffect
-        if (online && taxiAllowed && ApiClient.isCurrentSession(meetingSession)) TaxiLineService.start(ctx, appLang)
+        if (online && taxiAllowed && ApiClient.isCurrentSession(meetingSession)) TaxiLineService.start(ctx, appLang, meetingSession)
         else TaxiLineService.stop(ctx)
     }
     // Выключение «женщина за рулём» = стереть пол везде. Пользовательница нажимала тумблер
@@ -2917,6 +2919,7 @@ internal fun DriverCabinetContent(
     ridesError: Boolean = false,           // true → загрузка маршрутов упала по сети (не «пусто»)
     ridesLoading: Boolean = false,         // true → идёт первая загрузка → скелетон (не «пусто»)
     onRetryRides: () -> Unit = {},
+    childRestraintStock: (@Composable (Ride) -> Unit)? = null,
     driverBookings: List<com.yuldash.app.data.DriverBookingDto>,
     boardingScope: CoroutineScope? = null,
     boardingOwner: Long = ApiClient.queueSessionGeneration(),
@@ -3245,7 +3248,7 @@ internal fun DriverCabinetContent(
                         onSecondary = onCreateRide
                     )
                     RideReturnTemplateButton(ride.id.toIntOrNull(), returnRide, onReviewRidePublication)
-                    RideBoardingActions(ride, onDepartRide)
+                    DriverChildRestraintAndBoardingActions(ride, childRestraintStock, onDepartRide)
                     DriverCodriverAction(ride, boardingOwner, codriverEnabled, onRetryRides)
                     RideLegsLoad(ride)
                     DriverRideCabinetActions(
@@ -3299,10 +3302,7 @@ internal fun DriverCabinetContent(
                         if (b.minorPassenger && !bookingDecisionBlocked(b.bookingId)) {
                             PendingGuardianContactAction(b, boardingOwner)
                         }
-                        BookingSegmentNote(b.pickupStop, b.dropoffStop, b.rideHasStops, b.fromCity, b.toCity,
-                            pausedMeetingPoints = b.pausedMeetingPoints)
-                        ManualBookingDriverDetails(b)
-                        PassengerMeetingPoint(b)   // RS-03 А: «место указано» — водитель знает до подтверждения
+                        PendingDriverBookingDetails(b)
                         if (b.seats > 0) {
                             Text(   // RS-02 А: сколько мест и за сколько — видно ДО подтверждения («1 место · 300 ₽»).
                                 appText("${b.seats} ${pluralRu(b.seats, "место", "места", "мест")} · ${b.price} ₽",
@@ -3311,12 +3311,12 @@ internal fun DriverCabinetContent(
                             )
                         }
                         PendingDriverBookingActions(
-                            booking = b, generation = boardingOwner,
-                            enabled = !bookingDecisionBlocked(b.bookingId),
+                            booking = b, generation = boardingOwner, enabled = !bookingDecisionBlocked(b.bookingId),
                             onConfirm = {
                                 if (b.boardingAssistance) onConfirmAssistedBooking(b.bookingId) else onConfirmBooking(b.bookingId)
                             },
                             onConfirmBaggage = { onConfirmBaggageBooking(b.bookingId, it) },
+                            onConfirmChildRestraint = driverStageDecisions?.confirmChildRestraint,
                             onDecline = { onRejectBooking(b.bookingId) },
                         )
                     }

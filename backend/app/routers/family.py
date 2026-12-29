@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import update
 from sqlmodel import Session, select
 
-from .. import idempotency, meeting_points, ride_reschedule, rideshare_detour_cases, trip_wake
+from .. import idempotency, meeting_points, ride_control_call, ride_reschedule, rideshare_detour_cases, trip_wake
 from ..config import settings
 from ..db import get_session
 from ..errors import herr
@@ -29,7 +29,7 @@ from ..services import (pick_lang, sms_lang_of, booking_and_ride_for_user,
 from ..timeutil import utcnow
 # Планку «завершить можно только начавшуюся поездку» держим одну на оба пути к переходу
 # (водительский в bookings.py и пассажирский здесь) — иначе они разъедутся при первой же правке.
-from .bookings import DONE_EARLY_GRACE, boarding_undo_left
+from .bookings import boarding_undo_left, pickup_window_not_open
 
 # Live-ссылка живёт 24ч (приватность): дольше любой реальной поездки, но не бессрочно —
 # если поездка «зависнет» в живом статусе, ссылка перестанет отдавать гео (см. _resolve_share).
@@ -278,14 +278,24 @@ def share_instant_trip(order_id: int, body: ShareIn, user: User = Depends(curren
         raise herr(404, "Контакт не найден", "Контакт табылманы")
     existing = session.exec(
         select(TripShare).where(TripShare.order_id == order_id, TripShare.contact_id == body.contact_id)
+        .order_by(TripShare.id.desc())
     ).first()
-    if existing:
-        _ensure_share_token(session, existing)   # строка до w2_livelink → догенерировать токен
+    now = utcnow()
+    if existing and existing.expires_at is not None and existing.expires_at > now:
+        _ensure_share_token(session, existing)
         return existing   # дедуп: повторный share тем же контактом не плодит дубли SMS
     token = secrets.token_urlsafe(16)
     share = TripShare(order_id=order_id, contact_id=body.contact_id,
-                      token=token, expires_at=utcnow() + _SHARE_TTL)
+                      token=token, expires_at=now + _SHARE_TTL)
     session.add(share)
+    if existing:
+        # A delayed revoke for the expired link must keep addressing its old id.
+        # Allocate the replacement while the old row still holds that id.
+        share.last_status = existing.last_status
+        session.flush()
+        session.delete(existing)
+        session.commit()
+        return _lock_issued_taxi_share(session, order_id, body.contact_id, token)
     phone = contact.phone
     if not phone:
         session.commit()
@@ -316,7 +326,10 @@ def list_instant_shares(order_id: int, user: User = Depends(current_user),
     if not contact_ids:
         return []
     return session.exec(
-        select(TripShare).where(TripShare.order_id == order_id, TripShare.contact_id.in_(contact_ids))
+        select(TripShare).where(
+            TripShare.order_id == order_id, TripShare.contact_id.in_(contact_ids),
+            TripShare.token.is_not(None), TripShare.expires_at > utcnow(),
+        )
     ).all()
 
 
@@ -425,7 +438,7 @@ def _revoke_share(session: Session, share_id: int, user: User, *, booking_id: in
 @router.delete("/instant/orders/{order_id}/share/{share_id}")
 def revoke_instant_share(order_id: int, share_id: int, user: User = Depends(current_user),
                          session: Session = Depends(get_session)):
-    order = session.get(InstantOrder, order_id)
+    order = session.get(InstantOrder, order_id, with_for_update=True, populate_existing=True)
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.passenger_id != user.id:
@@ -510,7 +523,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
     # Очередь могла прочитать «в пути» до отмены/исправления посадки. Перечитываем под теми
     # же локами Ride→Booking, что у отмены: закрытая поездка не сообщает близким «доехал».
     if not keyed:
-        if body.status == "done" and booking.traveler_name:
+        if body.status == "done":
             ride_reschedule.lock_sqlite_ride(session, booking.ride_id)
         ride = session.exec(select(Ride).where(Ride.id == booking.ride_id)
                             .with_for_update().execution_options(populate_existing=True)).first()
@@ -533,6 +546,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
     moved = 0
     case_notices = []
     if body.status == "done" and booking.status != BookingStatus.done:
+        ride_control_call.require_no_review(booking)
         # Пассажир завершает только ПОСЛЕ «Сел» водителя (решение лида по PR #174, 17.10.2026).
         # Иначе та же неявка другой дверью: не пришёл, а после времени выезда сам «завершил»
         # подтверждённую бронь прямым запросом — и «Не пришёл» водителю уже не поставить.
@@ -551,7 +565,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
         # Реферальный бонус за водителя начисляется прямо отсюда, поэтому цена ошибки не только
         # в кривой статистике.
         ride = session.get(Ride, booking.ride_id)
-        if ride and ride.depart_at and utcnow() < ride.depart_at - DONE_EARLY_GRACE:
+        if ride and pickup_window_not_open(ride, booking):
             raise herr(409, "Поездка ещё не началась — завершить можно после времени выезда",
                        "Сәфәр әле башланмаған — сығыу ваҡытынан һуң тамамлап була",
                        code="trip_not_started" if keyed else None)
@@ -561,6 +575,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
         now = utcnow()
         moved = session.execute(update(Booking).where(
             Booking.id == booking.id, Booking.status == BookingStatus.onboard,
+            Booking.control_call_review_pending.is_(False),
         ).values(status=BookingStatus.done, done_at=now,
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
         if moved and review_unanswered:

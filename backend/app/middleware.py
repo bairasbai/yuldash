@@ -161,8 +161,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self._redis = aioredis.from_url(
                 settings.redis_url, encoding="utf-8", decode_responses=True,
             )
-        except Exception as e:  # noqa: BLE001
-            log.warning(f"[RATELIMIT] redis init failed, fallback in-memory: {e}")
+        except Exception:  # noqa: BLE001
+            log.warning("[RATELIMIT] redis init failed, fallback in-memory")
             self._redis = None
             self._redis_next_retry_at = time.monotonic() + _REDIS_RETRY_SEC
         return self._redis
@@ -242,8 +242,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                                                                    settings.rate_limit_events_per_min)
                     if not over:
                         over, retry_after = await self._over_redis(client, f"rl:g:{ip}", settings.rate_limit_per_min)
-            except Exception as e:  # noqa: BLE001 — Redis недоступен → in-memory
-                log.warning(f"[RATELIMIT] redis error, fallback in-memory: {e}")
+            except Exception:  # noqa: BLE001 — Redis недоступен → in-memory
+                log.warning("[RATELIMIT] redis error, fallback in-memory")
                 failed_client = client
                 self._redis = None
                 self._redis_next_retry_at = time.monotonic() + _REDIS_RETRY_SEC

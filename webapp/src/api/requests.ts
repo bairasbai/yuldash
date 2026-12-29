@@ -6,9 +6,11 @@
 import { apiCommand, apiDelete, apiGet, apiPost } from "./client";
 import { readListItems, type ListPayload } from "./listPayload";
 import type { Ride, RideCategory } from "./rides";
+import type { ChildRestraintCount } from "./bookings";
 
 /** Тело создания заявки. Совпадает 1:1 с RequestIn (только нужные поля). */
 export interface RequestInput {
+  child_restraint_request?: ChildRestraintCount;
   from_city: string;
   to_city: string;
   desired_at?: string | null; // ISO
@@ -33,6 +35,8 @@ export interface RequestInput {
 
 /** Полная строка заявки (ответ POST /requests, GET /requests/mine). */
 export interface RideRequestRow {
+  child_restraint_request?: ChildRestraintCount | null;
+  can_request_child_restraint?: boolean;
   id: number;
   passenger_id: number;
   from_city: string;
@@ -57,6 +61,8 @@ export interface RideRequestRow {
 
 /** Элемент ленты заявок для водителя (GET /requests/feed). */
 export interface RequestFeedItem {
+  child_seat?: boolean;
+  child_restraint_request?: ChildRestraintCount | null;
   id: number;
   passenger_name: string;
   passenger_avatar: string;
@@ -93,6 +99,9 @@ export interface RequestFeedItem {
 /** Отклик водителя на мою заявку (GET /requests/{id}/responses).
  *  Поля торга аддитивны: сервер считает, чей сейчас ход, — клиент только рисует. */
 export interface ResponseItem {
+  child_seat?: boolean;
+  child_restraint_request?: ChildRestraintCount | null;
+  child_restraint_confirmed?: boolean;
   offer_version?: string | null;
   id: number;
   request_id?: number; // Older servers omit this field.
@@ -178,17 +187,34 @@ export function fetchRequestsFeed(signal?: AbortSignal, onRoute = false): Promis
   return fetchPartialFeed<RequestFeedItem>(`/requests/feed${onRoute ? "?on_route=true" : ""}`, signal);
 }
 
+export interface ChildRestraintOfferPreview {
+  version: string;
+  ride_id: number;
+  child_restraint_request: ChildRestraintCount;
+  pickup_stop: string;
+  dropoff_stop: string;
+  vehicle: string;
+  price: number;
+}
+
+export function fetchChildRestraintOffer(requestId: number, rideId: number, price: number, signal: AbortSignal) {
+  return apiGet<ChildRestraintOfferPreview>(
+    `/requests/${requestId}/child-restraint-offer?ride_id=${rideId}&price=${price}`, { signal, cache: "no-store" });
+}
+
 export function respondToRequest(
   requestId: number,
   price: number,
   comment: string,
   rideId?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  restraint?: { child_restraint_confirmed: true; child_restraint_offer_version: string },
 ): Promise<{ ok: boolean; id: number }> {
   return apiPost<{ ok: boolean; id: number }>(`/requests/${requestId}/respond`, {
     price,
     comment,
     ...(rideId !== undefined ? { ride_id: rideId } : {}),
+    ...restraint,
   }, { signal });
 }
 
@@ -306,6 +332,7 @@ export function fetchMatchRides(
 
 /** Тело правки заявки (RequestEditIn) — все поля опциональны, меняется только присланное. */
 export interface RequestEditInput {
+  child_restraint_request?: ChildRestraintCount | null;
   from_city?: string;
   to_city?: string;
   desired_at?: string | null; // ISO

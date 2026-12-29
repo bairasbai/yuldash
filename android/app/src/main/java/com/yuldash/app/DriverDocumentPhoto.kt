@@ -31,6 +31,10 @@ internal class DriverDocumentPhoto(initialUrl: String?, interrupted: Boolean = f
         url = savedUrl.takeIf(String::isNotBlank)
     }
 
+    fun refreshSaved(previousUrl: String?, savedUrl: String) {
+        if (ready && url == previousUrl?.takeIf(String::isNotBlank)) seed(savedUrl)
+    }
+
     fun replace(): Boolean {
         if (loading) return false
         url = null
@@ -56,6 +60,9 @@ internal class DriverDocumentPhoto(initialUrl: String?, interrupted: Boolean = f
         )
     }
 }
+
+internal fun driverVerificationPhoto(current: String?, saved: String?, carChanged: Boolean) =
+    current?.takeUnless { carChanged && it == saved }
 
 @Composable
 internal fun rememberDriverDocumentPhoto(initialUrl: String?) =

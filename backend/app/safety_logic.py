@@ -14,7 +14,10 @@ from sqlmodel import Session, select
 
 from . import ride_seats          # RS-02 А: возврат мест на участке снятой брони
 from . import ride_reschedule, rideshare_overbooking, trip_wake
-from .cancel_reason_text import DETOUR_DRIVER_REFUSAL_CANCEL_REASON, DETOUR_EMERGENCY_TEXT, DETOUR_SHORTFALL_CANCEL_REASON
+from .cancel_reason_text import (
+    CHILD_RESTRAINT_CANCEL_REASON, DETOUR_DRIVER_REFUSAL_CANCEL_REASON, DETOUR_EMERGENCY_TEXT,
+    DETOUR_SHORTFALL_CANCEL_REASON,
+)
 from .config import settings
 from .errors import herr
 from .models import (Booking, BookingStatus, DriverProfile, Incident, Rating, Ride, RideStatus,
@@ -180,13 +183,15 @@ def get_or_create_safety_profile(session: Session, user_id: int, *, lock: bool =
     if prof:
         return prof
     prof = SafetyProfile(user_id=user_id)
-    session.add(prof)
     try:
+        with session.begin_nested():
+            session.add(prof)
+            session.flush()
+    except IntegrityError:                       # другой запрос создал параллельно
+        return _fetch()
+    if not lock:
         session.commit()
         session.refresh(prof)
-    except IntegrityError:                       # другой запрос создал параллельно
-        session.rollback()
-        prof = _fetch()
     return prof
 
 
@@ -345,6 +350,7 @@ def incidents_last_hour(session: Session, reporter_id: int) -> int:
     edge = utcnow() - timedelta(hours=1)
     return len(list(session.exec(select(Incident.id).where(
         Incident.reporter_id == reporter_id, Incident.created_at >= edge,
+        Incident.type != "control_call_review",
     )).all()))
 
 
@@ -393,7 +399,9 @@ def _participant_terminal_bookings(session: Session, user_id: int, limit: int) -
 def is_late_cancel(booking: Booking, ride: Optional[Ride], when=None) -> bool:
     """Поздняя отмена: в окне до выезда (или после), либо водитель уже выехал/подъезжает.
     Ранняя отмена — без последствий (§1)."""
-    if (booking.cancel_reason in (DETOUR_SHORTFALL_CANCEL_REASON, DETOUR_DRIVER_REFUSAL_CANCEL_REASON)
+    if (booking.cancel_reason in (
+        CHILD_RESTRAINT_CANCEL_REASON, DETOUR_SHORTFALL_CANCEL_REASON, DETOUR_DRIVER_REFUSAL_CANCEL_REASON,
+    )
             or booking.cancel_reason in ride_reschedule.FREE_CANCEL_REASONS
             or booking.cancel_reason in DETOUR_EMERGENCY_TEXT):
         return False
@@ -663,6 +671,7 @@ def apply_incident_resolution(
     exclude_rating: bool = False,
     shield: bool = False,
     resolver_id: Optional[int] = None,
+    allow_automatic_suspension: bool = True,
 ) -> tuple[Incident, SafetyProfile]:
     """Применить решение админа: последствия к SafetyProfile обвинённого по лестнице §2, снятие
     спорной оценки, щит рейтинга, запись объяснения. Коммитит сам."""
@@ -716,7 +725,7 @@ def apply_incident_resolution(
             days = 3650
         elif resolution == "suspend":
             days = _escalation_days(session, incident.respondent_id, incident.id)
-        elif added_strike and prof.strikes >= settings.safety_strikes_to_suspend:
+        elif allow_automatic_suspension and added_strike and prof.strikes >= settings.safety_strikes_to_suspend:
             days = _escalation_days(session, incident.respondent_id, incident.id)
     if days and days > 0 and not gone:
         prof.suspended_until = now + timedelta(days=days)

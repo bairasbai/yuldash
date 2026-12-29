@@ -4,6 +4,7 @@ import { apiCommand, apiGet, apiPost } from "./client";
 import type { TripPassOwner } from "../utils/tripPass";
 import { cancelRide as cancelDriverRide } from "./driver";
 
+import type { ChildRestraintCount } from "./bookings";
 import type { DriverPayMethod } from "./driverPaySettings";
 
 export type RideCategory =
@@ -47,6 +48,7 @@ export interface Ride {
   women_only?: boolean;
   baggage?: boolean;
   child_seat?: boolean;
+  child_restraint_stock?: ChildRestraintCount | null;
   pets_allowed?: boolean;
   quiet?: boolean; // тихая поездка: без лишних разговоров и громкой музыки
   air_conditioner?: boolean; // кондиционер в салоне
@@ -161,6 +163,18 @@ export function fetchRide(id: number, signal?: AbortSignal): Promise<Ride> {
   const bookingClockStartMs = performance.now();
   return apiGet<Ride>(`/rides/${id}`, { signal, cache: "no-store" }).then(ride =>
     typeof ride.requires_manual_confirmation === "boolean" ? { ...ride, bookingClockStartMs } : ride);
+}
+
+export function updateChildRestraintStock(
+  rideId: number, owner: TripPassOwner, stock: ChildRestraintCount, expectedTermsVersion: number, signal: AbortSignal,
+) {
+  return apiCommand<{ terms_version: number; stock: ChildRestraintCount }>(`/rides/${rideId}/child-restraint-stock`, owner, {
+    method: "POST", body: JSON.stringify({ stock, expected_terms_version: expectedTermsVersion }), signal,
+  });
+}
+
+export function fetchOwnedChildRestraintRide(rideId: number, owner: TripPassOwner, signal: AbortSignal) {
+  return apiCommand<Ride>(`/rides/${rideId}`, owner, { method: "GET", signal });
 }
 
 // ================================================================

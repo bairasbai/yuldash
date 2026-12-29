@@ -59,6 +59,7 @@ internal fun detourCaseResolutionLabel(resolution: String): String = when (resol
 
 @Composable
 internal fun incidentTypeLabel(key: String): String = when (key) {
+    CHILD_RESTRAINT_INCIDENT_TYPE -> childRestraintIncidentLabel()
     DRIVER_DISRUPTION_TYPE -> appText("Поздняя отмена водителем", "Йөрөтөүсе һуңлап кире алған")
     AGREED_DETOUR_INCIDENT_TYPE -> appText("Проверка согласованного заезда", "Килешелгән өҫтәмә инеүҙе тикшереү")
     else -> (incidentTypesRide + incidentTypesParcel + overbookingIncident).firstOrNull { it.key == key }

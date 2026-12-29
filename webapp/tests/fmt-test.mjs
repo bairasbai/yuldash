@@ -38,10 +38,11 @@ for (const lang of ["ru", "ba"]) {
     exportName: "RespondSheet",
     real: ["/featureRules", "/utils/format"],
     mocks: {
+      "/RequestChildRestraint": "export const useRestraintOfferCapability=()=>({state:'off'});export const RestraintOfferStatus='RestraintOfferStatus';",
       "/i18n/lang": langMock(lang),
       "/features": "export const getFeatures = () => ({ ready: true, rides: true }); export const useFeatures = getFeatures;",
       "/api/client": 'export class ApiError extends Error {} export const API_BASE = ""; export const getSessionGeneration = () => "driver"; export const isAccountSession = () => true;',
-      "/api/requests": `export const fetchRequestsFeed = () => {}, fetchMyResponses = () => {}, withdrawResponse = () => {};
+      "/api/requests": `export const fetchChildRestraintOffer=()=>{};export const fetchRequestsFeed = () => {}, fetchMyResponses = () => {}, withdrawResponse = () => {};
         export const respondToRequest = async (_, amount) => { globalThis.__priceInputFixture.replies.push(amount); return { id: 82 }; };`,
       "/useSheetExit": "export const useSheetExit = () => ({ leaving: false, portal: value => value, dialogProps: {}, close() {} });",
     },

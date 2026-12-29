@@ -3,7 +3,7 @@ package com.yuldash.app
 // Чат такси-заказа (B7b-1): живой WebSocket (/ws/instant/{id}/chat) + REST-история/фолбэк.
 // Переиспользует чистую ленту ChatContent (RidesRequestsChatScreens) — та же механика, что
 // в чате брони: оптимистичная отправка, авто-реконнект, честные состояния загрузки/ошибки.
-// После done/отмены заказа сервер держит чат read-only — показываем спокойный баннер.
+// После завершения пишут только участники с действующим сроком поиска забытой вещи.
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -29,7 +29,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,17 +45,46 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.ChatSocket
+import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.serverDeadlineMs
 import com.yuldash.app.data.MessageDto
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+internal data class TaxiChatAccess(
+    val role: String, val driverId: Int?, val assignment: Int, val active: Boolean, val untilMs: Long?,
+) {
+    fun writable(now: Long) = driverId != null && (active || (untilMs != null && now < untilMs))
+}
+
+internal fun InstantOrderDto.chatAccess(target: Int, user: Int): TaxiChatAccess? {
+    if (user <= 0 || id != target || reassigns < 0 || (!isActive && status != "done" && status != "cancelled")) return null
+    when (role) {
+        "driver" -> if (driverId != user) return null
+        "passenger" -> if (passengerId != null && passengerId != user) return null
+        else -> return null
+    }
+    return TaxiChatAccess(role, driverId, reassigns, isActive,
+        if (status == "done") serverDeadlineMs(lostItemUntil) else null)
+}
+
 @Composable
 internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
+    val owner = remember { ApiClient.queueSessionGeneration() }
+    val session by ApiClient.sessionChanges.collectAsState()
+    if (session != owner || !ApiClient.isCurrentSession(owner)) return
+    key(owner, orderId) { TaxiOrderChat(orderId, owner, onBack) }
+}
+
+@Composable
+private fun TaxiOrderChat(orderId: Int, owner: Long, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val myId = remember { ApiClient.myUserId() ?: -1 }
+    fun current() = scope.isActive && ApiClient.isCurrentSession(owner)
 
     var messages by remember(orderId) { mutableStateOf<List<MessageDto>>(emptyList()) }
     var input by remember(orderId) { mutableStateOf("") }
@@ -63,47 +94,121 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
     var historyTick by remember(orderId) { mutableStateOf(0) }
     var wsConnected by remember(orderId) { mutableStateOf(false) }
     var tempSeq by remember(orderId) { mutableStateOf(-2) }
-    // Роль/статус заказа: заголовок («с водителем»/«с пассажиром») + read-only после завершения.
-    var role by remember(orderId) { mutableStateOf("") }
-    var orderStatus by remember(orderId) { mutableStateOf("") }
-    val readOnly = orderStatus == "done" || orderStatus == "cancelled" || orderStatus == "expired"
+    var access by remember { mutableStateOf<TaxiChatAccess?>(null) }
+    var verified by remember { mutableStateOf(false) }
+    var revision by remember { mutableStateOf(0) }
+    val capturedRevision = revision
+    var orderRead by remember { mutableStateOf(0) }
+    var historyRead by remember { mutableStateOf(0) }
+    val grant = access
+    val role = grant?.role
+    var expired by remember(grant) { mutableStateOf(false) }
+    fun maySend() = current() && verified && !expired && revision == capturedRevision &&
+        grant != null && access === grant && grant.writable(System.currentTimeMillis())
+    LaunchedEffect(grant) {
+        val until = grant?.untilMs ?: return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (until > now) delay(until - now)
+        if (access === grant) {
+            expired = true
+            messages = messages.filter { it.id > 0 }
+            input = ""
+        }
+    }
+    val readOnly = !maySend()
 
     val sendFailMsg = appText("Сообщение не отправлено. Повтори.", "Хәбәр ебәрелмәне. Ҡабатла.")
     val tooFastMsg = appText("Слишком быстро. Подожди минуту и продолжи.",
                              "Артыҡ тиҙ. Бер минут көт тә дауам ит.")
 
-    // История + статус заказа (REST). Повтор — по кнопке «Повторить» (historyTick).
-    LaunchedEffect(orderId, historyTick) {
-        historyLoading = true
-        historyError = false
-        ApiClient.getInstantOrder(orderId).onSuccess { role = it.role; orderStatus = it.status }
-        ApiClient.getOrderMessages(orderId)
-            .onSuccess { messages = it }
-            .onFailure { historyError = true }
+    fun deny() {
+        orderRead++
+        revision++
+        access = null
+        verified = false
+        historyRead++
+        messages = emptyList()
+        input = ""
+        historyError = true
         historyLoading = false
     }
-    // Заказ мог завершиться, пока чат открыт → мягкий опрос статуса раз в ~15с (баннер read-only).
-    // В фоне цикл стоит (repeatOnLifecycle RESUMED), как остальные опросы приложения: свёрнутый
-    // чат дёргал сервер каждые 15 секунд и жёг батарею, хотя показывать результат было некому.
+
+    // Предотвращаем публикацию прежнего назначения и запоздавшего разрешения на запись.
+    suspend fun refreshOrder(): Boolean {
+        val read = ++orderRead
+        val result = ApiClient.getInstantOrder(orderId, owner, freshRead = true)
+        if (!current() || read != orderRead) return false
+        val next = result.getOrNull()?.chatAccess(orderId, myId)
+        if (next == null) {
+            val status = (result.exceptionOrNull() as? ApiException)?.status
+            if (result.isSuccess || status == 401 || status == 403 || status == 404) deny()
+            else {
+                revision++
+                historyRead++
+                verified = false
+                historyError = true
+                historyLoading = false
+            }
+            return false
+        }
+        val old = access
+        if (old != next) {
+            if (old == null || old.driverId != next.driverId || old.role != next.role || old.assignment != next.assignment) {
+                messages = emptyList()
+            } else messages = messages.filter { it.id > 0 }
+            historyRead++
+            input = ""
+            access = next
+        }
+        verified = true
+        return true
+    }
+
+    suspend fun loadHistory() {
+        val room = access ?: return
+        if (!current()) return
+        val read = ++historyRead
+        val result = ApiClient.getOrderMessages(orderId, owner)
+        if (!current() || read != historyRead || access !== room) return
+        if ((result.exceptionOrNull() as? ApiException)?.status in setOf(401, 403, 404)) {
+            deny()
+            return
+        }
+        result.onSuccess { messages = it }
+        historyError = result.isFailure
+        historyLoading = false
+    }
+
+    // На возврате в чат проверяем сразу. Даже после done вторая сторона может открыть окно связи.
     val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(orderId, lifecycleOwner) {
+    LaunchedEffect(orderId, lifecycleOwner, historyTick) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) {
-                delay(15_000)
-                ApiClient.getInstantOrder(orderId).onSuccess { role = it.role; orderStatus = it.status }
-                // expired — тоже конечный статус (чат уже read-only): дальше опрашивать нечего.
-                if (orderStatus == "done" || orderStatus == "cancelled" || orderStatus == "expired") break
+            try {
+                var first = true
+                while (isActive && current()) {
+                    val previous = access
+                    if (refreshOrder() && (first || previous !== access || !wsConnected || historyError)) loadHistory()
+                    first = false
+                    delay(15_000)
+                }
+            } finally {
+                verified = false
+                revision++
+                orderRead++
+                historyRead++
             }
         }
     }
 
     // Realtime: WS чата заказа. Эхо своего сообщения заменяет оптимистичное (как в чате брони).
-    val chatSocket = remember(orderId) {
+    val chatSocket = remember(grant, readOnly, capturedRevision) {
+        if (readOnly) return@remember null
         ChatSocket.forOrder(
-            orderId,
+            orderId, expectedGeneration = owner,
             onMessage = { inc ->
                 scope.launch {
-                    val optIdx = messages.indexOfFirst { it.id < 0 && it.senderId == myId && it.text == inc.text }
+                    if (!maySend()) return@launch
+                    val optIdx = messages.indexOfFirst { it.id < 0 && it.senderId == inc.senderId && it.text == inc.text }
                     val dto = MessageDto(inc.id, inc.text, inc.senderId, flag = inc.flag, fromAdmin = inc.fromAdmin)
                     messages = when {
                         optIdx >= 0 -> messages.toMutableList().also { it[optIdx] = dto }
@@ -112,12 +217,13 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
                     }
                 }
             },
-            onConnected = { wsConnected = it },
+            onConnected = { connected -> scope.launch { if (maySend()) wsConnected = connected } },
             // Сервер не принял сообщение (слишком быстрый поток). Убираем его с экрана и
             // возвращаем текст в поле ввода — иначе оно висело бы как отправленное, а на
             // самом деле не ушло никуда.
             onRejected = { tempId, _ ->
                 scope.launch {
+                    if (!maySend()) return@launch
                     val lost = messages.firstOrNull { it.id == tempId }
                     messages = messages.filter { it.id != tempId }
                     if (lost != null && input.isBlank()) input = lost.text
@@ -126,38 +232,52 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
             },
         )
     }
-    DisposableEffect(orderId) {
-        chatSocket.connect()
-        onDispose { chatSocket.close() }
-    }
-    // После реконнекта дотягиваем пропущенное по REST (живой приём стоял, пока сокет был мёртв).
-    var wasEverConnected by remember(orderId) { mutableStateOf(false) }
-    LaunchedEffect(wsConnected) {
-        if (wsConnected) {
-            if (wasEverConnected) ApiClient.getOrderMessages(orderId).onSuccess { messages = it }
-            wasEverConnected = true
+    DisposableEffect(chatSocket) {
+        chatSocket?.connect()
+        onDispose {
+            chatSocket?.close()
+            wsConnected = false
         }
+    }
+    LaunchedEffect(wsConnected) {
+        if (wsConnected && maySend()) loadHistory()
     }
 
     fun send() {
         val text = input.trim()
-        if (text.isEmpty() || sending || readOnly) return
-        val tempId = tempSeq
-        tempSeq -= 1
-        messages = messages + MessageDto(tempId, text, myId)   // оптимистично — сразу в ленту
-        input = ""
-        val viaWs = wsConnected && chatSocket.send(text, tempId)
-        if (viaWs) return   // эхо WS заменит оптимистичное настоящим
+        if (text.isEmpty() || sending || !maySend()) return
         sending = true
         scope.launch {
-            ApiClient.sendOrderMessage(orderId, text)
-                .onSuccess { ApiClient.getOrderMessages(orderId).onSuccess { messages = it } }
-                .onFailure {
-                    messages = messages.filter { it.id != tempId }   // честно: не ушло — не показываем
-                    input = text
-                    Toast.makeText(context, serverSaid(it, sendFailMsg), Toast.LENGTH_LONG).show()
+            try {
+                if (!refreshOrder() || !maySend()) return@launch
+                val tempId = tempSeq--
+                messages = messages + MessageDto(tempId, text, myId)
+                input = ""
+                if (wsConnected && chatSocket?.send(text, tempId, canSend = ::maySend) == true) return@launch
+                if (!maySend()) {
+                    messages = messages.filter { it.id != tempId }
+                    return@launch
                 }
-            sending = false
+                val result = ApiClient.sendOrderMessage(orderId, text, owner, ::maySend)
+                if (!current() || access !== grant || revision != capturedRevision) return@launch
+                val error = result.exceptionOrNull()
+                if (error == null) loadHistory()
+                else {
+                    messages = messages.filter { it.id != tempId }
+                    if ((error as? ApiException)?.status in setOf(401, 403, 404)) deny()
+                    else {
+                        if (maySend()) input = text
+                        if ((error as? ApiException)?.status == 409) {
+                            verified = false
+                            revision++
+                            orderRead++
+                        }
+                        Toast.makeText(context, serverSaid(error, sendFailMsg), Toast.LENGTH_LONG).show()
+                    }
+                }
+            } finally {
+                sending = false
+            }
         }
     }
 
@@ -188,7 +308,7 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
                 }
             }
             // Поездка завершена → чат только для чтения (сервер новые сообщения не примет).
-            AnimatedVisibility(visible = readOnly) {
+            AnimatedVisibility(visible = readOnly && !historyLoading && verified && grant != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                         .background(CanonSurface, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -218,7 +338,7 @@ internal fun InstantChatScreen(orderId: Int, onBack: () -> Unit) {
                     sending = sending || readOnly,   // read-only: поле «заморожено», отправка выключена
                     loading = historyLoading,
                     myId = myId,
-                    onInputChange = { input = it },
+                    onInputChange = { if (maySend()) input = it },
                     onSend = { send() },
                     modifier = Modifier.fillMaxSize(),
                 )

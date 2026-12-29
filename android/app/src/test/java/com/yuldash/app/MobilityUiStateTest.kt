@@ -83,8 +83,15 @@ class MobilityUiStateTest {
                 status = "expired",
                 scheduledAt = "2026-07-30T06:00:00Z",
                 waitUntil = "2026-07-30T06:20:00Z",
+                nowMs = java.time.Instant.parse("2026-07-30T06:10:00Z").toEpochMilli(),
             ),
         )
+        assertEquals(false, shouldShowActivatedScheduled(
+            status = "expired",
+            scheduledAt = "2026-07-30T06:00:00Z",
+            waitUntil = "2026-07-30T06:20:00Z",
+            nowMs = java.time.Instant.parse("2026-07-30T06:20:00Z").toEpochMilli(),
+        ))
     }
 
     @Test

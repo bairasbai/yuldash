@@ -63,7 +63,7 @@ class TaxiTripShareCallerTest : ShareHelpBoundaryHarness() {
     private val close get() = if (language == AppLanguage.Ru) "Закрыть" else "Ябыу"
     private val retry get() = if (language == AppLanguage.Ru) "Повторить" else "Ҡабатлау"
     private val title get() = if (language == AppLanguage.Ru) "Ссылка для близкого" else "Яҡын кеше өсөн һылтанма"
-    private fun row(id: Int) = """{"id":${410 + id},"order_id":$id,"contact_id":7,"token":"${tokens[id] ?: "stored-$id"}"}"""
+    private fun row(id: Int) = """{"id":${410 + id},"order_id":$id,"contact_id":7,"token":"${tokens[id] ?: "stored-$id"}","expires_at":"2099-01-01T00:00:00Z"}"""
     private fun response(body: String, code: Int = 200) = MockResponse().setHeader("Content-Type", "application/json").setResponseCode(code).setBody(body)
     override fun customResponse(request: RecordedRequest, path: String): MockResponse? {
         val match = Regex("/instant/orders/(\\d+)/(shares|share(?:/\\d+)?)").matchEntire(path) ?: return null

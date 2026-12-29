@@ -51,6 +51,9 @@ data class DriverBookingDto(
     val boardingAssistance: Boolean = false,
     val baggageSurchargeRequested: Boolean = false,
     val composition: Pair<Int, Int>? = null,
+    val childRestraintRefusalAvailable: Boolean = false,
+    val childRestraintMode: BookingChildRestraintMode? = null,
+    val driverChildRestraint: DriverChildRestraint? = null,
 )
 
 internal fun DriverBookingDto.observeBoardingUndo(nowElapsedMs: Long, previous: DriverBookingDto?): DriverBookingDto {
@@ -92,6 +95,9 @@ internal fun parseDriverBookingDto(o: JSONObject, startedElapsedMs: Long? = null
         passengerRating = if (o.isNull("passenger_rating")) null else o.optDouble("passenger_rating"),
         route = o.optString("route"),
         status = status,
+        childRestraintMode = readBookingChildRestraint(o, status),
+        driverChildRestraint = readDriverChildRestraint(o, status, "driver"),
+        childRestraintRefusalAvailable = o.opt("child_restraint_refusal_available") == true,
         manualRequestExpiresAt = o.optNullableString("manual_request_expires_at"),
         largeBaggage = o.optBoolean("large_baggage"),
         routeDetour = o.optBoolean("route_detour"),

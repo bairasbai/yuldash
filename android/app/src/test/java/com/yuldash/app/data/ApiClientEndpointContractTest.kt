@@ -147,6 +147,32 @@ class ApiClientEndpointContractTest {
         assertEquals("PUT", requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).method)
     }
 
+    @Test
+    fun controlCallReviewSendsTheRevisionSeenInTheAdminQueue() = runBlocking {
+        server.enqueue(MockResponse().setBody("""[{"id":47,"type":"control_call_review","control_call_review_revision":3}]"""))
+        val review = ApiClient.adminIncidents("under_review").getOrThrow().single()
+        assertEquals(3, review.controlCallReviewRevision)
+        val queue = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("/admin/incidents?status=under_review", queue.path)
+
+        server.enqueue(MockResponse().setResponseCode(409).setBody("""{"detail":{"code":"control_call_review_revision_changed"}}"""))
+        val result = ApiClient.adminResolveIncident(
+            review.id, "boarded", "none", "Проверили обстоятельства.",
+            expectedControlCallReviewRevision = review.controlCallReviewRevision,
+        )
+        assertEquals(409, (result.exceptionOrNull() as ApiException).status)
+        val decision = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("POST", decision.method)
+        assertEquals("/admin/incidents/47/resolve", decision.path)
+        val body = JSONObject(decision.body.readUtf8())
+        assertEquals(3, body.getInt("expected_control_call_review_revision"))
+        assertEquals("none", body.getString("fault"))
+        assertEquals("boarded", body.getString("resolution"))
+        assertEquals(false, body.getBoolean("strike"))
+        assertEquals(0, body.getInt("compensation_kop"))
+        assertEquals(2, server.requestCount)
+    }
+
     /**
      * Строка таблицы: как зовут ручку, куда она должна пойти и как её вызвать.
      *
@@ -163,6 +189,7 @@ class ApiClientEndpointContractTest {
         val path: String,
         val okBody: String? = null,
         val strictEmptyReason: String? = null,
+        val recoveryStatusOn500: Int? = null,
         val call: suspend () -> Any?,
     )
 
@@ -346,7 +373,9 @@ class ApiClientEndpointContractTest {
         Ep("winterCheck", "POST", "/bookings/1/winter-check") { ApiClient.winterCheck(bookingId = 1) },
         Ep("winterCheckOk", "POST", "/bookings/1/winter-check/ok") { ApiClient.winterCheckOk(bookingId = 1) },
         Ep("getMyRestrictions", "GET", "/me/restrictions") { ApiClient.getMyRestrictions() },
-        Ep("rateInstantOrder", "POST", "/instant/orders/1/rate") { ApiClient.rateInstantOrder(orderId = 1, stars = 1) },
+        Ep("rateInstantOrder", "POST", "/instant/orders/1/rate", recoveryStatusOn500 = 503) {
+            ApiClient.rateInstantOrder(orderId = 1, stars = 1, expectedRole = "passenger")
+        },
         Ep("matchRides", "GET", "/match/rides") { ApiClient.matchRides(requestId = 1) },
         Ep("getMyResponses", "GET", "/responses/mine") { ApiClient.getMyResponses() },
         Ep("counterOffer", "POST", "/responses/1/counter") { ApiClient.counterOffer(responseId = 1, price = 1) },
@@ -412,9 +441,15 @@ class ApiClientEndpointContractTest {
         Ep("instantAccept", "POST", "/instant/orders/1/accept",
             okBody = """{"id":1,"role":"driver","status":"accepted"}""",
             strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantAccept(id = 1) },
-        Ep("instantArrived", "POST", "/instant/orders/1/arrived") { ApiClient.instantArrived(id = 1) },
-        Ep("instantOnboard", "POST", "/instant/orders/1/onboard") { ApiClient.instantOnboard(id = 1) },
-        Ep("instantDone", "POST", "/instant/orders/1/done") { ApiClient.instantDone(id = 1) },
+        Ep("instantArrived", "POST", "/instant/orders/1/arrived",
+            okBody = """{"id":1,"role":"driver","status":"arriving"}""",
+            strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantArrived(id = 1) },
+        Ep("instantOnboard", "POST", "/instant/orders/1/onboard",
+            okBody = """{"id":1,"role":"driver","status":"onboard"}""",
+            strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantOnboard(id = 1) },
+        Ep("instantDone", "POST", "/instant/orders/1/done",
+            okBody = """{"id":1,"role":"driver","status":"done"}""",
+            strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantDone(id = 1) },
         Ep("setInstantStop", "PUT", "/instant/orders/1/stop",
             okBody = """{"ok":true,"standing":true,"order":{"id":1,"driver_id":11,"status":"onboard","standing":true,"stop_revision":3}}""",
             strictEmptyReason = "Без заказа с ревизией остановку нельзя считать обновлённой",
@@ -512,8 +547,16 @@ class ApiClientEndpointContractTest {
             strictEmptyReason = "квитанция без точной брони, поездки и роли не подтверждает собственную историю") {
             ApiClient.getTripReceipt(bookingId = 1) },
         Ep("instantRoadsideHelp", "POST", "/instant/orders/1/stuck") { ApiClient.instantRoadsideHelp(orderId = 1, lat = null, lng = null) },
-        Ep("waitForDriver", "POST", "/instant/orders/1/wait") { ApiClient.waitForDriver(orderId = 1) },
-        Ep("getInstantReceipt", "GET", "/instant/orders/1/receipt") { ApiClient.getInstantReceipt(orderId = 1) },
+        Ep(
+            "waitForDriver", "POST", "/instant/orders/1/wait",
+            okBody = """{"ok":true,"wait_until":"2099-01-01T12:00:00","wait_minutes":3,"order":{"id":1,"role":"passenger","status":"expired"}}""",
+            strictEmptyReason = "Без срока ожидания нельзя подтвердить постановку в очередь",
+        ) { ApiClient.waitForDriver(orderId = 1) },
+        Ep(
+            "getInstantReceipt", "GET", "/instant/orders/1/receipt",
+            okBody = """{"order_id":1,"role":"passenger","amount_kop":35050}""",
+            strictEmptyReason = "Без суммы чека нельзя показывать итог или делиться чеком",
+        ) { ApiClient.getInstantReceipt(orderId = 1) },
         Ep("instantCashReceived", "POST", "/instant/orders/1/cash-received") { ApiClient.instantCashReceived(orderId = 1) },
         Ep("instantLostItem", "POST", "/instant/orders/1/lost-item") { ApiClient.instantLostItem(orderId = 1) },
         Ep("getInstantTipInfo", "GET", "/instant/orders/1/tip") { ApiClient.getInstantTipInfo(orderId = 1) },
@@ -577,6 +620,7 @@ class ApiClientEndpointContractTest {
         val bad = mutableListOf<String>()
         for (ep in endpoints()) {
             server.enqueue(MockResponse().setResponseCode(500).setBody("""{"detail":"boom"}"""))
+            ep.recoveryStatusOn500?.let { status -> server.enqueue(MockResponse().setResponseCode(status)) }
             val res = runCatching { ep.call() }
             drain()
             val r = res.getOrNull()

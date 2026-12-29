@@ -1,11 +1,13 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.StateRestorationTester
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -13,13 +15,16 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onParent
 import androidx.compose.ui.test.v2.runComposeUiTest
 import com.yuldash.app.data.InstantOrderDto
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -80,7 +85,7 @@ class AuditDelta02RestorationTest {
         restoration.setContent {
             CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
                 TaxiPassengerCompletedScreen(
-                    order = order("passenger"),
+                    order = order("passenger", canRate = true),
                     onClose = {},
                     onNewOrder = {},
                     onOpenReceipt = {},
@@ -102,6 +107,128 @@ class AuditDelta02RestorationTest {
         restoration.emulateSaveAndRestore()
 
         onNodeWithText("Отправить оценку").assertIsEnabled()
+    }
+
+    @Test
+    fun `late rating completion is ignored after the screen loses ownership`() = runComposeUiTest {
+        val ownsScreen = AtomicBoolean(true)
+        val reachedTransport = AtomicInteger(0)
+        val reply = CompletableDeferred<Unit>()
+        setContent {
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalTaxiCompletionActive provides { ownsScreen.get() },
+            ) {
+                TaxiPassengerCompletedScreen(
+                    order = order("passenger", canRate = true),
+                    onClose = {}, onNewOrder = {}, onOpenReceipt = {}, onOpenChat = {},
+                    rateOrder = { _, _, _ ->
+                        reachedTransport.incrementAndGet()
+                        reply.await()
+                        Result.success(Unit)
+                    },
+                )
+            }
+        }
+        onNodeWithContentDescription("5 звёзд", useUnmergedTree = true)
+            .onParent().performClick()
+        onNodeWithText("Отправить оценку").performScrollTo().assertIsDisplayed().performClick()
+        waitForStart(reachedTransport)
+        runOnIdle {
+            ownsScreen.set(false)
+            reply.complete(Unit)
+        }
+        awaitIdle()
+        onNodeWithText("Спасибо за оценку").assertDoesNotExist()
+    }
+
+    @Test
+    fun `late lost item response cannot open chat after switching the Home tab`() = runComposeUiTest {
+        val ownsMapTab = AtomicBoolean(true)
+        val requests = AtomicInteger(0)
+        val opened = AtomicInteger(0)
+        val reply = CompletableDeferred<Unit>()
+        setContent {
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalHomeTabActionGate provides HomeTabActionGate(accepts = { ownsMapTab.get() }),
+            ) {
+                TaxiPassengerCompletedScreen(
+                    order = order("passenger"),
+                    onClose = {}, onNewOrder = {}, onOpenReceipt = {},
+                    onOpenChat = { opened.incrementAndGet() },
+                    openLostItem = {
+                        requests.incrementAndGet()
+                        reply.await()
+                        Result.success(Unit)
+                    },
+                )
+            }
+        }
+        onNodeWithText("Забыл вещь?").performScrollTo().performClick()
+        waitForStart(requests)
+        runOnIdle {
+            ownsMapTab.set(false)
+            reply.complete(Unit)
+        }
+        awaitIdle()
+        assertEquals(0, opened.get())
+    }
+
+    @Test
+    fun `fast return from receipt leaves the retained completion screen usable`() = runComposeUiTest {
+        val visible = AtomicBoolean(true)
+        val openings = AtomicInteger(0)
+        setContent {
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalTaxiCompletionActive provides { visible.get() },
+            ) {
+                TaxiPassengerCompletedScreen(
+                    order = order("passenger"),
+                    onClose = {}, onNewOrder = {}, onOpenChat = {},
+                    onOpenReceipt = { openings.incrementAndGet(); visible.set(false) },
+                )
+            }
+        }
+        onNodeWithText("Чек и детали").performScrollTo().performClick()
+        runOnIdle { visible.set(true) }
+        onNodeWithText("Чек и детали").performClick()
+
+        assertEquals(2, openings.get())
+    }
+
+    @Test
+    fun `returning to a new Home tab selection does not publish a previous lost item response`() = runComposeUiTest {
+        val selection = mutableIntStateOf(0)
+        val requests = AtomicInteger(0)
+        val opened = AtomicInteger(0)
+        val reply = CompletableDeferred<Unit>()
+        setContent {
+            val shown = selection.intValue
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalHomeTabActionGate provides HomeTabActionGate(accepts = { selection.intValue == shown }),
+            ) {
+                TaxiPassengerCompletedScreen(
+                    order = order("passenger"),
+                    onClose = {}, onNewOrder = {}, onOpenReceipt = {},
+                    onOpenChat = { opened.incrementAndGet() },
+                    openLostItem = {
+                        requests.incrementAndGet()
+                        reply.await()
+                        Result.success(Unit)
+                    },
+                )
+            }
+        }
+        onNodeWithText("Забыл вещь?").performScrollTo().performClick()
+        waitForStart(requests)
+        runOnIdle { selection.intValue++ }
+        awaitIdle()
+        runOnIdle { reply.complete(Unit) }
+        awaitIdle()
+        assertEquals(0, opened.get())
     }
 
     @Test

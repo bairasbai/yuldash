@@ -7,15 +7,22 @@ import android.location.LocationManager
 import android.os.Looper
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import okhttp3.mockwebserver.*
+import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -40,12 +47,24 @@ class TaxiDriverJourneyTest {
     private val openedOrder = mutableStateOf<Int?>(null)
     private val online = mutableStateOf(true)
     @Volatile private var offerReply: (() -> MockResponse)? = null
+    @Volatile private var declineReply: (() -> MockResponse)? = null
+    private val declines = CopyOnWriteArrayList<JSONObject>()
     @Volatile private var presenceReply: (() -> MockResponse)? = null
     @Volatile private var presenceCode = 200
     private val writes = CopyOnWriteArrayList<String>()
     private val reads = CopyOnWriteArrayList<String>()
-    private var returnedToLine = 0
+    @Volatile private var detailReply: (() -> MockResponse)? = null
+    @Volatile private var destinationReply: (() -> MockResponse)? = null
+    @Volatile private var cancelReply: (() -> MockResponse)? = null
+    @Volatile private var returnedToLine = 0
     private var rejectFirst = false
+    private val driverToken = "header.eyJzdWIiOiI5In0.signature"
+    @Volatile private var loseAccept = false
+    @Volatile private var assignmentCode = 200
+    @Volatile private var assignmentId = 71
+    @Volatile private var delayedAccept = false
+    @Volatile private var malformedAccept = false
+    @Volatile private var savedAtAccept: Int? = null
     private var pickupPending = false
     @Volatile private var status = "offered"
     private val expiry = Instant.now().plusSeconds(600).toString()
@@ -53,7 +72,7 @@ class TaxiDriverJourneyTest {
     @Before fun setup() {
         ApiClient.resetForTest()
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
-        ApiClient.saveToken("local-driver-journey")
+        ApiClient.saveToken(driverToken)
         LocationPrefs.lastLat = null
         LocationPrefs.lastLng = null
         LocationPrefs.sharingEnabled = false
@@ -69,15 +88,42 @@ class TaxiDriverJourneyTest {
                             ?: json("""{"offer":${if (status == "offered") order() else "null"},"blocked":""}""")
                         path == "/instant/presence" -> presenceReply?.invoke() ?: json("""{"ok":true}""", presenceCode)
                         path == "/instant/demand" -> json("""{"zones":[]}""")
-                        path == "/instant/orders/71" -> json(order())
-                        request.method == "POST" && path in listOf("/instant/orders/71/accept", "/instant/orders/71/arrived", "/instant/orders/71/onboard", "/instant/orders/71/done") -> {
-                            assertEquals("Bearer local-driver-journey", request.getHeader("Authorization"))
+                        path == "/instant/orders/71" -> detailReply?.invoke() ?: json(order())
+                        request.method == "POST" && path == "/instant/orders/71/destination/ack" -> {
+                            assertEquals("Bearer $driverToken", request.getHeader("Authorization"))
+                            assertEquals(1, JSONObject(request.body.readUtf8()).getInt("destination_changes"))
+                            writes.add("destination/ack")
+                            checkNotNull(destinationReply).invoke()
+                        }
+                        request.method == "POST" && path in listOf("/instant/orders/71/decline", "/instant/orders/71/decline-reason") -> {
+                            declines.add(JSONObject(request.body.readUtf8()))
                             writes.add(path.substringAfterLast('/'))
-                            if (rejectFirst && writes.size == 1) return json("""{"detail":"Тестовый отказ принятия"}""", 503)
+                            if (path.endsWith("/decline")) declineReply?.invoke() ?: json(released)
+                            else json("""{"recorded":true}""")
+                        }
+                        request.method == "POST" && path == "/instant/orders/71/cancel" -> {
+                            assertEquals("Bearer $driverToken", request.getHeader("Authorization"))
+                            writes.add(org.json.JSONObject(request.body.readUtf8()).getString("reason"))
+                            cancelReply?.invoke() ?: json("{}", 409)
+                        }
+                        path == "/instant/driver/assignment" ->
+                            json("""{"order_id":${if (status == "accepted") assignmentId.toString() else "null"}}""", assignmentCode)
+                        request.method == "POST" && path in listOf("/instant/orders/71/accept", "/instant/orders/71/arrived", "/instant/orders/71/onboard", "/instant/orders/71/done") -> {
+                            assertEquals("Bearer $driverToken", request.getHeader("Authorization"))
+                            writes.add(path.substringAfterLast('/'))
+                            if (rejectFirst && writes.size == 1) return json(
+                                """{"detail":{"ru":"Тестовый отказ принятия","ba":"Һынау","code":"pickup_position_unavailable"}}""", 503)
                             val action = writes.last()
+                            if (action == "accept") {
+                                savedAtAccept = ApiClient.recoverableTaxiDriverOrder(ApiClient.queueSessionGeneration())
+                                if (delayedAccept) return json("{}", 503)
+                            }
                             val expected = mapOf("accept" to "offered", "arrived" to "accepted", "onboard" to "arriving", "done" to "onboard")
                             if (status != expected.getValue(action)) return json("{}", 409)
                             status = mapOf("accept" to "accepted", "arrived" to "arriving", "onboard" to "onboard", "done" to "done").getValue(action)
+                            if (loseAccept && action == "accept") return MockResponse().setSocketPolicy(
+                                okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                            if (malformedAccept && action == "accept") return json("""{"id":71}""")
                             json(order())
                         }
                         else -> json("{}", 404)
@@ -96,7 +142,409 @@ class TaxiDriverJourneyTest {
         ApiClient.logout()
         ApiClient.resetForTest()
         ApiClient.testTimeoutMs = null
+        ApiClient.testRetryTimeoutMs = null
         server.shutdown()
+    }
+
+    @Test fun unverifiedSuccessAndConflictingDetailKeepManualCheckAfterReentry() {
+        malformedAccept = true
+        detailReply = { json("{}", 403) }
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Принять").performClick()
+        waitForText("Повторить")
+        compose.onNodeWithText("Назад").performClick()
+        waitForText("Открыть поездку")
+        compose.runOnIdle { mounted.value = false }
+        compose.waitForIdle()
+        detailReply = null
+        compose.runOnIdle { mounted.value = true }
+        waitForText("Открыть поездку")
+        compose.runOnIdle { assertNull(openedOrder.value) }
+        compose.onNodeWithText("Открыть поездку").performClick()
+        waitForText("Я на месте")
+        assertEquals(2, reads.count { it == "/instant/driver/assignment" })
+        assertEquals(listOf("accept"), writes.toList())
+    }
+
+    @Test fun lostAcceptReplyOnlyRetriesAssignmentRead() {
+        loseAccept = true
+        assignmentCode = 503
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Принять").performClick()
+        waitForText("Повторить")
+        compose.onNodeWithText("Принять").assertDoesNotExist()
+        assertEquals("accepted", status)
+        assertEquals(1, reads.count { it == "/instant/driver/assignment" })
+        assignmentCode = 200
+        compose.onNodeWithText("Повторить").performClick()
+        waitForText("Я на месте")
+        compose.runOnIdle { assertEquals(71, openedOrder.value) }
+        assertEquals(2, reads.count { it == "/instant/driver/assignment" })
+        assertTrue(reads.contains("/instant/orders/71"))
+        assertEquals(listOf("accept"), writes.toList())
+    }
+
+    @Test fun lostAcceptReplyKeepsRetryAboveZoneSheet() {
+        loseAccept = true
+        assignmentCode = 503
+        mount(zoneSheetOpen = true)
+        val draft = "Баймак"
+        compose.onNode(hasSetTextAction()).performTextInput(draft)
+        val inDialog = hasAnyAncestor(isDialog())
+
+        waitForText("Принять")
+        compose.onNode(hasText("Принять") and inDialog).assertIsDisplayed().performClick()
+        waitForText("Повторить")
+        compose.onNode(hasText("Повторить") and inDialog).assertIsDisplayed().performClick()
+        waitForText("Повторить")
+        assertEquals(2, reads.count { it == "/instant/driver/assignment" })
+        compose.onNode(hasText("Назад") and inDialog).performClick()
+
+        waitForText("Открыть поездку")
+        compose.onNodeWithText(draft).assertExists()
+        assignmentCode = 200
+        compose.onNode(hasText("Открыть поездку") and inDialog).assertIsDisplayed().performClick()
+        waitForText("Я на месте")
+        compose.runOnIdle { assertEquals(71, openedOrder.value) }
+        assertEquals(3, reads.count { it == "/instant/driver/assignment" })
+        assertEquals(listOf("accept"), writes.toList())
+    }
+
+    @Test fun earlyEmptyAssignmentPreservesHintForLateAcceptanceOnColdRead() {
+        delayedAccept = true
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Принять").performClick()
+        waitForText("Повторить")
+        compose.runOnIdle { mounted.value = false }
+        assertEquals(71, savedAtAccept)
+        val generation = ApiClient.queueSessionGeneration()
+        assertEquals(71, ApiClient.recoverableTaxiDriverOrder(generation))
+        kotlinx.coroutines.runBlocking {
+            val pending = readColdTaxi(generation, 9, embeddedTaxi = true)
+            assertNull(pending.destination)
+            assertTrue(pending.retry)
+            status = "accepted"
+            assertEquals(ColdTaxiDestination(Screen.InstantDriverTrip, 71),
+                readColdTaxi(generation, 9, embeddedTaxi = true).destination)
+        }
+        assertEquals(listOf("accept"), writes.toList())
+    }
+
+    @Test fun lostAcceptNeverOpensAnotherOfferOrAnotherDriver() {
+        loseAccept = true
+        assignmentId = 72
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Принять").performClick()
+        waitForText("Повторить")
+        assertFalse(reads.contains("/instant/orders/72"))
+        assignmentId = 71
+        detailReply = { json(order().replace("\"driver_id\":9", "\"driver_id\":10")) }
+        compose.onNodeWithText("Повторить").performClick()
+        advanceUntil { reads.contains("/instant/orders/71") }
+        waitForText("Повторить")
+        compose.runOnIdle { assertNull(openedOrder.value) }
+        compose.onNodeWithText("Принять").assertDoesNotExist()
+        assertEquals(listOf("accept"), writes.toList())
+    }
+
+    @Test fun missingAssignmentApiRecoversSavedOfferByVerifiedDetail() {
+        loseAccept = true
+        assignmentCode = 404
+        mount()
+        waitForText("Принять")
+        compose.onNodeWithText("Принять").performClick()
+        waitForText("Я на месте")
+        compose.runOnIdle { assertEquals(71, openedOrder.value) }
+        assertEquals(1, reads.count { it == "/instant/driver/assignment" })
+        assertTrue(reads.count { it == "/instant/orders/71" } >= 2)
+        assertEquals(listOf("accept"), writes.toList())
+    }
+
+    @Test fun detailForAnotherOrderCannotExposeActions() =
+        rejectDetail { it.replace("\"id\":71", "\"id\":72") }
+
+    @Test fun detailForAnotherDriverCannotExposeActions() =
+        rejectDetail { it.replace("\"driver_id\":9", "\"driver_id\":10") }
+
+    @Test fun passengerDetailCannotExposeDriverActions() =
+        rejectDetail { it.replace("\"role\":\"driver\"", "\"role\":\"passenger\"") }
+
+    private fun rejectDetail(change: (String) -> String) {
+        status = "accepted"
+        openedOrder.value = 71
+        detailReply = { json(change(order())) }
+        mount()
+        waitForText("Повторить")
+        compose.onNodeWithText("Я на месте").assertDoesNotExist()
+        detailReply = null
+        compose.onNodeWithText("Повторить").performClick()
+        waitForText("Я на месте")
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun wrongOwnerDuringPollingRemovesPreviouslyAvailableAction() {
+        status = "accepted"
+        openedOrder.value = 71
+        mount()
+        waitForText("Я на месте")
+        detailReply = { json(order().replace("\"driver_id\":9", "\"driver_id\":10")) }
+        advanceUntil { reads.count { it == "/instant/orders/71" } >= 2 }
+        waitForText("Повторить")
+        compose.onNodeWithText("Я на месте").assertDoesNotExist()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun timeoutAllowsManualDetailRetry() = retryDetail(408)
+    @Test fun rateLimitAllowsManualDetailRetry() = retryDetail(429)
+
+    private fun retryDetail(code: Int) {
+        status = "accepted"
+        openedOrder.value = 71
+        detailReply = { json("{}", code) }
+        mount()
+        waitForText("Повторить")
+        compose.onNodeWithText("Заказ не найден").assertDoesNotExist()
+        assertEquals(1, reads.count { it == "/instant/orders/71" })
+        detailReply = null
+        compose.onNodeWithText("Повторить").performClick()
+        waitForText("Я на месте")
+        assertEquals(2, reads.count { it == "/instant/orders/71" })
+        assertTrue(writes.isEmpty())
+    }
+
+    private fun cancelTrip(reply: () -> MockResponse) {
+        status = "accepted"
+        openedOrder.value = 71
+        cancelReply = reply
+        mount()
+        waitForText("Я на месте")
+        compose.onNodeWithText("Отменить заказ").performScrollTo().performClick()
+        compose.onNodeWithText("Отменить поездку").assertIsEnabled().performClick()
+    }
+
+    private val released = """{"id":71,"role":"driver","status":"cancelled","driver_released":true,"from_text":"","to_text":""}"""
+
+    @Test fun driverCancelConfirmedReturnsToLineWithoutSecondRequest() {
+        cancelTrip { json(released) }
+        advanceUntil { returnedToLine == 1 }
+        compose.onNodeWithText("Я на месте").assertDoesNotExist()
+        assertFalse("/instant/driver/assignment" in reads)
+        assertEquals(listOf("driver_cancel"), writes.toList())
+    }
+
+    @Test fun driverCancelLostReplyKeepsTripUntilReleaseConfirmed() {
+        ApiClient.testTimeoutMs = null
+        ApiClient.testRetryTimeoutMs = 1000
+        assignmentCode = 503
+        cancelTrip {
+            status = "expired"
+            detailReply = { json("{}", 403) }
+            MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        }
+        advanceUntil { "/instant/driver/assignment" in reads }
+        compose.onNodeWithText("Я на месте").assertExists()
+        compose.onNodeWithText("Отменить заказ").assertIsNotEnabled()
+        assertEquals(0, returnedToLine)
+        assignmentCode = 200
+        advanceUntil { returnedToLine == 1 }
+        assertTrue(reads.count { it == "/instant/orders/71" } >= 2)
+        compose.onNodeWithText("Я на месте").assertDoesNotExist()
+        assertEquals(listOf("driver_cancel"), writes.toList())
+    }
+
+    @Test fun driverCancelMalformedReleaseAndForbiddenDetailKeepCurrentAssignment() {
+        cancelTrip {
+            detailReply = { json("{}", 403) }
+            json(released.replace("cancelled", "accepted"))
+        }
+        advanceUntil { reads.count { it == "/instant/driver/assignment" } >= 2 }
+        compose.onNodeWithText("Я на месте").assertExists()
+        compose.onNodeWithText("Отменить заказ").assertIsNotEnabled()
+        assertEquals(0, returnedToLine)
+        detailReply = null
+        advanceUntil { compose.onAllNodes(hasText("Отменить заказ") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Я на месте").assertIsEnabled()
+        assertEquals(listOf("driver_cancel"), writes.toList())
+    }
+
+    @Test fun driverCancelNoShowDisplaysOwnFinalOrder() {
+        status = "arriving"
+        openedOrder.value = 71
+        detailReply = { json(order().dropLast(1) + ""","no_show_at":"2020-01-01T00:00:00"}""") }
+        cancelReply = {
+            status = "cancelled"
+            json(order().dropLast(1) + ""","no_show":true}""")
+        }
+        mount()
+        waitForText("Пассажир не вышел")
+        compose.onNodeWithText("Пассажир не вышел").performScrollTo().performClick()
+        compose.onNodeWithText("Да, не вышел").performClick()
+        waitForText("Вернуться на линию")
+        compose.onNodeWithText("Пассажир не вышел").assertExists()
+        compose.onNodeWithText("Заказ закрыт · Заказ № 71").assertExists()
+        assertEquals(0, returnedToLine)
+        compose.onNodeWithText("Вернуться на линию").performClick()
+        assertEquals(1, returnedToLine)
+        assertEquals(listOf("no_show"), writes.toList())
+    }
+
+    @Test fun driverCancelRejectsForeignOrIncompleteRelease() {
+        val generation = ApiClient.queueSessionGeneration()
+        for (invalid in listOf(
+            released.replace("71", "72"),
+            released.replace("driver\"", "passenger\""),
+            released.replace("cancelled", "accepted"),
+            released.replace("true", "\"true\""),
+            released.replace("\"from_text\":\"\"", "\"from_text\":\"Пункт А\""),
+            released.replace(",\"to_text\":\"\"", ""),
+            released.dropLast(1) + ""","driver_id":9}""",
+        )) {
+            cancelReply = { json(invalid) }
+            val result = kotlinx.coroutines.runBlocking {
+                ApiClient.instantCancel(71, "driver_cancel", generation, singleAttempt = true)
+            }
+            assertTrue(invalid, result.exceptionOrNull() is IllegalArgumentException)
+        }
+    }
+
+    @Test fun driverCancelReleaseCannotCrossSession() {
+        val unblock = CountDownLatch(1)
+        val responded = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        try {
+            cancelTrip {
+                unblock.await(15, TimeUnit.SECONDS)
+                responded.countDown()
+                json(released)
+            }
+            advanceUntil { writes.isNotEmpty() }
+            // Тот же водитель входит заново. Одного сравнения driver_id недостаточно.
+            val oldGeneration = ApiClient.queueSessionGeneration()
+            compose.runOnIdle { ApiClient.saveToken(driverToken) }
+            assertFalse(ApiClient.isCurrentSession(oldGeneration))
+            assertEquals(9, ApiClient.myUserId())
+            waitForText("Заказ не найден")
+        } finally {
+            unblock.countDown()
+        }
+        advanceUntil { responded.count == 0L }
+        compose.onNodeWithText("Я на месте").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(0, returnedToLine) }
+        assertFalse("/instant/driver/assignment" in reads)
+    }
+
+    private fun mountChangedDestination(reply: (JSONObject) -> MockResponse) {
+        status = "accepted"
+        openedOrder.value = 71
+        val shown = JSONObject(order()).put("destination_changes", 1).toString()
+        detailReply = { json(shown) }
+        destinationReply = { reply(JSONObject(shown).put("destination_ack", true)) }
+        mount()
+        waitForText("Понял")
+    }
+
+    @Test fun confirmedDestinationOpensNavigatorAtAcknowledgedPoint() {
+        mountChangedDestination { json("""{"ok":true,"order":$it}""") }
+        compose.onNodeWithText("Понял").assertIsEnabled().performClick()
+        val app = Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>())
+        advanceUntil { app.peekNextStartedActivity() != null }
+        val intent = checkNotNull(app.nextStartedActivity)
+        assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+        assertEquals("54.751", intent.data?.getQueryParameter("lat_to"))
+        assertEquals("56.001", intent.data?.getQueryParameter("lon_to"))
+        assertEquals(listOf("destination/ack"), writes.toList())
+    }
+
+    @Test fun delayedAckForAnotherRevisionDoesNotOpenOldPoint() {
+        val release = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        mountChangedDestination {
+            release.await(15, TimeUnit.SECONDS)
+            it.put("destination_changes", 2)
+            json("""{"ok":true,"order":$it}""")
+        }
+        try {
+            compose.onNodeWithText("Понял").performClick()
+            advanceUntil { writes.isNotEmpty() }
+        } finally {
+            release.countDown()
+        }
+        waitForText("Не получилось обновить поездку. Проверь сеть и повтори.")
+        assertNull(Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity)
+    }
+
+    @Test fun failedDestinationAckKeepsRetryWithoutLaunchingNavigator() {
+        mountChangedDestination { json("{}", 409) }
+        compose.onNodeWithText("Понял").performClick()
+        waitForText("Не получилось обновить поездку. Проверь сеть и повтори.")
+        compose.onNodeWithText("Понял").assertIsEnabled()
+        assertEquals(listOf("destination/ack"), writes.toList())
+        assertNull(Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity)
+    }
+
+    @Test fun retainedDriverNavigationAndChatCannotFollowRelogin() {
+        mountChangedDestination { json("{}", 409) }
+        fun retain(matcher: SemanticsMatcher) = compose.onNode(matcher and hasClickAction())
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val navigate = retain(hasText("Навигатор · к пассажиру"))
+        val chat = retain(hasContentDescription("Написать пассажиру"))
+        val sos = retain(hasText("SOS"))
+        val ack = retain(hasText("Понял"))
+        NavSignals.openInstantChat.value = 0
+        NavSignals.openSosForOrder.value = null
+        try {
+            compose.runOnIdle {
+                ApiClient.saveToken(driverToken)
+                navigate()
+                chat()
+                sos()
+                ack()
+            }
+            waitForText("Заказ не найден")
+            assertTrue(writes.isEmpty())
+            assertEquals(0, NavSignals.openInstantChat.value)
+            assertNull(NavSignals.openSosForOrder.value)
+            assertNull(Shadows.shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity)
+        } finally {
+            NavSignals.openInstantChat.value = 0
+            NavSignals.openSosForOrder.value = null
+        }
+    }
+
+    @Test fun delayedDetailCannotUndoArrival() {
+        status = "accepted"
+        openedOrder.value = 71
+        val requests = AtomicInteger()
+        val release = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        detailReply = {
+            when (requests.incrementAndGet()) {
+                1 -> json(order())
+                2 -> {
+                    val snapshot = order()
+                    release.await(15, TimeUnit.SECONDS)
+                    json(snapshot)
+                }
+                else -> json("{}", 503)
+            }
+        }
+        mount()
+        try {
+            waitForText("Я на месте")
+            advanceUntil { requests.get() >= 2 }
+            compose.onNodeWithText("Я на месте").performClick()
+            waitForText("Пассажир сел")
+        } finally {
+            release.countDown()
+        }
+        advanceUntil { requests.get() >= 3 }
+        compose.onNodeWithText("Я на месте").assertDoesNotExist()
+        compose.onNodeWithText("Пассажир сел").assertIsEnabled()
+        assertEquals(listOf("arrived"), writes.toList())
     }
 
     @Test fun driverAcceptsArrivesBoardsAndFinishesThroughRealButtons() {
@@ -131,6 +579,101 @@ class TaxiDriverJourneyTest {
     @Config(qualifiers = "w320dp-h568dp")
     @Test fun bashkirOfferExplainsPendingPickupBeforeAccept() {
         checkPendingOffer(AppLanguage.Ba, "Ҡабул итеү", "Килеп алыу өсөн өҫтәмә хаҡ әлегә иҫәпләнмәгән һәм суммаға инмәй.")
+    }
+
+    private fun skipOffer() {
+        waitForText("Пропустить")
+        compose.onNodeWithText("Пропустить").performClick()
+    }
+
+    private fun declined(event: Int) = json(JSONObject(released).put("decline_event_id", event).toString())
+
+    @Test fun declineLegacyResponseDoesNotAskOrRetry() {
+        declineReply = { status = "searching"; json(released) }
+        mount()
+        skipOffer()
+        advanceUntil { reads.count { it == "/instant/driver/offer" } >= 2 }
+        compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+        assertEquals(listOf("decline"), writes.toList())
+        assertEquals(expiry, declines.single().getString("offer_expires_at"))
+        assertTrue(declines.single().getBoolean("track_reason"))
+    }
+
+    @Test fun declineAutoSkipsExpiredVersionOnlyOnceAndIgnoresMissingDeadline() {
+        val old = "2020-05-06T10:11:12.123456"
+        val polls = AtomicInteger()
+        offerReply = {
+            val incoming = JSONObject(order())
+            if (polls.incrementAndGet() == 1) incoming.remove("offer_expires_at")
+            else incoming.put("offer_expires_at", old)
+            json("""{"offer":$incoming}""")
+        }
+        mount()
+        advanceUntil { polls.get() >= 4 }
+        compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+        assertEquals(listOf("decline"), writes.toList())
+        assertEquals(old, declines.single().getString("offer_expires_at"))
+        assertFalse(declines.single().getBoolean("track_reason"))
+    }
+
+    @Test fun declineLateResponseCannotReplaceReofferedOrderOrItsReason() {
+        val next = Instant.now().plusSeconds(900).toString()
+        val release = CountDownLatch(1)
+        val replied = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        declineReply = {
+            offerReply = { json("""{"offer":${order().replace(expiry, next)}}""") }
+            release.await(15, TimeUnit.SECONDS)
+            replied.countDown()
+            declined(81)
+        }
+        try {
+            mount()
+            skipOffer()
+            advanceUntil { writes.isNotEmpty() }
+            compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+            advanceUntil { compose.onAllNodesWithText("Принять").fetchSemanticsNodes().isNotEmpty() }
+            declineReply = { offerReply = { json("""{"offer":null}""") }; declined(82) }
+            skipOffer()
+            waitForText("Почему не взял?")
+        } finally {
+            release.countDown()
+        }
+        advanceUntil { replied.count == 0L }
+        val polls = reads.size
+        advanceUntil { reads.size > polls }
+        compose.onNodeWithText("Далеко подавать").performClick()
+        advanceUntil { writes.size >= 3 }
+        assertEquals(listOf("decline", "decline", "decline-reason"), writes.toList())
+        assertEquals(expiry, declines[0].getString("offer_expires_at"))
+        assertEquals(next, declines[1].getString("offer_expires_at"))
+        assertEquals(82, declines.last().getInt("decline_id"))
+        assertEquals("far", declines.last().getString("reason"))
+    }
+
+    @Test fun declineLateConfirmationDoesNotFollowNewSession() {
+        val release = CountDownLatch(1)
+        val replied = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 15_000
+        declineReply = {
+            status = "searching"
+            release.await(15, TimeUnit.SECONDS)
+            replied.countDown()
+            declined(81)
+        }
+        try {
+            mount()
+            skipOffer()
+            advanceUntil { status == "searching" }
+            compose.runOnIdle { ApiClient.saveToken(driverToken) }
+        } finally {
+            release.countDown()
+        }
+        advanceUntil { replied.count == 0L }
+        val polls = reads.size
+        advanceUntil { reads.size > polls }
+        compose.onNodeWithText("Почему не взял?").assertDoesNotExist()
+        assertEquals(listOf("decline"), writes.toList())
     }
 
     @Test fun settledOfferDoesNotWarnAboutUnknownPickup() {
@@ -288,7 +831,8 @@ class TaxiDriverJourneyTest {
         assertTrue(writes.isEmpty())
     }
 
-    private fun mount(language: AppLanguage = AppLanguage.Ru, fontScale: Float? = null) {
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun mount(language: AppLanguage = AppLanguage.Ru, fontScale: Float? = null, zoneSheetOpen: Boolean = false) {
         compose.setContent {
             val density = LocalDensity.current
             if (mounted.value) CompositionLocalProvider(
@@ -297,11 +841,16 @@ class TaxiDriverJourneyTest {
             ) {
                 val id = openedOrder.value
                 if (id == null) {
+                    if (zoneSheetOpen) AppModalBottomSheet(onDismissRequest = {}) {
+                        var city by remember { mutableStateOf("") }
+                        TextField(value = city, onValueChange = { city = it })
+                    }
                     InstantDriverOnlineController(online = online.value, mapContent = { Box(it) },
+                        zoneSheetOpen = zoneSheetOpen,
                         onOpenTrip = { openedOrder.value = it })
                 } else {
                     InstantDriverTripScreen(orderId = id, onBack = {},
-                        onFinished = { returnedToLine++ }, mapContent = { Box(it) })
+                        onFinished = { returnedToLine++; openedOrder.value = null }, mapContent = { Box(it) })
                 }
             }
         }

@@ -196,7 +196,7 @@ check(
 
 const activeBar = readFileSync(join(ROOT, "webapp/src/components/ActiveTaxiBar.tsx"), "utf8");
 check(
-  activeBar.includes("fetchMyOrders(8)") && activeBar.includes("fetchInstantOrder(order.id)") && app.includes("<ActiveTaxiBar"),
+  activeBar.includes("fetchMyOrders(8, undefined, true)") && activeBar.includes("fetchInstantOrder(order.id)") && app.includes("<ActiveTaxiBar"),
   "живая поездка остаётся полоской над главными вкладками"
 );
 

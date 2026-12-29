@@ -359,7 +359,7 @@ class TaxiDriverLocationPermissionTest {
 
     private companion object {
         const val ORDER_ID = 42
-        const val TOKEN = "local-taxi-driver-permission"
+        const val TOKEN = "header.eyJzdWIiOiIyIn0.signature"
         const val TIMEOUT_MS = 5_000L
         val INITIAL_FIX = Position(54.01, 55.01, bearing = 91.0)
         val LATE_FIX = Position(54.02, 55.02, bearing = 92.0)

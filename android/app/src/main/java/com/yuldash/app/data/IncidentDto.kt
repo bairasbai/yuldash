@@ -43,6 +43,7 @@ data class IncidentDto(
     val respondentName: String = "",
     val respondentPhone: String = "",
     val disruptionRevision: Int? = null,
+    val childRestraintRevision: Int? = null,
     val disruptionAt: String? = null,
     val disruptionPickupAt: String? = null,
     val detourKind: String? = null,
@@ -51,6 +52,7 @@ data class IncidentDto(
     val detourOwnerAnswerTarget: DetourOwnerAnswerTarget? = null,
     val detourDutyFollowup: DetourDutyFollowup? = null,
     val detourDutyAdmin: DetourDutyAdmin? = null,
+    val controlCallReviewRevision: Int? = null,
 ) {
     /** Спор ещё живой — по нему можно что-то сделать. */
     val isActive: Boolean get() = status == "open" || status == "awaiting_response" ||
@@ -102,6 +104,7 @@ internal fun JSONObject.toIncidentDto(): IncidentDto {
         respondentName = optString("respondent_name"),
         respondentPhone = optString("respondent_phone"),
         disruptionRevision = optionalInt("disruption_revision"),
+        childRestraintRevision = optionalInt("child_restraint_revision"),
         disruptionAt = optionalString("disruption_at"),
         disruptionPickupAt = optionalString("disruption_pickup_at"),
         detourKind = (optJSONObject("detour_context")?.opt("kind") as? String)?.takeIf { it in detourKinds },
@@ -110,5 +113,6 @@ internal fun JSONObject.toIncidentDto(): IncidentDto {
         detourOwnerAnswerTarget = optJSONObject("detour_owner_answer_target")?.detourOwnerAnswerTarget(),
         detourDutyFollowup = optJSONObject("detour_followup")?.let { runCatching { it.detourDutyFollowup() }.getOrNull() },
         detourDutyAdmin = optJSONObject("detour_followup_admin")?.let { runCatching { it.detourDutyAdmin() }.getOrNull() },
+        controlCallReviewRevision = (opt("control_call_review_revision") as? Int)?.takeIf { it >= 0 },
     )
 }

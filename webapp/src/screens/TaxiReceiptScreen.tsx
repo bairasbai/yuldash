@@ -96,7 +96,7 @@ export default function TaxiReceiptScreen() {
 }
 
 function Receipt({ id, owner }: { id: number; owner: string }) {
-  const { appText, lang } = useLang();
+  const { appText, lang, t } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
   const [state, setState] = useState<State>({ kind: "loading" });
@@ -128,8 +128,11 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
       setState({ kind: "loading" });
       fetchReceiptAfterRating(id, owner, controller.signal)
         .then((r) => {
-          if (!r || !currentRequest()) return;
-          if (r.order_id !== id) return setState({ kind: "error" });
+          if (!currentRequest()) return;
+          if (!r || r.order_id !== id || !Number.isSafeInteger(r.amount_kop) || r.amount_kop < 0) {
+            setState({ kind: "error" });
+            return;
+          }
           setState({ kind: "ready", r });
         })
         .catch((e) => {
@@ -307,6 +310,7 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
                 ? appText("Он появится после завершения поездки. Хорошей дороги!", "Ул сәфәр тамамланғас барлыҡҡа килер. Юлың уң булһын!")
                 : appText("Мы включим чеки за такси с ближайшим обновлением сервиса.", "Такси чектарын яҡын яңыртыуҙа тоташтырабыҙ.")}
             </span>
+            <button type="button" className="btn-soft" onClick={load}>{t("retry")}</button>
           </div>
         )}
 

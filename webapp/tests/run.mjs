@@ -27,6 +27,7 @@ const OUT = join(SUITE_DIR, ".bundles");
 
 /** набор → что для него собрать (модуль сайта → имя файла сборки). */
 const ALL_SUITES = [
+  { test: "request-restraint-offer-test", src: null, out: null, bundle: false },
   { test: "own-api-url-test", src: null, out: null, bundle: false },
   { test: "api-error-format-test", src: null, out: null, bundle: false },
   { test: "alert-dialog-dismissal-test", src: null, out: null, bundle: false },
@@ -38,6 +39,8 @@ const ALL_SUITES = [
   { test: "storage-boundary-test", src: null, out: null, bundle: false },
   { test: "theme-durability-test", src: null, out: null, bundle: false },
   { test: "trip-pass-durability-test", src: null, out: null, bundle: false },
+  { test: "control-call-recovery-test", src: null, out: null, bundle: false },
+  { test: "admin-control-call-review-test", src: null, out: null, bundle: false },
   { test: "update-banner-test", src: null, out: null, bundle: false },
   { test: "full-offline-trip-test", src: null, out: null, bundle: false },
   { test: "boarding-code-contrast-test", src: null, out: null, bundle: false },

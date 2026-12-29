@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -37,10 +40,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.yandex.mapkit.geometry.Point
 import com.yuldash.app.data.InstantOrderDto
+
+private val DriverNavigatorButtonSize = 48.dp
+private val DriverNavigatorSosSize = 52.dp
 
 /**
  * Навигационное состояние водителя после посадки пассажира.
@@ -67,6 +73,12 @@ internal fun TaxiDriverOnboardNavigator(
     var stop by remember(order.id) { mutableStateOf(TaxiSheetStop.Half) }
     var following by rememberSaveable(order.id) { mutableStateOf(true) }
     var recenterTick by remember(order.id) { mutableIntStateOf(0) }
+    val destination = taxiOrderMapPoint(order.toLat, order.toLng)
+    val shortWindow = LocalConfiguration.current.screenHeightDp < 480
+    val actionTop = if (shortWindow) CanonSpace.sm else CanonSpace.lg
+    val recenterTop = if (shortWindow) actionTop else 80.dp
+    val controlsBottom = maxOf(actionTop + DriverNavigatorSosSize, recenterTop + DriverNavigatorButtonSize)
+    val mapControlsSpace = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + controlsBottom + CanonSpace.sm
 
     TaxiSheetScaffold(
         stop = stop,
@@ -76,8 +88,8 @@ internal fun TaxiDriverOnboardNavigator(
                 mapContent(modifier)
             } else {
                 InstantRouteMap(
-                    from = Point(order.fromLat, order.fromLng),
-                    to = Point(order.toLat, order.toLng),
+                    from = taxiOrderMapPoint(order.fromLat, order.fromLng),
+                    to = destination,
                     car = locationFix?.point,
                     carBearing = locationFix?.headingDegrees?.toDouble(),
                     followPoint = locationFix?.point,
@@ -91,6 +103,7 @@ internal fun TaxiDriverOnboardNavigator(
             }
         },
         halfBodyFraction = 0.42f,
+        mapControlsTopSpace = mapControlsSpace,
         header = { DriverNavigatorHeader(order) },
         body = {
             // Изменения маршрута, способа расчёта и стоянка требуют решения водителя.
@@ -107,6 +120,7 @@ internal fun TaxiDriverOnboardNavigator(
             DriverNavigatorPayment(order)
             OutlinedButton(
                 onClick = onOpenExternalNavigator,
+                enabled = destination != null,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = CanonFieldShape,
                 border = BorderStroke(1.dp, CanonBorder),
@@ -163,11 +177,11 @@ internal fun TaxiDriverOnboardNavigator(
                 icon = Icons.Default.KeyboardArrowDown,
                 description = appText("Свернуть поездку", "Сәфәрҙе йыйыу"),
                 onClick = onBack,
-                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(CanonSpace.lg),
+                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(top = actionTop, start = CanonSpace.lg),
             )
             DriverNavigatorSosButton(
                 onClick = onSafety,
-                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(CanonSpace.lg),
+                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = actionTop, end = CanonSpace.lg),
             )
             DriverNavigatorCircleButton(
                 icon = Icons.Default.MyLocation,
@@ -178,8 +192,8 @@ internal fun TaxiDriverOnboardNavigator(
                 },
                 active = following,
                 onClick = { following = true; recenterTick++ },
-                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding()
-                    .padding(top = 80.dp, end = CanonSpace.lg),
+                modifier = Modifier.align(if (shortWindow) Alignment.TopCenter else Alignment.TopEnd)
+                    .statusBarsPadding().padding(top = recenterTop, end = if (shortWindow) 0.dp else CanonSpace.lg),
             )
         },
     )
@@ -203,7 +217,7 @@ private fun DriverNavigatorHeader(order: InstantOrderDto) {
             color = CanonText,
         )
         Text(
-            arrival?.let { appText("Приедем около $it", "Яҡынса $it-тә барып етәбеҙ") }
+            arrival?.let { appText("Приедем около $it", "$it тирәһендә барып етәбеҙ") }
                 ?: appText("Следим за маршрутом", "Юлды күҙәтәбеҙ"),
             style = CanonCaption,
             color = CanonGreen2,
@@ -352,7 +366,7 @@ private fun DriverNavigatorCircleButton(
         color = CanonSurface,
         shadowElevation = CanonDepth.raised,
         border = BorderStroke(1.dp, if (active) CanonTaxiText else CanonBorder),
-        modifier = modifier.minimumInteractiveComponentSize().size(48.dp),
+        modifier = modifier.minimumInteractiveComponentSize().size(DriverNavigatorButtonSize),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(icon, contentDescription = description, tint = if (active) CanonTaxiText else CanonGreen2, modifier = Modifier.size(21.dp))
@@ -368,7 +382,7 @@ private fun DriverNavigatorSosButton(onClick: () -> Unit, modifier: Modifier = M
         color = CanonSurface,
         shadowElevation = CanonDepth.raised,
         border = BorderStroke(1.dp, CanonRed.copy(alpha = 0.5f)),
-        modifier = modifier.minimumInteractiveComponentSize().size(52.dp),
+        modifier = modifier.minimumInteractiveComponentSize().size(DriverNavigatorSosSize),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("SOS", style = CanonBodyStrong, color = CanonRed)

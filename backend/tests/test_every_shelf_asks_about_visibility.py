@@ -36,6 +36,7 @@ ALLOWED_WITHOUT = {
     "/requests/mine": "свои заявки",
     "/requests/{request_id}/responses": "отклики на свою заявку: доступ только владельцу или админу, "
         "проверяются условия связанных рейсов из уже выбранных откликов",
+    "/requests/{request_id}/child-restraint-offer": "проверка одного предложения на своём рейсе с проверкой доступа к заявке",
     "/instant/orders/mine": "свои заказы такси",
     "/instant/scheduled": "свои предзаказы",
     "/driver/rides": "поездки самого водителя",
@@ -60,7 +61,7 @@ ALLOWED_WITHOUT = {
     "/me/export": "выгрузка своих данных: человек читает про себя, чужого в файле нет",
 }
 
-PRIVATE_SELF_EXCEPTIONS = ("/me", "/me/data", "/driver/rides/{ride_id}/series")
+PRIVATE_SELF_EXCEPTIONS = ("/me", "/me/data", "/driver/rides/{ride_id}/series", "/requests/{request_id}/child-restraint-offer")
 
 
 def _handlers() -> list[tuple[str, str, str]]:

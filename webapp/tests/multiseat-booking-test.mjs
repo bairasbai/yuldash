@@ -6,25 +6,136 @@ const t = checker();
 const h = globalThis.__multi = { generation: "a", sent: [], routes: [], own: null, refreshed: 0 };
 const ride = { id: 7, driver_id: 8, from_city: "Баймак", to_city: "Уфа", waypoints: "", depart_at: "2030-01-02T10:00:00Z", seats_left: 3, price: 500, driver_name: "Тест", category: "regular" };
 for (const lang of ["ru", "ba"]) {
-  const Sheet = await bundleComponent("src/components/RideSheet.tsx", { real: ["/utils/pickupStops", "/featureRules", "/useRideBookingMode"], mocks: {
+  const Sheet = await bundleComponent("src/components/RideSheet.tsx", {
+    real: ["/utils/pickupStops", "/utils/childRestraint", "/featureRules", "/useRideBookingMode"], mocks: {
     "/i18n/lang": langMock(lang),
     "/api/client": `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} } export const getSessionGeneration=()=>globalThis.__multi.generation; globalThis.__multi.ApiError=ApiError;`,
     "/api/rides": "export const fetchRide = (...args) => globalThis.__multi.readRide?.(...args);",
     "/useSheetExit": `export const useSheetExit=()=>({leaving:false,portal:n=>n,close:()=>{}});`,
     "react-router-dom": `export const useNavigate=()=> (...args)=>globalThis.__multi.routes.push(args);`,
     "/features": `export const useFeatures=()=>({rides:true,parcels:true,ready:true}),getFeatures=()=>({rides:true,parcels:true,ready:true});`,
-    "/AuthProvider": `export const useAuth=()=>({isAuthed:true});`,
+    "/AuthProvider": `export const useAuth=()=>({isAuthed:true,user:globalThis.__multi.roadwayEnabled ? {id:4} : undefined});`,
     "/OwnBookingsProvider": `export const useOwnBooking=()=>globalThis.__multi.own,useRefreshOwnBookings=()=>()=>{globalThis.__multi.refreshed++;};`,
-    "/utils/format": `export const formatWhen=()=>'',priceLabel=v=>String(v),payMethodLabel=v=>v,pluralRu=(n,a,b,c)=>[a,b,c][n%10===1&&n%100!==11?0:n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?1:2];`,
+    "/utils/format": `export const formatWhen=()=>'',priceLabel=String,rideshareFareLabel=String,payMethodLabel=v=>v,pluralRu=(n,a,b,c)=>[a,b,c][n%10===1&&n%100!==11?0:n%10>=2&&n%10<=4&&(n%100<10||n%100>=20)?1:2];`,
     "/api/bookingCommands": bookingCommandStub(`export const createBooking=(body,signal,_owner,command,retry,onPrepared)=>{
       const state=globalThis.__multi;
       state.sent.push({body,signal,command,retry});
       return state.send?.({body,onPrepared,BookingCommandProblem})??Promise.resolve({id:55});
-    };`),
+    };`, {
+      owner: '(user, generation) => user ? { userId: user.id, generation, namespace: "synthetic" } : null',
+      roadway: "async body => { globalThis.__multi.roadwaySent.push(body); return { id: 56, status: 'pending' }; }",
+      readChildRestraint: "async () => ({ enabled: globalThis.__multi.restraintEnabled, driver: globalThis.__multi.restraintEnabled })",
+    }),
+    "/api/roadwayPin": "export const readRoadwayCapability=async()=>globalThis.__multi.roadwayEnabled;",
   } });
-  const reset = () => { h.generation = "a"; h.sent = []; h.routes = []; h.own = null; h.send = undefined; h.readRide = undefined; h.refreshed = 0; };
+  const reset = () => {
+    h.generation = "a"; h.sent = []; h.routes = []; h.own = null; h.send = undefined;
+    h.readRide = undefined; h.refreshed = 0; h.roadwayEnabled = false; h.roadwaySent = []; h.restraintEnabled = false;
+  };
   const selector = s => all(s.tree).find(n => n.type === "select");
   const cta = s => all(s.tree).find(n => n.type === "button" && n.props.className?.includes("sheet__cta"));
+  const roadwayToggle = s => all(s.tree).find(n => n.type === "button" && typeof n.props["aria-pressed"] === "boolean" &&
+    (lang === "ru" ? /безопасную точку|Вернуться к остановкам/ : /хәүефһеҙ нөктә|туҡталыштарына ҡайтыу/).test(text(n)));
+  await t.test(`${lang}: цена с безопасной точкой требует нового согласия после смены числа мест`, async () => {
+    reset();
+    const rideTerms = { ...ride, terms_version: 8, seats_total: 3 };
+    const disabled = mount(Sheet, { ride: rideTerms, onClose() {} });
+    disabled.render(); await disabled.settle();
+    assert.equal(roadwayToggle(disabled), undefined);
+    assert.equal(cta(disabled).props.disabled, false);
+    disabled.unmount();
+
+    h.roadwayEnabled = true;
+    const s = mount(Sheet, { ride: rideTerms, onClose() {} });
+    s.render(); await s.settle();
+    roadwayToggle(s).props.onClick(); await s.settle();
+    assert.equal(cta(s).props.disabled, true);
+    await cta(s).props.onClick();
+    assert.deepEqual(h.sent, []);
+    const picker = all(s.tree).find(n => n.type === "RoadwayPinChoice");
+    picker.props.onQuote({ catalog_version: "synthetic", ride_terms_version: 8, price_rub: 0,
+      pickup: { id: "verified-pocket" }, dropoff: { id: "anchor" } });
+    await s.settle();
+    const consent = () => all(s.tree).find(n => n.type === "input" && n.props.type === "checkbox");
+    assert.equal(consent().props.checked, false);
+    consent().props.onChange({ currentTarget: { checked: true } }); await s.settle();
+    assert.equal(cta(s).props.disabled, false);
+    selector(s).props.onChange({ target: { value: "2" } }); await s.settle();
+    assert.equal(consent().props.checked, false);
+    assert.equal(cta(s).props.disabled, true);
+    await cta(s).props.onClick();
+    assert.deepEqual(h.roadwaySent, []);
+    consent().props.onChange({ currentTarget: { checked: true } }); await s.settle();
+    await cta(s).props.onClick();
+    assert.deepEqual(h.roadwaySent, [{ ride_id: 7, seats: 2, catalog_version: "synthetic", ride_terms_version: 8,
+      pickup_id: "verified-pocket", dropoff_id: "anchor", expected_price_rub: 0 }]);
+    assert.deepEqual(h.sent, []);
+    assert.deepEqual(h.routes, [["/booking/56"]]);
+    s.unmount();
+  });
+  await t.test(`${lang}: безопасная точка сохраняет запрос кресла и требует отдельного выбора без кресла`, async () => {
+    reset();
+    h.roadwayEnabled = true;
+    h.restraintEnabled = true;
+    const rideTerms = { ...ride, terms_version: 8, direct_booking_policy_v52: true, requires_manual_confirmation: false,
+      booking_server_at: "2030-01-01T10:00:00Z", child_restraint_stock: { seats: 1, boosters: 1 } };
+    h.readRide = async () => rideTerms;
+    const previousDocument = globalThis.document;
+    globalThis.document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {} };
+    const s = mount(Sheet, { ride: rideTerms, onClose() {} });
+    try {
+      const choice = () => all(s.tree).find(n => n.type === "BookingChildRestraintChoice");
+      const picker = () => all(s.tree).find(n => n.type === "RoadwayPinChoice");
+      const consent = () => all(s.tree).find(n => n.type === "input" && n.props.type === "checkbox");
+      const quote = { catalog_version: "synthetic", ride_terms_version: 8, price_rub: 0,
+        pickup: { id: "verified-pocket" }, dropoff: { id: "anchor" } };
+      await s.settle();
+      assert.equal(roadwayToggle(s).props.disabled, true);
+      choice().props.onChange("own");
+      await s.settle();
+      assert.equal(roadwayToggle(s).props.disabled, true);
+      assert.equal(choice().props.mode, "own");
+      choice().props.onChange("not_needed");
+      await s.settle();
+      assert.equal(roadwayToggle(s).props.disabled, false);
+      roadwayToggle(s).props.onClick();
+      await s.settle();
+      picker().props.onQuote(quote);
+      await s.settle();
+      consent().props.onChange({ currentTarget: { checked: true } });
+      await s.settle();
+      assert.equal(cta(s).props.disabled, false);
+      for (const mode of ["own", "driver", "mixed"]) {
+        choice().props.onChange(mode);
+        await s.settle();
+        assert.equal(choice().props.mode, mode);
+        assert.ok(picker());
+        assert.equal(cta(s).props.disabled, true);
+        await cta(s).props.onClick();
+        assert.deepEqual(h.roadwaySent, []);
+        assert.deepEqual(h.sent, []);
+      }
+      roadwayToggle(s).props.onClick();
+      await s.settle();
+      assert.equal(picker(), undefined);
+      assert.equal(choice().props.mode, "mixed");
+      choice().props.onChange("not_needed");
+      await s.settle();
+      roadwayToggle(s).props.onClick();
+      await s.settle();
+      picker().props.onQuote(quote);
+      await s.settle();
+      consent().props.onChange({ currentTarget: { checked: true } });
+      await s.settle();
+      await cta(s).props.onClick();
+      assert.deepEqual(h.roadwaySent, [{ ride_id: 7, seats: 1, catalog_version: "synthetic", ride_terms_version: 8,
+        pickup_id: "verified-pocket", dropoff_id: "anchor", expected_price_rub: 0, expected_booking_mode: "instant" }]);
+      assert.deepEqual(h.sent, []);
+    } finally {
+      s.unmount();
+      globalThis.document = previousDocument;
+    }
+  });
   await t.test(`${lang}: диапазон 1…свободные, сумма и выбранные места в запросе; двойной тап`, async () => {
     reset(); let resolve; h.send = () => new Promise(r => { resolve = r; });
     const s = mount(Sheet, { ride, onClose() {} }); s.render();

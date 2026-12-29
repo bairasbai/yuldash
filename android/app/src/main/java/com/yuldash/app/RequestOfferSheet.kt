@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.RequestChildRestraintOffer
 import com.yuldash.app.data.RequestFeedDto
 import kotlinx.coroutines.launch
 
@@ -31,6 +32,13 @@ internal fun RequestOfferSheet(
     onCommentChange: (String) -> Unit,
     onSubmit: () -> Unit,
     bindToRide: Boolean? = null, onBindToRideChange: (Boolean) -> Unit = {},
+    restraintOffer: RequestChildRestraintOffer? = null,
+    restraintLoading: Boolean = false,
+    restraintFailure: Throwable? = null,
+    restraintConfirmed: Boolean = false,
+    onRestraintConfirmed: (Boolean) -> Unit = {},
+    onReviewRestraint: () -> Unit = {},
+    restraintCapability: RequestRestraintCapability? = null,
 ) {
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = CanonSpace.lg).navigationBarsPadding().imePadding(),
@@ -55,7 +63,8 @@ internal fun RequestOfferSheet(
                 )
             }
         }
-        RequestRouteOfferChoice(request, bindToRide, onBindToRideChange, enabled = !responding)
+        if (!request.childSeat || request.childRestraintRequest != null)
+            RequestRouteOfferChoice(request, bindToRide, onBindToRideChange, enabled = !responding)
         OutlinedTextField(
             value = price,
             onValueChange = onPriceChange,
@@ -65,6 +74,7 @@ internal fun RequestOfferSheet(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             shape = CanonItemShape,
+            enabled = !responding,
         )
         OutlinedTextField(
             value = departureNote,
@@ -74,6 +84,7 @@ internal fun RequestOfferSheet(
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             shape = CanonItemShape,
+            enabled = !responding,
         )
         OutlinedTextField(
             value = comment,
@@ -84,10 +95,41 @@ internal fun RequestOfferSheet(
             minLines = 2,
             maxLines = 3,
             shape = CanonItemShape,
+            enabled = !responding,
         )
+        if (request.childSeat || request.childRestraintRequest != null) {
+            val count = request.childRestraintRequest
+            restraintCapability?.let { RequestRestraintStatus(it) }
+            when {
+                count == null -> Text(legacyRequestChildRestraintText(), style = CanonCaption, color = CanonRed)
+                request.matchedRideId == null -> Text(appText(
+                    "Для отклика с креслом нужен подходящий опубликованный рейс.",
+                    "Ултырғыс менән яуап биреү өсөн яраҡлы, баҫтырылған сәфәр кәрәк."),
+                    style = CanonCaption, color = CanonMuted)
+                else -> {
+                    if (restraintOffer == null) {
+                        ChildRestraintCountsText(count)
+                        AppButton(
+                            text = appText("Проверить условия", "Шарттарҙы тикшереү"),
+                            onClick = onReviewRestraint, style = AppButtonStyle.Secondary,
+                            enabled = bindToRide == true && !responding && !restraintLoading &&
+                                (restraintCapability == null || restraintCapability.state == RequestRestraintState.Enabled),
+                            loading = restraintLoading,
+                        )
+                    } else {
+                        RequestRestraintOfferSummary(restraintOffer, restraintConfirmed, !responding, onRestraintConfirmed)
+                    }
+                    restraintFailure?.let {
+                        Text(serverSaid(it, appText("Не удалось проверить условия. Проверь связь и повтори.",
+                            "Шарттарҙы тикшереп булманы. Бәйләнеште тикшер ҙә ҡабатла.")),
+                            style = CanonCaption, color = CanonRed)
+                    }
+                }
+            }
+        }
         Button(
             onClick = onSubmit,
-            enabled = !responding && requestOfferReady(request, bindToRide),
+            enabled = !responding && requestOfferReady(request, bindToRide, restraintConfirmed && restraintOffer != null),
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
             shape = CanonItemShape,
             colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),
@@ -102,5 +144,25 @@ internal fun RequestOfferSheet(
             )
         }
         Spacer(Modifier.height(CanonSpace.xs))
+    }
+}
+
+@Composable
+private fun RequestRestraintOfferSummary(
+    offer: RequestChildRestraintOffer,
+    confirmed: Boolean, enabled: Boolean, onConfirmedChange: (Boolean) -> Unit,
+) {
+    Surface(color = CanonMint, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
+            Text(offer.vehicle, style = CanonBodyStrong, color = CanonText)
+            Text("${offer.pickup} → ${offer.dropoff}", style = CanonBody, color = CanonText)
+            val price = fareAmount(offer.price.toLong())
+            Text(appText("Вклад: $price", "Хаҡ: $price"), style = CanonCaption, color = CanonMutedStrong)
+            ChildRestraintCountsText(offer.count)
+            RequestRestraintCheckbox(confirmed, enabled,
+                appText("Подтверждаю подходящие кресла и бустеры в этой машине",
+                    "Был машинала яраҡлы ултырғыстар һәм бустерҙар барлығын раҫлайым"),
+                onConfirmedChange)
+        }
     }
 }

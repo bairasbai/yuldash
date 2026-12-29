@@ -107,6 +107,7 @@ class LegacySavedStateCompatibilityTest {
                         "/bookings/42/role" -> """{"role":"passenger","status":"done","driver_phase":""}"""
                         "/trips/42/receipt" -> """{"booking_id":42,"ride_id":9,"role":"passenger","from_city":"Уфа","to_city":"Бирск","amount":400,"pay_method":"cash","paid":true,"counterparty_name":"Водитель","my_stars":0}"""
                         "/notifications" -> """{"items":[{"id":901,"type":"$kind","title_ru":"Событие $target","title_ba":"Ваҡиға $target","ref_kind":"$kind","ref_id":$target,"read":true}]}"""
+                        "/instant/orders/99" -> """{"id":99,"role":"passenger","status":"done","driver_id":90,"reassigns":0}"""
                         "/support/tickets/45" -> """{"id":45,"subject":"Обращение 45","status":"open","messages":[]}"""
                         else -> """{"items":[],"messages":[],"role":"passenger"}"""
                     }
@@ -196,7 +197,8 @@ class LegacySavedStateCompatibilityTest {
         mount()
         compose.waitUntil(12000) {Snapshot.sendApplyNotifications();compose.mainClock.advanceTimeBy(100);records.any {it.second=="/instant/orders/99/messages"}}
         assertEquals(Screen.InstantChat,vm.screen.value);assertEquals(99,vm.instantChatOrderId.value)
-        assertFalse(records.any {it.second=="/instant/orders/43/messages" || it.second=="/instant/orders/0/messages"})
+        assertTrue(("GET" to "/instant/orders/99") in records)
+        assertFalse(records.any { it.second.matches(Regex("/instant/orders/(43|0)(/.*)?")) })
         assertFalse(records.any {it.first!="GET" && it.second!="/me/update"})
     }
     @Test fun currentNamedIdWinsOverHistoricalNumericSlot()=currentChatWithHistoricalRegistry(false)
@@ -231,6 +233,7 @@ class LegacySavedStateCompatibilityTest {
         if(fresh) {
             compose.waitUntil(12000) {Snapshot.sendApplyNotifications();compose.mainClock.advanceTimeBy(100);Shadows.shadowOf(Looper.getMainLooper()).idle();records.any {it.second=="/instant/orders/99/messages"}}
             assertEquals(Screen.InstantChat,vm.screen.value);assertEquals(99,vm.instantChatOrderId.value)
+            assertTrue(("GET" to "/instant/orders/99") in records)
         } else {
             assertEquals(Screen.Notifications,vm.screen.value);assertEquals(Screen.Notifications,vm.navPrev.value)
             assertFalse(vm.navHistory.contains(screen));compose.onNodeWithText("Уведомления").assertIsDisplayed()

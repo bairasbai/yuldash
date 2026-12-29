@@ -71,7 +71,7 @@ class InstantShareQueuedBoundaryTest : ShareHelpBoundaryHarness() {
                 if (holdFresh) { freshStarted.countDown(); assertTrue(freshRelease.await(30, TimeUnit.SECONDS)) }
                 response("""[{"id":7,"name":"Контакт ${if (b) "Б" else "А"}","relation":"Синтетический","phone":"+70000000007"}]""")
             }
-            path == "/instant/orders/91/shares" -> response("""[{"id":701,"order_id":91,"contact_id":7,"token":"queued-current"}]""")
+            path == "/instant/orders/91/shares" -> response("""[{"id":701,"order_id":91,"contact_id":7,"token":"queued-current","expires_at":"2099-01-01T00:00:00Z"}]""")
             else -> null
         }
     }

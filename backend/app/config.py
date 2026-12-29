@@ -107,6 +107,10 @@ class Settings(BaseSettings):
     rideshare_booking_traveler_count_enabled: bool = False
     rideshare_baggage_surcharge_enabled: bool = False
     rideshare_boarding_assistance_enabled: bool = False
+    rideshare_child_restraint_refusal_enabled: bool = False
+    rideshare_child_restraint_booking_enabled: bool = False
+    rideshare_child_restraint_driver_enabled: bool = False
+    rideshare_child_restraint_offer_enabled: bool = False
     rideshare_chat_media_retry_enabled: bool = False
     rideshare_seat_review_enabled: bool = False
     rideshare_overbooking_rank_enabled: bool = False
@@ -114,6 +118,7 @@ class Settings(BaseSettings):
     rideshare_schedule_change_enabled: bool = False
     rideshare_control_call_enabled: bool = False
     rideshare_replacement_enabled: bool = False
+    rideshare_replacement_support_enabled: bool = False
     rideshare_disruption_enabled: bool = False
     rideshare_detour_agreement_enabled: bool = False
     rideshare_detour_request_deadline_minutes: int | None = Field(default=None, ge=120, le=180)
@@ -139,6 +144,8 @@ class Settings(BaseSettings):
     rideshare_detour_cap_quote_seconds: StrictInt | str | None = None
     rideshare_detour_address_axes: str = Field(default="", repr=False)
     rideshare_detour_seasonal_branches: str = Field(default="", repr=False)
+    rideshare_roadway_pin_preview_enabled: bool = False
+    rideshare_roadway_pin_catalog: str = Field(default="", repr=False)
     # Keep env text for the address policy to validate without failing application startup.
     rideshare_detour_address_limit_seconds: StrictInt | str | None = None
     rideshare_detour_fallback_enabled: bool = False

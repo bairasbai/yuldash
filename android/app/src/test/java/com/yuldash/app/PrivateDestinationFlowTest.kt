@@ -64,6 +64,7 @@ class PrivateDestinationFlowTest {
                     }
                     return json(when {
                         path == "/notifications" && supportRow -> """{"items":[{"id":901,"type":"support","title_ru":"Обращение 43","title_ba":"Мөрәжәғәт 43","ref_kind":"support","ref_id":43,"read":false}],"unread":1}"""
+                        path == "/instant/orders/43" -> """{"id":43,"role":"passenger","status":"done","driver_id":90,"reassigns":0}"""
                         path == "/support/tickets/43" -> """{"id":43,"subject":"Обращение 43","status":"open","messages":[]}"""
                         else -> """{"items":[],"role":"passenger","status":"done"}"""
                     }, if (path == "/instant/orders/active") 503 else 200)
@@ -82,15 +83,17 @@ class PrivateDestinationFlowTest {
     private fun deliver(type:String,id:Int=43) = compose.runOnIdle { raw(type,id) }
     private fun reached(screen:Screen) { await { vm.screen.value==screen && vm.pendingScreenNavigation.value==null }; pump() }
     private fun hasGet(path:String,token:String=tokenA)=records.any { it.first=="GET" && it.second==path && it.third=="Bearer $token" }
+    private fun hasTaxiOrderRead() = records.any { it.second in setOf("/instant/orders/43", "/instant/orders/43/messages") }
     @After fun cleanup() { release.countDown(); compose.runOnIdle { mounted.value=false }; pump(300); actor.destroy(); clear(); ApiClient.resetForTest(); ApiClient.testTimeoutMs=null; server.shutdown() }
     @Test fun loggedOutTaxiChatRejectedAndNewAfterLoginUsesItsOrderId() {
         ApiClient.logout(); vm.screen.value=Screen.Login; mount(); deliver("order_chat"); pump()
-        assertEquals(Screen.Login,vm.screen.value); assertFalse(records.any { it.second=="/instant/orders/43/messages" })
+        assertEquals(Screen.Login,vm.screen.value); assertFalse(hasTaxiOrderRead())
         assertNull(vm.pendingScreenNavigation.value)
         awaitOfflineWriteSnapshotReset02()
         compose.runOnIdle { ApiClient.saveToken(tokenA); vm.screen.value=Screen.Notifications }; pump(); assertEquals(Screen.Notifications,vm.screen.value)
         deliver("order_chat"); reached(Screen.InstantChat)
         await { hasGet("/instant/orders/43/messages") }; compose.onNodeWithText("Чат с водителем").assertExists(); assertEquals(43,vm.instantChatOrderId.value)
+        assertTrue(hasGet("/instant/orders/43"))
     }
     @Test fun loggedOutParcelRejectedAndNewAfterLoginConsumesOnce() {
         ApiClient.logout(); vm.screen.value=Screen.Login; mount(); deliver("parcel"); pump(); assertEquals(Screen.Login,vm.screen.value)
@@ -115,15 +118,16 @@ class PrivateDestinationFlowTest {
     @Test fun pendingTaxiChatCannotRebindToNextAccountInSameFrame() {
         mount(); compose.runOnIdle { raw("order_chat"); ApiClient.saveToken(tokenB) }; pump(1500)
         assertEquals(Screen.Notifications,vm.screen.value); assertNull(vm.pendingScreenNavigation.value)
-        assertFalse(records.any { it.second=="/instant/orders/43/messages" })
+        assertFalse(hasTaxiOrderRead())
     }
     @Test fun sameOwnerTokenReplacementKeepsTaxiChat() {
         mount(); compose.runOnIdle { raw("order_chat"); ApiClient.saveToken(tokenA+"new") }; reached(Screen.InstantChat)
         await { hasGet("/instant/orders/43/messages",tokenA+"new") }
+        assertTrue(hasGet("/instant/orders/43", tokenA+"new"))
     }
     @Test fun newestSupportBeatsQueuedTaxiInOneFrame() {
         mount(); compose.runOnIdle { raw("order_chat"); raw("support") }; reached(Screen.SupportTickets)
-        assertFalse(records.any { it.second=="/instant/orders/43/messages" }); assertEquals(0,NavSignals.openInstantChat.value)
+        assertFalse(hasTaxiOrderRead()); assertEquals(0,NavSignals.openInstantChat.value)
     }
     @Test fun newSupportRejectsHeldBookingSuccess() {
         holdRole=true; mount(); deliver("booking"); await { started.count==0L }; deliver("support"); reached(Screen.SupportTickets)

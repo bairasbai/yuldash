@@ -19,6 +19,8 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.TaxiRouteDraft
+import com.yuldash.app.data.TaxiStop
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
 import org.junit.*
@@ -32,6 +34,8 @@ import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Real passenger UI/API; the HTTP fixture advances the other participant's statuses. */
 @RunWith(RobolectricTestRunner::class)
@@ -46,11 +50,15 @@ class TaxiPassengerJourneyTest {
     private val ratings = CopyOnWriteArrayList<String>()
     private val polls = CopyOnWriteArrayList<String>()
     @Volatile private var status = "searching"
+    @Volatile private var savedRating = 0
+    @Volatile private var ratingResponseGate: CountDownLatch? = null
     private var rejectFirst = false
     @Volatile private var changedPrice = false
     @Volatile private var proposal = false
     private val consents = CopyOnWriteArrayList<String>()
     @Volatile private var nearbyPickupFixture = false
+    @Volatile private var selectedReservationFixture = false
+    @Volatile private var liveRideFixture = false
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -66,7 +74,9 @@ class TaxiPassengerJourneyTest {
                     val path = request.requestUrl!!.encodedPath
                     return when {
                         path == "/instant/availability" -> json("""{"enabled":true}""")
-                        path == "/instant/orders/mine" -> json("""{"items":[]}""")
+                        path == "/instant/orders/mine" -> if (liveRideFixture) {
+                            json("""{"items":[${otherActiveOrder()}]}""")
+                        } else json("""{"items":[]}""")
                         path == "/instant/scheduled" -> json("""{"scheduled":[${order()}],"activated":[]}""")
                         path == "/places/saved" -> json("""{"items":[{"id":10,"kind":"home","label":"Дом","address":"Уфа, Ленина 10","lat":54.751,"lng":56.001}]}""")
                         path == "/places/recent" -> json("""{"items":[]}""")
@@ -100,8 +110,17 @@ class TaxiPassengerJourneyTest {
                                 json(order())
                             } else json("{}", 503)
                         }
-                        path == "/instant/orders/71" -> { polls.add(status); json(order()) }
-                        path == "/instant/orders/71/rate" -> { ratings.add(request.body.readUtf8()); json("{}") }
+                        path == "/instant/orders/71" -> {
+                            polls.add(status)
+                            json(if (selectedReservationFixture) JSONObject(order())
+                                .put("scheduled_at", "2026-12-14T12:00:00Z").toString() else order())
+                        }
+                        path == "/instant/orders/72" && liveRideFixture -> json(otherActiveOrder())
+                        path == "/instant/orders/71/rate" && request.method == "POST" -> {
+                            ratings.add(request.body.readUtf8())
+                            if (ratingResponseGate?.await(15, TimeUnit.SECONDS) == false) json("{}", 503)
+                            else json("{}")
+                        }
                         path == "/places/saved/10/used" || path == "/places/recent" -> json("{}")
                         else -> json("{}", 404)
                     }
@@ -127,6 +146,29 @@ class TaxiPassengerJourneyTest {
 
     private fun draftTitle(language: AppLanguage) = if (language == AppLanguage.Ru)
         "Сохранять черновик на этом устройстве" else "Ҡараламаны ошо ҡоролмала һаҡларға"
+
+    @Test fun latePinLabelsCannotReplaceManualPointRepeatedPinOrNewSession() {
+        val generation = ApiClient.queueSessionGeneration()
+        val pickup = TaxiPinLabel(generation)
+        val destination = TaxiPinLabel(generation)
+        var from = "Точка на карте"
+        var to = "Ручной выбор"
+        val oldPickup = pickup.request { from = it }
+        val oldDestination = destination.request { to = it }
+        destination.invalidate()
+        pickup.request { from = it }("Новый адрес")
+        oldPickup("Старый адрес")
+        oldDestination("Старое назначение")
+        assertEquals("Новый адрес", from)
+        assertEquals("Ручной выбор", to)
+        to = "Точка на карте"
+        destination.request { to = it }("")
+        assertEquals("Точка на карте", to)
+        val previousSession = pickup.request { from = it }
+        ApiClient.logout()
+        previousSession("Адрес прошлого входа")
+        assertEquals("Новый адрес", from)
+    }
 
     @Test fun routeDraftRestoresAndRepricesWithoutOrdering() {
         chooseAddress()
@@ -206,6 +248,45 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithText("Чек и детали").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(71, NavSignals.openTaxiReceipt.value) }
         assertTrue(polls.containsAll(listOf("accepted", "arriving", "onboard", "done")))
+    }
+
+    @Test fun completedOrderShowsSavedRatingWithoutAllowingAnotherSubmission() {
+        savedRating = 4
+        completeRideForRating()
+
+        compose.onNodeWithText("4 звезды").performScrollTo().assertIsDisplayed()
+        compose.onAllNodes(hasText("Отправить оценку") and isEnabled()).assertCountEquals(0)
+        assertTrue(ratings.isEmpty())
+    }
+
+    @Test fun sendingRatingLocksTheSelectedStarsUntilServerReply() {
+        ApiClient.testTimeoutMs = 20_000
+        val releaseResponse = CountDownLatch(1)
+        ratingResponseGate = releaseResponse
+        try {
+            completeRideForRating()
+            compose.onNodeWithContentDescription("5 звёзд").performScrollTo().performClick()
+            compose.onNodeWithText("Отправить оценку").performScrollTo().performClick()
+            compose.waitUntil(15_000) { ratings.isNotEmpty() }
+
+            compose.onAllNodes(
+                hasContentDescription("2 звезды") and hasClickAction() and isEnabled(),
+            ).assertCountEquals(0)
+        } finally {
+            releaseResponse.countDown()
+        }
+
+        waitForText("Спасибо за оценку")
+        compose.onNodeWithText("5 звёзд").performScrollTo().assertIsDisplayed()
+        assertEquals(5, JSONObject(ratings.single()).getInt("stars"))
+    }
+
+    private fun completeRideForRating() {
+        chooseAddress()
+        compose.onNodeWithText("Заказать").assertIsEnabled().performClick()
+        waitForText("Ищем машину")
+        advanceDriver("onboard", "В пути")
+        advanceDriver("done", "Поездка завершена")
     }
 
     @Test fun dueScheduledOrderWaitsForConsentBeforeOpeningSearch() {
@@ -399,6 +480,40 @@ class TaxiPassengerJourneyTest {
         assertTrue(creates.isEmpty())
     }
 
+    @Test fun opensSelectedReservationOutcomeOutsideMineWithoutDiscardingDraft() {
+        selectedReservationFixture = true
+        status = "expired"
+        val session = ApiClient.queueSessionGeneration()
+        val draft = TaxiRouteDraft(
+            pickup = TaxiStop(54.735, 55.958, "Черновик подачи"), destination = null, stops = emptyList(),
+            category = "standard", options = "", womenOnly = false, roundTrip = false, waitMinutes = 0, scheduled = null,
+        )
+        assertTrue(checkNotNull(ApiClient.taxiDraft(session)).save(draft))
+        mountSelectedReservation()
+        waitForText("Рядом пока никого")
+        assertEquals(listOf("expired"), polls.toList())
+        assertEquals(draft, ApiClient.taxiDraft(session)?.initial)
+        assertTrue(creates.isEmpty())
+    }
+
+    @Test fun activeRideHasPriorityOverSelectedReservationOutcome() {
+        selectedReservationFixture = true
+        liveRideFixture = true
+        mountSelectedReservation()
+        waitForText("Тестовый водитель едет")
+        compose.runOnIdle { assertEquals(72, TaxiNavigationState.currentTrip()?.orderId) }
+        assertTrue(polls.isEmpty())
+        assertTrue(creates.isEmpty())
+    }
+
+    private fun mountSelectedReservation() {
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                InstantOrderScreen(onBack = {}, onLoginRequired = {}, renderNativeMap = false, scheduledResultId = 71)
+            }
+        }
+    }
+
     private fun chooseAddress(language: AppLanguage = AppLanguage.Ru, lifecycle: LifecycleOwner? = null) {
         compose.setContent {
             if (mounted.value) CompositionLocalProvider(
@@ -447,8 +562,11 @@ class TaxiPassengerJourneyTest {
             consents.isNotEmpty() -> """"price_consent_approved_kop":31000,"""
             else -> ""
         }
-        return """{${consent}"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА","can_rate":true}"""
+        val rating = if (status == "done" && savedRating > 0)
+            """"my_stars":$savedRating,"can_rate":false""" else """"can_rate":true"""
+        return """{${consent}"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА",$rating}"""
     }
+    private fun otherActiveOrder() = JSONObject(order()).put("id", 72).put("status", "accepted").toString()
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)
         .setHeader("Content-Type", "application/json").setBody(body)
 }

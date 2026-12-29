@@ -34,11 +34,13 @@ import { usePassengerCancellation } from "../components/PassengerCancellation";
 import { useRefreshOwnBookings } from "../booking/OwnBookingsProvider";
 import { bookingLinkPath } from "../utils/bookingLink";
 import { BookingSegmentNote } from "../components/PickupStopChoice";
+import { RoadwayBookingSummary } from "../components/RoadwayPinChoice";
 import BookingDriverRows from "../components/BookingDriverRows";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { BookingTraveler } from "../components/BookingTraveler";
 import { BookingCompositionSummary } from "../components/BookingComposition";
+import { BookingChildRestraintSummary } from "../components/BookingChildRestraint";
 import BoardingWait from "../components/BoardingWait";
 import PassengerScheduleOffer from "../components/PassengerScheduleOffer";
 import ShareTripCard from "../components/ShareTripCard";
@@ -200,15 +202,18 @@ export default function BookingScreen() {
         <div className="trip">
           <div className="trip__routecard">
             <p className="list-row__sub">{appText("Рейс водителя", "Йөрөтөүсенең сәфәре")}</p>
-            <div className="ride-card__route">
+            <div className="ride-card__route trip__driver-route">
               <span>{d.from_city}</span>
-              <span className="ride-card__arrow">
-                <IconArrow size={20} />
+              <span className="ride-card__destination">
+                <span className="ride-card__arrow">
+                  <IconArrow size={20} />
+                </span>
+                <span>{d.to_city}</span>
               </span>
-              <span>{d.to_city}</span>
             </div>
-            <BookingSegmentNote pickupStop={d.pickup_stop} dropoffStop={d.dropoff_stop} rideHasStops={d.ride_has_stops}
-              from={d.from_city} to={d.to_city} pausedMeetingPoints={d.paused_points} />
+            {d.roadway_pin ? <RoadwayBookingSummary booking={d.roadway_pin} pausedPoints={d.paused_points} />
+              : <BookingSegmentNote pickupStop={d.pickup_stop} dropoffStop={d.dropoff_stop} rideHasStops={d.ride_has_stops}
+                from={d.from_city} to={d.to_city} pausedMeetingPoints={d.paused_points} />}
             {d.paused_points?.map(kind => <SeasonalDetourNotice key={kind} kind={kind} />)}
             <div className="trip__meta">
               <span>{formatWhen(d.depart_at, ru)}</span>
@@ -293,7 +298,7 @@ export default function BookingScreen() {
                   <IconPhone size={18} /> {appText("Позвонить водителю", "Йөрөтөүсегә шылтыратыу")}
                 </a>
               )}
-              {d.pickup && !d.paused_points?.includes("pickup") && (
+              {d.pickup && !d.roadway_pin && !d.paused_points?.includes("pickup") && (
                 <p className="unlock-card__point" style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <IconPin size={18} /> {appText("Место встречи:", "Осрашыу урыны:")} {d.pickup}
                 </p>
@@ -330,6 +335,8 @@ export default function BookingScreen() {
               driverName={d.driver_name} stage="cancelled" />
           )}
 
+          <BookingChildRestraintSummary mode={d.child_restraint_mode} status={d.status}
+            request={d.child_restraint_request} confirmed={d.child_restraint_confirmed} />
           {d.boarding_assistance && (
             <p className="sheet__note">{appText("Нужна помощь при посадке", "Ултырырға ярҙам кәрәк")}</p>
           )}

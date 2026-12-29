@@ -30,6 +30,7 @@ from app import instant_service as isv
 from app.config import settings
 from app.db import engine
 from app.models import DriverCancel, InstantOrder, InstantOrderStatus as S
+from app.taxi_worker import retry_waiting_orders
 from app.timeutil import utcnow
 
 
@@ -128,7 +129,13 @@ def test_a_dropped_order_goes_to_the_next_driver(client, user_factory, fake_redi
     сосед = _driver_online(client, user_factory, "СоседнийВодитель")
     _heartbeat(client, сосед)
 
-    _отменил_водитель(client, d, oid)
+    released = _отменил_водитель(client, d, oid)
+    assert released == {
+        "id": oid, "role": "driver", "status": "cancelled", "driver_released": True,
+        "from_text": "", "to_text": "",
+    }
+    assert client.post(f"/instant/orders/{oid}/cancel", headers=d["auth"]).status_code == 403
+    assert client.get(f"/instant/orders/{oid}", headers=d["auth"]).status_code == 403
 
     o = _db_order(oid)
     assert o.status != S.cancelled, "заказ похоронили — человек начинает всё заново"
@@ -136,6 +143,9 @@ def test_a_dropped_order_goes_to_the_next_driver(client, user_factory, fake_redi
     assert o.current_offer_driver_id == сосед["id"], "предложили не тому, кто рядом"
     assert o.driver_id is None, "бросивший всё ещё числится водителем заказа"
     assert o.reassigns == 1
+    assert client.post(f"/instant/orders/{oid}/accept", headers=сосед["auth"]).status_code == 200
+    assert client.get(f"/instant/orders/{oid}", headers=pax["auth"]).json()["status"] == "accepted"
+    assert client.post(f"/instant/orders/{oid}/decline", headers=d["auth"]).status_code == 403
 
 
 def test_with_nobody_left_the_order_waits_instead_of_dying(client, user_factory, fake_redis):
@@ -182,6 +192,72 @@ def test_the_one_who_dropped_it_is_not_offered_it_again(client, user_factory, fa
     o = _db_order(oid)
     assert o.current_offer_driver_id != d["id"], "заказ вернулся тому, кто его бросил"
     assert int(d["id"]) in isv._tried_set(isv._redis(), oid)
+
+
+@pytest.mark.parametrize("has_replacement", [False, True])
+def test_cancelled_driver_is_released_without_redis_history(
+    client, user_factory, fake_redis, monkeypatch, has_replacement,
+):
+    driver, _, order_id = _accepted(client, user_factory, "ОтменившийВодитель", "ОжидающийПассажир")
+    replacement = None
+    if has_replacement:
+        replacement = _driver_online(client, user_factory, "ВодительНаЗамену")
+        _heartbeat(client, replacement)
+    monkeypatch.setattr(isv, "_tried_set", lambda *_: set())
+
+    release = _отменил_водитель(client, driver, order_id)
+
+    assert release == {"id": order_id, "status": "cancelled", "role": "driver",
+                       "driver_released": True, "from_text": "", "to_text": ""}
+    order = _db_order(order_id)
+    assert order.reassigns == 1
+    if replacement is None:
+        assert order.status == S.expired and order.current_offer_driver_id is None
+    else:
+        assert order.status == S.offered and order.current_offer_driver_id == replacement["id"]
+
+
+def test_wait_retry_cannot_reoffer_while_decline_advances(client, user_factory, fake_redis, monkeypatch):
+    driver = _driver_online(client, user_factory, "ОтказавшийсяВодитель")
+    _heartbeat(client, driver)
+    passenger = user_factory("ПассажирВОчереди")
+    creation = client.post("/instant/orders", headers=passenger["auth"], json=_order_body())
+    assert creation.status_code == 200
+    payload = creation.json()
+    assert payload["status"] == "offered"
+    order_id = payload["id"]
+    wait_until = utcnow() + timedelta(minutes=5)
+    with Session(engine) as session:
+        order = session.get(InstantOrder, order_id)
+        assert order.current_offer_driver_id == driver["id"]
+        order.wait_until = wait_until
+        order.searching_at = utcnow() - timedelta(minutes=settings.order_retry_every_min + 1)
+        session.commit()
+    monkeypatch.setattr(isv, "_tried_set", lambda *_: set())
+    real_commit = Session.commit
+    worker_ran = False
+    retried_orders = []
+
+    def commit_and_run_wait_retry(session):
+        nonlocal worker_ran
+        real_commit(session)
+        if worker_ran:
+            return
+        with Session(engine) as worker:
+            fresh = worker.get(InstantOrder, order_id)
+            if fresh.status == S.searching:
+                worker_ran = True
+                retried_orders.extend(retry_waiting_orders(worker))
+
+    monkeypatch.setattr(Session, "commit", commit_and_run_wait_retry)
+    decline = client.post(f"/instant/orders/{order_id}/decline", headers=driver["auth"],
+                          json={"offer_expires_at": payload["offer_expires_at"], "track_reason": True})
+    assert decline.status_code == 200
+    assert worker_ran
+    assert order_id not in retried_orders
+    assert decline.json()["driver_released"] is True
+    order = _db_order(order_id)
+    assert (order.status, order.current_offer_driver_id, order.wait_until) == (S.expired, None, wait_until)
 
 
 # ==================== 2. Наказание не потерялось ====================
@@ -232,10 +308,26 @@ def test_a_passenger_already_in_the_car_is_not_re_searched(client, user_factory,
     for path in ("arrived", "onboard"):
         assert client.post(f"/instant/orders/{oid}/{path}", headers=d["auth"]).status_code == 200
 
-    _отменил_водитель(client, d, oid)
+    result = _отменил_водитель(client, d, oid)
+    assert result["role"] == "driver" and result["status"] == "cancelled"
+    assert result["cancel_by"] == "driver" and result["reassigns"] == 0
     o = _db_order(oid)
     assert o.status == S.cancelled, "заказ ушёл в поиск, хотя пассажир был в машине"
     assert o.reassigns == 0
+    url = f"/instant/orders/{oid}"
+    for role, actor in (("driver", d), ("passenger", pax)):
+        details = client.get(url, headers=actor["auth"])
+        assert details.status_code == 200, details.text
+        body = details.json()
+        assert (body["role"], body["status"], body["my_stars"]) == (role, "cancelled", 0)
+        assert body["can_rate"] is False
+
+        receipt = client.get(url + "/receipt", headers=actor["auth"])
+        assert receipt.status_code == 409, receipt.text
+        assert "amount_kop" not in receipt.json()
+
+        rating = client.post(url + "/rate", headers=actor["auth"], json={"stars": 4})
+        assert rating.status_code == 409, rating.text
 
 
 def test_no_show_does_not_send_anyone_to_an_empty_porch(client, user_factory, fake_redis):
@@ -249,6 +341,7 @@ def test_no_show_does_not_send_anyone_to_an_empty_porch(client, user_factory, fa
     r = client.post(f"/instant/orders/{oid}/cancel", headers=d["auth"],
                     json={"reason": isv.NO_SHOW_REASON})
     assert r.status_code == 200, r.text
+    assert r.json()["no_show"] and r.json()["role"] == "driver"
 
     o = _db_order(oid)
     assert o.status == S.cancelled and o.no_show is True
@@ -263,7 +356,8 @@ def test_an_order_does_not_bounce_forever(client, user_factory, fake_redis):
     d, pax, oid = _accepted(client, user_factory, "КругПервый", "КругПассажир")
     _shift(oid, reassigns=int(settings.taxi_reassign_limit))
 
-    _отменил_водитель(client, d, oid)
+    result = _отменил_водитель(client, d, oid)
+    assert result["cancel_by"] == "driver" and result["reassigns"] == int(settings.taxi_reassign_limit)
     o = _db_order(oid)
     assert o.status == S.cancelled, "заказ скачет по кругу сверх предела"
     assert o.reassigns == int(settings.taxi_reassign_limit)

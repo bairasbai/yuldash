@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import com.yandex.mapkit.geometry.Point
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.LocationSocket
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -122,6 +123,34 @@ private fun defaultStopFor(status: String): TaxiSheetStop = when (status) {
     // Приехал и ждёт — нужен он сам: имя, номер, кнопка позвонить.
     "arriving" -> TaxiSheetStop.Half
     else -> TaxiSheetStop.Half
+}
+
+/** Кадр loc не содержит назначения. Привязываем его к той же подписке, что и точку на карте. */
+@Composable
+internal fun rememberPassengerTrack(
+    order: InstantOrderDto,
+    generation: Long,
+    enabled: Boolean,
+    isCurrent: () -> Boolean,
+    subscribe: ((LocationSocket.Peer?) -> Unit) -> (() -> Unit),
+): LocationSocket.Peer? {
+    val tracking = enabled && order.isActive && order.role == "passenger" && order.driverId != null
+    // Новое назначение сразу читает пустую точку, ещё до замены сокета в DisposableEffect.
+    val sample = remember(generation, order.id, order.passengerId, order.driverId, order.reassigns, tracking) {
+        mutableStateOf<LocationSocket.Peer?>(null)
+    }
+    val currentSample by rememberUpdatedState(sample)
+    val currentOwner by rememberUpdatedState(isCurrent)
+    DisposableEffect(sample) {
+        if (!tracking) return@DisposableEffect onDispose { }
+        val close = subscribe { peer ->
+            if (sample === currentSample && (peer == null || (peer.role == "driver" && currentOwner()))) {
+                sample.value = peer
+            }
+        }
+        onDispose { close() }
+    }
+    return sample.value
 }
 
 @Composable
@@ -236,21 +265,16 @@ private fun TaxiTripContent(
         }
     }
 
-    // Живой трек машины: держим сокет заказа, пока экран на виду. Колбэк приходит с потока
-    // OkHttp — snapshot-state потокобезопасен. Ушли с экрана → закрываем, иначе сокет живёт
-    // и греет батарею у человека, который уже приехал.
-    var carPoint by remember(order.id) { mutableStateOf<Point?>(null) }
-    var carBearing by remember(order.id) { mutableStateOf<Double?>(null) }
-    DisposableEffect(order.id, enableLiveTracking) {
-        if (!enableLiveTracking) return@DisposableEffect onDispose { }
-        val socket = com.yuldash.app.data.InstantLocationSocket(order.id, onPeer = { peer ->
-            if (peer.role == "driver") {
-                carPoint = Point(peer.lat, peer.lng)
-                carBearing = peer.bearing
-            }
-        }).also { it.connect() }
-        onDispose { socket.close() }
+    val driverFix = rememberPassengerTrack(order, generation, enableLiveTracking, ::isCurrentAction) { receive ->
+        val socket = com.yuldash.app.data.InstantLocationSocket(
+            order.id, ownerGeneration = generation, onPeer = receive,
+            onConnected = { connected -> if (!connected) receive(null) },
+        )
+        socket.connect()
+        socket::close
     }
+    val carPoint = remember(driverFix) { driverFix?.let { Point(it.lat, it.lng) } }
+    val carBearing = driverFix?.bearing
 
     CompositionLocalProvider(LocalNightRide provides if (nightRide) true else null) {
         TaxiSheetScaffold(
@@ -261,8 +285,8 @@ private fun TaxiTripContent(
                     mapContent(m)
                 } else {
                     InstantRouteMap(
-                        from = Point(order.fromLat, order.fromLng),
-                        to = Point(order.toLat, order.toLng),
+                        from = taxiOrderMapPoint(order.fromLat, order.fromLng),
+                        to = taxiOrderMapPoint(order.toLat, order.toLng),
                         modifier = m,
                         car = carPoint,
                         carBearing = carBearing,
@@ -375,7 +399,7 @@ private fun TaxiTripContent(
                 // под «Безопасность»: у Яндекса до 112 два тапа, а это на один больше, чем есть
                 // у человека в беде.
                 TripSosButton(
-                    onClick = { commit { NavSignals.openSosForOrder.value = target } },
+                    onClick = { commit { NavSignals.openSosForOrder.value = NavSignals.TaxiSos(target, generation) } },
                     modifier = Modifier.align(Alignment.TopEnd)
                         .statusBarsPadding()
                         .padding(CanonSpace.lg),
@@ -696,7 +720,7 @@ private fun TripStatusHeader(order: InstantOrderDto) {
         "accepted" -> appText("Едет к тебе", "Һиңә килә")
         "arriving" -> appText("Можно выходить", "Сығырға була")
         "onboard" -> arrivalClock?.let {
-            appText("Приедем около $it", "Яҡынса $it-тә барып етәбеҙ")
+            appText("Приедем около $it", "$it тирәһендә барып етәбеҙ")
         } ?: appText("Следим за маршрутом", "Юлды күҙәтәбеҙ")
         else -> ""
     }

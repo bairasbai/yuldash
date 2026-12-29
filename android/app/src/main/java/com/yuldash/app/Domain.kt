@@ -74,6 +74,7 @@ internal data class Ride(
     val canPriceNewBookingsOnly: Boolean = false,
     val canReschedule: Boolean = false,
     val directBookingPolicyV52: Boolean = false,
+    val childRestraintStock: com.yuldash.app.data.ChildRestraintCount? = null,
     val bookingTiming: com.yuldash.app.data.RideBookingTiming? = null,
     val canEditStops: Boolean? = null,
     val boardingAssistanceAvailable: Boolean = false,
@@ -125,7 +126,11 @@ internal data class LocalRequest(
     val price: Int = 0,
     val trustedContact: String? = null,
     val voiceUrl: String? = null,
-    val serverId: Int = 0   // id заявки на сервере → открыть её отклики (0 = локальная/без id)
+    val serverId: Int = 0,   // id заявки на сервере → открыть её отклики (0 = локальная/без id)
+    val seats: Int = 1,
+    val canRequestChildRestraint: Boolean = false,
+    val childSeat: Boolean = false,
+    val childRestraintRequest: com.yuldash.app.data.ChildRestraintCount? = null,
 )
 
 internal data class LocalVoiceMessage(

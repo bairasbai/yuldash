@@ -14,6 +14,7 @@ def test_recovery_finds_own_ride_behind_newer_schedules(client, user_factory, st
     passenger = user_factory("Пассажир")
     other = user_factory("Другой")
     now = utcnow()
+    points = {"from_lat": 54.73953, "from_lng": 55.96081, "to_lat": 54.78261, "to_lng": 56.01372}
     with Session(engine) as session:
         def insert(state, *, owner=passenger, **fields):
             row = InstantOrder(passenger_id=owner["id"], status=state, **fields)
@@ -22,7 +23,7 @@ def test_recovery_finds_own_ride_behind_newer_schedules(client, user_factory, st
             return row.id
 
         active = insert(status, wait_until=now + timedelta(minutes=20) if status == S.expired else None,
-                        from_text="Подача", to_text="Назначение", price_estimate=218)
+                        from_text="Подача", to_text="Назначение", price_estimate=218, **points)
         insert(S.expired, wait_until=now - timedelta(minutes=1))
         schedules = [insert(S.scheduled, scheduled_at=now + timedelta(hours=i)) for i in range(1, 7)]
         insert(S.onboard, owner=other)
@@ -39,4 +40,7 @@ def test_recovery_finds_own_ride_behind_newer_schedules(client, user_factory, st
     ride = recovered[0]
     assert ride["status"] == status.value
     assert (ride["from_text"], ride["to_text"], ride["price_estimate"]) == ("Подача", "Назначение", 218)
-    assert mine("limit=1&active_first=true")[0]["id"] == active
+    assert {field: ride[field] for field in points} == points
+    (retried,) = mine("limit=1&active_first=true")
+    expected = {"id": active, "status": status.value, **points}
+    assert {field: retried[field] for field in expected} == expected

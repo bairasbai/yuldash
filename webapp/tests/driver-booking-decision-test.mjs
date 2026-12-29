@@ -460,3 +460,79 @@ assert.equal((await explicitRestarted.checkDriverDecision(owner, explicitSaved, 
 assert.equal((await explicitRestarted.readDriverDecisions(owner))[0].state, "closed_no_effect");
 assert.notEqual((await explicitRestarted.readOfflineTrip(21)).status, "held");
 console.log("PASS explicit junction side survives restart, blocks another side while unknown and closes by exact receipt fingerprint");
+
+await reset();
+const equipmentApprovalAttempts = [];
+const equipmentApproval = { termsVersion: 13, boardingAssistance: true };
+globalThis.fetch = async (url, init) => {
+  assert.equal(new URL(url).origin, "https://booking.test");
+  assert.equal(new URL(url).pathname, "/bookings/21/commands/v1/confirm-child-restraint");
+  assert.equal(init.method, "POST");
+  assert.deepEqual(JSON.parse(init.body), {
+    child_restraint_confirmed: true, expected_terms_version: 13, boarding_assistance_seen: true,
+  });
+  equipmentApprovalAttempts.push([init.headers["Idempotency-Key"], init.body]);
+  if (equipmentApprovalAttempts.length === 1) throw new TypeError("response lost");
+  return reply({ ...row, status: "confirmed", child_restraint_mode: "driver", child_restraint_confirmed: true });
+};
+await assert.rejects(api.decideDriverBooking(owner, 21, "confirm_child_restraint", signal()), { kind: "changed" });
+await assert.rejects(api.decideDriverBooking(owner, 21, "confirm_child_restraint", signal(), equipmentApproval), { kind: "pending" });
+const equipmentRecovery = await fresh();
+await equipmentRecovery.initializeSessionStorage();
+const [equipmentPending] = await equipmentRecovery.readDriverDecisions(owner);
+assert.deepEqual(equipmentPending.childRestraintAcknowledgement, equipmentApproval);
+assert.equal((await equipmentRecovery.repeatDriverDecision(owner, equipmentPending, signal())).booking.status, "confirmed");
+assert.deepEqual(equipmentApprovalAttempts, [equipmentApprovalAttempts[0], equipmentApprovalAttempts[0]]);
+console.log("PASS explicit equipment and boarding consent survives driver confirmation restart");
+
+for (const role of ["driver", "passenger"]) {
+  await reset();
+  const refusalAttempts = [];
+  let arrivalVerified = false;
+  const equipmentRefusal = async () => role === "driver"
+    ? api.decideDriverBooking(owner, 21, "child_restraint_refusal", signal())
+    : api.cancelPassengerBooking(owner, await api.preparePassengerCancellation(owner, 21, "confirmed", signal()),
+      "child_restraint_missing", signal());
+  globalThis.fetch = async (url, init) => {
+    const address = new URL(url);
+    assert.equal(address.origin, "https://booking.test");
+    if (address.pathname.endsWith("/role")) return reply({ role });
+    if (address.pathname.endsWith("/cancel-preview")) return reply({
+      booking_status: "confirmed", consequence: "driver_departed", terms_key: terms, meeting_version: 4,
+      child_restraint_refusal_available: role === "driver" && arrivalVerified,
+      promised_child_restraint_refusal_available: role === "passenger" && arrivalVerified,
+    });
+    assert.equal(address.pathname, "/bookings/21/commands/v1/cancel");
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(init.body), {
+      reason: "child_restraint_missing", expected_meet_version: 4,
+      ...(role === "passenger" && { expected_terms_key: terms }),
+    });
+    refusalAttempts.push([init.headers["Idempotency-Key"], init.body]);
+    if (refusalAttempts.length === 1) throw new TypeError("response lost");
+    return reply(role === "driver" ? row : { ...row, passenger_id: user.id });
+  };
+  await assert.rejects(equipmentRefusal(), { kind: "changed" });
+  assert.equal(refusalAttempts.length, 0);
+  arrivalVerified = true;
+  await assert.rejects(equipmentRefusal(), { kind: "pending" });
+  const repeatEquipmentRefusal = await fresh();
+  await repeatEquipmentRefusal.initializeSessionStorage();
+  const [savedEquipmentRefusal] = await repeatEquipmentRefusal.readDriverDecisions(owner);
+  if (role === "driver") {
+    assert.equal(await api.reserveDriverStageCommand(owner, 21, "boarded", "other-stage-hash", undefined), undefined);
+  }
+  const result = await repeatEquipmentRefusal.repeatDriverDecision(owner, savedEquipmentRefusal, signal());
+  assert.equal(result.booking.status, "cancelled");
+  assert.equal(result.promisedChildRestraintRefusal, role === "passenger" ? true : undefined);
+  assert.deepEqual(refusalAttempts, [refusalAttempts[0], refusalAttempts[0]]);
+  console.log("PASS " + role + " equipment refusal requires arrival and repeats the original meeting version");
+}
+
+await reset();
+const conflictingEquipmentCommands = await Promise.all([
+  api.reserveDriverDecision(owner, 21, "child_restraint_refusal", "decision-hash", undefined),
+  api.reserveDriverStageCommand(owner, 21, "boarded", "stage-hash", undefined),
+]);
+assert.equal(conflictingEquipmentCommands.filter(Boolean).length, 1);
+console.log("PASS concurrent tabs reserve only one of seat refusal and boarding");

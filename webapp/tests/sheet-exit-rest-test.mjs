@@ -226,7 +226,7 @@ h.setStop = Instant.setStop;
 
 const Taxi = await load(
   "src/screens/InstantOrderScreen.tsx",
-  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {} export const getSessionGeneration=()=>"owner";`]], [...SHEET_EXIT, /\/utils\/format$/])
+  autoStubs("screens/InstantOrderScreen.tsx", [[/\/api\/client$/, `export class ApiError extends Error {} export const getSessionGeneration=()=>"owner", getAccountSession=()=>null;`]], [...SHEET_EXIT, /\/utils\/format$/])
 );
 
 // ---------------------------------------------------------------- 5. код вручения (посылки)
@@ -240,11 +240,12 @@ const Respond = await load(
   autoStubs(
     "screens/RequestsFeedScreen.tsx",
     [
+      [/\/RequestChildRestraint$/, `export const useRestraintOfferCapability=()=>({state:'off'});export const RestraintOfferStatus='RestraintOfferStatus';`],
       [/\/api\/client$/, `export class ApiError extends Error { constructor(m) { super(m); } } export const getSessionGeneration=()=>"test-owner",isAccountSession=()=>true,API_BASE="https://api.example.test";`],
       [/\/auth\/AuthProvider$/, `export const useAuth=()=>({user:{id:8,role:'driver'}});`],
       [/\/features$/, `export const getFeatures = () => ({ rides: true, parcels: true }); export const useFeatures = getFeatures;`],
       [/\/featureRules$/, `export const isRideCategoryOpen = () => true;`],
-      [/\/api\/requests$/, `export const withdrawResponse=async()=>({ok:true}),fetchMyResponses=async()=>[];export const fetchRequestsFeed = () => (globalThis.__restExit.feed ? Promise.resolve({items:globalThis.__restExit.feed,partial:false}) : new Promise(() => {})); export const respondToRequest = (...a) => globalThis.__restExit.api("respond", ...a);`],
+      [/\/api\/requests$/, `export const fetchChildRestraintOffer=()=>{};export const withdrawResponse=async()=>({ok:true}),fetchMyResponses=async()=>[];export const fetchRequestsFeed = () => (globalThis.__restExit.feed ? Promise.resolve({items:globalThis.__restExit.feed,partial:false}) : new Promise(() => {})); export const respondToRequest = (...a) => globalThis.__restExit.api("respond", ...a);`],
       [/\/analytics$/, `export const track = (n) => globalThis.__restExit.calls.push(["track", n]);`],
       [/^react-router-dom$/, `export const useNavigate = () => () => {};`],
       [/\/useScrollMemory$/, `export const useScrollMemory = () => {};`],
@@ -637,6 +638,20 @@ await test("«почему не сможешь»: в экране водител
   assert.deepEqual(called("decline"), [["decline", 77, "shift_end", ""]]);
   assert.deepEqual(called("changed"), [["changed"]], "экран водителя обновлён");
   assert.ok(x.leaving());
+});
+
+await test("Подтверждение обычной смены адреса отправляет версию показанного адреса один раз", async () => {
+  reset(async () => ({}));
+  const order = { id: 77, status: "onboard", destination_changes: 3, destination_ack: false, to_text: "Сибай" };
+  const dest = mount(Driver.default, { order, onChanged: () => h.calls.push(["changed"]) });
+  const host = flat(dest.tree).find(n => /^DestinationChanged\d*$/.test(n.type?.name ?? ""));
+  const card = mount(host.type, host.props);
+  const ack = flat(card.tree).find(n => n.type === "button" && /Понял, вижу/.test(text(n)));
+  ack.props.onClick();
+  ack.props.onClick();
+  await settle(card);
+  assert.deepEqual(called("ack"), [["ack", 77, 3]]);
+  assert.deepEqual(called("changed"), [["changed"]]);
 });
 
 await test("Оба ответа на новый адрес привязаны к предложению, без времени доступно обновление", async () => {

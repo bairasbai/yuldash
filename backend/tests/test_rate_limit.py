@@ -308,8 +308,25 @@ def test_user_disabled_and_mismatched_window_preserve_budget(local_user_policy):
     assert over("ad_event", 1, 1, window_sec=3600)
 
 
+def test_redis_initialization_diagnostic_stays_private(rl_settings, monkeypatch, caplog):
+    from redis import asyncio as aioredis
+
+    from app.middleware import RateLimitMiddleware
+
+    def fail(_url, **_kwargs):
+        raise ValueError("synthetic private initialization detail")
+
+    middleware = RateLimitMiddleware(lambda *_: None)
+    monkeypatch.setattr(rl_settings, "redis_url", "redis://127.0.0.1:0")
+    monkeypatch.setattr(aioredis, "from_url", fail)
+
+    assert middleware._get_redis() is None
+    assert "[RATELIMIT] redis init failed, fallback in-memory" in caplog.messages
+    assert "synthetic private initialization detail" not in caplog.text
+
+
 @pytest.mark.parametrize("redis_fails", [False, True])
-def test_sos_handler_runs_once_on_application_error(monkeypatch, rl_settings, redis_fails):
+def test_sos_handler_runs_once_on_application_error(monkeypatch, rl_settings, caplog, redis_fails):
     import asyncio
 
     from starlette.requests import Request
@@ -352,6 +369,8 @@ def test_sos_handler_runs_once_on_application_error(monkeypatch, rl_settings, re
 
     if redis_fails:
         assert middleware._redis is None
+        assert "[RATELIMIT] redis error, fallback in-memory" in caplog.messages
+        assert "test Redis outage" not in caplog.text
         assert len(middleware._hits_sos["127.0.0.1"]) == 1
         blocked = asyncio.run(middleware.dispatch(request, handler))
         assert blocked.status_code == 429

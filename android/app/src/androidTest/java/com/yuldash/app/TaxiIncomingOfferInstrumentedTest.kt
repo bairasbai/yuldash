@@ -1,19 +1,34 @@
 package com.yuldash.app
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TextField
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.TaxiStop
 import com.yuldash.app.ui.theme.YuldashTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -55,6 +70,50 @@ class TaxiIncomingOfferInstrumentedTest {
     @Test fun pendingRuDark() = checkPending(AppLanguage.Ru, true)
     @Test fun pendingBaLight() = checkPending(AppLanguage.Ba, false)
     @Test fun pendingBaDark() = checkPending(AppLanguage.Ba, true)
+
+    @Test fun zoneSheetRuLight() = checkOfferAboveZoneSheet(AppLanguage.Ru, false)
+    @Test fun zoneSheetRuDark() = checkOfferAboveZoneSheet(AppLanguage.Ru, true)
+    @Test fun zoneSheetBaLight() = checkOfferAboveZoneSheet(AppLanguage.Ba, false)
+    @Test fun zoneSheetBaDark() = checkOfferAboveZoneSheet(AppLanguage.Ba, true)
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    private fun checkOfferAboveZoneSheet(language: AppLanguage, dark: Boolean) {
+        val offered = mutableStateOf<InstantOrderDto?>(null)
+        var acceptedOrder: Int? = null
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                YuldashTheme(darkTheme = dark) {
+                    AppModalBottomSheet(onDismissRequest = {}) {
+                        var city by remember { mutableStateOf("") }
+                        TextField(value = city, onValueChange = { city = it })
+                    }
+                    offered.value?.let { order ->
+                        InstantOfferOverlay(
+                            order = order,
+                            onAccept = { acceptedOrder = order.id; offered.value = null },
+                            onDecline = { offered.value = null },
+                            onSkipTap = { offered.value = null },
+                            mapContent = { Box(it) },
+                            aboveSheet = true,
+                        )
+                    }
+                }
+            }
+        }
+
+        val draft = "Баймак"
+        composeRule.onNode(hasSetTextAction()).performTextInput(draft)
+        composeRule.runOnIdle { offered.value = previewOffer() }
+        val skipLabel = if (language == AppLanguage.Ru) "Пропустить" else "Үткәреп ебәреү"
+        composeRule.onNode(hasText(skipLabel) and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed().performTouchInput { click() }
+        composeRule.onNodeWithText(draft).assertIsDisplayed()
+        composeRule.runOnIdle { offered.value = previewOffer().copy(id = 91_002) }
+        val acceptLabel = if (language == AppLanguage.Ru) "Принять" else "Ҡабул итеү"
+        composeRule.onNode(hasText(acceptLabel) and hasAnyAncestor(isDialog()))
+            .assertIsEnabled().performTouchInput { click() }
+        composeRule.runOnIdle { assertEquals(91_002, acceptedOrder) }
+    }
 
     private fun checkPending(language: AppLanguage, dark: Boolean) {
         val ru = language == AppLanguage.Ru

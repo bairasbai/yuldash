@@ -68,7 +68,7 @@ class InstantOrderShareOperationsTest : ShareHelpBoundaryHarness() {
     private val unknown get() = if (language == AppLanguage.Ru) "Не удалось проверить ссылку" else "Һылтанманы тикшереп булманы"
     private fun response(body: String, code: Int = 200) = MockResponse().setHeader("Content-Type", "application/json").setResponseCode(code).setBody(body)
     private fun order(id: Int = 91) = """{"id":$id,"status":"$status","role":"passenger","driver_name":"${if (id == 91) driver else "Водитель Б"}","driver_car":"Машина","driver_plate":"ТЕСТ","from_text":"Пункт А","to_text":"Пункт Б","price_estimate":250,"payment_method":"cash"}"""
-    private fun row() = """{"id":501,"order_id":91,"contact_id":7,"token":"operation-91"}"""
+    private fun row() = """{"id":501,"order_id":91,"contact_id":7,"token":"operation-91","expires_at":"2099-01-01T00:00:00Z"}"""
     override fun customResponse(request: RecordedRequest, path: String): MockResponse? {
         val op = when {
             path == "/trusted-contacts" -> Op.CONTACTS

@@ -172,7 +172,7 @@ export default function ProfileScreen() {
       to: "/places",
       icon: <IconHome size={22} />,
       title: appText("Мои адреса", "Адрестарым"),
-      sub: appText("Дом, работа и любимые места", "Өй, эш һәм яҡын нөктәләр"),
+      sub: appText("Дом, работа и любимые места", "Өй, эш һәм яратҡан урындар"),
       authed: true,
     },
     {

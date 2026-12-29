@@ -29,6 +29,9 @@ internal fun LazyListScope.bookingCompositionItem(details: BookingDetailsDto?) {
         if (it.status == "pending") OfflineTripSnapshots.currentPendingPassengerDetails(it)
         else OfflineTripSnapshots.currentAcceptedDetails(it)
     } ?: return
+    verified.childRestraintMode?.let { mode ->
+        item(key = "booking-child-restraint-details") { ChildRestraintNotice(mode, detail = verified.driverChildRestraint) }
+    }
     val travelers = verified.travelerCount ?: return
     val baggage = verified.baggageSeats ?: return
     item(key = "booking-composition-details") { BookingCompositionSummary(travelers, baggage) }
@@ -39,6 +42,7 @@ internal fun TripBookingParticipants(details: BookingDetailsDto?, role: String) 
     visibleBookingTraveler(details?.traveler)?.let { name ->
         BookingTravelerText(name, details?.passengerName.takeIf { role == "driver" })
     }
+    details?.childRestraintMode?.let { ChildRestraintNotice(it, forDriver = role == "driver", detail = details.driverChildRestraint) }
     if (role != "passenger") return
     val travelers = details?.travelerCount ?: return
     val baggage = details.baggageSeats ?: return

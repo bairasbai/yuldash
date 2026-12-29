@@ -136,13 +136,16 @@ class ApiClientNetworkTest {
     }
 
     @Test
-    fun moderateDriver_sendsApproveFlag() = runBlocking {
+    fun moderateDriver_sendsDecisionAndReviewVersion() = runBlocking {
         server.enqueue(json("{}"))
-        ApiClient.moderateDriver(userId = 7, approve = false).getOrThrow()
+        val version = "e".repeat(32)
+        ApiClient.moderateDriver(userId = 7, approve = false, reviewVersion = version).getOrThrow()
         val recorded = server.takeRequest()
         assertEquals("POST", recorded.method)
         assertEquals("/admin/drivers/7/moderate", recorded.path)
-        assertTrue(recorded.body.readUtf8().contains("\"approve\":false"))
+        val body = org.json.JSONObject(recorded.body.readUtf8())
+        assertEquals(false, body.getBoolean("approve"))
+        assertEquals(version, body.getString("review_version"))
     }
 
     // ---------- Ветки ошибок call() ----------

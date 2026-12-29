@@ -38,6 +38,7 @@ class TaxiReceiptNavigationTest {
     private val requests = CopyOnWriteArrayList<String>()   // все запросы к серверу — для показаний таймаута
     @Volatile private var paid = false
     private var role = "passenger"
+    private var firstReceiptBody: String? = null
     private var firstFailure = 0
     private var orderReply = """{"id":71,"role":"driver","status":"done","for_other":false,"can_rate":true}"""
 
@@ -53,7 +54,7 @@ class TaxiReceiptNavigationTest {
                         "/instant/orders/71/receipt" -> {
                             receiptTokens.add(request.getHeader("Authorization").orEmpty())
                             if (firstFailure != 0 && receiptTokens.size == 1) json("{}", firstFailure)
-                            else json(receipt())
+                            else json(firstReceiptBody?.takeIf { receiptTokens.size == 1 } ?: receipt())
                         }
                         "/instant/orders/71/tip" -> json("""{"already_thanked":false}""")
                         "/instant/orders/71/cash-received" -> {
@@ -179,6 +180,76 @@ class TaxiReceiptNavigationTest {
         compose.onAllNodesWithText("350,50 ₽").assertCountEquals(0)
         compose.onNodeWithText("Повторить").performClick()
         verifyReceipt(expectedReads = 2)
+    }
+
+    @Test fun passengerReceiptWithoutAmountCanRetry() {
+        verifyReceiptWithoutAmountCanRetry()
+    }
+
+    @Test fun driverReceiptWithoutAmountCanRetry() {
+        role = "driver"
+        verifyReceiptWithoutAmountCanRetry()
+    }
+
+    private fun verifyReceiptWithoutAmountCanRetry() {
+        firstReceiptBody = JSONObject(receipt()).apply {
+            remove("amount_kop")
+            remove("amount")
+        }.toString()
+
+        openThroughSignal()
+        waitOrExplain("нет завершённого состояния загрузки чека") {
+            compose.onAllNodesWithText("Повторить").fetchSemanticsNodes().isNotEmpty() ||
+                compose.onAllNodesWithText("Итого").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onAllNodesWithText("0 ₽").assertCountEquals(0)
+        compose.onAllNodesWithText("350,50 ₽").assertCountEquals(0)
+        compose.onNodeWithText("Итого").assertDoesNotExist()
+        compose.onNodeWithText("Поделиться чеком").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Поделиться чеком").assertIsNotEnabled()
+        assertEquals(listOf("Bearer local-receipt-$role"), receiptTokens.toList())
+
+        compose.onNodeWithText("Повторить").assertIsDisplayed().performClick()
+        verifyReceipt(expectedReads = 2)
+        assertReceiptCanBeShared()
+    }
+
+    @Test fun passengerReceiptAcceptsExplicitZeroAmount() {
+        verifyExplicitZeroReceipt()
+    }
+
+    @Test fun driverReceiptAcceptsExplicitZeroAmount() {
+        role = "driver"
+        verifyExplicitZeroReceipt()
+    }
+
+    private fun verifyExplicitZeroReceipt() {
+        firstReceiptBody = """{"order_id":71,"role":"$role","amount_kop":0,"payment_method":"cash","paid":true}"""
+        openThroughSignal()
+        waitForText("Итого")
+        compose.onAllNodesWithText("0 ₽").onFirst().performScrollTo().assertIsDisplayed()
+        assertReceiptCanBeShared()
+        compose.onNodeWithText("Повторить").assertDoesNotExist()
+        assertEquals(listOf("Bearer local-receipt-$role"), receiptTokens.toList())
+    }
+
+    @Test fun legacyReceiptUsesTheProvidedWholeRubleAmount() {
+        firstReceiptBody = JSONObject(receipt()).apply {
+            remove("amount_kop")
+            put("amount", 350)
+        }.toString()
+
+        openThroughSignal()
+        waitForText("Итого")
+        compose.onAllNodesWithText("350 ₽").onFirst().performScrollTo().assertIsDisplayed()
+        assertReceiptCanBeShared()
+        assertEquals(listOf("Bearer local-receipt-$role"), receiptTokens.toList())
+    }
+
+    private fun assertReceiptCanBeShared() {
+        val shareAction = hasContentDescription("Поделиться чеком") and hasClickAction()
+        compose.onNode(shareAction and !hasText("Поделиться чеком")).assertIsEnabled()
+        compose.onNode(shareAction and hasText("Поделиться чеком")).assertIsEnabled()
     }
 
     @Test fun unfinishedOrderShowsPendingInsteadOfInventedReceipt() {

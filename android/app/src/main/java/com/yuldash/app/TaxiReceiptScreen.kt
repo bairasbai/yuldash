@@ -382,7 +382,7 @@ private fun TaxiReceiptCompactRating(r: InstantReceiptDto, generation: Long, isC
                         commit { if (!busy) { pending = value; busy = true; send = true } }
                         if (send) scope.launch {
                             if (!isCurrent()) return@launch
-                            ApiClient.rateInstantOrder(r.orderId, value, r.myRatingTags, expectedGeneration = generation)
+                            ApiClient.rateInstantOrder(r.orderId, value, r.myRatingTags, expectedGeneration = generation, expectedRole = r.role)
                                 .onSuccess { commit { stars = value; pending = 0; error = null } }
                                 .onFailure { failure -> commit { pending = 0; error = serverSaid(failure, fail) } }
                             commit { busy = false }

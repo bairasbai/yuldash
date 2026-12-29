@@ -33,6 +33,7 @@ from ..antifraud import moderate_open_text
 from ..rating_service import guard_rating_on_pause, guard_rating_window
 from ..config import settings
 from ..db import get_session
+from ..driver_doc_files import lock_doc_owner
 from ..logs import admin_action
 from ..errors import herr
 from ..models import (CourierApplication, CourierProfile, ParcelDelivery, Payment, Rating,
@@ -178,7 +179,7 @@ def _my_profile(session: Session, user_id: int) -> Optional[CourierProfile]:
     return session.exec(select(CourierProfile).where(CourierProfile.user_id == user_id)).first()
 
 
-def _guard_courier_debt(session: Session, courier_id: int) -> None:
+def _guard_courier_debt(session: Session, courier_id: int, *, settle_wallet: bool = True) -> None:
     """Неоплаченная комиссия ≥ порога → новых заказов не берём.
 
     У такси такая блокировка была с самого начала, у курьера — не было ВООБЩЕ: можно было
@@ -188,7 +189,8 @@ def _guard_courier_debt(session: Session, courier_id: int) -> None:
     """
     # Сначала зачёт (волна 216): снимать человека с работы за долг, который его же деньги
     # в кошельке покрывают, — то же самое, что отобрать заработок за свои деньги.
-    settle_courier_commission_from_wallet(session, courier_id)
+    if settle_wallet:
+        settle_courier_commission_from_wallet(session, courier_id)
     owed = _commission_owed_kop(session, courier_id)
     if owed < settings.courier_debt_block_threshold_kop:
         return
@@ -859,6 +861,7 @@ def courier_apply(body: CourierApplyIn, user: User = Depends(current_user),
     # с заголовком `Authorization: Bearer <токен админа>`, поэтому ссылка вида
     # `https://чужой-сервер/x.jpg` в заявке отправляла токен администратора этому серверу
     # ровно в тот момент, когда админ открывал очередь заявок (аудит 2026-08-08).
+    lock_doc_owner(session, user.id)
     selfie = _ensure_owned_doc_url(selfie, user, None)
     full_name = (body.full_name or "").strip()[:120]
     car_plate = (body.car_plate or "").strip().upper()[:16]

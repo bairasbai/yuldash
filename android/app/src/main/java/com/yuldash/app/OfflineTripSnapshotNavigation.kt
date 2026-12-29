@@ -165,6 +165,11 @@ internal suspend fun restoreBookingSnapshotNavigation(
                             retry++
                         }
                     }
+                    val offlineFailure = failure
+                    if (!loading && recoveryRole != "passenger" &&
+                        (offlineFailure is java.io.IOException || offlineFailure is ApiException && offlineFailure.status in 500..599)) {
+                        OfflineControlCallRecovery(id, session, { navigation.isOpen && currentLive() }, ::retryUnverifiedTrip)
+                    }
                 }
             })
         return
