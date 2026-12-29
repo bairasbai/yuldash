@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -3031,9 +3032,7 @@ private fun InstantDestinationPicker(
                     horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Способ расчёта — слева от главной кнопки (образец Яндекс). Все три
-                    // действия держим одной высоты; подписи даём собственную ширину и поля,
-                    // чтобы «Наличные» не касались канта даже на узком экране.
+                    // Способ расчёта растёт по ширине подписи при крупном шрифте.
                     Surface(
                         onClick = onOpenPayments,
                         shape = InstantControlShape,
@@ -3042,11 +3041,11 @@ private fun InstantDestinationPicker(
                         shadowElevation = CanonDepth.card,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .width(76.dp)
+                            .widthIn(min = 76.dp)
                             .height(54.dp),
                     ) {
                         Column(
-                            Modifier.fillMaxSize().padding(horizontal = CanonSpace.xs),
+                            Modifier.fillMaxHeight().padding(horizontal = CanonSpace.xs),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -3135,6 +3134,7 @@ private fun InstantDestinationPicker(
                         enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime,
                         // heightIn: на крупном системном шрифте фиксированные 54dp срезали надпись с ценой.
                         modifier = Modifier.weight(1f).heightIn(min = 54.dp),
+                        contentPadding = PaddingValues(CanonSpace.sm),
                         shape = InstantControlShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = CanonGreen2,

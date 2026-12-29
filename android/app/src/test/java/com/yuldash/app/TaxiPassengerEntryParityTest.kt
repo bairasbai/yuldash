@@ -5,10 +5,14 @@ import android.content.Context
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -17,6 +21,8 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.TaxiRouteDraft
+import com.yuldash.app.data.TaxiStop
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -25,6 +31,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -34,6 +41,9 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.net.InetAddress
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
@@ -117,6 +127,15 @@ class TaxiPassengerEntryParityTest {
 
     @Test fun cabinetOrderUsesSavedMethodAndReturnsToTheRouteBa() = verifyPaymentNavigation(AppLanguage.Ba)
 
+    @Config(qualifiers = "w320dp-h800dp")
+    @Test fun longMethodAndScheduledOrderFitLargeTextInRussian() = verifyScheduledFooter(AppLanguage.Ru)
+
+    @Config(qualifiers = "w320dp-h800dp")
+    @Test fun longMethodAndScheduledOrderFitLargeTextInBashkir() = verifyScheduledFooter(AppLanguage.Ba)
+
+    @Config(qualifiers = "w640dp-h800dp")
+    @Test fun longMethodAndScheduledOrderFitLargeTextOnWideScreen() = verifyScheduledFooter(AppLanguage.Ba)
+
     @Test fun staleCabinetActionCannotOpenSavedPlacesForAnotherAccount() {
         openCabinetOrder()
         val oldClick = requireNotNull(textButton("Мои адреса").fetchSemanticsNode()
@@ -133,7 +152,7 @@ class TaxiPassengerEntryParityTest {
         val ru = language == AppLanguage.Ru
         val order = if (ru) "Заказать" else "Заказ итеү"
         val back = if (ru) "Назад" else "Артҡа"
-        mountCabinet(language)
+        mountCabinet(language, FontScaleOption.ExtraLarge.multiplier)
         textButton(if (ru) "Быстрый заказ" else "Тиҙ заказ").assertHasClickAction()
         compose.runOnIdle { viewModel.navigateLocally { viewModel.screen.value = Screen.PaymentMethods } }
         textButton(if (ru) "Переводом по СБП" else "СБП аша күсереү").performScrollTo().performClick()
@@ -155,8 +174,55 @@ class TaxiPassengerEntryParityTest {
         compose.onNodeWithContentDescription(back).performClick()
         compose.runOnIdle { assertEquals(Screen.InstantOrder, viewModel.screen.value) }
         assertOrderReady(order)
-        compose.onNodeWithText(if (ru) "Наличные" else "Наличный").assertIsDisplayed()
+        assertTextFits(if (ru) "Наличные" else "Наличный", lines = 1)
         assertNoTripWasSubmitted()
+    }
+
+    private fun verifyScheduledFooter(language: AppLanguage) {
+        val ru = language == AppLanguage.Ru
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("yuldash_prefs", Context.MODE_PRIVATE).edit()
+            .putString(PAY_METHOD_PREF, PayMethods.NEGOTIATE).commit()
+        val scheduled = System.currentTimeMillis() + 60 * 60 * 1000
+        val draft = TaxiRouteDraft(
+            pickup = TaxiStop(54.735, 55.958, "Старт стенда"),
+            destination = TaxiStop(54.751, 56.001, "Финиш стенда"),
+            stops = emptyList(), category = "standard", options = "", womenOnly = false,
+            roundTrip = false, waitMinutes = 0, scheduled = scheduled,
+        )
+        assertTrue(checkNotNull(ApiClient.taxiDraft(ApiClient.queueSessionGeneration())).save(draft))
+        mountCabinet(language, FontScaleOption.ExtraLarge.multiplier)
+        clickCabinetOrder(language)
+        val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(scheduled))
+        val order = if (ru) "Заказать на $time" else "$time-ға заказ итеү"
+        assertOrderReady(order)
+        assertTextFits(if (ru) "Договоримся" else "Килешәбеҙ", lines = 1)
+        assertTextFits(order, lines = 2)
+        val paymentAction = hasContentDescription(if (ru) "Способ оплаты" else "Түләү ысулы") and hasClickAction()
+        assertTouchTarget(compose.onNode(paymentAction))
+        assertTouchTarget(textButton(order))
+        val detailsAction = hasContentDescription(if (ru) "Детали заказа" else "Заказ деталдәре") and hasClickAction()
+        assertTouchTarget(compose.onNode(detailsAction))
+        assertNoTripWasSubmitted()
+    }
+
+    private fun assertTextFits(label: String, lines: Int) {
+        val text = compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertTrue("$label: ${layout.lineCount} lines", layout.lineCount in 1..lines)
+        for (line in 0 until layout.lineCount) {
+            assertFalse("$label: ellipsis on line $line, ${layout.layoutInput.constraints}", layout.isLineEllipsized(line))
+            val glyphs = layout.getLineRight(line) - layout.getLineLeft(line)
+            assertTrue("$label: line $line width $glyphs", glyphs <= layout.layoutInput.constraints.maxWidth + 0.5f)
+        }
+    }
+
+    private fun assertTouchTarget(button: SemanticsNodeInteraction) {
+        val bounds = button.assertHasClickAction().assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val minimum = with(compose.density) { 48.dp.toPx() }
+        assertTrue("Touch target: $bounds", bounds.width >= minimum && bounds.height >= minimum)
     }
 
     private fun openCabinetOrder() {
@@ -164,13 +230,14 @@ class TaxiPassengerEntryParityTest {
         clickCabinetOrder(AppLanguage.Ru)
     }
 
-    private fun mountCabinet(language: AppLanguage) {
+    private fun mountCabinet(language: AppLanguage, fontScale: Float = 1f) {
         AppPrefs.setLanguage(ApplicationProvider.getApplicationContext(), language)
         compose.setContent {
             if (mounted.value) {
                 CompositionLocalProvider(
                     LocalViewModelStoreOwner provides owner,
                     LocalPoolingNativeMapEnabled provides false,
+                    LocalDensity provides Density(LocalDensity.current.density, LocalDensity.current.fontScale * fontScale),
                 ) { YuldashTheme { YuldashApp() } }
             }
         }
