@@ -344,6 +344,7 @@ function TaxiApplicationsSession({ generation }: { generation: string }) {
           const classReviewVersion = a.class_review_supported === true && typeof a.review_version === "string" ? a.review_version : "";
           const canReviewClasses = !!classReviewVersion && (a.status === "pending" || a.status === "approved");
           const actionsDisabled = busyId !== null || conflictedId !== null;
+          const applicantLabelId = `taxi-review-applicant-${a.id}`;
           const meta = [
             age != null ? appText(`${age} лет`, `${age} йәш`) : "",
             exp != null ? appText(`стаж ${exp} г.`, `стаж ${exp} йыл`) : "",
@@ -351,9 +352,9 @@ function TaxiApplicationsSession({ generation }: { generation: string }) {
             .filter(Boolean)
             .join("  ·  ");
           return (
-            <article key={a.id} className="acard">
+            <article key={a.id} className="acard" tabIndex={-1} aria-labelledby={applicantLabelId}>
               <div className="acard__row">
-                <strong className="acard__title acard__grow">{a.name || appText("Без имени", "Исемһеҙ")}</strong>
+                <strong id={applicantLabelId} className="acard__title acard__grow">{a.name || appText("Без имени", "Исемһеҙ")}</strong>
                 <AdminStatusBadge status={a.status} />
               </div>
               {a.phone && <span className="acard__sub">{a.phone}</span>}
