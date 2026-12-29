@@ -140,6 +140,8 @@ class CancelledInTransitTest {
                 override fun peek(): MockResponse =
                     if (offline) MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START) else super.peek()
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    // A connection established before the link drops can reuse its socket.
+                    if (offline) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
                     if (request.path?.startsWith("/bookings/42/") == true &&
                         request.getHeader("Authorization") != "Bearer " + TripPassAuthorityFixture.jwt(11)) return MockResponse().setResponseCode(403)
                     if (preparingEntryRole && request.path == "/bookings/42/role") {
@@ -597,6 +599,7 @@ class CancelledInTransitTest {
         waitForText("М555ОР102")
         val deadline = requireNotNull(OfflineTripSnapshots.projection(42)?.details?.cancelledCarUntilElapsedMs)
         compose.onNodeWithText("М555ОР102").performScrollTo().assertIsDisplayed()
+        val detailsBeforeOffline = requests.count { it == "GET /bookings/42/details" }
         offline = true
         compose.runOnIdle {
             owner.registry.currentState = Lifecycle.State.STARTED
@@ -614,6 +617,7 @@ class CancelledInTransitTest {
         waitForText("Поездку отменили в пути")
         compose.onAllNodesWithText("М555ОР102").assertCountEquals(0)
         compose.onAllNodesWithText("серая Лада Веста").assertCountEquals(0)
+        assertEquals(detailsBeforeOffline, requests.count { it == "GET /bookings/42/details" })
         assertEquals(1, sosCalls)
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.DESTROYED }
     }
