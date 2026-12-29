@@ -16,7 +16,7 @@ from app.db import engine
 from app.main import app
 from app.models import AppSetting, AppSettingChange, OtpCode, User, UserRole
 from app.otp_budget import SmsDelivery
-from app.owner_switches import PAID_SWITCH, SWITCH_KEYS
+from app.owner_switches import PAID_SWITCH, SWITCH_KEYS, SwitchState, switch_state
 from app.routers import admin_switches, auth
 from app.timeutil import utcnow
 
@@ -24,6 +24,19 @@ from app.timeutil import utcnow
 SMS = "login.sms"
 SMS_PATH = "/admin/switches/login.sms"
 PG_ONLY = pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires real PostgreSQL row locks")
+
+
+def test_switch_diagnostics_distinguish_unknown_unavailable_and_whatsapp():
+    unknown = AppSetting(key="login.synthetic", value=True)
+    assert switch_state(unknown.key, unknown, paid_enabled=False) == SwitchState(None, False, ("switch_not_found",))
+    assert switch_state(unknown.key, None, paid_enabled=False) == SwitchState(None, False, ("switch_not_found",))
+    assert switch_state("login.whatsapp", None, paid_enabled=False) == SwitchState(
+        None, False, ("switch_storage_unavailable",),
+    )
+    whatsapp = AppSetting(key="login.whatsapp", value=True)
+    assert switch_state(whatsapp.key, whatsapp, paid_enabled=False) == SwitchState(
+        True, False, ("whatsapp_integration_pending",),
+    )
 
 
 @pytest.fixture(autouse=True)
