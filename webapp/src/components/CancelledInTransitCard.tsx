@@ -103,7 +103,7 @@ export default function CancelledInTransitCard({
           <div className="info-row">
             <span className="info-row__k" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               <IconCar size={16} />
-              {appText("Водитель не указал машину и госномер", "Йөрөтөүсе машинаһын һәм дәүләт номерын күрһәтмәгән")}
+              {appText("Машина и госномер недоступны", "Машина һәм дәүләт номеры күрһәтелмәй")}
             </span>
           </div>
         )}

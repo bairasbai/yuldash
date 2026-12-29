@@ -632,6 +632,13 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
     }
     var failedRideLink by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int?>("failedRideLink", screenStateOwner)) { mutableStateOf<Int?>(null) }
     var rideLinkUnavailable by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Boolean>("rideLinkUnavailable", screenStateOwner)) { mutableStateOf(false) }
+    fun openSos(orderId: Int = 0, bookingId: Int = 0, note: String = "") {
+        sosOrderId = orderId       // контекст такси-заказа (0 = обычный SOS) — не даём протечь старому
+        sosBookingId = bookingId   // контекст попутки (0 = обычный SOS)
+        sosContextNote = note      // подпись дежурному (курьер: маршрут доставки)
+        screen = Screen.Sos
+    }
+
     // null: публичная поездка; false: чат брони; true: завершённая бронь.
     var failedBookingDestination by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Boolean?>("failedBookingDestination", screenStateOwner)) { mutableStateOf<Boolean?>(null) }
     var failedCompletedOwner by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int?>("failedCompletedOwner", screenStateOwner)) { mutableStateOf<Int?>(null) }
@@ -761,6 +768,15 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     Text(if (rideLinkUnavailable)
                         appText("Поездка удалена или доступ к ней закрыт.", "Сәфәр юйылған йәки уға инеү рөхсәте юҡ.")
                     else appText("Проверь сеть и попробуй снова.", "Селтәрҙе тикшереп ҡабатла."))
+                    if (failedKind == false && !rideLinkUnavailable) {
+                        AppButton(appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"), onClick = {
+                            if (isDisplayedFailureCurrent() && ApiClient.isCurrentSession(failedSession) &&
+                                failedOwner == ApiClient.myUserId()) {
+                                closeDisplayedFailure()
+                                openSos()
+                            }
+                        }, style = AppButtonStyle.Danger)
+                    }
                     if (linkRecovery?.slot != null || linkRecovery?.problem != null) {
                         BookingRecoveryActions(checkNotNull(linkRecovery), busy = bookingInFlight,
                             isCurrent = ::isPublicRecoveryCurrent, onOpen = { booking ->
@@ -956,12 +972,6 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         if (ApiClient.isLoggedIn()) { navHistory.clear(); navPopping = true; screen = Screen.Home } else screen = Screen.Login
     }
 
-    fun openSos(orderId: Int = 0, bookingId: Int = 0, note: String = "") {
-        sosOrderId = orderId       // контекст такси-заказа (0 = обычный SOS) — не даём протечь старому
-        sosBookingId = bookingId   // контекст попутки (0 = обычный SOS)
-        sosContextNote = note      // подпись дежурному (курьер: маршрут доставки)
-        screen = Screen.Sos
-    }
     fun openHome(tab: HomeTab = HomeTab.Map) {
         navHistory.clear()          // Home = корень: сбрасываем трейл, чтобы «Назад» не возвращал в завершённые под-потоки
         navPopping = true           // сам переход-на-Home в историю не пишем

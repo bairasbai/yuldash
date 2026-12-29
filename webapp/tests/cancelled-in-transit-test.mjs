@@ -358,7 +358,7 @@ await t.test("окно разбора закрыто или водитель н�
 
 await t.test("водитель не указал машину — так и пишем, а не пустое место", async () => {
   const h = await openCard("ru", { car: "", plate: "" });
-  assert.ok(text(h.tree).includes("Водитель не указал машину и госномер"));
+  assert.ok(text(h.tree).includes("Машина и госномер недоступны"));
   assert.ok(button(h.tree, "SOS — нужна помощь"), "SOS есть и без машины");
 });
 
