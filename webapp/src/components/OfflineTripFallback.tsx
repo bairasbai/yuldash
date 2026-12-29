@@ -20,14 +20,18 @@ export function OfflineCancellationHelp(_props: { bookingId: number }) {
   </section>;
 }
 
-/** Only /trip/:id offers saved, read-only content; private screen children remain unmounted. */
-export default function OfflineTripFallback() {
+/** Only /trip/:id offers a passport; /booking/:id may show general cancellation help. */
+export default function OfflineTripFallback({ helpOnly = false }: { helpOnly?: boolean }) {
   const { id } = useParams();
   const { status } = useAuth();
   const bookingId = Number(id);
-  const read = useCallback(async () => navigator.onLine === false ? readOfflineTrip(bookingId) : null, [bookingId]);
+  const read = useCallback(async () => {
+    const saved = navigator.onLine === false ? await readOfflineTrip(bookingId) : null;
+    if (!helpOnly) return saved;
+    return saved?.cancelledInTransit ? { ...saved, pass: null } : null;
+  }, [bookingId, helpOnly]);
   const saved = useStoredTripData(status === "unavailable", read);
   if (navigator.onLine !== false || status !== "unavailable") return null;
   if (saved?.cancelledInTransit) return <OfflineCancellationHelp bookingId={bookingId} />;
-  return <OfflineTripPass key={getSessionGeneration() + ":" + bookingId} pass={saved?.pass ?? null} />;
+  return helpOnly ? null : <OfflineTripPass key={getSessionGeneration() + ":" + bookingId} pass={saved?.pass ?? null} />;
 }

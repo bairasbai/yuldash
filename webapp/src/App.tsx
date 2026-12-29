@@ -406,7 +406,7 @@ export default function App() {
         <Route
           path="/booking/:id"
           element={
-            <RequireAuth>
+            <RequireAuth unavailableContent={<OfflineTripFallback helpOnly />}>
               <BookingScreen key={getSessionGeneration()} />
             </RequireAuth>
           }

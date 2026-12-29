@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { all, bundleComponent, checker, langMock, mount, ofType, text } from "./shallow-harness.mjs";
 
 const t = checker();
-const h = globalThis.__pendingBooking = { id: 42, calls: [], refreshed: 0, timers: new Map(), listeners: new Set(), nextTimer: 0, expiry: new Map() };
+const h = globalThis.__pendingBooking = { id: 42, ownerId: 7, generation: "fixture", refusals: new Set(), calls: [], refreshed: 0, timers: new Map(), listeners: new Set(), nextTimer: 0, expiry: new Map() };
 globalThis.document = {
   visibilityState: "visible",
   addEventListener: (event, fn) => { if (event === "visibilitychange") h.listeners.add(fn); },
@@ -21,7 +21,15 @@ const Screen = await bundleComponent("src/screens/BookingScreen.tsx", {
     "/i18n/lang": langMock(),
     "/api/bookings": `export const fetchBookingDetails=(id,signal)=>{const h=globalThis.__pendingBooking;h.calls.push({id,signal});return h.load(id,signal);};export const cancelBooking=()=>globalThis.__pendingBooking.cancel();export const fetchTripState=async()=>({role:"passenger",status:"cancelled"});`,
     "/components/AgreedDetourReport": `export default "AgreedDetourReport";`,
-    "/api/client": `export class ApiError extends Error{} export const getSessionGeneration=()=>"fixture",getAccountSession=()=>null;`,
+    "/api/client": `const h=globalThis.__pendingBooking;
+      export class ApiError extends Error { constructor(status) { super(String(status)); this.status=status; } }
+      h.forbidden=()=>new ApiError(403);
+      export const getSessionGeneration=()=>h.generation,
+        getAccountSession=()=>({userId:h.ownerId,generation:h.generation});`,
+    "/utils/tripPassStore": `export function subscribeTripPassChanges(listener) {
+      const listeners=globalThis.__pendingBooking.refusals; listeners.add(listener);
+      return ()=>{listeners.delete(listener);};
+    }`,
     "/analytics": `export const track=()=>{};`,
     "/booking/OwnBookingsProvider": `const refresh=()=>globalThis.__pendingBooking.refreshed++;export const useRefreshOwnBookings=()=>refresh;`,
     "/utils/bookingLink": `export const bookingLinkPath=()=>null;`,
@@ -31,7 +39,7 @@ const details = status => ({ booking_id: h.id, ride_id: 7, role: "passenger", st
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 function visibility(value) { document.visibilityState = value; [...h.listeners].forEach(fn => fn()); }
 async function open(status = "pending") {
-  h.id = 42; h.calls = []; h.refreshed = 0; h.timers.clear(); h.expiry.clear(); h.listeners.clear(); document.visibilityState = "visible";
+  h.id = 42; h.ownerId = 7; h.generation = "fixture"; h.refusals.clear(); h.calls = []; h.refreshed = 0; h.timers.clear(); h.expiry.clear(); h.listeners.clear(); document.visibilityState = "visible";
   h.load = async () => details(status);
   const s = mount(Screen); await s.settle(); return s;
 }
@@ -71,6 +79,87 @@ await t.test("a failure keeps pending details and the next visible tick can retr
   assert.equal(ofType(s.tree, "ErrorState").length, 0); assert.equal(h.timers.size, 1);
   h.load = async () => details("cancelled"); tick(); await s.settle();
   assert.equal(h.timers.size, 0); s.unmount();
+});
+const sensitive = () => ({ ...details("confirmed"), driver_plate: "QA-PRIVATE-PLATE", accessRevision: "old" });
+const assertPrivate = (view, visible) => {
+  assert.equal(all(view.tree).some(n => n.props.href === "tel:synthetic-phone"), visible);
+  assert.equal(text(view.tree).includes("QA-PRIVATE-PLATE"), visible);
+};
+const refusal = (override = {}) => {
+  for (const notify of [...h.refusals]) notify({
+    bookingId: h.id, userId: h.ownerId, generation: h.generation, accessRevision: "revoked", ...override,
+  });
+};
+async function openPrivate() {
+  const view = await open("confirmed");
+  h.load = async () => sensitive();
+  tick(); await view.settle();
+  assertPrivate(view, true);
+  return view;
+}
+
+await t.test("quiet 403 clears both private fields and shows retry", async () => {
+  const s = await openPrivate();
+  try {
+    h.load = async () => { throw Error("offline"); };
+    tick(); await s.settle();
+    assertPrivate(s, true);
+    assert.equal(ofType(s.tree, "ErrorState").length, 0);
+    h.load = async () => { throw h.forbidden(); };
+    tick(); await s.settle();
+    assertPrivate(s, false);
+    const [error] = ofType(s.tree, "ErrorState");
+    assert.equal(typeof error?.props.onRetry, "function");
+    assert.equal(h.timers.size, 0);
+    h.load = async () => ({ ...details("pending"), driver_car: "" });
+    error.props.onRetry(); await s.settle();
+    assert.equal(ofType(s.tree, "ErrorState").length, 0);
+    assertPrivate(s, false);
+  } finally { s.unmount(); }
+});
+
+await t.test("only the current booking and owner can revoke access; an earlier 200 cannot restore it", async () => {
+  const s = await openPrivate();
+  try {
+    const response = deferred();
+    h.load = () => response.promise;
+    tick();
+    const request = h.calls.at(-1);
+    refusal({ bookingId: 99 });
+    refusal({ userId: 8 });
+    refusal({ generation: "old-session" });
+    await s.settle();
+    assertPrivate(s, true);
+    assert.equal(request.signal.aborted, false);
+
+    refusal();
+    await s.settle();
+    assertPrivate(s, false);
+    assert.equal(request.signal.aborted, true);
+    assert.equal(ofType(s.tree, "ErrorState").length, 1);
+    response.resolve(sensitive()); await s.settle();
+    assertPrivate(s, false);
+    assert.equal(ofType(s.tree, "ErrorState").length, 1);
+  } finally { s.unmount(); }
+});
+
+await t.test("a 403 from the previous booking and owner cannot clear current details", async () => {
+  const s = await openPrivate();
+  try {
+    const previous = deferred();
+    h.load = () => previous.promise;
+    tick();
+    const oldRequest = h.calls.at(-1);
+    h.id = 43; h.ownerId = 8; h.generation = "next-session";
+    h.load = async () => sensitive();
+    s.render(); await s.settle();
+    assert.equal(oldRequest.signal.aborted, true);
+    assert.equal(h.calls.at(-1).id, 43);
+    assertPrivate(s, true);
+    previous.reject(h.forbidden()); await s.settle();
+    assertPrivate(s, true);
+    assert.equal(ofType(s.tree, "ErrorState").length, 0);
+  } finally { s.unmount(); }
 });
 await t.test("confirmed booking without a traveler name refreshes to done and hides the phone and plate at expiry", async () => {
   const s = await open("confirmed");

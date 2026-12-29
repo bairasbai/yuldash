@@ -529,6 +529,31 @@ for (const lang of ["ru", "ba"]) await test("CANCEL08 offline help keeps only 11
   assert(!all(help.tree).some(node => node.type === "a" && node.props.href?.startsWith("/sos")));
   for (const secret of ["QA001", "4931", "QA Car", snapshot.driverPhone]) assert(!text(help.tree).includes(secret));
 });
+await test("booking auth fallback offers only general help for its own cancellation marker", async () => {
+  await save();
+  const fallback = await viewOf(Fallback, { helpOnly: true });
+  assert.equal(fallback.tree, null, "An active passport is never mounted on /booking");
+  assert.equal((await read()).driverPlate, snapshot.driverPlate);
+
+  await api.observeTripPass(owner, id, {
+    status: "cancelled", role: "passenger", cancelled_in_transit: true,
+    cancelled_in_transit_at: new Date().toISOString(),
+  }, undefined);
+  await fallback.settle();
+  assert.equal(fallback.tree?.props.bookingId, id);
+  const help = await viewOf(fallback.tree.type, fallback.tree.props);
+  assert(all(help.tree).some(node => node.type === "a" && node.props.href === "tel:112"));
+  assert(!all(help.tree).some(node => node.type === "a" && node.props.href?.startsWith("/sos")));
+  for (const secret of [snapshot.driverPlate, snapshot.driverPhone, snapshot.driverCar]) {
+    assert(!text(help.tree).includes(secret));
+  }
+  h.bookingId = id + 1;
+  assert.equal((await viewOf(Fallback, { helpOnly: true })).tree, null, "Another booking cannot reuse the marker");
+  h.bookingId = id;
+  await api.setSession(token(8), "fixture-refresh-B");
+  assert.equal((await viewOf(Fallback, { helpOnly: true })).tree, null, "Another owner cannot read the marker");
+});
+
 for (const kind of ["expired", "future", "other login", "no token"]) await test("CANCEL08 offline help stays closed for " + kind, async () => {
   await api.observeTripPass(owner, id, { status: "cancelled", role: "passenger", cancelled_in_transit: true, cancelled_in_transit_at: new Date().toISOString() }, undefined);
   if (kind === "expired") await changeRow(row => ({ ...row, cancelledInTransitAt: Date.now() - api.IN_TRANSIT_MARKER_TTL_MS - 1 }));
