@@ -1,16 +1,15 @@
 "use client";
 
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import {
   m,
   useScroll,
   useTransform,
   useMotionValue,
   useSpring,
-  useReducedMotion,
 } from "framer-motion";
 import { useLang } from "./lang";
-import { useIsMobile } from "./useIsMobile";
+import { useIsMobile, usePrefersReducedMotion } from "./useIsMobile";
 import { HeroBackdrop } from "./HeroBackdrop";
 import { Typewriter } from "./Typewriter";
 import { DownloadButton } from "./DownloadButton";
@@ -39,10 +38,12 @@ const word = {
 
 export function Hero() {
   const { tr, lang } = useLang();
-  const reduce = useReducedMotion();
+  const reduce = usePrefersReducedMotion();
   // На телефоне глушим скролл-параллакс и спотлайт: пересчёт transform на каждый
   // кадр скролла = дёрганья/нагрев. Десктоп получает всё как прежде.
   const isMobile = useIsMobile();
+  const motionAllowed = !reduce && !isMobile;
+  const phrases = useMemo(() => [tr("hero_tw1"), tr("hero_tw2"), tr("hero_tw3")], [tr]);
   const ref = useRef<HTMLElement>(null);
 
   // Scroll-parallax
@@ -66,14 +67,14 @@ export function Hero() {
     <section
       id="top"
       ref={ref}
-      onMouseMove={reduce || isMobile ? undefined : onMove}
+      onMouseMove={motionAllowed ? onMove : undefined}
       className="relative overflow-hidden px-6 pt-36 pb-10 sm:pt-44 lg:pb-12"
     >
       {/* кинематографичный видео-фон (Higgsfield) */}
       <HeroBackdrop />
 
       {/* спотлайт за курсором — только десктоп */}
-      {!reduce && !isMobile && (
+      {motionAllowed && (
         <m.div
           aria-hidden="true"
           className="pointer-events-none absolute -z-0 h-[420px] w-[420px] rounded-full bg-green-bright/10 blur-[100px]"
@@ -82,7 +83,7 @@ export function Hero() {
       )}
 
       <m.div
-        style={{ opacity: isMobile ? 1 : fade }}
+        style={{ opacity: motionAllowed ? fade : 1 }}
         className="relative z-10 mx-auto grid max-w-6xl items-center gap-14 lg:grid-cols-[1.05fr_0.95fr]"
       >
         {/* Левая колонка — текст */}
@@ -90,7 +91,7 @@ export function Hero() {
           variants={container}
           initial="hidden"
           animate="show"
-          style={{ y: isMobile ? 0 : yText }}
+          style={{ y: motionAllowed ? yText : 0 }}
           className="text-center lg:text-left"
         >
           <m.span
@@ -127,7 +128,7 @@ export function Hero() {
             <span className="inline-flex h-2.5 w-2.5 shrink-0 rounded-full bg-green-bright shadow-[0_0_10px_2px_rgba(127,227,171,0.6)]" />
             <Typewriter
               key={lang}
-              phrases={[tr("hero_tw1"), tr("hero_tw2"), tr("hero_tw3")]}
+              phrases={phrases}
               className="font-display text-lg font-bold text-green-glow sm:text-xl"
             />
           </m.div>
@@ -194,7 +195,7 @@ export function Hero() {
         </m.div>
 
         {/* Правая колонка — телефон (параллакс только на десктопе) */}
-        <m.div style={{ y: isMobile ? 0 : yPhone }} className="flex justify-center">
+        <m.div style={{ y: motionAllowed ? yPhone : 0 }} className="flex justify-center">
           <HeroPhone />
         </m.div>
       </m.div>

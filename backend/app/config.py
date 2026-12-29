@@ -1235,7 +1235,7 @@ class Settings(BaseSettings):
         # Telegram-бот включён, но вебхук без секрета → любой шлёт фейковые апдейты и выпускает себе код входа.
         if self.telegram_bot_token and not self.telegram_webhook_secret:
             problems.append("TELEGRAM_WEBHOOK_SECRET обязателен при заданном TELEGRAM_BOT_TOKEN")
-        if self.cors_origins.strip() == "*":
+        if "*" in self.cors_origin_list:
             problems.append("CORS_ORIGINS не должен быть '*' в проде")
         # seed_demo в проде насыпает фейковых водителей (+7000000000X) как реальные аккаунты в пустую БД.
         if self.seed_demo:

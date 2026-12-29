@@ -45,10 +45,11 @@ def test_old_wait_cycle_is_in_next_daily_digest_once_without_second_user_reminde
     monkeypatch.setattr(settings, "daily_digest_enabled", True)
     monkeypatch.setattr(settings, "daily_digest_hour", 21)
     monkeypatch.setattr(digest, "_memo_sent_day", None)
-    monkeypatch.setattr(
-        digest, "notify_admin_telegram",
-        lambda text, **_kwargs: sent_daily.append(text),
-    )
+    def accept_digest(text):
+        sent_daily.append(text)
+        return digest.AdminTelegramDelivery.ACCEPTED
+
+    monkeypatch.setattr(digest, "notify_admin_telegram_result", accept_digest)
     next_day = first_run + timedelta(days=1)
     monkeypatch.setattr(waiting_on_us, "utcnow", lambda: next_day)
     with Session(engine) as session:

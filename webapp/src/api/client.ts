@@ -522,12 +522,12 @@ export function apiCommand<T>(
   path: string,
   owner: { generation: string; userId: number },
   opts: { signal?: AbortSignal; method: "GET" | "POST" | "PUT" | "DELETE"; body?: string; key?: string;
-    allowAttempt?: () => Promise<boolean>; oneShot?: boolean; bankTestScope?: string },
+    allowAttempt?: () => Promise<boolean>; beforePost?: () => void; oneShot?: boolean; bankTestScope?: string },
 ): Promise<T> {
   return request<T>(path, {
     method: opts.method, signal: opts.signal, body: opts.body, redirect: "error", cache: "no-store",
     _generation: owner.generation, _userId: owner.userId, _allowAttempt: opts.allowAttempt,
-    _withoutAuthReplay: opts.oneShot,
+    _beforePost: opts.beforePost, _withoutAuthReplay: opts.oneShot,
     headers: {
       ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(opts.key ? { "Idempotency-Key": opts.key } : {}),

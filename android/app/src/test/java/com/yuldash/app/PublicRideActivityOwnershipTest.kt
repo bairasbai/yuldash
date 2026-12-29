@@ -112,7 +112,9 @@ class PublicRideActivityOwnershipTest {
                     }
                     return when (path) {
                         "/instant/orders/active" -> json("{}", 503)
-                        "/rides/near", "/bookings/mine" -> json("""{"items":[],"count":0}""")
+                        "/rides/near" -> json("""{"items":[],"count":0}""")
+                        "/bookings/mine" -> json("[]")
+                        "/me" -> json("""{"id":11,"role":"passenger","created_at":"2026-01-01T00:00:00Z"}""")
                         else -> json("""{"items":[],"role":"passenger","unread":0}""")
                     }
                 }

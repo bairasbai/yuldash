@@ -6,11 +6,11 @@
 """
 import re
 from datetime import datetime, timedelta
-from typing import List, Optional
+from typing import List, Optional, Sequence
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlmodel import Session, select
 
 from ..antifraud import safe_link
@@ -293,16 +293,7 @@ def ads_mine(user: User = Depends(current_user), session: Session = Depends(get_
     rows = session.exec(
         select(Ad).where(Ad.owner_id == user.id).order_by(Ad.created_at.desc())
     ).all()
-    if not rows:
-        return []
-    ad_ids = [a.id for a in rows]
-    paid_ids = set(session.exec(
-        select(Payment.ad_id).where(
-            Payment.purpose == "ad",
-            Payment.ad_id.in_(ad_ids),
-            Payment.status == "succeeded",
-        )
-    ).all())
+    paid_ids = _paid_ad_ids(session, [a.id for a in rows])
     return [_ad_mine(a, a.id in paid_ids) for a in rows]
 
 
@@ -343,6 +334,46 @@ def _ad_stat_payload(ad: Ad, imp: int, clk: int, now: datetime) -> dict:
     }
 
 
+def _ad_stats_for_rows(session: Session, ads: Sequence[Ad]) -> list[dict]:
+    now = utcnow()
+    events = _events_by_ad(session, [ad.id for ad in ads])
+    return [
+        _ad_stat_payload(ad, events[ad.id]["impressions"], events[ad.id]["clicks"], now)
+        for ad in ads
+    ]
+
+
+@router.get("/ads/mine/page")
+def ads_mine_page(
+    before_id: int | None = Query(None, gt=0),
+    limit: int = Query(8, ge=1, le=20),
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    """Одна страница объявлений владельца со статистикой по этим же записям."""
+    query = select(Ad).where(Ad.owner_id == user.id)
+    if before_id is not None:
+        # Даже SQLite не хранит целые идентификаторы больше знакового int64.
+        cursor = None
+        if before_id <= 2**63 - 1:
+            cursor = session.exec(query.where(Ad.id == before_id)).first()
+        if cursor is None:
+            raise herr(404, "Объявление не найдено", "Иғлан табылманы")
+        query = query.where(or_(
+            Ad.created_at < cursor.created_at,
+            and_(Ad.created_at == cursor.created_at, Ad.id < cursor.id),
+        ))
+
+    rows = session.exec(query.order_by(Ad.created_at.desc(), Ad.id.desc()).limit(limit + 1)).all()
+    page = rows[:limit]
+    paid_ids = _paid_ad_ids(session, [ad.id for ad in page])
+    return {
+        "items": [_ad_mine(ad, ad.id in paid_ids) for ad in page],
+        "stats": _ad_stats_for_rows(session, page),
+        "next_before_id": page[-1].id if len(rows) > limit else None,
+    }
+
+
 @router.get("/ads/mine/stats")
 def ads_mine_stats(user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Статистика по ВСЕМ моим объявлениям (показы/клики/CTR/срок) — для кабинета рекламодателя.
@@ -350,9 +381,7 @@ def ads_mine_stats(user: User = Depends(current_user), session: Session = Depend
     rows = session.exec(
         select(Ad).where(Ad.owner_id == user.id).order_by(Ad.created_at.desc())
     ).all()
-    now = utcnow()
-    ev = _events_by_ad(session, [a.id for a in rows])
-    return [_ad_stat_payload(a, ev[a.id]["impressions"], ev[a.id]["clicks"], now) for a in rows]
+    return _ad_stats_for_rows(session, rows)
 
 
 @router.get("/ads/{ad_id}/stats")
@@ -383,6 +412,86 @@ def _paid_ad_ids(session: Session, ad_ids: list) -> set:
             Payment.purpose == "ad", Payment.ad_id.in_(ad_ids), Payment.status == "succeeded"
         )
     ).all())
+
+
+def _pending_ad_invoices(session: Session, ad_id: int) -> Sequence[Payment]:
+    # The caller holds the Ad lock. A plain read avoids a second Payment lock during confirmation.
+    return session.exec(select(Payment).where(
+        Payment.purpose == "ad", Payment.ad_id == ad_id, Payment.status == "pending",
+    ).limit(2)).all()
+
+
+def _matches_ad_invoice(payment: Payment, ad: Ad, tier: str) -> bool:
+    return (
+        payment.user_id == ad.owner_id
+        and not payment.provider_id
+        and payment.method != "yookassa"
+        and payment.tier == tier
+        and payment.amount_kop == ad.budget_kop > 0
+    )
+
+
+def can_confirm_ad_invoice(session: Session, payment: Payment) -> bool:
+    # confirm_manual_payment already holds this Payment lock. Never take another here.
+    ad = session.get(Ad, payment.ad_id, with_for_update=True, populate_existing=True)
+    if ad is None:
+        return False
+    if ad.owner_id is None:
+        return True
+    pending = _pending_ad_invoices(session, ad.id)
+    tier = "renew" if _is_paid(session, ad.id) else ""
+    return len(pending) == 1 and pending[0].id == payment.id and _matches_ad_invoice(payment, ad, tier)
+
+
+_AD_QUOTE_FIELDS = (
+    "package", "budget_kop", "period_days", "placements", "cities",
+    "plan", "founder_lock", "priority", "starts_at", "ends_at",
+)
+
+
+def _ad_quote(ad: Ad) -> dict:
+    return {field: getattr(ad, field) for field in _AD_QUOTE_FIELDS}
+
+
+def _check_pending_ad_quote(ad: Ad, quote: dict) -> None:
+    # The old forms serialize the same target lists with different comma spacing.
+    for field in ("cities", "placements"):
+        if _csv(getattr(ad, field)) == _csv(quote[field]):
+            setattr(ad, field, quote[field])
+    if _ad_quote(ad) != quote:
+        raise _ad_invoice_pending()
+
+
+def _ad_invoice_pending() -> HTTPException:
+    return herr(409, "По объявлению есть ожидающий счёт. Сначала обратись в поддержку для сверки.",
+                "Иғлан буйынса ябылмаған иҫәп бар. Тәүҙә ярҙам хеҙмәтенә мөрәжәғәт ит.",
+                code="ad_invoice_pending")
+
+
+def _existing_ad_invoice(session: Session, ad: Ad, tier: str) -> dict | None:
+    pending = _pending_ad_invoices(session, ad.id)
+    if not pending:
+        return None
+    if len(pending) != 1 or not _matches_ad_invoice(pending[0], ad, tier):
+        raise _ad_invoice_pending()
+    invoice = pending[0]
+    return {"payment_id": invoice.id, "amount_kop": invoice.amount_kop, "status": "pending"}
+
+
+def mark_ad_approved(session: Session, ad: Ad) -> None:
+    now = utcnow()
+    ad.status = "active"
+    ad.reject_reason = ""
+    ad.reviewed_at = now
+    if ad.period_days <= 0:
+        return
+    if ad.owner_id is not None and session.exec(select(Payment.id).where(
+        Payment.purpose == "ad", Payment.ad_id == ad.id, Payment.status.in_(("pending", "succeeded")),
+    ).limit(1)).first() is not None:
+        return
+    # An unpaid ad without an invoice has only a provisional window.
+    ad.starts_at = now
+    ad.ends_at = now + timedelta(days=ad.period_days)
 
 
 def _apply_package(ad: Ad, code: str) -> None:
@@ -439,9 +548,7 @@ def _own_editable_ad(ad_id: int, user: User, session: Session) -> Ad:
     же активное действие, как публикация поездки (волна 62). Просмотр своей статистики
     при этом остаётся: свои цифры человек вправе видеть и на паузе."""
     ensure_active(session, user.id)
-    ad = session.get(Ad, ad_id)
-    if not ad or ad.owner_id != user.id:
-        raise herr(404, "Объявление не найдено", "Иғлан табылманы")
+    ad = _lock_own_ad(session, ad_id, user.id)
     if ad.status not in AD_EDITABLE_STATUSES:
         raise herr(409, "Редактировать можно только черновик или отклонённое", "Тик ҡараламаны йәки кире ҡағылғанды үҙгәртеп була")
     return ad
@@ -451,13 +558,19 @@ def _own_editable_ad(ad_id: int, user: User, session: Session) -> Ad:
 def ad_update(ad_id: int, body: AdCreateIn, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Партнёр правит СВОЙ черновик/отклонённое."""
     ad = _own_editable_ad(ad_id, user, session)
+    pending = _pending_ad_invoices(session, ad.id)
+    quote = _ad_quote(ad)
     if body.title.strip():
         ad.title = body.title.strip()
     ad.text = body.text.strip()
     ad.button = body.button.strip()
     ad.target = safe_link(body.target, "ссылку")
-    ad.cities = body.cities.strip()
-    _apply_package(ad, body.package)
+    if not pending or "cities" in body.model_fields_set:
+        ad.cities = body.cities.strip()
+    if not pending or ("package" in body.model_fields_set and body.package != ad.package):
+        _apply_package(ad, body.package)
+    if pending:
+        _check_pending_ad_quote(ad, quote)
     session.add(ad)
     session.commit()
     session.refresh(ad)
@@ -483,7 +596,7 @@ def ad_submit(ad_id: int, user: User = Depends(current_user), session: Session =
             f"ID: {ad.id}\n"
             f"Название: «{ad.title}»\n"
             f"От: {user.name or 'партнёр'}\n"
-            f"Тариф: {ad.package or 'не указан'} · {ad.budget_kop // 100} ₽\n\n"
+            f"Тариф: {ad.package or 'не указан'} · {format_ad_amount(ad.budget_kop)}\n\n"
             f"Одобрить или отклонить можно прямо тут:",
             reply_markup={
                 "inline_keyboard": [[
@@ -497,8 +610,8 @@ def ad_submit(ad_id: int, user: User = Depends(current_user), session: Session =
     return _ad_mine(ad, _is_paid(session, ad.id))
 
 
-def _lock_own_ad_for_payment(session: Session, ad_id: int, user_id: int) -> Ad:
-    """Serialize payment requests for this listing through the pending lookup and insert."""
+def _lock_own_ad(session: Session, ad_id: int, user_id: int) -> Ad:
+    """Serialize the owner's quote edits and invoice requests for this listing."""
     ad = session.exec(
         select(Ad).where(Ad.id == ad_id, Ad.owner_id == user_id)
         .with_for_update()
@@ -509,6 +622,11 @@ def _lock_own_ad_for_payment(session: Session, ad_id: int, user_id: int) -> Ad:
     return ad
 
 
+def format_ad_amount(amount_kop: int) -> str:
+    rubles, kopecks = divmod(amount_kop, 100)
+    return f"{rubles},{kopecks:02d} ₽" if kopecks else f"{rubles} ₽"
+
+
 @router.post("/ads/{ad_id}/pay")
 def ad_pay(ad_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Партнёр создаёт заявку на оплату СВОЕГО размещения (СБП «на доверии», подтверждает админ).
@@ -516,22 +634,16 @@ def ad_pay(ad_id: int, user: User = Depends(current_user), session: Session = De
 
     Реклама выключена → «скоро»: брать деньги за показы, которых не будет, нельзя."""
     guard_ads()
-    ad = _lock_own_ad_for_payment(session, ad_id, user.id)
+    ad = _lock_own_ad(session, ad_id, user.id)
     if ad.status != "active":
         raise herr(409, "Оплата доступна после одобрения модерацией", "Түләү модерация раҫлағандан һуң мөмкин")
     if ad.budget_kop <= 0:
         raise herr(422, "У объявления не выбран тариф", "Иғландың тарифы һайланмаған")
     if _is_paid(session, ad.id):
         raise herr(409, "Уже оплачено", "Түләнгән инде")
-    # Идемпотентность: повторное нажатие «Оплатить» не плодит заявки — возвращаем существующую
-    # pending. Но только если сумма совпадает с текущим тарифом (волна 125): человек мог
-    # сменить пакет между нажатиями, и счёт на 1 000 ₽ оставался привязан к пакету за 8 000.
-    existing = session.exec(
-        select(Payment).where(Payment.purpose == "ad", Payment.ad_id == ad.id,
-                              Payment.status == "pending", Payment.amount_kop == ad.budget_kop)
-    ).first()
-    if existing:
-        return {"payment_id": existing.id, "amount_kop": existing.amount_kop, "status": "pending"}
+    existing = _existing_ad_invoice(session, ad, "")
+    if existing is not None:
+        return existing
     payment = Payment(user_id=user.id, purpose="ad", ad_id=ad.id, amount_kop=ad.budget_kop, status="pending")
     session.add(payment)
     session.commit()
@@ -542,7 +654,7 @@ def ad_pay(ad_id: int, user: User = Depends(current_user), session: Session = De
                 f"💳 Оплата рекламы СБП\n"
                 f"ID платежа: {payment.id}\n"
                 f"Реклама: «{ad.title}»\n"
-                f"Сумма: {ad.budget_kop // 100} ₽\n"
+                f"Сумма: {format_ad_amount(payment.amount_kop)}\n"
                 f"От: {user.name or 'партнёра'}\n\n"
                 "Сначала проверь поступление в банке, потом подтверди здесь."
             ),
@@ -555,7 +667,7 @@ def ad_pay(ad_id: int, user: User = Depends(current_user), session: Session = De
         )
     except Exception:
         pass
-    return {"payment_id": payment.id, "amount_kop": ad.budget_kop, "status": "pending"}
+    return {"payment_id": payment.id, "amount_kop": payment.amount_kop, "status": "pending"}
 
 
 @router.post("/ads/{ad_id}/renew")
@@ -577,7 +689,7 @@ def ad_renew(ad_id: int, user: User = Depends(current_user), session: Session = 
     Реклама выключена → «скоро», по той же причине, что и оплата.
     """
     guard_ads()
-    ad = _lock_own_ad_for_payment(session, ad_id, user.id)
+    ad = _lock_own_ad(session, ad_id, user.id)
     if ad.status != "active":
         raise herr(409, "Продлить можно только показывающееся объявление",
                    "Тик күрһәтелгән иғланды оҙайтырға мөмкин")
@@ -585,13 +697,9 @@ def ad_renew(ad_id: int, user: User = Depends(current_user), session: Session = 
         raise herr(422, "У объявления не выбран тариф", "Иғландың тарифы һайланмаған")
     if not _is_paid(session, ad.id):
         raise herr(409, "Сначала оплати размещение", "Тәүҙә урынлаштырыуҙы түлә")
-    # Идемпотентность: повторное нажатие не плодит заявки — отдаём уже созданную.
-    existing = session.exec(
-        select(Payment).where(Payment.purpose == "ad", Payment.ad_id == ad.id,
-                              Payment.status == "pending", Payment.tier == "renew")
-    ).first()
-    if existing:
-        return {"payment_id": existing.id, "amount_kop": existing.amount_kop, "status": "pending"}
+    existing = _existing_ad_invoice(session, ad, "renew")
+    if existing is not None:
+        return existing
     payment = Payment(user_id=user.id, purpose="ad", ad_id=ad.id,
                       amount_kop=ad.budget_kop, status="pending", tier="renew")
     session.add(payment)
@@ -603,7 +711,7 @@ def ad_renew(ad_id: int, user: User = Depends(current_user), session: Session = 
                 f"🔁 Продление рекламы СБП\n"
                 f"ID платежа: {payment.id}\n"
                 f"Реклама: «{ad.title}»\n"
-                f"Сумма: {ad.budget_kop // 100} ₽\n"
+                f"Сумма: {format_ad_amount(payment.amount_kop)}\n"
                 f"От: {user.name or 'партнёра'}\n\n"
                 "Сначала проверь поступление в банке, потом подтверди здесь."
             ),
@@ -616,7 +724,7 @@ def ad_renew(ad_id: int, user: User = Depends(current_user), session: Session = 
         )
     except Exception:
         pass
-    return {"payment_id": payment.id, "amount_kop": ad.budget_kop, "status": "pending"}
+    return {"payment_id": payment.id, "amount_kop": payment.amount_kop, "status": "pending"}
 
 
 # ---------- Админ ----------
@@ -707,7 +815,7 @@ class AdRejectIn(BaseModel):
 @router.post("/admin/ads/{ad_id}/approve", response_model=Ad)
 def admin_approve_ad(ad_id: int, body: AdApproveIn, user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     """Одобрить объявление (pending_review → active). В эфир пойдёт после оплаты (см. _is_live)."""
-    ad = session.get(Ad, ad_id)
+    ad = session.get(Ad, ad_id, with_for_update=True, populate_existing=True)
     if not ad:
         raise herr(404, "Объявление не найдено", "Иғлан табылманы")
     if body.erid.strip():
@@ -720,12 +828,7 @@ def admin_approve_ad(ad_id: int, body: AdApproveIn, user: User = Depends(require
             "Нужен erid — реклама без маркировки запрещена. Получи номер в ОРД и вставь его.",
             "erid кәрәк — билдәләмәһеҙ реклама тыйыла. Номерҙы ОРД-та ал да индер.",
         )
-    ad.status = "active"
-    ad.reject_reason = ""
-    ad.reviewed_at = utcnow()
-    if ad.period_days > 0:            # провизорное окно (объявление скрыто до оплаты);
-        ad.starts_at = utcnow()       # реальный отсчёт срока — от подтверждения оплаты
-        ad.ends_at = utcnow() + timedelta(days=ad.period_days)  # (_activate_payment переставит)
+    mark_ad_approved(session, ad)
     session.add(ad)
     session.commit()
     session.refresh(ad)
@@ -737,7 +840,7 @@ def admin_approve_ad(ad_id: int, body: AdApproveIn, user: User = Depends(require
 @router.post("/admin/ads/{ad_id}/reject", response_model=Ad)
 def admin_reject_ad(ad_id: int, body: AdRejectIn, user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     """Отклонить объявление (→ rejected) с причиной. Партнёр увидит причину и сможет исправить."""
-    ad = session.get(Ad, ad_id)
+    ad = session.get(Ad, ad_id, with_for_update=True, populate_existing=True)
     if not ad:
         raise herr(404, "Объявление не найдено", "Иғлан табылманы")
     ad.status = "rejected"
@@ -791,23 +894,33 @@ def admin_create_ad(body: AdIn, user: User = Depends(require_telegram_admin), se
 @router.post("/admin/ads/{ad_id}", response_model=Ad)
 def admin_update_ad(ad_id: int, body: AdIn, user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     """Обновить контент/таргет/срок объявления."""
-    ad = session.get(Ad, ad_id)
+    ad = session.get(Ad, ad_id, with_for_update=True, populate_existing=True)
     if not ad:
         raise herr(404, "Объявление не найдено", "Иғлан табылманы")
-    for f in ("partner_name", "partner_contact", "title", "text", "button", "erid", "placements", "cities"):
-        setattr(ad, f, (getattr(body, f) or "").strip())
+    pending = ad.owner_id is not None and bool(_pending_ad_invoices(session, ad.id))
+    quote = _ad_quote(ad)
+    fields = body.model_fields_set
+    for field in ("partner_name", "partner_contact", "title", "text", "button", "erid", "placements", "cities"):
+        if not pending or field in fields:
+            setattr(ad, field, (getattr(body, field) or "").strip())
     # Ссылка перехода — через ту же проверку, что и при создании (волна 145). Раньше этот
     # цикл переписывал её как обычную строку, и админская правка возвращала любой адрес.
-    ad.target = safe_link(body.target, "ссылку")
+    if not pending or "target" in fields:
+        ad.target = safe_link(body.target, "ссылку")
     # Картинку — через проверку хоста: она грузится у каждого, кто увидит объявление (волна 39).
-    ad.image_url = guard_own_media_url(body.image_url)
-    ad.priority = body.priority
-    if body.plan in ("founder", "standard", "premium"):
+    if not pending or "image_url" in fields:
+        ad.image_url = guard_own_media_url(body.image_url)
+    if not pending or "priority" in fields:
+        ad.priority = body.priority
+    if (not pending or "plan" in fields) and body.plan in ("founder", "standard", "premium"):
         ad.plan = body.plan
         ad.founder_lock = body.plan == "founder"
     if body.starts_at:
         ad.starts_at = client_dt_to_utc(body.starts_at)
-    ad.ends_at = None if ad.plan == "founder" else client_dt_to_utc(body.ends_at)
+    if not pending or "ends_at" in fields:
+        ad.ends_at = None if ad.plan == "founder" else client_dt_to_utc(body.ends_at)
+    if pending:
+        _check_pending_ad_quote(ad, quote)
     session.add(ad)
     session.commit()
     session.refresh(ad)
@@ -825,7 +938,7 @@ def admin_set_status(ad_id: int, body: AdStatusIn, user: User = Depends(require_
     """Опубликовать / поставить на паузу / архивировать."""
     if body.status not in ("draft", "active", "paused", "expired", "archived"):
         raise herr(400, "Недопустимый статус", "Ярамаған статус")
-    ad = session.get(Ad, ad_id)
+    ad = session.get(Ad, ad_id, with_for_update=True, populate_existing=True)
     if not ad:
         raise herr(404, "Объявление не найдено", "Иғлан табылманы")
     # При публикации founder — снова проверяем лимит (если был архивный)
@@ -879,7 +992,7 @@ def notify_ad_status_change(session, ad, was: str) -> None:
 @router.delete("/admin/ads/{ad_id}")
 def admin_delete_ad(ad_id: int, user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     """Мягкое удаление — в архив (статистика сохраняется)."""
-    ad = session.get(Ad, ad_id)
+    ad = session.get(Ad, ad_id, with_for_update=True, populate_existing=True)
     if not ad:
         raise herr(404, "Объявление не найдено", "Иғлан табылманы")
     ad.status = "archived"

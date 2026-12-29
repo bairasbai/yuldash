@@ -8,6 +8,7 @@ import { preview } from "vite";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const api = "/__taxi_wait_phase";
+const publicationId = "00000000-0000-4000-8000-000000000701";
 const server = await preview({ root, configFile: false, preview: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
 const origin = "http://127.0.0.1:" + server.httpServer.address().port;
 const labels = {
@@ -97,6 +98,14 @@ async function run(browser, lang, theme, forOther, hasBreakdown, nextOrder = fal
         } });
       }
       if (method === "GET" && path === "/instant/orders/701") return route.fulfill({ json: order });
+      if (method === "POST" && path === "/instant/presence/publication") {
+        assert.deepEqual(request.postDataJSON(), {});
+        return route.fulfill({ json: { publication_id: publicationId } });
+      }
+      if (method === "POST" && path === "/instant/presence/revoke") {
+        assert.equal(request.postDataJSON().publication_id, publicationId);
+        return route.fulfill({ json: { ok: true } });
+      }
       if (method === "POST" && path === "/instant/presence") return route.fulfill({ json: { ok: true } });
       if (method === "GET") return route.fulfill({ json: [] });
       writes.push(path);

@@ -49,10 +49,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ParcelCourierExpenseDto
+import com.yuldash.app.data.ParcelCourierExpenseReviewDto
 import com.yuldash.app.data.ParcelDto
 import com.yuldash.app.data.ParcelStatementDto
 import kotlinx.coroutines.launch
@@ -346,15 +350,24 @@ private fun AdminParcelCard(p: ParcelDto, onAction: (Pair<ParcelDto, String>) ->
                 Spacer(Modifier.width(4.dp))
                 Text(appText("Получатель: ", "Алыусы: ") + p.receiverName, color = CanonText, fontSize = 14.sp)
                 Spacer(Modifier.weight(1f))
-                // Сумма сделки — то, что отправитель платит курьеру. Наш сбор здесь не показываем:
-                // это разные деньги, и раньше их путали (аудит 2026-07-26).
-                if (p.priceKop > 0) Text(kopToRub(p.priceKop), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                if (p.courierServicePriceKop == null && p.priceKop > 0) {
+                    Text(kopToRub(p.priceKop), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
             }
-            p.courier?.let { cr ->
+            p.courierServicePriceKop?.let { servicePrice ->
+                AdminParcelMoneyLine(appText("Цена для отправителя", "Ебәреүсе өсөн хаҡ"), p.priceKop)
+                if (servicePrice != p.priceKop) {
+                    AdminParcelMoneyLine(appText("Стоимость услуги", "Хеҙмәт хаҡы"), servicePrice)
+                }
+            }
+            p.courierExpenseReview?.let { AdminCourierExpenses(p.id, it) }
+            val courierId = p.courierId ?: p.courier?.id
+            if (courierId != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.LocalShipping, contentDescription = null, tint = CanonMuted, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(appText("Курьер: ", "Курьер: ") + cr.name.ifBlank { "#${cr.id}" }, color = CanonMuted, fontSize = 14.sp)
+                    val label = p.courier?.name?.takeIf { it.isNotBlank() } ?: "#$courierId"
+                    Text(appText("Курьер: ", "Курьер: ") + label, color = CanonMuted, fontSize = 14.sp)
                 }
             }
             shortDate(p.deliveredAt)?.let { d ->
@@ -368,28 +381,68 @@ private fun AdminParcelCard(p: ParcelDto, onAction: (Pair<ParcelDto, String>) ->
             val finished = p.status == "delivered" || p.status == "canceled" ||
                 p.status == "cancelled" || p.status == "returned"
             if (!finished) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (p.courier != null) {
-                        AppButton(
-                            text = appText("Снять курьера", "Курьерҙы алыу"),
-                            onClick = { onAction(p to "release") },
-                            style = AppButtonStyle.Secondary,
-                            fillWidth = false,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
+                if (p.status == "accepted" && courierId != null && p.canReleaseCourier != false) {
                     AppButton(
-                        text = appText("Отменить", "Кире алыу"),
-                        onClick = { onAction(p to "cancel") },
-                        style = AppButtonStyle.Danger,
-                        fillWidth = false,
-                        modifier = Modifier.weight(1f),
+                        text = appText("Снять курьера", "Курьерҙы алыу"),
+                        onClick = { onAction(p to "release") },
+                        style = AppButtonStyle.Secondary,
                     )
                 }
+                AppButton(
+                    text = appText("Отменить", "Кире алыу"),
+                    onClick = { onAction(p to "cancel") },
+                    style = AppButtonStyle.Danger,
+                )
                 TextButton(onClick = { onAction(p to "close") }, modifier = Modifier.fillMaxWidth()) {
                     Text(appText("Закрыть вручную", "Ҡулдан ябыу"), color = CanonMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AdminCourierExpenses(parcelId: Int, review: ParcelCourierExpenseReviewDto) {
+    var expanded by remember(parcelId) { mutableStateOf(false) }
+    val state = if (expanded) appText("Развёрнуто", "Асылған") else appText("Свёрнуто", "Төрөлгән")
+    AppButton(
+        text = appText("Расходы курьеров", "Курьерҙарҙың сығымдары"),
+        onClick = { expanded = !expanded },
+        modifier = Modifier.semantics { stateDescription = state },
+        style = AppButtonStyle.Secondary,
+    )
+    if (expanded) {
+        Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+            review.released.forEach { AdminCourierExpense(it, current = false) }
+            review.current?.let { AdminCourierExpense(it, current = true) }
+        }
+    }
+}
+
+@Composable
+private fun AdminCourierExpense(expense: ParcelCourierExpenseDto, current: Boolean) {
+    val courierId = expense.courierId
+    val title = when {
+        courierId == null -> appText("Курьер неизвестен", "Курьер билдәһеҙ")
+        current -> appText("Текущий курьер", "Әлеге курьер") + " #$courierId"
+        else -> appText("Прежний курьер", "Элекке курьер") + " #$courierId"
+    }
+    Text(title, style = CanonBodyStrong, color = CanonText)
+    AdminParcelMoneyLine(appText("Подача", "Килеү"), expense.pickupFeeKop)
+    AdminParcelMoneyLine(
+        appText("Учтённое ожидание", "Иҫәпләнгән көтөү"),
+        expense.waitingSenderKop + expense.waitingReceiverKop,
+    )
+    val openWaiting = expense.openWaitingKop
+    if (openWaiting != null && openWaiting > 0) {
+        AdminParcelMoneyLine(appText("Ожидание к моменту снятия", "Алыу мәленә көтөү"), openWaiting)
+    }
+}
+
+@Composable
+private fun AdminParcelMoneyLine(label: String, kop: Int) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+        Text(label, modifier = Modifier.weight(1f), style = CanonCaption, color = CanonMuted)
+        Text(kopToRub(kop), style = CanonCaption, color = CanonText)
     }
 }
