@@ -12,6 +12,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
 
+from ..errors import herr
 from ..models import User
 from ..security import current_user_optional
 from ..services import geocode_city
@@ -70,6 +71,15 @@ def weather_for_route(
     названиями, а вместе с лимитом ложился бы радиус-поиск поездок у настоящих людей
     (аудит 2026-08-12, волна 34).
     """
+    from_incomplete = (from_lat is None) != (from_lng is None)
+    to_incomplete = (to_lat is None) != (to_lng is None)
+    if from_incomplete or to_incomplete:
+        raise herr(
+            422, "Укажи широту и долготу для каждой точки.",
+            "Һәр нөктәнең киңлеген һәм оҙонлоғон күрһәт.",
+            code="weather_incomplete_point",
+        )
+
     when = utcnow()
     if at:
         try:

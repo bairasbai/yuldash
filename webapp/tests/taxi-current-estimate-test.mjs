@@ -9,6 +9,10 @@ const to = { lat: 54.76, lng: 56, text: "Назначение" };
 const a = { lat: 54.74, lng: 55.97, text: "Первая" };
 const b = { lat: 54.75, lng: 55.98, text: "Вторая" };
 const quote = (price, extra = {}) => ({ price, base_price: price, distance_km: 5, eta_min: 12, ...extra });
+const cabin = [
+  { code: "seat_1_4", price: 150 },
+  { code: "charger", price: 0 },
+];
 
 const pickup = {
   pickup_wait_hint: { ru: "Прогноз скидки", ba: "Ташлама күҙаллау" },
@@ -257,7 +261,7 @@ await checks.test("Закрытый класс нельзя выбрать ил�
 for (const lang of ["ru", "ba"]) {
   await checks.test(`${lang}: новая точка, класс, опции и порядок остановок требуют новый расчёт`, () =>
     run(lang, async ({ view, sheet, cta, option, update, blocked, requests, orders }) => {
-      requests[0].resolve(quote(301, pickup));
+      requests[0].resolve(quote(301, { ...pickup, option_catalog: cabin }));
       await view.settle();
       assert.match(text(cta()), /301/);
       assert.deepEqual(minutes(sheet), ["2 мин"]);
@@ -271,14 +275,14 @@ for (const lang of ["ru", "ba"]) {
       ofType(women, "input")[0].props.onChange({ target: { checked: false } });
       update();
 
+      option("TaxiOptions").onToggle("seat_1_4");
+      update();
       view.props.to = { ...to, text: "Другой адрес в той же точке" };
       update();
       await blocked();
       assert.doesNotMatch(text(cta()), /301/);
 
       ofType(sheet().body, "button").find(x => x.props.className === "taxi-class").props.onClick();
-      update();
-      option("TaxiOptions").onToggle("seat_1_4");
       update();
       option("TaxiStops").onChange([a, b]);
       update();
@@ -290,7 +294,7 @@ for (const lang of ["ru", "ba"]) {
       assert.deepEqual(final.input.waypoints, [b, a]);
       assert.equal(final.input.to_text, "Другой адрес в той же точке");
       await blocked();
-      final.resolve(quote(487, { ...pickup, options: pickup.options.map(o => ({ ...o, open: true })) }));
+      final.resolve(quote(487, { ...pickup, option_catalog: cabin, options: pickup.options.map(o => ({ ...o, open: true })) }));
       await view.settle();
       // More recent quote stays visible even when earlier requests settle afterwards.
       requests[1].reject(new Error("late stale failure"));
@@ -390,12 +394,12 @@ await checks.test("Повторный расчёт не сбрасывает в�
 for (const lang of ["ru", "ba"]) {
   await checks.test(`${lang}: обратная поездка показывает только полную цену с опциями и зимней дорогой`, () =>
     run(lang, async ({ view, cta, option, update, blocked, requests, orders }) => {
-      requests[0].resolve(quote(1800, { round_trip_available: true, round_trip_price: 2770 }));
+      requests[0].resolve(quote(1800, { option_catalog: cabin, round_trip_available: true, round_trip_price: 2770 }));
       await view.settle();
 
-      option("TaxiRoundTrip").onChecked(true);
-      update();
       option("TaxiOptions").onToggle("seat_1_4");
+      update();
+      option("TaxiRoundTrip").onChecked(true);
       update();
       await blocked();
       const request = requests.at(-1);
@@ -403,7 +407,7 @@ for (const lang of ["ru", "ba"]) {
       assert.equal(request.input.round_trip, true);
       request.resolve(quote(3010, {
         round_trip_available: true, round_trip_price: 2770, round_trip: true,
-        options_fee: 150, weather_fee: 90,
+        option_catalog: cabin, options_fee: 150, weather_fee: 90,
       }));
       await view.settle();
       assert.match(text(cta()).replace(/\s/g, ""), /3010/);
@@ -425,6 +429,83 @@ for (const lang of ["ru", "ba"]) {
       assert.equal(orders[0].round_trip, true);
     }));
 }
+
+await checks.test("Каталог салона остаётся при пересчёте, отправка требует последней цены", () =>
+  run("ru", async ({ view, cta, option, update, blocked, requests, orders }) => {
+    const extras = () => option("TaxiOptions");
+    assert.equal(extras().prices, null);
+    extras().onToggle("seat_1_4");
+    update();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(extras().selected, []);
+    requests[0].resolve(quote(300, { option_catalog: cabin }));
+    await view.settle();
+    assert.deepEqual([...extras().prices], [["seat_1_4", 150], ["charger", 0]]);
+
+    extras().onToggle("seat_1_4");
+    update();
+    assert.equal(extras().estimating, true);
+    assert.equal(extras().prices.get("seat_1_4"), 150);
+    await blocked();
+    extras().onToggle("charger");
+    update();
+    const latest = requests.at(-1);
+    latest.resolve(quote(450, { option_catalog: cabin }));
+    await view.settle();
+    requests[1].resolve(quote(999, { option_catalog: [{ code: "seat_1_4", price: 699 }] }));
+    await view.settle();
+    assert.equal(extras().prices.get("seat_1_4"), 150);
+    assert.match(text(cta()), /450/);
+    await cta().props.onClick();
+    assert.deepEqual(orders[0].options, ["seat_1_4", "charger"]);
+    assert.equal(orders[0].max_price_kop, 45000);
+  }));
+
+await checks.test("Удалённую из каталога опцию можно снять, цены другого маршрута скрыты", () =>
+  run("ba", async ({ view, sheet, cta, option, update, blocked, requests }) => {
+    const extras = () => option("TaxiOptions");
+    requests[0].resolve(quote(300, { option_catalog: cabin }));
+    await view.settle();
+    extras().onToggle("seat_1_4");
+    update();
+    view.props.to = { ...to, text: "Яңы адрес" };
+    update();
+    assert.equal(extras().prices, null);
+    assert.deepEqual(extras().selected, ["seat_1_4"]);
+    requests.at(-1).resolve(quote(300, { option_catalog: [] }));
+    await view.settle();
+    assert.equal(extras().prices.size, 0);
+    await blocked();
+    assert.match(text(sheet().footer), /Мөмкин булмаған өҫтәмәне «Салонда нимә кәрәк» бүлегендә алып ташла/);
+    extras().onToggle("seat_1_4");
+    update();
+    requests.at(-1).resolve(quote(310, { option_catalog: [] }));
+    await view.settle();
+    assert.deepEqual(extras().selected, []);
+    assert.equal(cta().props.disabled, false);
+    assert.doesNotMatch(text(sheet().footer), /Мөмкин булмаған өҫтәмә/);
+  }));
+
+await checks.test("Битые и отсутствующие цены не открывают выбор опций", () =>
+  run("ru", async ({ view, cta, option, update, requests }) => {
+    const extras = () => option("TaxiOptions");
+    const invalid = [undefined, [{ code: "seat_1_4", price: "0" }],
+      [{ code: "seat_1_4", price: -1 }], [{ code: "seat_1_4", price: 1.5 }],
+      [{ code: "seat_1_4", price: Number.MAX_SAFE_INTEGER }], [cabin[0], cabin[0]]];
+    for (const [index, option_catalog] of invalid.entries()) {
+      const request = requests.at(-1);
+      request.resolve(quote(300, { option_catalog }));
+      await view.settle();
+      assert.equal(extras().prices, null);
+      assert.equal(extras().canAdd, false);
+      assert.equal(cta().props.disabled, false);
+      extras().onToggle("seat_1_4");
+      update();
+      assert.deepEqual(extras().selected, []);
+      view.props.to = { ...to, text: `Назначение ${index}` };
+      update();
+    }
+  }));
 
 await checks.test("Битый успешный ответ без цены не разрешает отправку", () =>
   run("ru", async ({ view, blocked, requests, buttons }) => {

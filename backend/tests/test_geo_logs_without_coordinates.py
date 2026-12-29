@@ -33,9 +33,8 @@ def _warnings(caplog, marker: str) -> list[str]:
     return [r.getMessage() for r in caplog.records if marker in r.getMessage()]
 
 
-def _assert_no_coordinates(lines: list[str]):
-    for ln in lines:
-        assert "ST_" not in ln and "52.345" not in ln and "58.612" not in ln, ln
+def _assert_no_coordinates(log_text: str):
+    assert "52.345" not in log_text and "58.612" not in log_text, "Координаты появились в журнале запроса"
 
 
 @pytest.mark.parametrize("path,marker", [
@@ -44,15 +43,17 @@ def _assert_no_coordinates(lines: list[str]):
 ])
 def test_postgis_prefilter_logs_only_the_error_type(client, user_factory, monkeypatch, caplog, path, marker):
     drv = user_factory("Geo Log Driver", role=UserRole.driver)
-    with monkeypatch.context() as m, caplog.at_level(logging.WARNING, logger="yuldash"):
+    caplog.clear()
+    with monkeypatch.context() as m, caplog.at_level(logging.INFO, logger="yuldash"):
         _force_postgis_branch(m)
         r = client.get(path, headers=drv["auth"], params={"lat": LAT, "lng": LNG, "radius_km": 5})
     assert r.status_code == 200, r.text
+    _assert_no_coordinates(caplog.text)
     lines = _warnings(caplog, marker)
     if not lines and engine.dialect.name == "postgresql":
         pytest.skip("на этом Postgres есть PostGIS — префильтр не упал, ловить нечего")
     assert lines, "предупреждение о пропуске префильтра не записано"
-    _assert_no_coordinates(lines)
+    assert all("ST_" not in line for line in lines), "В предупреждение попал SQL"
 
 
 def test_db_errors_hide_query_parameters():

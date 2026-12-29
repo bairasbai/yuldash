@@ -17,6 +17,7 @@ from sqlmodel import Session
 from app import instant_service as isv
 from app.config import settings
 from app.db import engine
+from app.services import haversine_km
 from app.models import InstantOrder, InstantOrderStatus as S
 from app.timeutil import utcnow
 from datetime import timedelta
@@ -62,16 +63,18 @@ def test_price_counts_the_kilometres_already_driven():
             quote["driven_km"] + quote["rest_km"], rel=0.01)
 
 
-def test_a_torn_track_does_not_shortchange_the_driver():
-    """След дырявый (связь рвалась) — берём большее из следа и прямой линии.
-
-    Занижать водителю из-за нашей же потерянной сети нельзя: километры он проехал.
-    """
+@pytest.mark.parametrize("tracked_km", [0.0, 40.0], ids=["missing-track", "longer-track"])
+def test_a_torn_track_does_not_shortchange_the_driver(monkeypatch, tracked_km):
+    """Живая точка восстанавливает минимум пути, а более длинный след сохраняется."""
+    order = _order(id=1, driven_km=tracked_km)
+    monkeypatch.setattr(isv, "livepos_get", lambda *_: {"lat": UFA_FAR[0], "lng": UFA_FAR[1]})
+    fallback_km = haversine_km(*UFA, *UFA_FAR) * settings.instant_road_k
+    assert 0 < fallback_km < 40.0
     with Session(engine) as s:
-        order = _order(driven_km=0.0)          # след вообще пуст
-        quote = isv.destination_quote(s, order, UFA_FAR)
-        assert quote["ok"]
-        assert quote["driven_km"] >= 0.0       # без Redis прямая тоже недоступна — не падаем
+        quote = isv.destination_quote(s, order, UFA_NEAR)
+    assert quote["ok"]
+    assert quote["driven_km"] == pytest.approx(round(max(tracked_km, fallback_km), 2))
+    assert quote["distance_km"] == pytest.approx(quote["driven_km"] + quote["rest_km"], abs=0.02)
 
 
 def test_before_boarding_the_price_is_counted_afresh():
@@ -136,12 +139,14 @@ def test_a_threefold_price_jump_asks_the_driver():
 
 
 # ------------------------------ когда менять нельзя ------------------------------
-def test_cannot_change_when_almost_arrived():
-    """Осталась минута до места — менять поздно, это уже новая поездка."""
-    order = _order(to_lat=UFA[0], to_lng=UFA[1])   # цель = там же, где машина
-    # Без живой позиции проверка «почти приехали» не сработает — это ожидаемо:
-    # решение принимается по реальным координатам, а их в тесте нет.
-    assert isv.can_change_destination(order) in (None, "almost_there")
+@pytest.mark.parametrize("position, expected", [(UFA, "almost_there"), (None, None)],
+                         ids=["at-destination", "without-location"])
+def test_cannot_change_when_almost_arrived(monkeypatch, position, expected):
+    """Запрет у цели требует известной текущей позиции."""
+    live = {"lat": position[0], "lng": position[1]} if position else None
+    monkeypatch.setattr(isv, "livepos_get", lambda *_: live)
+    order = _order(id=1, to_lat=UFA[0], to_lng=UFA[1])
+    assert isv.can_change_destination(order) == expected
 
 
 def test_double_taps_are_not_two_changes():

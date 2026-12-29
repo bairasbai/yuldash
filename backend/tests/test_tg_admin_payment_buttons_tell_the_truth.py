@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import pytest
 from sqlmodel import Session, select
 
 from app import models as M
@@ -110,3 +111,46 @@ def test_галочка_по_ожидающему_переводу_подтве�
 
     assert _статус(pid) == "succeeded"
     assert any("Подтверждена оплата" in t for t in сказано), сказано
+
+
+
+def test_ad_invoice_mismatch_is_reported_without_confirming(client, user_factory, monkeypatch):
+    payer = user_factory("TgAdInvoiceMismatch")
+    with Session(engine) as session:
+        ad = M.Ad(owner_id=payer["id"], title="Synthetic ad", status="active", budget_kop=100_000)
+        session.add(ad)
+        session.flush()
+        payment = M.Payment(ad_id=ad.id, user_id=payer["id"], purpose="ad",
+                            amount_kop=300_000, status="pending")
+        session.add(payment)
+        session.flush()
+        payment_id = payment.id
+        session.commit()
+
+    messages = _нажать(monkeypatch, "pay:ok", payment_id)
+    assert any("Сверь перевод и заявки" in msg for msg in messages)
+    assert any("Күсермәне һәм ғаризаларҙы тикшер" in msg for msg in messages)
+    assert not any("Подтверждена оплата" in msg for msg in messages)
+    assert _статус(payment_id) == "pending"
+
+
+@pytest.mark.parametrize(("button", "status", "prefix"), [
+    ("pay:ok", "succeeded", "Подтверждена оплата"),
+    ("pay:no", "canceled", "Отклонена оплата"),
+])
+def test_ad_invoice_decision_uses_exact_kopecks(client, user_factory, monkeypatch, button, status, prefix):
+    payer = user_factory()
+    with Session(engine) as session:
+        ad = M.Ad(owner_id=payer["id"], title="Synthetic ad", status="active", budget_kop=18_150)
+        session.add(ad)
+        session.flush()
+        payment = M.Payment(ad_id=ad.id, user_id=payer["id"], purpose="ad",
+                            amount_kop=18_150, status="pending")
+        session.add(payment)
+        session.flush()
+        payment_id = payment.id
+        session.commit()
+
+    messages = _нажать(monkeypatch, button, payment_id)
+    assert any(f"{prefix} #{payment_id}: ad 181,50 ₽" == msg for msg in messages)
+    assert _статус(payment_id) == status

@@ -2853,12 +2853,6 @@ object ApiClient {
     suspend fun ackPaymentMethod(orderId: Int): Result<Unit> =
         call("POST", "/instant/orders/$orderId/payment/ack", JSONObject(), auth = true).map { }
 
-    suspend fun setInstantPaymentMethod(orderId: Int, method: String): Result<String> =
-        call("POST", "/instant/orders/$orderId/payment",
-             JSONObject().put("method", method), auth = true)
-            .map { it.optString("payment_method").ifBlank { "negotiate" } }
-            .onSuccess { Analytics.log("instant_payment_$method") }
-
     internal suspend fun createInstantOrder(
         fromLat: Double, fromLng: Double, toLat: Double, toLng: Double,
         fromText: String = "", toText: String = "", category: String = "standard",
@@ -4432,6 +4426,9 @@ object ApiClient {
         // у отправителя и курьера. nStr → null, если срока нет или сервер старый.
         deliverBy = nStr(o, "deliver_by"),
         overdue = o.optBoolean("overdue", false),
+        courierServicePriceKop = nInt(o, "courier_service_price_kop"),
+        courierExpenseReview = o.optJSONObject("courier_expense_review")?.toParcelCourierExpenseReviewDto(),
+        canReleaseCourier = if (o.isNull("can_release_courier")) null else o.optBoolean("can_release_courier"),
     )
 
     /** Разбор блока settlement (buy_bring): null, если сервер не прислал. */
@@ -5232,6 +5229,8 @@ object ApiClient {
                 deliveredAt = o.optString("delivered_at"),
                 returnedAt = o.optString("returned_at"),
                 deliveryPriceKop = o.optInt("delivery_price_kop"),
+                quotedDeliveryPriceKop = nInt(o, "quoted_delivery_price_kop"),
+                returnFeeKop = o.optInt("return_fee_kop"),
                 goodsKop = o.optInt("goods_kop"),
                 totalKop = o.optInt("total_kop"),
                 amount = o.optInt("amount"),
@@ -7120,6 +7119,8 @@ data class ParcelReceiptDto(
     // Сколько отправитель возвращает курьеру за товар, купленный курьером на свои (волна 185).
     // Старый сервер поля не присылает → 0, и чек выглядит как прежде.
     val owedToCourierKop: Int = 0,
+    val quotedDeliveryPriceKop: Int? = null,
+    val returnFeeKop: Int = 0,
 )
 
 /** «Сказать рәхмәт»: имя водителя, сказали ли уже, и (если включены денежные чаевые

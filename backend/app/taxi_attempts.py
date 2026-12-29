@@ -11,7 +11,9 @@ from .models import InstantOrder, TaxiOrderAttempt, User
 
 
 def lock_passenger(session: Session, owner: int) -> None:
-    if session.exec(select(User.id).where(User.id == owner).with_for_update()).first() is None:
+    # Сериализуем заказы пассажира, оставляя возможность проверить внешние ключи.
+    passenger = select(User.id).where(User.id == owner).with_for_update(key_share=True)
+    if session.exec(passenger).first() is None:
         raise herr(401, "Войди ещё раз", "Тағы бер тапҡыр ин")
 
 

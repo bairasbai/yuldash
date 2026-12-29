@@ -206,6 +206,7 @@ const ALL_SUITES = [
   { test: "voice-network-boundary-test", src: null, out: null, bundle: false },
   // Экран Android без маршрута PWA теперь ломает проверку в том же коммите.
   { test: "parity-test", src: null, out: null, bundle: false },
+  { test: "payment-method-confirmation-test", src: null, out: null, bundle: false },
   // Токены сайта читаются из CanonTokens.kt: цвет, радиус, отступ, кегль разошлись — набор красный.
   { test: "canon-sync-test", src: null, out: null, bundle: false },
   // Запуск волнами: неизвестное = выключено, запомненное стареет, закрытые входы не открыты в обход.
@@ -288,6 +289,7 @@ const ALL_SUITES = [
   { test: "passenger-trip-location-test", src: null, out: null, bundle: false },
   // Такси выключено (/config/features) — такси-пунктов нет в профиле и обоих кабинетах.
   { test: "taxi-flag-hides-test", src: null, out: null, bundle: false },
+  { test: "taxi-presence-publication-test", src: null, out: null, bundle: false },
   // «Позвать помощь?» и «Завершить поездку?» — окно перед необратимым, как в Android.
   { test: "confirm-before-action-test", src: null, out: null, bundle: false },
   // Одно действие — одно событие аналитики (было: publish_ride, revoke_share, courier_online дважды).

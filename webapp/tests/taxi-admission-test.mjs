@@ -55,6 +55,8 @@ async function loadScreen(relative) {
   );
   delete stubs["../utils/taxiAdmission"];
   delete stubs["../utils/driverActiveOrder"];
+  delete stubs["../utils/driverOfferDeadline"];
+  delete stubs["../utils/driverOfferExpiry"];
   delete stubs["../utils/privacy"];
   delete stubs["../utils/taxiRequest"];
   const runtime = {
@@ -541,12 +543,102 @@ await check("один версионный отказ и отдельная пр
   await next(null);
   assert.equal(question().orderId,null);
 });
-await check("таймер или неудачный приём не запрашивают причину",async f=>{
-  await prepareDecline(f);
-  await component("OfferOverlay").props.onSkip(true);
+await check("пассивная просрочка закрывает карточку без запроса отказа", async f => {
+  const realNow = Date.now;
+  const deadline = Date.parse(firstOffer.offer_expires_at);
+  Date.now = () => deadline - 1000;
+  try {
+    await prepareDecline(f);
+    const { onExpire } = component("OfferOverlay").props;
+    Date.now = () => deadline;
+    onExpire();
+    await settle(TaxiDrive);
+    assert.equal(component("OfferOverlay"), undefined);
+    assert.equal(question().orderId, null);
+    assert.deepEqual(f.posts, []);
+  } finally {
+    Date.now = realNow;
+  }
+});
+await check("истёкшая новая карточка закрывается после позднего ответа по прежней", async f => {
+  const realNow = Date.now;
+  let now = Date.parse(firstOffer.offer_expires_at) - 1000;
+  Date.now = () => now;
+  try {
+    const poll = await prepareDecline(f);
+    let rejectFirst;
+    f.acceptOrder = () => new Promise((_, reject) => { rejectFirst = reject; });
+    const pending = component("OfferOverlay").props.onAccept();
+    await poll(secondOffer);
+    const { type: Overlay, props } = component("OfferOverlay");
+    assert.equal(props.accepting, true);
+    assert.deepEqual(props.order, secondOffer);
+
+    // Отдельный экземпляр модального окна. Опрос родителя больше не вызываем.
+    const overlay = {
+      ...f, slots: [{ current: { showModal() {}, close() {} } }], dirty: true,
+    };
+    let tickOverlay;
+    window.setInterval = (tick, ms) => {
+      assert.equal(ms, 1000);
+      tickOverlay = tick;
+      return 2;
+    };
+    const renderOverlay = async inputs => {
+      globalThis.taxiAdmissionFixture = overlay;
+      try {
+        overlay.dirty = true;
+        await settle(() => Overlay(inputs));
+      } finally {
+        globalThis.taxiAdmissionFixture = f;
+      }
+    };
+
+    await renderOverlay(props);
+    now = Date.parse(secondOffer.offer_expires_at);
+    tickOverlay();
+    await renderOverlay(props);
+    assert.match(text(overlay.tree), /Время вышло/);
+    rejectFirst(new DriverApiError(409, "старое предложение ушло"));
+    assert.equal(await pending, "closed");
+    await settle(TaxiDrive);
+    const expired = component("OfferOverlay").props;
+    assert.equal(expired.accepting, false);
+    await renderOverlay(expired);
+    await settle(TaxiDrive);
+    assert.equal(Boolean(component("OfferOverlay")), false, "карточка закрывается без нового опроса");
+    assert.deepEqual(f.posts, []);
+  } finally {
+    Date.now = realNow;
+  }
+});
+await check("поздний таймер не закрывает свежую версию с тем же номером", async f => {
+  const poll = await prepareDecline(f);
+  const expireOld = component("OfferOverlay").props.onExpire;
+  await poll(secondOffer);
+  expireOld();
   await settle(TaxiDrive);
-  assert.deepEqual(f.posts.map(p=>p.body),[{offer_expires_at:firstOffer.offer_expires_at,track_reason:false}]);
-  assert.equal(question().orderId,null);
+  assert.deepEqual(component("OfferOverlay").props.order, secondOffer);
+  assert.deepEqual(f.posts, []);
+});
+await check("нажатие ровно в дедлайн закрывает карточку без принятия или отказа", async f => {
+  const realNow = Date.now;
+  const deadline = Date.parse(firstOffer.offer_expires_at);
+  Date.now = () => deadline - 1000;
+  try {
+    await prepareDecline(f);
+    let accepts = 0;
+    f.acceptOrder = async () => { accepts++; };
+    const { onAccept } = component("OfferOverlay").props;
+    Date.now = () => deadline;
+    assert.equal(await onAccept(), "closed");
+    await settle(TaxiDrive);
+    assert.equal(component("OfferOverlay"), undefined);
+    assert.equal(accepts, 0);
+    assert.deepEqual(f.posts, []);
+  } finally {
+    Date.now = realNow;
+  }
 });
 for(const reply of [{id:91},{id:92,decline_event_id:47},{id:91,decline_event_id:0},{id:91,decline_event_id:1.2}]){
   await check("неподтверждённое событие не открывает вопрос "+JSON.stringify(reply),async f=>{
@@ -588,13 +680,14 @@ for(const change of ["offer","generation"]){
     assert.equal(f.posts.length,1);
   });
 }
-await check("пропуск без исходной версии не отправляет отказ",async f=>{
-  await prepareDecline(f,{id:91,offer_expires_at:null});
-  await component("OfferOverlay").props.onSkip();
-  await settle(TaxiDrive);
-  assert.equal(f.posts.length,0);
-  assert.equal(question().orderId,null);
-});
+for (const deadline of [null, "2000-01-01T00:00:00Z", "2031-02-30T00:00:00", "не дата"]) {
+  await check("опрос скрывает недействительный срок " + String(deadline), async f => {
+    await prepareDecline(f, { ...firstOffer, offer_expires_at: deadline });
+    assert.equal(component("OfferOverlay"), undefined);
+    assert.equal(question().orderId, null);
+    assert.deepEqual(f.posts, []);
+  });
+}
 await check("ошибка отказа не вызывает повтор без версии",async f=>{
   const next=await prepareDecline(f);
   f.reply=()=>{throw new DriverApiError(403,"late");};
@@ -603,6 +696,42 @@ await check("ошибка отказа не вызывает повтор без
   assert.equal(f.posts.length,1);
   assert.equal(question().orderId,null);
   assert.equal(component("OfferOverlay"),undefined);
+});
+for (const status of [null, 408, 429, 503]) {
+  await check("новый опрос возвращает действующий оффер после сбоя запроса " + String(status), async f => {
+    const poll = await prepareDecline(f);
+    f.reply = () => {
+      throw status === null ? new Error("сеть недоступна") : new DriverApiError(status, "сбой запроса");
+    };
+    await component("OfferOverlay").props.onSkip();
+    await settle(TaxiDrive);
+    assert.equal(component("OfferOverlay"), undefined);
+    await poll(firstOffer);
+    assert.deepEqual(component("OfferOverlay").props.order, firstOffer);
+    assert.equal(question().orderId, null);
+    assert.equal(f.posts.length, 1);
+  });
+}
+await check("опрос, запущенный до сбоя отказа, не возвращает оффер", async f => {
+  const poll = await prepareDecline(f);
+  let rejectDecline;
+  let resolveStaleOffer;
+  f.reply = () => new Promise((_, reject) => { rejectDecline = reject; });
+  const skipping = component("OfferOverlay").props.onSkip();
+  f.fetchDriverOffer = () => new Promise(resolve => { resolveStaleOffer = resolve; });
+  await poll(firstOffer);
+  rejectDecline(new DriverApiError(503, "неизвестный исход"));
+  await skipping;
+  resolveStaleOffer({ offer: firstOffer });
+  await settle(TaxiDrive);
+  assert.equal(component("OfferOverlay"), undefined);
+  f.fetchDriverOffer = async () => ({ offer: f.offer });
+  await poll(null);
+  assert.equal(component("OfferOverlay"), undefined);
+  await poll(firstOffer);
+  assert.deepEqual(component("OfferOverlay").props.order, firstOffer);
+  assert.equal(question().orderId, null);
+  assert.equal(f.posts.length, 1);
 });
 await check("после смены сеанса нельзя отправить сохранённый отказ",async f=>{
   await prepareDecline(f);

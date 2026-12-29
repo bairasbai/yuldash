@@ -222,13 +222,8 @@ def exclude_rating(rating_id: int, body: RatingExcludeIn, user: User = Depends(r
     # при cnt=0 карточка падала бы на устаревший prof.rating вместо нейтрального сида.
     # Считаем ВОДИТЕЛЬСКИМ баллом (волна 194): это число читает matcher, а он решает, кому
     # дать заказ. Общий балл человека тут не годится — в нём и его роли пассажира.
-    from ..models import DriverProfile
-    from ..services import driver_rating
-    avg, cnt = driver_rating(session, r.ratee_id)
-    prof = session.exec(select(DriverProfile).where(DriverProfile.user_id == r.ratee_id)).first()
-    if prof:
-        prof.rating = round(avg, 1) if cnt > 0 else 5.0
-        session.add(prof)
+    from ..services import refresh_driver_rating
+    refresh_driver_rating(session, r.ratee_id, reset_empty=True)
     session.commit()
     admin_action(user.id, "rating.exclude", rating_id=rating_id)
     return {"id": rating_id, "excluded": r.excluded}

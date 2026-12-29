@@ -17,7 +17,7 @@ import {
 } from "../api/admin";
 import { ApiError, apiCommand, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
-import type { Parcel } from "../api/parcels";
+import type { Parcel, ParcelCourierExpense, ParcelCourierExpenseReview } from "../api/parcels";
 import { SubHeader } from "./ConsentsScreen";
 import { RideCardSkeleton } from "../components/States";
 import { AdminFilterChips, AdminIntro, ListedEmpty, ListedError } from "../components/adminUi";
@@ -339,6 +339,8 @@ function ParcelAdminCard({
 
   const status = isFinished(p.status) ? p.status : closeAttempt?.observed ?? p.status;
   const finished = isFinished(status);
+  const canRelease = status === "accepted" && (p.courier_id ?? p.courier?.id) != null &&
+    p.can_release_courier !== false;
   const delivered = p.status === "delivered" && status === "delivered" && p.delivered_at
     ? p.delivered_at.slice(0, 10) : "";
   const showCheck = closeAttempt && closeAttempt.phase !== "posting";
@@ -351,7 +353,7 @@ function ParcelAdminCard({
     setErr("");
   }
   async function confirm() {
-    if (busy || !action || !canAct()) return;
+    if (busy || !action || !canAct() || (action === "release" && !canRelease)) return;
     setBusy(true);
     setErr("");
     try {
@@ -404,9 +406,18 @@ function ParcelAdminCard({
         <span className="acard__text acard__iconline acard__grow">
           <IconProfile size={15} /> {appText("Получатель: ", "Алыусы: ") + (p.receiver_name || "—")}
         </span>
-        {/* Сумма сделки — что отправитель платит курьеру; наш сбор здесь не показываем. */}
-        {p.price_kop > 0 && <b className="acard__amount--green acard__caption">{kopExactLabel(p.price_kop)}</b>}
+        {p.courier_service_price_kop == null && p.price_kop > 0 &&
+          <b className="acard__amount--green acard__caption">{kopExactLabel(p.price_kop)}</b>}
       </div>
+      {p.courier_service_price_kop != null && (
+        <div className="info-list">
+          <AdminMoneyLine label={appText("Цена для отправителя", "Ебәреүсе өсөн хаҡ")} kop={p.price_kop} />
+          {p.courier_service_price_kop !== p.price_kop && (
+            <AdminMoneyLine label={appText("Стоимость услуги", "Хеҙмәт хаҡы")} kop={p.courier_service_price_kop} />
+          )}
+        </div>
+      )}
+      {p.courier_expense_review && <AdminCourierExpenses review={p.courier_expense_review} />}
       {/* Есть только в вебе: приватное для поддержки — телефон получателя и код вручения. */}
       {(p.receiver_phone || p.confirm_code) && (
         <small className="acard__date">
@@ -466,12 +477,14 @@ function ParcelAdminCard({
       {/* Рычаги — только пока доставка живая: закрытую трогать нечего. */}
       {!finished && !closeAttempt && action === null && (
         <>
-          <div className="acard__actions">
-            {(p.courier || p.courier_id) && (
+          {canRelease && (
+            <div className="acard__actions">
               <button type="button" className="btn-soft" onClick={() => open("release")}>
                 {appText("Снять курьера", "Курьерҙы алыу")}
               </button>
-            )}
+            </div>
+          )}
+          <div className="acard__actions">
             <button type="button" className="btn-danger" onClick={() => open("cancel")}>
               {appText("Отменить", "Кире алыу")}
             </button>
@@ -482,7 +495,7 @@ function ParcelAdminCard({
         </>
       )}
 
-      {!finished && !showCheck && action !== null && (
+      {!finished && !showCheck && action !== null && (action !== "release" || canRelease) && (
         /* AdminParcelActionDialog — в вебе карточкой внутри. */
         <div className="settings-confirm settings-confirm--card">
           <strong>{title}</strong>
@@ -517,5 +530,52 @@ function ParcelAdminCard({
         </div>
       )}
     </article>
+  );
+}
+
+function AdminCourierExpenses({ review }: { review: ParcelCourierExpenseReview }) {
+  const { appText } = useLang();
+
+  function details(expense: ParcelCourierExpense, current: boolean) {
+    const courier = expense.courier_id == null
+      ? appText("Курьер неизвестен", "Курьер билдәһеҙ")
+      : current
+        ? appText("Текущий курьер", "Әлеге курьер") + " #" + expense.courier_id
+        : appText("Прежний курьер", "Элекке курьер") + " #" + expense.courier_id;
+    return (
+      <>
+        <div className="info-row"><strong className="acard__text">{courier}</strong></div>
+        <AdminMoneyLine label={appText("Подача", "Килеү")} kop={expense.pickup_fee_kop} />
+        <AdminMoneyLine
+          label={appText("Учтённое ожидание", "Иҫәпләнгән көтөү")}
+          kop={expense.waiting_sender_kop + expense.waiting_receiver_kop}
+        />
+        {expense.open_waiting_kop != null && expense.open_waiting_kop > 0 && (
+          <AdminMoneyLine
+            label={appText("Ожидание к моменту снятия", "Алыу мәленә көтөү")}
+            kop={expense.open_waiting_kop}
+          />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <details className="acard__text">
+      <summary className="btn-soft">{appText("Расходы курьеров", "Курьерҙарҙың сығымдары")}</summary>
+      {review.released.map((expense) => (
+        <div className="info-list" key={expense.id}>{details(expense, false)}</div>
+      ))}
+      {review.current && <div className="info-list">{details(review.current, true)}</div>}
+    </details>
+  );
+}
+
+function AdminMoneyLine({ label, kop }: { label: string; kop: number }) {
+  return (
+    <div className="info-row detour-fare-row">
+      <span className="info-row__k">{label}</span>
+      <span className="info-row__v">{kopExactLabel(kop)}</span>
+    </div>
   );
 }

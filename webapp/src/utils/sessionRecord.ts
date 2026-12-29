@@ -16,6 +16,10 @@ const REVISION = "revision";
 const WEB_PUSH = "web-push";
 export const SESSION_LOGOUT_TOKEN = /^[0-9a-f]{64}\.[0-9a-f]{64}$/;
 
+function localWebPushKey(generation: string): [string, string] {
+  return ["pending-web-push", generation];
+}
+
 export function jointDetourPendingKey(generation: string): [string, string] {
   return ["joint-detour-cap", generation];
 }
@@ -62,6 +66,7 @@ async function transaction<T>(
       const revoke = (generation: string, ticket?: string) => {
         tx.objectStore(TRIP_STORE).put({ revoked: true }, generation);
         auth.delete(jointDetourPendingKey(generation));
+        auth.delete(localWebPushKey(generation));
         if (ticket) auth.put({ generation, ticket }, ["logout", generation]);
       };
       let result: T;
@@ -189,8 +194,21 @@ export async function readWebPushBinding(): Promise<WebPushBinding | undefined> 
       typeof row.bindingId === "string" && /^[0-9a-f]{32}$/.test(row.bindingId)) return row;
 }
 
-export async function writeWebPushBinding(
-  generation: string, next: WebPushBinding | undefined, expectedBindingId?: string,
+export function isOldWebPushEndpoint(
+  binding: WebPushBinding, generation: string, endpoint: string | undefined,
+): boolean {
+  return !!endpoint && typeof binding.generation === "string" && typeof binding.endpoint === "string" &&
+    binding.generation !== generation && binding.endpoint !== endpoint;
+}
+
+export async function readLocalWebPushMarker(generation: string): Promise<string | undefined> {
+  const marker = await credentialRequest("readonly", store => store.get(localWebPushKey(generation)));
+  if (typeof marker === "string" &&
+      ["pending", "legacy", "checking", "checking-legacy"].some(state => marker.startsWith(`${state}:${generation}:`))) return marker;
+}
+
+async function writePushRecord(
+  generation: string, update: (store: IDBObjectStore, applied: () => void) => void,
 ): Promise<boolean> {
   const db = await openTripDatabase();
   try {
@@ -203,22 +221,50 @@ export async function writeWebPushBinding(
       const current = store.get(SESSION_CURRENT_KEY);
       current.onsuccess = () => {
         if (current.result?.generation !== generation || !current.result.access) return;
-        if (next) {
-          store.put(next, WEB_PUSH);
-          applied = true;
-          return;
-        }
-        const binding = store.get(WEB_PUSH);
-        binding.onsuccess = () => {
-          if (binding.result?.generation !== generation || binding.result.bindingId !== expectedBindingId) return;
-          store.delete(WEB_PUSH);
-          applied = true;
-        };
+        update(store, () => { applied = true; });
       };
     });
   } finally {
     db.close();
   }
+}
+
+export function replaceLocalWebPushMarker(
+  generation: string, endpoint: string | undefined, expected: string | undefined, next: string | undefined,
+): Promise<boolean> {
+  return writePushRecord(generation, (store, applied) => {
+    const binding = store.get(WEB_PUSH);
+    binding.onsuccess = () => {
+      if (binding.result && !isOldWebPushEndpoint(binding.result, generation, endpoint)) return;
+      const key = localWebPushKey(generation);
+      const pending = store.get(key);
+      pending.onsuccess = () => {
+        if (pending.result !== expected) return;
+        if (next === undefined) store.delete(key);
+        else store.put(next, key);
+        applied();
+      };
+    };
+  });
+}
+
+export function writeWebPushBinding(
+  generation: string, next: WebPushBinding | undefined, expectedBindingId?: string,
+): Promise<boolean> {
+  return writePushRecord(generation, (store, applied) => {
+    if (next) {
+      store.put(next, WEB_PUSH);
+      store.delete(localWebPushKey(generation));
+      applied();
+      return;
+    }
+    const binding = store.get(WEB_PUSH);
+    binding.onsuccess = () => {
+      if (binding.result?.generation !== generation || binding.result.bindingId !== expectedBindingId) return;
+      store.delete(WEB_PUSH);
+      applied();
+    };
+  });
 }
 
 export function notifyPushScopeChanged(): void {

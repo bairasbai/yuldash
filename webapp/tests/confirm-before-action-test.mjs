@@ -85,15 +85,27 @@ for (const lang of ["ru", "ba"]) {
     await h.settle();
     assert.deepEqual(at.phases, [[42, "done"]], "подтвердил — поездка завершена");
   });
+  for (const [label, phase] of [
+    [L("Выехал", "Сыҡтым"), "departed"],
+    [L("Подъезжаю", "Яҡынлашам"), "arriving"],
+  ]) {
+    await t.test(`${lang}: «${label}» сразу отправляет отметку без подтверждения`, async () => {
+      const { h, at } = await openActiveTrip({ lang, role: "driver", status: "confirmed", phase: "" });
+      try {
+        const action = button(h.tree, label);
+        assert.ok(action, `кнопка «${label}» показана`);
+        assert.ok(!action.props.disabled, "отметка доступна для нажатия");
+        action.props.onClick();
+        await h.settle();
+        assert.deepEqual(at.phases, [[42, phase]]);
+        assert.equal(ofType(h.tree, "AlertDialog").length, 0);
+      } finally {
+        h.unmount();
+      }
+    });
+  }
 }
 
-await t.test("«Выехал» и «Подъезжаю» уходят сразу — подтверждение только у необратимого", async () => {
-  const { h, at } = await openActiveTrip({ role: "driver", status: "confirmed", phase: "" });
-  button(h.tree, "Подъезжаю").props.onClick();
-  await h.settle();
-  assert.deepEqual(at.phases, [[42, "arriving"]]);
-  assert.equal(ofType(h.tree, "AlertDialog").length, 0);
-});
 
 for (const lang of ["ru", "ba"]) {
   const local = (ru, ba) => lang === "ba" ? ba : ru;

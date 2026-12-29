@@ -19,6 +19,7 @@ const fresh = { booking_id: 7, passenger_id: 17, passenger_name: "Зухра", p
 const rated = { booking_id: 8, passenger_id: 18, passenger_name: "Ильдар", passenger_rating: 4.8, route: "Уфа → Белебей", status: "done", my_stars: 4 };
 
 async function open(lang, rows = [{ ...fresh }, { ...rated }]) {
+  assert.equal(globalThis.__rateHold ?? null, null, "предыдущий тест оставил незавершённое ожидание");
   const DriverPassengers = await bundleComponent("src/components/DriverPassengers.tsx", {
     real: ["/utils/format"],
     mocks: {
@@ -147,13 +148,20 @@ await t.test("во время отправки звёзды и «Отмена» 
   assert.deepEqual(stars(row(h, 8)).map((s) => s.props["aria-pressed"]), [false, false, true, false, false]);
   let release;
   globalThis.__rateHold = new Promise((r) => (release = r));
-  button(row(h, 8), "Отправить оценку").props.onClick();
-  h.render();
-  assert.ok(stars(row(h, 8)).every((s) => s.props.disabled), "пока уходит — звёзды не меняются");
-  assert.equal(button(row(h, 8), "Отмена").props.disabled, true);
-  release();
-  globalThis.__rateHold = null;
-  await h.settle();
+  try {
+    button(row(h, 8), "Отправить оценку").props.onClick();
+    h.render();
+    assert.ok(stars(row(h, 8)).every((s) => s.props.disabled), "пока уходит — звёзды не меняются");
+    assert.equal(button(row(h, 8), "Отмена").props.disabled, true);
+  } finally {
+    globalThis.__rateHold = null;
+    release();
+    try {
+      await h.settle();
+    } finally {
+      h.unmount();
+    }
+  }
 });
 
 await t.test("оценка соседней карточки не запирает эту — у каждой своя блокировка", async () => {
@@ -165,14 +173,21 @@ await t.test("оценка соседней карточки не запирае
   await h.settle();
   let release;
   globalThis.__rateHold = new Promise((r) => (release = r));
-  button(row(h, 7), "Отправить оценку").props.onClick();
-  h.render();
-  const other = button(row(h, 8), "Отправить оценку");
-  assert.equal(other.props.disabled, false, "соседняя «Отправить оценку» не должна молча не работать");
-  other.props.onClick();
-  release();
-  globalThis.__rateHold = null;
-  await h.settle();
+  try {
+    button(row(h, 7), "Отправить оценку").props.onClick();
+    h.render();
+    const other = button(row(h, 8), "Отправить оценку");
+    assert.equal(other.props.disabled, false, "соседняя «Отправить оценку» не должна молча не работать");
+    other.props.onClick();
+  } finally {
+    globalThis.__rateHold = null;
+    release();
+    try {
+      await h.settle();
+    } finally {
+      h.unmount();
+    }
+  }
   assert.deepEqual(globalThis.__rated.map((r) => r[0]).sort(), [7, 8]);
 });
 

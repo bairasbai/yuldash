@@ -21,15 +21,19 @@ import json
 import math
 import re
 import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import cache
 from itertools import count
 from pathlib import Path
 from threading import Lock
 from typing import Optional
 
 from sqlalchemy import func, text as sa_text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
+from .errors import herr
 from .logs import log
 from .models import Settlement
 from .services import haversine_km
@@ -444,13 +448,59 @@ def _active(session: Session) -> list[SettlementRow]:
     return _snapshot(session)
 
 
+def _qualified_place_parts(raw: str) -> tuple[str, str] | None:
+    place, separator, tail = raw.rpartition("(")
+    district = fold(tail[:-1]) if separator and raw.endswith(")") else ""
+    if place.strip() and district:
+        return fold(normalize_place(place)), district
+    return None
+
+
+def _qualified_settlement_matches(
+    entry: dict, raw: str, name: str, district: str,
+) -> list[SettlementRow]:
+    literal = entry["namesakes"].get(fold(raw))
+    if literal:
+        return literal
+    namesakes = entry["namesakes"].get(name, [])
+    return [row for row in namesakes if fold(row.district or "") == district]
+
+
+def require_qualified_settlements(session: Session, **cities: str) -> None:
+    """Перед записью сверяем только поля с явно указанным районом."""
+    qualified = []
+    for field, value in cities.items():
+        raw = value.strip()
+        parts = _qualified_place_parts(raw)
+        if parts is not None:
+            qualified.append((field, raw, *parts))
+    if not qualified:
+        return
+    try:
+        entry = fresh_catalog(session)
+    except SQLAlchemyError as error:
+        raise herr(503, "Справочник временно недоступен. Попробуй ещё раз.",
+                   "Белешмә ваҡытлыса эшләмәй. Ҡабатлап ҡара.",
+                   code="settlement_catalog_unavailable") from error
+    for field, raw, name, district in qualified:
+        if len(_qualified_settlement_matches(entry, raw, name, district)) != 1:
+            raise herr(422, "Уточни населённый пункт и район.",
+                       "Тораҡ пунктын һәм районды аныҡла.",
+                       code="settlement_district_unresolved", field=field)
+
+
 def search_settlements(session: Session, q: str = "", limit: int = 10) -> list[SettlementRow]:
     """Подсказки: сначала совпадения с начала имени (ru/ba), потом — с начала любого слова
     («киги» → «Верхние Киги»). Регистр, ё и башкирские буквы не важны (fold).
-    Список уже отсортирован (города → … → деревни), поэтому берём первые limit."""
+    Полное имя с районом ищем точно. Список уже отсортирован, берём первые limit."""
     limit = max(1, min(limit, 50))
-    rows = _snapshot(session)
-    needle = fold(q)
+    entry = _entry(session)
+    raw = (q or "").strip()
+    needle = fold(raw)
+    parts = _qualified_place_parts(raw)
+    if parts is not None:
+        return _qualified_settlement_matches(entry, raw, *parts)[:limit]
+    rows = entry["rows"]
     if not needle:
         return rows[:limit]
     head, inside = [], []
@@ -633,15 +683,58 @@ def area_at(session: Session, lat: Optional[float], lng: Optional[float]) -> Are
     return _area_of_row(row, city)
 
 
-def area_by_name(session: Session, name: str) -> Area:
-    """Название («Сибай», «Берёзовка (Иглинский р-н)») → (НП, район, регион, город).
-    Для курьера: у посылки хранится текст города, а не координаты."""
-    row = by_exact_name(session, name)
+def _area_of_named_row(session: Session, row: Optional[SettlementRow]) -> Area:
     if row is None:
         return _UNKNOWN_AREA
     city = row if row.kind in CITY_KINDS else nearest_settlement(
         session, row.lat, row.lng, max_km=CITY_AROUND_KM)
     return _area_of_row(row, city)
+
+
+def area_by_name(session: Session, name: str) -> Area:
+    """Название населённого пункта → зона."""
+    return _area_of_named_row(session, by_exact_name(session, name))
+
+
+def parcel_settlement_by_name(session: Session, name: str, *, fresh: bool = False) -> Optional[SettlementRow]:
+    """Явный район определяет единственную запись, как при создании посылки."""
+    raw = name.strip()
+    parts = _qualified_place_parts(raw)
+    if parts is None:
+        return by_exact_name(session, raw)
+    entry = fresh_catalog(session) if fresh else _entry(session)
+    return _one_qualified_settlement(entry, raw, parts)
+
+
+def _one_qualified_settlement(entry: dict, raw: str, parts: tuple[str, str]) -> Optional[SettlementRow]:
+    matches = _qualified_settlement_matches(entry, raw, *parts)
+    return matches[0] if len(matches) == 1 else None
+
+
+def parcel_work_settlement_lookup(session: Session) -> Callable[[str], Optional[SettlementRow]]:
+    """Один ленивый справочник баз на запрос ленты или рассылку."""
+    entry = None
+
+    @cache
+    def lookup(work_city: str) -> Optional[SettlementRow]:
+        nonlocal entry
+        raw = work_city.strip()
+        parts = _qualified_place_parts(raw)
+        if parts is None:
+            return None
+        if entry is None:
+            entry = _entry(session)
+        return _one_qualified_settlement(entry, raw, parts)
+
+    return lookup
+
+
+def area_by_parcel_name(session: Session, name: str) -> Area:
+    """Квалифицированный адрес посылки разбирается так же, как при создании."""
+    raw = name.strip()
+    if _qualified_place_parts(raw) is None:
+        return area_by_name(session, raw)
+    return _area_of_named_row(session, parcel_settlement_by_name(session, raw))
 
 
 def same_area(base_kind: str, base_city: str, base_district: str, area: Area) -> bool:
@@ -663,6 +756,12 @@ def same_area(base_kind: str, base_city: str, base_district: str, area: Area) ->
     return False
 
 
+def _same_settlement_area(base: Optional[SettlementRow], area: Area) -> bool:
+    if not area.known:
+        return True
+    return base is not None and any(row is not None and row.id == base.id for row in (area.settlement, area.city))
+
+
 def _trip_km(a: Area, b: Area) -> Optional[float]:
     """Прямая между точками заказа, если оба НП известны (для «это ещё местная поездка?»)."""
     if a.settlement is None or b.settlement is None:
@@ -670,10 +769,16 @@ def _trip_km(a: Area, b: Area) -> Optional[float]:
     return haversine_km(a.settlement.lat, a.settlement.lng, b.settlement.lat, b.settlement.lng)
 
 
-def _direction_matches(session: Session, direction_id: int, b: Area) -> bool:
+def load_direction_targets(session: Session, direction_ids: Iterable[Optional[int]]) -> dict[int, Settlement]:
+    ids = {direction_id for direction_id in direction_ids if direction_id is not None}
+    if not ids:
+        return {}
+    return {row.id: row for row in session.exec(select(Settlement).where(Settlement.id.in_(ids)))}
+
+
+def _direction_matches(target: Optional[Settlement], b: Area) -> bool:
     """Заказ идёт в закреплённую сторону? Совпадение по самому НП или по его району
     (закрепил «Уфа» — заказ в уфимское село по пути тоже считаем своим)."""
-    target = session.get(Settlement, direction_id)
     if target is None:
         return True                        # направление удалили из справочника — не режем подбор
     if b.settlement is not None and b.settlement.id == target.id:
@@ -686,7 +791,9 @@ def _direction_matches(session: Session, direction_id: int, b: Area) -> bool:
 def zone_allows(session: Session, *, zone: Optional[str], work_city: Optional[str],
                 work_district: Optional[str], intercity: bool, regions: bool,
                 direction_id: Optional[int], a: Area, b: Area,
-                local_km: Optional[float] = None) -> bool:
+                local_km: Optional[float] = None,
+                direction_targets: Optional[dict[int, Settlement]] = None,
+                resolve_work_settlement: Optional[Callable[[str], Optional[SettlementRow]]] = None) -> bool:
     """Подходит ли заказ (точка А → точка Б) под зону работы. Общая для такси и курьера.
 
     По-человечески:
@@ -701,8 +808,18 @@ def zone_allows(session: Session, *, zone: Optional[str], work_city: Optional[st
     if not zone:
         return True
     base = "district" if zone == "district" else "city"
-    a_in = same_area(base, work_city or "", work_district or "", a)
-    b_in = same_area(base, work_city or "", work_district or "", b) if b.known else a_in
+    city = work_city or ""
+    district = work_district or ""
+    if (
+        direction_id is None and base == "city"
+        and resolve_work_settlement is not None and _qualified_place_parts(city.strip())
+    ):
+        settlement = resolve_work_settlement(city)
+        a_in = _same_settlement_area(settlement, a)
+        b_in = _same_settlement_area(settlement, b) if b.known else a_in
+    else:
+        a_in = same_area(base, city, district, a)
+        b_in = same_area(base, city, district, b) if b.known else a_in
     # «Соседний регион» = поездка ПЕРЕСЕКАЕТ границу региона. Считаем по самому заказу, а не
     # «всё, что не РБ»: курьер из приграничного Магнитогорска возит у себя дома, и требовать
     # с него тумблер «соседние регионы» на местный заказ было бы глупо.
@@ -712,7 +829,9 @@ def zone_allows(session: Session, *, zone: Optional[str], work_city: Optional[st
         # «По делам»: закрепил сторону — везу только туда (так же было до районов).
         if not intercity or (other_region and not regions):
             return False
-        return _direction_matches(session, direction_id, b)
+        target = (session.get(Settlement, direction_id) if direction_targets is None
+                  else direction_targets.get(direction_id))
+        return _direction_matches(target, b)
     if not a_in:
         return False
     km = _trip_km(a, b)

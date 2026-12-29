@@ -756,7 +756,7 @@ def _handle_admin_callback(callback: dict):
                      via="telegram")
     # Решение по рекламе приходит и отсюда, и из админки — текст один на оба входа
     # (локальный импорт: роутеры друг друга на старте не тянут).
-    from .ads import notify_ad_decision
+    from .ads import format_ad_amount, mark_ad_approved, notify_ad_decision
     with Session(engine) as s:
         if parts[0] == "drv":
             try:
@@ -777,16 +777,11 @@ def _handle_admin_callback(callback: dict):
                 else:
                     text = "Решение уже принято / Ҡарар ҡабул ителгән"
         elif parts[0] == "ad":
-            ad = s.get(Ad, user_id)
+            ad = s.get(Ad, user_id, with_for_update=True, populate_existing=True)
             if not ad:
                 text = f"Объявление #{user_id} не найдено"
             elif approve:
-                ad.status = "active"
-                ad.reject_reason = ""
-                ad.reviewed_at = utcnow()
-                if ad.period_days > 0:
-                    ad.starts_at = utcnow()
-                    ad.ends_at = utcnow() + timedelta(days=ad.period_days)
+                mark_ad_approved(s, ad)
                 s.add(ad)
                 s.commit()
                 notify_ad_decision(s, ad, approved=True)
@@ -847,7 +842,11 @@ def _handle_admin_callback(callback: dict):
                 s.rollback()
                 log.warning(f"[PAY] кнопка {parts[1]} по платежу #{user_id}: {type(e).__name__}: {scrub_exc(e)}")
                 outcome, payment = "error", None
-            what = (f"{payment.purpose} {payment.amount_kop // 100} ₽" if payment else "")
+            what = ""
+            if payment:
+                amount = (format_ad_amount(payment.amount_kop) if payment.purpose == "ad"
+                          else f"{payment.amount_kop // 100} ₽")
+                what = f"{payment.purpose} {amount}"
             text = {
                 "not_found": f"Платёж #{user_id} не найден",
                 "already": (f"Платёж #{user_id} уже подтверждён" if approve
@@ -856,6 +855,10 @@ def _handle_admin_callback(callback: dict):
                            + ("подтверждать нечего" if approve else "отклонить нельзя")),
                 "provider": (f"Платёж #{user_id} у провайдера — подтвердится сам после оплаты" if approve
                              else f"Платёж #{user_id} картой — вручную не отклоняется, проверь его в ЮKassa"),
+                "ad_invoice_conflict": (
+                    f"Счёт рекламы #{user_id} расходится с условиями. Сверь перевод и заявки.\n"
+                    "Реклама иҫәбе шарттарға тура килмәй. Күсермәне һәм ғаризаларҙы тикшер."
+                ),
                 "failed": f"Не удалось подтвердить платёж #{user_id} — проверь в админке",
                 "error": (f"Не получилось {'подтвердить' if approve else 'отклонить'} платёж #{user_id}: "
                           "ошибка на сервере. Проверь его в админке"),

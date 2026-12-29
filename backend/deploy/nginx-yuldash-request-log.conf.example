@@ -1,0 +1,4 @@
+# Подключить один раз внутри http, до конфигураций виртуальных хостов.
+log_format yuldash_safe escape=json
+    '{"time":"$time_iso8601","request_id":"$request_id","status":"$status",'
+    '"body_bytes":"$body_bytes_sent","duration_seconds":"$request_time"}';

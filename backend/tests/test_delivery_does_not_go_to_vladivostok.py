@@ -19,7 +19,7 @@
 одно `max_trip_km`, и обе двери спрашивают его.
 """
 import pytest
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.config import settings
 from app.db import engine
@@ -42,11 +42,14 @@ def _courier_on():
 def _make_courier(client, user_factory, name):
     admin = user_factory(name=f"Админ{name}", role=UserRole.admin)
     c = user_factory(name=name)
-    aid = client.post("/courier/apply", headers=c["auth"],
-                      json={"transport": "car", "selfie_url": upload_doc(client, c["auth"])}).json()["id"]
-    assert client.post(f"/admin/courier-applications/{aid}/approve",
-                       headers=admin["auth"]).status_code == 200
-    client.post("/courier/online", headers=c["auth"], json={"zone": "region"})
+    applied = client.post("/courier/apply", headers=c["auth"],
+                          json={"transport": "car", "selfie_url": upload_doc(client, c["auth"])})
+    assert applied.status_code == 200, applied.text
+    aid = applied.json()["id"]
+    approved = client.post(f"/admin/courier-applications/{aid}/approve", headers=admin["auth"])
+    assert approved.status_code == 200, approved.text
+    online = client.post("/courier/online", headers=c["auth"], json={"zone": "region"})
+    assert online.status_code == 200, online.text
     return c
 
 
@@ -83,7 +86,9 @@ def test_человеку_говорят_куда_смотреть(client, user_
     """Отправитель уверен, что адрес верный: без подсказки отказ — тупик."""
     отправитель = _make_courier(client, user_factory, "Отпр188Текст")
 
-    detail = _заказ(client, отправитель, ВЛАДИВОСТОК, "+79990001882").json()["detail"]
+    отказ = _заказ(client, отправитель, ВЛАДИВОСТОК, "+79990001882")
+    assert отказ.status_code == 422, отказ.text
+    detail = отказ.json()["detail"]
 
     assert detail["ru"] and detail["ba"] and detail["ru"] != detail["ba"], detail
     assert "карт" in detail["ru"].lower(), f"не сказано, что проверить: {detail['ru']!r}"
@@ -136,17 +141,23 @@ def test_доставка_доезжает_и_комиссия_прежняя(cl
     """Полный путь живого заказа: правка не должна тронуть деньги нормальной доставки."""
     отправитель = _make_courier(client, user_factory, "Отпр188Полный")
     курьер = _make_courier(client, user_factory, "Кур188Полный")
-    pid = _заказ(client, отправитель, СИБАЙ, "+79990001886").json()["id"]
+    заказ = _заказ(client, отправитель, СИБАЙ, "+79990001886")
+    assert заказ.status_code == 200, заказ.text
+    pid = заказ.json()["id"]
 
-    assert client.post(f"/parcels/{pid}/accept", headers=курьер["auth"]).status_code == 200
-    client.post(f"/parcels/{pid}/status", headers=курьер["auth"], json={"status": "in_transit"})
+    принятие = client.post(f"/parcels/{pid}/accept", headers=курьер["auth"])
+    assert принятие.status_code == 200, принятие.text
+    выезд = client.post(f"/parcels/{pid}/status", headers=курьер["auth"], json={"status": "in_transit"})
+    assert выезд.status_code == 200, выезд.text
     with Session(engine) as s:
         код = s.get(ParcelDelivery, pid).confirm_code
     r = client.post(f"/parcels/{pid}/status", headers=курьер["auth"],
                     json={"status": "delivered", "code": код})
 
     assert r.status_code == 200, r.text
-    чек = client.get(f"/parcels/{pid}/receipt", headers=курьер["auth"]).json()
+    ответ = client.get(f"/parcels/{pid}/receipt", headers=курьер["auth"])
+    assert ответ.status_code == 200, ответ.text
+    чек = ответ.json()
     assert чек["commission_kop"] > 0, "комиссия за доставку перестала считаться"
     assert чек["commission_kop"] < 100_000, (
         f"комиссия {чек['commission_kop'] // 100} ₽ за обычную доставку — это уже блокировка"

@@ -6,9 +6,20 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.*
 import kotlinx.coroutines.delay
@@ -28,6 +39,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
@@ -61,6 +74,10 @@ class LoginFailureRecoveryTest {
     private val tokenA = TripPassAuthorityFixture.jwt(7)
     private val preparationRequests = CopyOnWriteArrayList<String>()
     @Volatile private var verifyStatus = 200
+    @Volatile private var startStatus = 200
+    @Volatile private var telegramVerifyReply: CountDownLatch? = null
+    @Volatile private var loginMethods = """{"methods":["telegram"]}"""
+    private val smsRequests = CopyOnWriteArrayList<String>()
     private val invalidCode = "Неверный код. Проверь и введи снова."
     private val temporaryWarning = "Не удалось проверить код. Попробуй ещё раз."
     private val storageWarning = "Не удалось сохранить вход на телефоне. Получи новый код и попробуй ещё раз."
@@ -128,15 +145,21 @@ class LoginFailureRecoveryTest {
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                    "/config/login-methods" -> response(200, """{"methods":["telegram"]}""")
+                    "/config/login-methods" -> response(200, loginMethods)
                         .setBodyDelay(100, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    "/auth/tg/start" -> response(200, """{"request_id":"request-${starts.incrementAndGet()}"}""")
+                    "/auth/tg/start" -> if (startStatus == 200) {
+                        response(200, """{"request_id":"request-${starts.incrementAndGet()}"}""")
+                    } else {
+                        response(startStatus, """{"detail":"temporarily unavailable"}""")
+                    }
                     "/auth/tg/verify" -> {
                         val body = JSONObject(request.body.readUtf8())
                         val id = body.getString("request_id")
                         val code = body.getString("code")
                         attempts.add("$id:$code")
+                        telegramVerifyReply?.await(15, TimeUnit.SECONDS)
                         when {
+                            verifyStatus == 403 -> response(403, """{"detail":{"ru":"Нужен номер","ba":"Номер кәрәк","code":"phone_required"}}""")
                             verifyStatus != 200 -> response(verifyStatus, """{"detail":"temporarily unavailable"}""")
                             id in consumed -> response(409, """{"detail":"code consumed"}""")
                             code != (if (id == "request-1") "123456" else "654321") -> response(400, """{"detail":"invalid code"}""")
@@ -145,6 +168,10 @@ class LoginFailureRecoveryTest {
                                 response(200, session("B"))
                             }
                         }
+                    }
+                    "/auth/request-code" -> {
+                        smsRequests.add(JSONObject(request.body.readUtf8()).getString("phone"))
+                        response(200, "{}")
                     }
                     "/auth/verify" -> response(200, session("A"))
                     "/bookings/7/role", "/bookings/7/details", "/bookings/7/boarding-code" -> seedBooking(request)
@@ -206,6 +233,225 @@ class LoginFailureRecoveryTest {
         compose.onNodeWithText(invalidCode).assertDoesNotExist()
         assertEquals(0, continuations.get())
         assertFalse(ApiClient.isLoggedIn())
+    }
+
+    private var loginRegistry: SaveableStateRegistry? = null
+    private val restorableLanguage = mutableStateOf(AppLanguage.Ru)
+
+    private fun renderRestorableLogin(owner: LifecycleOwner? = null): StateRestorationTester {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            if (mounted.value) CompositionLocalProvider(
+                LocalAppLanguage provides restorableLanguage.value,
+                LocalLifecycleOwner provides (owner ?: LocalLifecycleOwner.current),
+            ) {
+                loginRegistry = LocalSaveableStateRegistry.current
+                LoginScreen(restorableLanguage.value, {}, { continuations.incrementAndGet() })
+            }
+        }
+        return restoration
+    }
+
+    private fun assertInputsNotSaved(vararg inputs: String) {
+        fun containsInput(value: Any?): Boolean = when (value) {
+            is State<*> -> containsInput(value.value)
+            is TextFieldValue -> containsInput(value.text)
+            is CharSequence -> inputs.any { it in value }
+            is Map<*, *> -> value.values.any(::containsInput)
+            is Iterable<*> -> value.any(::containsInput)
+            is Array<*> -> value.any(::containsInput)
+            else -> false
+        }
+
+        compose.runOnIdle {
+            val values = requireNotNull(loginRegistry).performSave()
+            assertTrue("Реестр состояния формы не пуст", values.isNotEmpty())
+            assertFalse("В реестр попал синтетический конфиденциальный ввод", containsInput(values))
+        }
+    }
+
+    private fun assertEmptyInput(placeholder: String) {
+        compose.onNodeWithText(placeholder).assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    }
+
+    @Test fun telegramRestorationDropsEnteredCodeAndNameButKeepsOriginalChallenge() {
+        val restoration = renderRestorableLogin()
+        waitForText("Войти через Telegram")
+        compose.onNodeWithTag(TAG_LOGIN_TELEGRAM_BTN).performScrollTo().performClick()
+        waitForText("Код из Telegram")
+        compose.onNodeWithText("Твоё имя (необязательно)").performTextInput("SyntheticName112")
+        compose.onNodeWithText("Код из Telegram").performTextInput("111222")
+        compose.onNodeWithText("SyntheticName112").assertExists()
+        compose.onNodeWithText("111222").assertExists()
+        compose.runOnIdle { restorableLanguage.value = AppLanguage.Ba }
+        compose.onNodeWithText("SyntheticName112").assertExists()
+        compose.onNodeWithText("111222").assertExists()
+        compose.runOnIdle { restorableLanguage.value = AppLanguage.Ru }
+        assertInputsNotSaved("SyntheticName112", "111222")
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        waitForText("Код из Telegram")
+        assertEmptyInput("Твоё имя (необязательно)")
+        assertEmptyInput("Код из Telegram")
+        compose.onNodeWithText("SyntheticName112").assertDoesNotExist()
+        compose.onNodeWithText("111222").assertDoesNotExist()
+        assertEquals(1, starts.get())
+        assertTrue(attempts.isEmpty())
+        compose.onNodeWithText("Код из Telegram").performTextInput("123456")
+        compose.onNodeWithTag(TAG_LOGIN_TG_VERIFY_BTN).performScrollTo().performClick()
+        compose.waitUntil(20_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            continuations.get() == 1
+        }
+        assertEquals(listOf("request-1:123456"), attempts.toList())
+        assertEquals(1, starts.get())
+    }
+
+    @Test fun smsRestorationReturnsToEmptyPhoneInsteadOfRestoringCodeStage() {
+        loginMethods = """{"methods":["sms"]}"""
+        val restoration = renderRestorableLogin()
+        waitForText("Войти по номеру телефона")
+        compose.onNodeWithText("Войти по номеру телефона").performScrollTo().performClick()
+        waitForText("Номер телефона")
+        compose.onNodeWithText("Номер телефона").performTextInput("+70000000112")
+        compose.onNodeWithTag(TAG_LOGIN_SMS_PRIMARY_BTN).performScrollTo().performClick()
+        waitForText("Код из SMS")
+        compose.onNodeWithText("Твоё имя (необязательно)").performTextInput("SyntheticSms112")
+        compose.onNodeWithText("Код из SMS").performTextInput("222333")
+        compose.onNodeWithText("SyntheticSms112").assertExists()
+        compose.onNodeWithText("222333").assertExists()
+        assertInputsNotSaved("+70000000112", "SyntheticSms112", "222333")
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        waitForText("Номер телефона")
+        assertEmptyInput("Номер телефона")
+        compose.onNodeWithText("Код из SMS").assertDoesNotExist()
+        compose.onNodeWithText("SyntheticSms112").assertDoesNotExist()
+        compose.onNodeWithText("222333").assertDoesNotExist()
+        compose.onNodeWithTag(TAG_LOGIN_SMS_PRIMARY_BTN).performScrollTo().performClick()
+        waitForText("Введи номер телефона")
+        assertEquals(listOf("+70000000112"), smsRequests.toList())
+        assertEquals(0, continuations.get())
+    }
+
+    @Test fun newTelegramAttemptDropsPreviousPhoneRequirement() {
+        val reply = CountDownLatch(1)
+        telegramVerifyReply = reply
+        verifyStatus = 403
+        ApiClient.testTimeoutMs = 10_000
+        try {
+            renderAndStart()
+            compose.onNodeWithText("Назад").assertIsNotEnabled()
+        } finally {
+            reply.countDown()
+        }
+        val sharePhone = "Открыть Telegram и поделиться номером"
+        waitForText(sharePhone)
+        compose.onNodeWithText("Назад").performScrollTo().performClick()
+        compose.onNodeWithTag(TAG_LOGIN_TELEGRAM_BTN).performScrollTo().performClick()
+        waitForText("Открыть Telegram ещё раз")
+        compose.onNodeWithText(sharePhone).assertDoesNotExist()
+        assertEquals(2, starts.get())
+    }
+
+    @Test fun removedTelegramDoesNotAllowSmsBeforeVerificationFinishes() {
+        loginMethods = """{"methods":["telegram","sms"]}"""
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        val reply = CountDownLatch(1)
+        telegramVerifyReply = reply
+        ApiClient.testTimeoutMs = 20_000
+        try {
+            compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+            renderRestorableLogin(owner)
+            waitForText("Войти через Telegram")
+            compose.onNodeWithTag(TAG_LOGIN_TELEGRAM_BTN).performScrollTo().performClick()
+            waitForText("Код из Telegram")
+            compose.onNodeWithText("Код из Telegram").performTextInput("123456")
+            compose.onNodeWithTag(TAG_LOGIN_TG_VERIFY_BTN).performScrollTo().performClick()
+            loginMethods = """{"methods":["sms"]}"""
+            compose.runOnIdle {
+                owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+                owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            }
+            waitForText("Войти по номеру телефона")
+            compose.onNodeWithText("Войти по номеру телефона").assertIsNotEnabled()
+            assertTrue(smsRequests.isEmpty())
+        } finally {
+            reply.countDown()
+        }
+        compose.waitUntil(20_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            continuations.get() == 1
+        }
+        assertEquals("B-access", ApiClient.currentToken())
+        assertEquals(listOf("request-1:123456"), attempts.toList())
+    }
+
+    @Test fun removedTelegramDoesNotLeaveAnErrorForSms() {
+        loginMethods = """{"methods":["telegram","sms"]}"""
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        renderRestorableLogin(owner)
+        waitForText("Войти через Telegram")
+        compose.onNodeWithTag(TAG_LOGIN_TELEGRAM_BTN).performScrollTo().performClick()
+        waitForText("Код из Telegram")
+        compose.onNodeWithText("Код из Telegram").performTextInput("445566")
+        compose.onNodeWithTag(TAG_LOGIN_TG_VERIFY_BTN).performScrollTo().performClick()
+        waitForText(invalidCode)
+
+        loginMethods = """{"methods":["sms"]}"""
+        compose.runOnIdle {
+            owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        waitForText("Войти по номеру телефона")
+        compose.onNodeWithText(invalidCode).assertDoesNotExist()
+        compose.onNodeWithText("Войти по номеру телефона").performScrollTo().performClick()
+        compose.onNodeWithText("Номер телефона").assertExists()
+        compose.onNodeWithText(invalidCode).assertDoesNotExist()
+    }
+
+    @Test fun oldTelegramErrorDoesNotFollowSmsForm() {
+        loginMethods = """{"methods":["telegram","sms"]}"""
+        startStatus = 503
+        renderRestorableLogin()
+        val sms = "Войти по номеру телефона"
+        val failure = "Не получилось связаться с сервером. Проверь интернет и повтори."
+        waitForText(sms)
+        compose.onNodeWithTag(TAG_LOGIN_TELEGRAM_BTN).performScrollTo().performClick()
+        waitForText(failure)
+        compose.onNodeWithText(sms).performScrollTo().performClick()
+        compose.onNodeWithText(failure).assertDoesNotExist()
+        compose.onNodeWithText(sms).performScrollTo().performClick()
+        compose.onNodeWithText(failure).assertDoesNotExist()
+    }
+
+    @Test fun newSmsAttemptDropsNameAndCodeFromPreviousNumber() {
+        loginMethods = """{"methods":["sms"]}"""
+        renderRestorableLogin()
+        waitForText("Войти по номеру телефона")
+        compose.onNodeWithText("Войти по номеру телефона").performScrollTo().performClick()
+        waitForText("Номер телефона")
+        compose.onNodeWithText("Номер телефона").performTextInput("+70000000303")
+        compose.onNodeWithTag(TAG_LOGIN_SMS_PRIMARY_BTN).performScrollTo().performClick()
+        waitForText("Код из SMS")
+        compose.onNodeWithText("Твоё имя (необязательно)").performTextInput("SyntheticName303")
+        compose.onNodeWithText("Код из SMS").performTextInput("445566")
+        compose.onNodeWithText("SyntheticName303").assertExists()
+        compose.onNodeWithText("Изменить номер").performScrollTo().performClick()
+        compose.onNodeWithText("+70000000303").performTextReplacement("+70000000304")
+        compose.onNodeWithTag(TAG_LOGIN_SMS_PRIMARY_BTN).performScrollTo().performClick()
+        waitForText("Код из SMS")
+        assertEmptyInput("Твоё имя (необязательно)")
+        assertEmptyInput("Код из SMS")
+        assertEquals(listOf("+70000000303", "+70000000304"), smsRequests.toList())
     }
 
     @Test fun temporaryServerFailureCanRetrySameCodeWithoutFalseInvalidCodeWarning() {
