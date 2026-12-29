@@ -200,7 +200,8 @@ def test_pending_then_approve_opens_gate(client, user_factory):
     pend = client.get("/admin/taxi-applications?status=pending", headers=admin["auth"]).json()
     mine = [a for a in pend if a["user_id"] == d["id"]]
     assert len(mine) == 1 and mine[0]["phone"]
-    ok = client.post(f"/admin/taxi-applications/{mine[0]['id']}/approve", headers=admin["auth"]).json()
+    ok = client.post(f"/admin/taxi-applications/{mine[0]['id']}/approve", headers=admin["auth"],
+                     json={"review_version": mine[0]["review_version"]}).json()
     assert ok["status"] == "approved"
     assert client.get("/taxi/application", headers=d["auth"]).json()["status"] == "approved"
     assert _heartbeat(client, d).status_code == 200
@@ -210,8 +211,10 @@ def test_reject_holds_gate_and_reapply_allowed(client, user_factory):
     d = _driver_online(client, user_factory, "RejGateDrv", taxi_approved=False)
     app_id = client.post("/taxi/apply", headers=d["auth"], json=VALID_APPLY).json()["id"]
     admin = user_factory("RejGateAdmin", role=UserRole.admin)
+    pending = client.get("/admin/taxi-applications?status=pending", headers=admin["auth"]).json()
+    card = next(row for row in pending if row["id"] == app_id)
     rej = client.post(f"/admin/taxi-applications/{app_id}/reject", headers=admin["auth"],
-                      json={"comment": "Фото разрешения нечитаемое"}).json()
+                      json={"comment": "Фото разрешения нечитаемое", "review_version": card["review_version"]}).json()
     assert rej["status"] == "rejected"
     mine = client.get("/taxi/application", headers=d["auth"]).json()
     assert mine["status"] == "rejected" and "нечитаемое" in mine["comment"]

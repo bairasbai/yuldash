@@ -22,6 +22,7 @@ from app.models import Booking, BookingStatus, User, UserRole
 from app.timeutil import utcnow
 from test_instant import fake_redis  # noqa: F401 — фикстура Redis для такси-сценариев
 from test_suspension_reaches_everywhere import _suspend
+from test_taxi_vehicle_review import read_card
 
 
 def _ride(client, drv, **extra):
@@ -740,8 +741,9 @@ def test_обещание_решение_по_заявке_приходит_на
         s.refresh(a)
         aid = a.id
 
+    card = read_card(client, admin, aid)
     r = client.post(f"/admin/taxi-applications/{aid}/reject", headers=admin["auth"],
-                    json={"comment": "Фото прав нечитаемое"})
+                    json={"comment": "Фото прав нечитаемое", "review_version": card["review_version"]})
     assert r.status_code == 200, r.text
 
     with Session(engine) as s:

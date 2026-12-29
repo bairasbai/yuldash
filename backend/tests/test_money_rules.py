@@ -27,6 +27,7 @@ from app.models import (
     DriverProfile, InstantOrder, InstantOrderStatus as S, Tariff, UserRole,
 )
 from app.timeutil import utcnow
+from test_taxi_vehicle_review import read_card
 
 ORIG = (52.591, 58.317)    # Баймак — точка А (город)
 DEST = (52.716, 58.664)    # Сибай — точка Б (город, ~30 км)
@@ -707,8 +708,9 @@ def test_apply_requires_review_for_car_class(client, user_factory):
     # Последнее слово — за модератором: он видел фото и вручную оставил Эконом.
     admin = user_factory("ClsAdmin", role=UserRole.admin)
     app_id = r2.json()["id"]
+    card = read_card(client, admin, app_id)
     ok = client.post(f"/admin/taxi-applications/{app_id}/approve", headers=admin["auth"],
-                     json={"car_class": "economy"})
+                     json={"car_class": "economy", "review_version": card["review_version"]})
     assert ok.status_code == 200 and ok.json()["status"] == "approved"
     with Session(engine) as s:
         p = s.exec(select(DriverProfile).where(DriverProfile.user_id == d["id"])).first()

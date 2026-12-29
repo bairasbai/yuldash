@@ -6,6 +6,7 @@ from sqlmodel import Session, select
 
 from app.db import engine
 from app.models import DriverProfile, UserRole
+from app.routers import taxi
 from app.timeutil import utcnow
 from test_taxi_gate import VALID_APPLY
 
@@ -39,6 +40,40 @@ def test_admin_sees_vehicle_facts_without_extra_private_data(client, pending):
     assert "economy" in car["classes"]
     assert not {"vehicle", "review_version"} & client.get("/taxi/application", headers=d["auth"]).json().keys()
     assert client.get("/admin/taxi-applications", headers=d["auth"]).status_code == 403
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+@pytest.mark.parametrize("body", [{}, {"review_version": None}])
+def test_legacy_decision_cannot_change_resubmitted_application(client, pending, action, body, monkeypatch):
+    driver, admin, app_id = pending
+    old = read_card(client, admin, app_id)
+    updated = client.post("/taxi/apply", headers=driver["auth"], json={
+        **VALID_APPLY, "permit_number": "TEST-2026-REVISION",
+    })
+    assert updated.status_code == 200 and updated.json()["id"] == app_id
+    current = read_card(client, admin, app_id)
+    assert current["status"] == "pending" and current["review_version"] != old["review_version"]
+
+    calls = []
+    monkeypatch.setattr(taxi, "admin_action", lambda *args, **kwargs: calls.append("audit"))
+    monkeypatch.setattr(taxi, "push_notification", lambda *args, **kwargs: calls.append("push"))
+    monkeypatch.setattr(taxi.taxi_mod, "refresh_permit_from_registry", lambda *args, **kwargs: calls.append("registry"))
+    path = f"/admin/taxi-applications/{app_id}/{action}"
+    response = client.post(path, headers=admin["auth"], json=body)
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "taxi_review_version_required"
+    assert read_card(client, admin, app_id) == current
+    assert calls == []
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_review_with_malformed_version_preserves_queue(client, pending, action):
+    _, admin, app_id = pending
+    old = read_card(client, admin, app_id)
+    path = f"/admin/taxi-applications/{app_id}/{action}"
+    response = client.post(path, headers=admin["auth"], json={"review_version": "invalid"})
+    assert response.status_code == 422
+    assert read_card(client, admin, app_id) == old
 
 
 @pytest.mark.parametrize("action", ["approve", "reject"])
