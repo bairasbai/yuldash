@@ -973,6 +973,7 @@ def _resolve_call_review(session: Session, incident_id: int, body: ResolveIn, mo
     booking.control_call_epoch += 1
     if body.resolution == "boarded":
         booking.status = BookingStatus.done if ride.status == RideStatus.done else BookingStatus.onboard
+        # A retrospective boarding decision cannot recover which vehicle was used.
         booking.onboard_at = booking.onboard_at or now
         if booking.status == BookingStatus.done:
             booking.done_at = now

@@ -1,17 +1,19 @@
 from datetime import timedelta
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from app import boarding_vehicle, timeutil
 from app.config import settings
 from app.db import engine
-from app.models import Booking
+from app.models import Booking, Incident, UserRole
 from app.routers import safety
 from test_cancel_in_transit_honest import PLATE, _board, _trip
+import test_rideshare_control_call as control_call_tests
 
 
 NEW_PLATE = "А123АА102"
+control_clock = control_call_tests.clock
 
 
 def _change_vehicle(client, driver):
@@ -99,3 +101,36 @@ def test_confirmed_undo_removes_record_and_a_new_boarding_records_the_new_car(cl
     _board(client, driver, booking_id)
     with Session(engine) as session:
         assert session.get(Booking, booking_id).boarding_vehicle["plate"] == NEW_PLATE
+
+
+def test_review_does_not_attach_the_current_vehicle_to_a_historical_boarding(client, user_factory, control_clock, monkeypatch):
+    driver, passenger, _, booking_id = control_call_tests.fixture(user_factory, control_clock)
+    admin = user_factory("Модератор проверки машины", role=UserRole.admin)
+    monkeypatch.setattr(timeutil, "utcnow", lambda: control_clock[0])
+
+    assert client.post("/driver/profile", headers=driver["auth"], json={
+        "car_make": "Лада", "car_model": "Гранта", "car_color": "белая",
+        "car_plate": "А123АА102", "seats": 3,
+    }).status_code == 200
+    assert control_call_tests.confirm(client, driver, booking_id).status_code == 200
+    assert control_call_tests.reconcile(client, driver, booking_id, True).status_code == 200
+    with Session(engine) as session:
+        incident_id = session.exec(select(Incident.id).where(Incident.booking_id == booking_id)).one()
+    resolution = client.post(f"/admin/incidents/{incident_id}/resolve", headers=admin["auth"], json={
+        "resolution": "boarded", "note": "Обе стороны подтвердили посадку.",
+        "expected_control_call_review_revision": control_call_tests.review_revision(client, admin, incident_id),
+    })
+    assert resolution.status_code == 200
+    _board(client, driver, booking_id)
+    with Session(engine) as session:
+        booking = session.get(Booking, booking_id)
+        assert booking.onboard_at is not None and booking.boarding_vehicle is None
+
+    assert client.post(
+        f"/bookings/{booking_id}/cancel", headers=driver["auth"], json={"reason": "other"},
+    ).status_code == 200
+    response = client.get(f"/bookings/{booking_id}/details", headers=passenger["auth"])
+    assert response.status_code == 200
+    details = response.json()
+    assert details["cancelled_in_transit"] and details["cancelled_car_remaining_ms"] > 0
+    assert details["driver_car"] == details["driver_plate"] == details["driver_car_color"] == ""

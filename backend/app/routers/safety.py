@@ -93,10 +93,15 @@ def _car_of(session: Session, driver_id: "int | None", *, with_plate: bool = Tru
         return ""
     # Марку раньше теряли: анкета хранит её отдельно от модели, и «Лада» + «Гранта» доходила
     # родным как «белая Гранта». Но часть водителей вписывает марку и в модель — не задваиваем.
-    return _vehicle_label(prof.car_color, prof.car_make, prof.car_model, prof.car_plate if with_plate else "")
+    марка = prof.car_make or ""
+    модель = prof.car_model or ""
+    if марка and модель.lower().startswith(марка.lower()):
+        марка = ""
+    номер = prof.car_plate if with_plate else ""
+    return " ".join(x for x in (prof.car_color, марка, модель, номер) if x).strip()
 
 
-def _vehicle_label(color: str, make: str, model: str, plate: str) -> str:
+def _recorded_rideshare_vehicle_label(color: str, make: str, model: str, plate: str) -> str:
     if make and model and model.lower().startswith(make.lower()):
         make = ""
     return " ".join(part for part in (color, make, model, plate) if part).strip()
@@ -435,7 +440,7 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
     if ride is not None:
         if cancelled_in_transit(booking):
             vehicle = boarding_vehicle.after_cancellation(booking, utcnow())
-            recorded_car = _vehicle_label(
+            recorded_car = _recorded_rideshare_vehicle_label(
                 vehicle.get("color", ""), vehicle.get("make", ""), vehicle.get("model", ""), vehicle.get("plate", ""),
             )
             car = recorded_car
