@@ -93,8 +93,11 @@ internal fun nearbyRidePriceLabel(routePrice: Int, segmentPrice: Int?): String =
  *  без однозначного участка — честное «Цена зависит от участка» вместо полной суммы. */
 @androidx.compose.runtime.Composable
 internal fun segmentPriceLabel(ride: Ride): String = when {
-    ride.stopPrices.isEmpty() -> "${ride.price} ₽"
-    ride.segmentPrice != null -> appText("${ride.segmentPrice} ₽ за место", "${ride.segmentPrice} ₽ бер урынға")
+    ride.stopPrices.isEmpty() -> kopToRub(rideshareRubToKop(ride.price.toLong()))
+    ride.segmentPrice != null -> {
+        val price = kopToRub(rideshareRubToKop(ride.segmentPrice.toLong()))
+        appText("$price за место", "$price бер урынға")
+    }
     else -> appText("Цена зависит от участка", "Хаҡ участкаға ҡарай")
 }
 

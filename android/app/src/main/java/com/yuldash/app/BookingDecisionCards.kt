@@ -90,7 +90,7 @@ internal fun BookingRouteDecisionCard(
             ) {
                 BookingDecisionMetric(
                     icon = Icons.Default.Payments,
-                    value = if (pending) "—" else "${ride.price} ₽",
+                    value = if (pending) "—" else kopToRub(rideshareRubToKop(ride.price.toLong())),
                     label = if (hasBooking) appText("Стоимость брони", "Бронь хаҡы")
                         else appText("Цена за место", "Урын хаҡы"),
                     modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -121,7 +121,7 @@ private fun BookingDecisionMetric(
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(icon, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(19.dp))
-            Text(value, color = CanonText, fontSize = 24.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(value, color = CanonText, fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             Text(label, color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp, textAlign = TextAlign.Center, maxLines = 2)
         }
     }
