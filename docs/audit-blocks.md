@@ -1,5 +1,12 @@
 ## Очередь исправлений Neon
 
+### 30.12.2026 — N605, контакты принятой посылки и геометки изображений
+
+- [PR №802](https://github.com/bairasbai/yuldash/pull/802) содержит `93c6465cd516c95b4b6fb712b4fe267a313def05` на `9d1aa666440ad4bd41990570ad344022fc7f3bb5`. В двух тестовых файлах закреплены оба номера в правильных полях ответа принятия и списка курьера. Сверяются ID и статус именно принятой посылки. [Исходное замечание N605](https://github.com/bairasbai/yuldash/blob/dd7283d9b/docs/reviews/gemini-neon.md#L605).
+- Девять вариантов прогоняют JPEG, PNG и WebP через общий multipart- и JSON-обработчик, с обычным Base64 и data URI. Контрольные исходники содержат геометки, обработанные изображения читаются и прошли проверку отсутствия GPS, формата и размера. AST-сторож проверяет пять действующих прямых вызовов с `image_ext_set`.
+- SQLite и PostgreSQL 16 прошли по 31 тесту. Пробное сочетание тестового файла с №801 прошло ещё 34 проверки SQLite. Ruff, `git diff --check` и detect-secrets прошли. Astra приняла точный SHA для CI. Применено `test-master:77`. Резерв `BACKUP_OK 2026-12-30_02-36-26_891071`. Временная БД остановлена.
+- [№799](https://github.com/bairasbai/yuldash/pull/799/checks) прошёл 9 из 9. [№800](https://github.com/bairasbai/yuldash/pull/800/checks) и [№801](https://github.com/bairasbai/yuldash/pull/801/checks) ещё проверялись. №797 ждёт согласования точной пары. Новых слияний в GitHub main нет, открыто 499 из 665.
+
 ### 30.12.2026 — N603 и N604, граница контактов и проверка ответов
 
 - [PR №801](https://github.com/bairasbai/yuldash/pull/801) содержит `fc8a980b3aebcdf62ccc750109f360837c156b4a` на `9d1aa666440ad4bd41990570ad344022fc7f3bb5`. В пакете три тестовых файла.
