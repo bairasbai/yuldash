@@ -16,6 +16,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import fakeredis
 import pytest
 from sqlmodel import Session
@@ -24,6 +26,7 @@ from app import instant_service as isv
 from app.config import settings
 from app.db import engine
 from app.models import User, UserRole
+from app.security import normalize_phone
 
 from test_api import _ride
 
@@ -60,7 +63,28 @@ def _set_phone(user_id: int) -> str:
     return phone
 
 
-def _assert_no_phone(resp, *phones: str, who: str) -> None:
+_PHONE_FRAGMENT = re.compile(r"(?<![0-9])\+?[0-9](?:[ .()\t\u00a0\u202f-]*[0-9]){9,14}(?![0-9])")
+
+
+def _normalize_phones_in_payload(value):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield from _normalize_phones_in_payload(key)
+            yield from _normalize_phones_in_payload(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _normalize_phones_in_payload(item)
+    elif isinstance(value, (str, int)):
+        for match in _PHONE_FRAGMENT.finditer(str(value)):
+            yield normalize_phone(match.group())
+
+
+@pytest.mark.parametrize("spelling", ["8 (900) 111-00-01", "900\u202f111\u202f00\u202f01", 79001110001])
+def test_phone_privacy_guard_normalizes_nested_payload(spelling):
+    assert set(_normalize_phones_in_payload({"items": [{"note": spelling}]})) == {"+79001110001"}
+
+
+def _assert_no_phone(resp, *phones: str, shape: type, who: str, required: tuple[str, ...] = ()) -> None:
     """Ни один из номеров не должен встретиться в теле ответа — ни в каком поле.
 
     Ответ обязан быть успешным. Это не придирка: 404 и 403 тоже «не содержат телефона»,
@@ -70,10 +94,20 @@ def _assert_no_phone(resp, *phones: str, who: str) -> None:
         f"{who}: ответ {resp.status_code}, а не 200 — в таком ответе телефона нет по любой "
         f"причине, и проверка ничего не доказывает. Тело: {resp.text[:200]}"
     )
-    body = resp.text
+    payload = resp.json()
+    assert isinstance(payload, shape), f"{who}: неверная структура ответа"
+    if isinstance(payload, dict):
+        assert payload.keys() >= set(required), f"{who}: отсутствуют обязательные поля ответа"
+        if "items" in required:
+            assert isinstance(payload["items"], list), f"{who}: поле items должно быть списком"
+            assert all(isinstance(item, dict) for item in payload["items"]), f"{who}: элементы items должны быть объектами"
+    else:
+        assert all(isinstance(item, dict) for item in payload), f"{who}: элементы ленты должны быть объектами"
+
+    exposed = set(_normalize_phones_in_payload(payload))
     for phone in phones:
-        assert phone not in body, (
-            f"{who}: в ответе виден чужой телефон {phone}. Ответ: {body[:400]}"
+        assert phone not in resp.text and normalize_phone(phone) not in exposed, (
+            f"{who}: в ответе найден синтетический контрольный телефон"
         )
 
 
@@ -98,13 +132,13 @@ def test_до_подтверждения_брони_телефоны_закры�
     pax_phone = _set_phone(pax["id"])
 
     # Лента поездок: телефона водителя там нет ни у кого.
-    _assert_no_phone(client.get("/rides", headers=pax["auth"]), drv_phone, who="лента поездок")
+    _assert_no_phone(client.get("/rides", headers=pax["auth"]), drv_phone, shape=list, who="лента поездок")
 
     bid = client.post("/bookings", headers=pax["auth"],
                       json={"ride_id": ride_id, "seats": 1}).json()["id"]
     # Бронь создана, но НЕ подтверждена: созваниваться ещё не о чем.
     _assert_no_phone(client.get(f"/bookings/{bid}/details", headers=pax["auth"]),
-                     drv_phone, who="пассажир до подтверждения")
+                     drv_phone, shape=dict, required=("booking_id", "status"), who="пассажир до подтверждения")
     # Посторонний не должен получить карточку брони вообще — не «получить без телефона»,
     # а получить отказ: в ней ещё имя, машина и точка встречи.
     outsider = user_factory("PhoneRideOutsider")
@@ -137,7 +171,7 @@ def test_публичный_профиль_водителя_без_телефо�
     _ride(client, driver, seats=2)
     viewer = user_factory("PhonePublicViewer")
     _assert_no_phone(client.get(f"/drivers/{driver['id']}/public", headers=viewer["auth"]),
-                     drv_phone, who="публичный профиль водителя")
+                     drv_phone, shape=dict, required=("id", "name"), who="публичный профиль водителя")
 
 
 # ---------- Заявка пассажира ----------
@@ -152,10 +186,10 @@ def test_лента_заявок_без_телефона_пассажира(clie
 
     driver = user_factory("PhoneReqDrv", role=UserRole.driver)
     _assert_no_phone(client.get("/requests/feed", headers=driver["auth"]),
-                     pax_phone, who="лента заявок")
+                     pax_phone, shape=list, who="лента заявок")
     _assert_no_phone(client.get("/requests/near", headers=driver["auth"],
                                 params={"lat": ORIG[0], "lng": ORIG[1]}),
-                     pax_phone, who="заявки рядом")
+                     pax_phone, shape=dict, required=("count", "items"), who="заявки рядом")
 
 
 # ---------- Доставка ----------
@@ -184,7 +218,7 @@ def test_до_принятия_посылки_телефоны_закрыты(cl
     assert any(x.get("id") == pid for x in feed.json()), (
         f"посылки нет в ленте курьера — проверка утечки ничего не докажет: {feed.text[:300]}"
     )
-    _assert_no_phone(feed, receiver_phone, sender_phone, who="лента посылок до принятия")
+    _assert_no_phone(feed, receiver_phone, sender_phone, shape=list, who="лента посылок до принятия")
 
 
 def test_после_принятия_курьер_видит_телефоны_обеих_сторон(client, user_factory, monkeypatch):
@@ -221,9 +255,9 @@ def test_посторонний_не_видит_телефонов_принят�
 
     outsider = user_factory("PhoneParcelOutsider", role=UserRole.driver)
     _assert_no_phone(client.get("/parcels/available", headers=outsider["auth"]),
-                     receiver_phone, sender_phone, who="посторонний: лента посылок")
+                     receiver_phone, sender_phone, shape=list, who="посторонний: лента посылок")
     _assert_no_phone(client.get("/parcels/carrying", headers=outsider["auth"]),
-                     receiver_phone, sender_phone, who="посторонний: чужая посылка в работе")
+                     receiver_phone, sender_phone, shape=list, who="посторонний: чужая посылка в работе")
 
 
 # ---------- Такси ----------
@@ -249,9 +283,9 @@ def test_до_принятия_заказа_телефон_пассажира_з
         f"водителю не пришёл оффер — проверка «в оффере нет телефона» ничего не докажет: "
         f"{offer.status_code} {offer.text[:200]}"
     )
-    _assert_no_phone(offer, pax_phone, who="оффер водителю до принятия")
+    _assert_no_phone(offer, pax_phone, shape=dict, required=("offer",), who="оффер водителю до принятия")
     _assert_no_phone(client.get(f"/instant/orders/{oid}", headers=driver["auth"]),
-                     pax_phone, who="карточка заказа до принятия")
+                     pax_phone, shape=dict, required=("id", "status"), who="карточка заказа до принятия")
 
 
 def test_после_принятия_водитель_видит_телефон_пассажира(client, user_factory, fake_redis):
@@ -288,4 +322,5 @@ def test_открытые_ленты_не_содержат_ни_одного_т�
     viewer = user_factory("PhoneFeedViewer", role=UserRole.driver)
     params = {"from_city": "Сибай", "to_city": "Уфа"} if "near" in path else None
     _assert_no_phone(client.get(path, headers=viewer["auth"], params=params),
-                     drv_phone, pax_phone, who=f"лента {path}")
+                     drv_phone, pax_phone, shape=dict if path == "/rides/near" else list,
+                     required=("count", "items") if path == "/rides/near" else (), who=f"лента {path}")

@@ -90,6 +90,32 @@ def test_phones_stay_right_after_the_trip(client, finished):
     assert p.json()["driver_phone"] == finished["drv_phone"]
 
 
+@pytest.mark.parametrize(
+    ("seconds_from_limit", "visible"),
+    [(-1, True), (0, True), (1, False)],
+    ids=["before", "at", "after"],
+)
+def test_contact_window_boundary(client, finished, monkeypatch, seconds_from_limit, visible):
+    now = utcnow().replace(microsecond=0)
+    monkeypatch.setattr(isv, "utcnow", lambda: now)
+    with Session(engine) as session:
+        order = session.get(InstantOrder, finished["id"])
+        order.done_at = now - timedelta(hours=48, seconds=seconds_from_limit)
+        session.add(order)
+        session.commit()
+
+    for viewer, field, phone in (
+        ("drv", "passenger_phone", finished["pax_phone"]),
+        ("pax", "driver_phone", finished["drv_phone"]),
+    ):
+        response = client.get(f"/instant/orders/{finished['id']}", headers=finished[viewer]["auth"])
+        assert response.status_code == 200, response.text
+        order_payload = response.json()
+        assert order_payload["id"] == finished["id"]
+        assert order_payload["status"] == "done"
+        assert order_payload[field] == (phone if visible else "")
+
+
 def test_lost_item_reopens_the_phone_too(client, finished):
     """Заявил забытую вещь по старой поездке — контакты снова открыты, пока идёт поиск вещи."""
     _shift_done(finished["id"], days=30)
