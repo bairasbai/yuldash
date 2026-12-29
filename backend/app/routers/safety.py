@@ -27,8 +27,8 @@ from ..security import current_user, require_telegram_admin
 from ..services import (booking_and_ride_for_user, notify_admin_telegram, pick_lang, push_bilingual,
                         sms_lang_of, push_notification, send_text, sms_will_reach)
 from ..timeutil import utcnow
-from ..visibility import booking_contacts_open, transit_cancel_car_open
-from .. import quality, trip_wake
+from ..visibility import booking_contacts_open, cancelled_in_transit
+from .. import boarding_vehicle, quality, trip_wake
 
 router = APIRouter(tags=["safety"])
 
@@ -93,15 +93,16 @@ def _car_of(session: Session, driver_id: "int | None", *, with_plate: bool = Tru
         return ""
     # Марку раньше теряли: анкета хранит её отдельно от модели, и «Лада» + «Гранта» доходила
     # родным как «белая Гранта». Но часть водителей вписывает марку и в модель — не задваиваем.
-    марка = prof.car_make or ""
-    модель = prof.car_model or ""
-    if марка and модель.lower().startswith(марка.lower()):
-        марка = ""
-    номер = prof.car_plate if with_plate else ""
-    return " ".join(x for x in (prof.car_color, марка, модель, номер) if x).strip()
+    return _vehicle_label(prof.car_color, prof.car_make, prof.car_model, prof.car_plate if with_plate else "")
 
 
-def _ride_context_line(session: Session, ride: "Ride | None") -> str:
+def _vehicle_label(color: str, make: str, model: str, plate: str) -> str:
+    if make and model and model.lower().startswith(make.lower()):
+        make = ""
+    return " ".join(part for part in (color, make, model, plate) if part).strip()
+
+
+def _ride_context_line(session: Session, ride: "Ride | None", *, recorded_car: str | None = None) -> str:
     """Строка «с кем и на чём человек уехал» для SOS из попутки — админу в Telegram.
 
     Отдаётся ТОЛЬКО админу и только в момент сигнала: это тот случай, когда данные второй
@@ -110,7 +111,7 @@ def _ride_context_line(session: Session, ride: "Ride | None") -> str:
     if ride is None:
         return ""
     driver = session.get(User, ride.driver_id)
-    car = _car_of(session, ride.driver_id)
+    car = _car_of(session, ride.driver_id) if recorded_car is None else recorded_car
     return (f"Попутка: #{ride.id} {ride.from_city or '?'} → {ride.to_city or '?'}\n"
             f"Водитель: {(driver.name if driver else None) or '—'}, тел {(driver.phone if driver else None) or '—'}"
             f"{(', ' + car) if car else ''}\n")
@@ -430,12 +431,17 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
     # был обходным ходом: забронировал чужую поездку, нажал SOS — номер машины пришёл SMS-кой.
     # До подтверждения родным уходят цвет, марка и модель. Водитель жмёт в своей поездке —
     # машина его собственная, номер его родным отдаём всегда. Дежурному — всё (`_ride_context_line`).
+    recorded_car = None
     if ride is not None:
-        # …и после отмены в пути (23.10.2026): бронь была подтверждена и пассажир сидел в машине,
-        # а номер нужен ровно сейчас — родным и полиции искать машину (в окне связи после поездки).
-        номер_открыт = (ride.driver_id == user.id or booking_contacts_open(booking, ride)
-                        or transit_cancel_car_open(booking))
-        car = _car_of(session, ride.driver_id, with_plate=номер_открыт)
+        if cancelled_in_transit(booking):
+            vehicle = boarding_vehicle.after_cancellation(booking, utcnow())
+            recorded_car = _vehicle_label(
+                vehicle.get("color", ""), vehicle.get("make", ""), vehicle.get("model", ""), vehicle.get("plate", ""),
+            )
+            car = recorded_car
+        else:
+            номер_открыт = ride.driver_id == user.id or booking_contacts_open(booking, ride)
+            car = _car_of(session, ride.driver_id, with_plate=номер_открыт)
     # Телефоны доверенных контактов собираем ПОКА сессия открыта, рассылку SMS — в фон (после ответа).
     contacts = session.exec(select(TrustedContact).where(TrustedContact.user_id == user.id)).all()
     phones_all = [c.phone for c in contacts if c.phone]
@@ -474,7 +480,7 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
     # выбрасывался: из такси админ узнавал маршрут и вторую сторону, а из попутки — ничего,
     # хотя именно там человек садится в машину к незнакомцу. Первый вопрос спасателя —
     # «с кем и на чём уехали», ответ должен быть в самом сигнале, а не искаться потом руками.
-    ride_line = _ride_context_line(session, ride)
+    ride_line = _ride_context_line(session, ride, recorded_car=recorded_car)
     booking_line = "Сигнал от заказчика за пассажира попутки. Перезвони заказчику.\n" if за_пассажира else ""
     background.add_task(
         notify_admin_telegram,

@@ -22,7 +22,7 @@ from .. import rideshare_child_restraint, rideshare_child_restraint_stock
 from .. import rideshare_detour, rideshare_detour_cases, rideshare_disruption
 from .. import rideshare_pilot_route, rideshare_replacement
 from .. import rideshare_detour_seasonal as detour_seasonal
-from .. import trip_wake
+from .. import boarding_vehicle, trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
 from ..config import settings
@@ -1487,7 +1487,14 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     car_deadline = transit_cancel_car_deadline(booking)
     transit_car_open = car_deadline is not None and now <= car_deadline
     passenger_in_transit = in_transit and not is_driver
-    car_open = transit_car_open if passenger_in_transit else unlocked
+    if passenger_in_transit:
+        recorded_vehicle = boarding_vehicle.after_cancellation(booking, now)
+        driver_car = f"{recorded_vehicle.get('make', '')} {recorded_vehicle.get('model', '')}".strip()
+        driver_plate = recorded_vehicle.get("plate", "")
+        driver_car_color = recorded_vehicle.get("color", "")
+    else:
+        driver_plate = (profile.car_plate or "") if unlocked and profile else ""
+        driver_car_color = (profile.car_color or "") if unlocked and profile else ""
     cancelled_car_remaining_ms = (
         (car_deadline - now) // timedelta(milliseconds=1)
         if passenger_in_transit and car_deadline is not None and transit_car_open else None
@@ -1559,14 +1566,14 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         "declined": booking.cancel_reason == "driver_declined",
         "driver_verified": bool(driver.verified) if driver else False,
         "driver_phone": (driver.phone if (unlocked and driver) else ""),
-        "driver_car": driver_car if not passenger_in_transit or car_open else "",
+        "driver_car": driver_car,
         # Госномер — как в такси (instant_service), где это уже закрыто: «белая Гранта» у подъезда
         # ничего не доказывает. В попутке риск выше: у такси машину назначает сервер, а тут
         # пассажир идёт к машине, которую выбрал сам по объявлению. Разбор конкурентов
         # 2026-08-07: у BlaBlaCar приезжала ДРУГАЯ машина с другим человеком за рулём, и сверить
         # было нечем. Отдаём только участникам и только после подтверждения брони (ПДн).
-        "driver_plate": ((profile.car_plate or "") if (car_open and profile) else ""),
-        "driver_car_color": ((profile.car_color or "") if (car_open and profile) else ""),
+        "driver_plate": driver_plate,
+        "driver_car_color": driver_car_color,
         "cancelled_car_remaining_ms": cancelled_car_remaining_ms,
         # Пометку видят оба; контакты взрослого — только водителю (и сразу, ещё до подтверждения:
         # именно на этих данных он и решает, берёт ли ответственность).
@@ -1982,7 +1989,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
             Booking.id == booking.id,
             Booking.status.notin_((BookingStatus.done, BookingStatus.cancelled)),
             Booking.schedule_offer_state.is_distinct_from("pending"),
-        ).values(status=BookingStatus.done, done_at=now, driver_phase="",
+        ).values(status=BookingStatus.done, done_at=now, driver_phase="", boarding_vehicle=None,
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
         case_notices = []
         if moved and review_unanswered:
@@ -2324,6 +2331,7 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
         Booking.id == booking.id, Booking.status == BookingStatus.confirmed,
         Booking.schedule_offer_state.is_distinct_from("pending"),
     ).values(status=BookingStatus.onboard, onboard_at=utcnow(), boarding_undo_request_id=None,
+             boarding_vehicle=boarding_vehicle.capture(session, ride.driver_id),
              boarding_undo_requested_at=None, boarding_undo_answer=None,
              # Пока дело открыто, повтор события должен находить тот же ключ. Срок сбрасываем сразу.
              control_call_at=None,
@@ -2465,7 +2473,7 @@ def respond_boarding_undo(booking_id: int, body: BoardingUndoAnswerIn,
     now = utcnow()
     values = {"boarding_undo_answer": body.confirm}
     if body.confirm:
-        values.update(status=BookingStatus.confirmed, onboard_at=None)
+        values.update(status=BookingStatus.confirmed, onboard_at=None, boarding_vehicle=None)
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.passenger_id == user.id, Booking.status == BookingStatus.onboard,
         Booking.onboard_at == booking.onboard_at, Booking.onboard_at > now - BOARDING_UNDO_WINDOW,

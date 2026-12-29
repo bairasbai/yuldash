@@ -664,6 +664,9 @@ class Booking(SQLModel, table=True):
     # освобождается само, без отдельного кода в каждой двери. Прод — миграция bw_seat_options.
     __table_args__ = (
         Index("ix_booking_status_rate_reminded", "status", "rate_reminded"),
+        Index("ix_booking_boarding_vehicle_present", "id",
+              sqlite_where=text("boarding_vehicle IS NOT NULL"),
+              postgresql_where=text("boarding_vehicle IS NOT NULL")),
         Index("ix_booking_pending_schedule_due", "schedule_offer_pickup_at", "ride_id",
               sqlite_where=text("schedule_offer_state = 'pending'"),
               postgresql_where=text("schedule_offer_state = 'pending'")),
@@ -737,6 +740,9 @@ class Booking(SQLModel, table=True):
     # Нужна для «Отменить» в первые минуты — промахнулся карточкой (`bookings.BOARDING_UNDO_WINDOW`).
     # Пусто у «в пути», поставленного старым пассажирским «Я сел»: такую посадку водитель не отменяет.
     onboard_at: Optional[datetime] = None
+    boarding_vehicle: Optional[dict[str, str]] = Field(
+        default=None, exclude=True, sa_column=Column(JSON(none_as_null=True)),
+    )
     # Исправление посадки требует согласия пассажира. Запрос одноразовый для этой отметки:
     # ответ сохраняем для безопасного повтора; новая посадка очищает запрос и ответ.
     boarding_undo_request_id: Optional[str] = None

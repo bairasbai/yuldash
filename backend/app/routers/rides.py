@@ -2088,6 +2088,7 @@ def _complete_ride(ride_id: int, user: User, session: Session, *, keyed: bool = 
             dropped.append(b)
         else:
             b.status = BookingStatus.done
+            b.boarding_vehicle = None
             b.done_at = now   # от неё — окно «Сообщить о проблеме» пассажира (bookings.problem_report_left)
             completed.append(b)
             case_notices.extend(rideshare_detour_cases.stage_completion_cases(session, b, ride, now))

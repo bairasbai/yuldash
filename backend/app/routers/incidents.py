@@ -976,10 +976,12 @@ def _resolve_call_review(session: Session, incident_id: int, body: ResolveIn, mo
         booking.onboard_at = booking.onboard_at or now
         if booking.status == BookingStatus.done:
             booking.done_at = now
+            booking.boarding_vehicle = None
     else:
         booking.status = BookingStatus.cancelled
         booking.cancelled_at = now
         booking.onboard_at = None
+        booking.boarding_vehicle = None
         booking.cancel_reason = "control_call_review"
         session.flush()
         ride_seats.release(session, ride.id, ride_seats.span(ride, booking.pickup_stop, booking.dropoff_stop),
