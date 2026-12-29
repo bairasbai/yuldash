@@ -46,7 +46,7 @@ export type TripPassState = BoardingUndoTerms & {
   cancelled_in_transit_at?: string | null;
   paused_points?: TripPass["pausedMeetingPoints"];
 };
-export type TripPassRecord =
+export type TripPassRecord = (
   | { status: "terminal"; cancelledInTransitAt?: number }
   | {
       status: "confirmed" | "onboard";
@@ -62,7 +62,7 @@ export type TripPassRecord =
       clockCheckedAt?: number;
       pausedMeetingPoints?: TripPass["pausedMeetingPoints"];
       pauseRevision?: string;
-    };
+    }) & { accessRevision?: string; supersededAccessRefusal?: string };
 
 export const newTripPassRecord = (): TripPassRecord & { status: "confirmed" } => ({
   status: "confirmed",
@@ -95,7 +95,9 @@ export function validTripPass(pass: TripPass, owner: TripPassOwner, bookingId: n
 /** Terminal history is permanent and has no snapshot. */
 export function closeTripPass(previous: TripPassRecord | undefined, cancelledInTransitAt?: number): TripPassRecord {
   if (previous?.status === "terminal" && (previous.cancelledInTransitAt !== undefined || cancelledInTransitAt === undefined)) return previous;
-  return { status: "terminal", ...(cancelledInTransitAt !== undefined && { cancelledInTransitAt }) };
+  return { status: "terminal", ...(cancelledInTransitAt !== undefined && { cancelledInTransitAt }),
+    ...(previous?.accessRevision && { accessRevision: previous.accessRevision }),
+    ...(previous?.supersededAccessRefusal && { supersededAccessRefusal: previous.supersededAccessRefusal }) };
 }
 
 /** Change the stage and strip a used code in the same write. */
@@ -122,6 +124,8 @@ export function acceptTripPassState(
     if (current.status === "onboard" && (current.onboardAt === onboardAt ||
         sameBoardingTimestamp(current.onboardAt, onboardAt))) return current;
     return { status: "onboard", onboardAt, rideId: current.rideId, revision: crypto.randomUUID(),
+      accessRevision: current.accessRevision,
+      supersededAccessRefusal: current.supersededAccessRefusal,
       hidden: current.hidden,
       cancellationKey: current.cancellationKey,
       closedCancellationKeys: current.closedCancellationKeys,
@@ -135,6 +139,8 @@ export function acceptTripPassState(
     if (!isConfirmedBoardingUndo(observed, incoming)) return current;
     return { status: "confirmed", rideId: current.rideId, undoAt: incoming.boarding_undo_onboard_at,
       undoId: incoming.boarding_undo_confirmed_id, revision: crypto.randomUUID(),
+      accessRevision: current.accessRevision,
+      supersededAccessRefusal: current.supersededAccessRefusal,
       hidden: current.hidden,
       cancellationKey: current.cancellationKey,
       closedCancellationKeys: current.closedCancellationKeys,

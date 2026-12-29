@@ -9,19 +9,43 @@ import {
   acceptTripPassState, closeTripPass, newTripPassRecord, positiveTripId, tripPassExpiresAt, validTripPass,
   type TripPass, type TripPassOwner, type TripPassRecord, type TripPassSnapshot, type TripPassState,
 } from "./tripPass";
-import { editTripRecords, readTripRecords } from "./tripPassStore";
+import { editTripRecords, publishTripPassChange, readTripRecords } from "./tripPassStore";
 
 const deniedCopies = new Set<string>();
 const tripPassStoragePrefix = "yuldash.tripPass.";
 const deniedCopyKey = (copyId: string) => tripPassStoragePrefix + "denied." + copyId;
+const memoryAccessRefusals = new Map<string, string>();
+const accessRefusalPrefix = (owner: TripPassOwner) =>
+  tripPassStoragePrefix + "access." + JSON.stringify([API_BASE, owner.userId, owner.generation]) + ".";
+const accessRefusalKey = (owner: TripPassOwner, bookingId: number) => accessRefusalPrefix(owner) + bookingId;
 
 function currentOwner(owner: TripPassOwner): boolean {
   try { return offlineStorageTrusted() && isAccountSession(owner); } catch { return false; }
 }
 
-function closeCopy(record: Exclude<TripPassRecord, { status: "terminal" }>): TripPassRecord {
+function closeCopy(record: Exclude<TripPassRecord, { status: "terminal" }>, revision: string = crypto.randomUUID()): TripPassRecord {
   // An already-started server read cannot replace this invalidated copy.
-  return { ...record, revision: crypto.randomUUID(), pass: undefined, clockCheckedAt: undefined };
+  return { ...record, revision, pass: undefined, clockCheckedAt: undefined };
+}
+
+function readAccessRefusal(owner: TripPassOwner, bookingId: number): string | undefined {
+  const key = accessRefusalKey(owner, bookingId);
+  const inMemory = memoryAccessRefusals.get(key);
+  if (inMemory) return inMemory;
+  try { return localStorage.getItem(key) ?? undefined; }
+  catch { return undefined; }
+}
+
+function revokeRecord(previous: TripPassRecord | undefined, accessRevision: string): TripPassRecord {
+  const record = previous?.status === "terminal" ? previous : closeCopy(previous ?? newTripPassRecord(), accessRevision);
+  return { ...record, accessRevision };
+}
+
+function applyAccessRefusal(owner: TripPassOwner, bookingId: number, record: TripPassRecord | undefined) {
+  const refusal = readAccessRefusal(owner, bookingId);
+  // A later committed decision supersedes the fallback without erasing another tab's marker.
+  return refusal && refusal !== record?.accessRevision && refusal !== record?.supersededAccessRefusal
+    ? revokeRecord(record, refusal) : record;
 }
 
 function copyWasDenied(copyId: string): boolean {
@@ -134,7 +158,8 @@ async function closeObservedCopies(owner: TripPassOwner, rejected: readonly Reje
       const current = rows.get(id);
       if (!current || current.status === "terminal" || current.pass?.copyId !== copyId) continue;
       trips ??= new Map(rows);
-      trips.set(id, closeCopy(current));
+      const checked = applyAccessRefusal(owner, id, current);
+      trips.set(id, checked && checked !== current ? checked : closeCopy(current));
     }
     return { result: undefined, trips };
   }, undefined, rejected.map(([, copyId]) => copyId));
@@ -149,7 +174,7 @@ async function change<Result>(
   if (!positiveTripId(bookingId) || !currentOwner(owner) || signal?.aborted) return denied;
   return editSavedCopies(owner, () => !signal?.aborted && currentOwner(owner), (rows, closedRides, closedCopyIds) => {
     const previous = rows.get(bookingId);
-    const checked = checkCopy(previous, owner, bookingId, Date.now(), closedCopyIds);
+    const checked = checkCopy(applyAccessRefusal(owner, bookingId, previous), owner, bookingId, Date.now(), closedCopyIds);
     const { result, record = checked } = update(checked, closedRides);
     if (record === undefined || record === previous) return { result };
     const trips = new Map(rows);
@@ -163,11 +188,16 @@ export async function readTripPassStamp(owner: TripPassOwner | null, bookingId: 
   try {
     const rows = await readClockCheckedTrips(owner, bookingId, false);
     if (!rows || !currentOwner(owner)) return;
-    const record = rows.get(bookingId);
-    if (record?.status === "terminal" || record?.cancellationKey) return;
-    return { revision: record?.revision ?? null, pauseRevision: record?.pauseRevision ?? null };
+    const stored = rows.get(bookingId);
+    const record = applyAccessRefusal(owner, bookingId, stored);
+    if (record?.status === "terminal" || record?.cancellationKey) {
+      return { revision: undefined, pauseRevision: null, accessRevision: record.accessRevision };
+    }
+    return { revision: record?.revision ?? null, pauseRevision: record?.pauseRevision ?? null,
+      accessRevision: record?.accessRevision };
   } catch {
-    return undefined;
+    const refusal = currentOwner(owner) ? readAccessRefusal(owner, bookingId) : undefined;
+    if (refusal) return { revision: undefined, pauseRevision: null, accessRevision: refusal };
   }
 }
 
@@ -175,14 +205,43 @@ export async function readTripPassRevision(owner: TripPassOwner | null, bookingI
   return (await readTripPassStamp(owner, bookingId))?.revision;
 }
 
+/** A server access refusal takes precedence over reads already started for this login. */
+export async function revokeTripPassAccess(owner: TripPassOwner | null, bookingId: number): Promise<void> {
+  if (!owner || !positiveTripId(bookingId) || !currentOwner(owner)) return;
+  const accessRevision = crypto.randomUUID();
+  try {
+    await editSavedCopies(owner, () => currentOwner(owner), rows => {
+      const record = revokeRecord(rows.get(bookingId), accessRevision);
+      const supersededAccessRefusal = readAccessRefusal(owner, bookingId);
+      const trips = new Map(rows).set(bookingId, { ...record, supersededAccessRefusal });
+      return { result: undefined, trips, notify: false };
+    }, undefined);
+  } catch {
+    if (!currentOwner(owner)) return;
+    const key = accessRefusalKey(owner, bookingId);
+    try {
+      localStorage.setItem(key, accessRevision);
+      memoryAccessRefusals.delete(key);
+    } catch {
+      memoryAccessRefusals.set(key, accessRevision);
+      reportStorageFailure();
+    }
+  }
+  publishTripPassChange({ ...owner, kind: "access-refused", bookingId, apiBase: API_BASE, accessRevision });
+}
+
 /** Data accepted from the authenticated details, role or action response only. */
 export async function observeTripPass(
   owner: TripPassOwner | null, bookingId: number, state: TripPassState,
-  revision: string | null | undefined, snapshot?: TripPassSnapshot, signal?: AbortSignal, pauseRevision: string | null = null,
+  observedRevision: string | null | undefined | { revision: string | null | undefined; accessRevision?: string },
+  snapshot?: TripPassSnapshot, signal?: AbortSignal, pauseRevision: string | null = null,
 ): Promise<void> {
   if (!owner || state.status === "pending") return;
+  const participantRead = typeof observedRevision === "object" && observedRevision !== null;
+  const revision = participantRead ? observedRevision.revision : observedRevision;
   try {
     await change(owner, bookingId, (previous, closedRides) => {
+      if (participantRead && previous?.accessRevision !== observedRevision.accessRevision) return { result: false };
       if (snapshot && closedRides.has(snapshot.rideId)) return { result: true, record: closeTripPass(previous) };
       const record = acceptTripPassState(previous, state, revision);
       if (!record || record.status === "terminal" || record.hidden || record.cancellationKey) {
@@ -234,14 +293,34 @@ export async function observeTripPass(
   }
 }
 
-export async function readTripPassRevisions(owner: TripPassOwner | null): Promise<ReadonlyMap<number, string | null> | null> {
+type TripPassListRevision = { revision: string | null; accessRevision?: string };
+
+export async function readTripPassRevisions(owner: TripPassOwner | null): Promise<ReadonlyMap<number, TripPassListRevision> | null> {
   if (!owner || !currentOwner(owner)) return null;
   try {
     const rows = await readTripRecords(owner, () => currentOwner(owner));
     if (!rows) return null;
-    const revisions = new Map<number, string | null>();
-    for (const [id, record] of rows) {
-      if (record.status !== "terminal") revisions.set(id, record.revision);
+    const revisions = new Map<number, TripPassListRevision>();
+    const ids = new Set(rows.keys());
+    const refusalPrefix = accessRefusalPrefix(owner);
+    const refusalKeys = new Set(memoryAccessRefusals.keys());
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key?.startsWith(refusalPrefix)) refusalKeys.add(key);
+      }
+    } catch { /* IndexedDB still supplies the committed revisions. */ }
+    for (const key of refusalKeys) {
+      if (!key.startsWith(refusalPrefix)) continue;
+      const id = Number(key.slice(refusalPrefix.length));
+      if (positiveTripId(id)) ids.add(id);
+    }
+    for (const id of ids) {
+      const record = applyAccessRefusal(owner, id, rows.get(id));
+      if (record) revisions.set(id, {
+        revision: record.status === "terminal" ? null : record.revision,
+        accessRevision: record.accessRevision,
+      });
     }
     return revisions;
   } catch {
@@ -253,7 +332,7 @@ export async function observeTripPassList(
   owner: TripPassOwner | null,
   bookings: ReadonlyArray<{ id: number } & TripPassState>,
   signal?: AbortSignal,
-  revisions?: ReadonlyMap<number, string | null> | null,
+  revisions?: ReadonlyMap<number, TripPassListRevision> | null,
 ): Promise<void> {
   if (!owner || !currentOwner(owner) || signal?.aborted) return;
   const changes = bookings.filter(row => positiveTripId(row.id) &&
@@ -264,12 +343,15 @@ export async function observeTripPassList(
       const trips = new Map(rows);
       let changed = false;
       for (const row of changes) {
-        const previous = trips.get(row.id);
+        const stored = trips.get(row.id);
+        const previous = applyAccessRefusal(owner, row.id, stored);
+        const observed = revisions?.get(row.id);
+        if (observed?.accessRevision !== previous?.accessRevision) continue;
         if (row.status === "onboard" && !sameBoardingTimestamp(row.onboard_at, row.onboard_at) &&
-            (!revisions || (revisions.get(row.id) ?? null) !==
+            (!revisions || (observed?.revision ?? null) !==
               (previous && previous.status !== "terminal" ? previous.revision : null))) continue;
-        const record = acceptTripPassState(previous, row, revisions ? revisions.get(row.id) ?? null : undefined);
-        if (record && record !== previous) {
+        const record = acceptTripPassState(previous, row, revisions ? observed?.revision ?? null : undefined);
+        if (record && record !== stored) {
           trips.set(row.id, record);
           changed = true;
         }
@@ -375,6 +457,7 @@ export type OfflineTripView = {
   cancelledInTransit: boolean;
   expiresAt?: number;
   revision?: string | null;
+  accessRevision?: string;
   pass: TripPass | null;
 };
 
@@ -392,14 +475,15 @@ export async function readOfflineTrip(bookingId: number): Promise<OfflineTripVie
     const rows = await readClockCheckedTrips(owner, bookingId, true);
     await reconcileSession();
     if (!rows || !currentOwner(owner)) return null;
-    const record = rows.get(bookingId);
+    const stored = rows.get(bookingId);
+    const record = applyAccessRefusal(owner, bookingId, stored);
     const cancelledAt = record?.status === "terminal" ? record.cancelledInTransitAt : undefined;
     const cancelledInTransit = inTransitHelpAvailable(cancelledAt);
     const now = Date.now();
     const pass = visiblePass(record, owner, bookingId, now);
-    if (record && record.status !== "terminal" && record.pass &&
-        !copyAllowed(record.pass, record.clockCheckedAt, owner, bookingId, now)) {
-      await closeObservedCopies(owner, [[bookingId, record.pass.copyId]]);
+    if (stored && stored.status !== "terminal" && stored.pass &&
+        (stored !== record || !copyAllowed(stored.pass, stored.clockCheckedAt, owner, bookingId, now))) {
+      await closeObservedCopies(owner, [[bookingId, stored.pass.copyId]]);
       if (!currentOwner(owner)) return null;
     }
     const expiresAt = cancelledInTransit && cancelledAt !== undefined ? cancelledAt + IN_TRANSIT_MARKER_TTL_MS + 1
@@ -409,10 +493,12 @@ export async function readOfflineTrip(bookingId: number): Promise<OfflineTripVie
       cancelledInTransit,
       expiresAt,
       revision: record?.status === "terminal" ? undefined : record?.revision ?? null,
+      accessRevision: record?.accessRevision,
       pass };
   } catch {
     return currentOwner(owner)
-      ? { generation: owner.generation, status: "storage-unavailable", cancelledInTransit: false, pass: null }
+      ? { generation: owner.generation, status: "storage-unavailable", cancelledInTransit: false,
+          accessRevision: readAccessRefusal(owner, bookingId), pass: null }
       : null;
   }
 }
@@ -434,6 +520,7 @@ export async function listOfflineTripOptions(): Promise<OfflineTripOptions | nul
     let expiresAt: number | undefined;
     for (const [id, record] of rows) {
       if (!positiveTripId(id)) continue;
+      if (applyAccessRefusal(owner, id, record) !== record) continue;
       if (record.status !== "terminal" && record.pass && !copyAllowed(record.pass, record.clockCheckedAt, owner, id, now)) {
         rejected.push([id, record.pass.copyId]);
         continue;

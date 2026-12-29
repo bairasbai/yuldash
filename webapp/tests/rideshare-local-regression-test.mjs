@@ -20,14 +20,14 @@ Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
 h.http = {
   async details(id) {
     h.requests.push("details");
-    if (h.detailsError) throw new h.ApiError(0);
+    if (h.detailsError) throw new h.ApiError(h.detailsError === true ? 0 : h.detailsError);
     const held = h.detailsHolds.shift();
     if (held) { h.detailsHeldRequests.push(id); return held.promise; }
     return { ...(h.detailsById.get(id) ?? h.details) };
   },
   async role(id) {
     h.requests.push("state");
-    if (h.tripError) throw new h.ApiError(0);
+    if (h.tripError) throw new h.ApiError(h.tripError === true ? 0 : h.tripError);
     const held = h.tripHolds.shift();
     if (held) { h.tripHeldRequests.push(id); return held.promise; }
     return { ...(h.tripById.get(id) ?? h.trip) };
@@ -67,7 +67,8 @@ const passModule = await build({
     ` }));
   } }],
 });
-h.passStorage = await import("data:text/javascript;base64," + Buffer.from(passModule.outputFiles[0].text).toString("base64"));
+const passModuleUrl = "data:text/javascript;base64," + Buffer.from(passModule.outputFiles[0].text).toString("base64");
+h.passStorage = await import(passModuleUrl);
 const tripOwner = () => ({ userId: h.userId, generation: h.generation });
 async function seedPass(value) {
   const owner = tripOwner(), revision = await h.passStorage.readTripPassRevision(owner, value.bookingId);
@@ -85,7 +86,8 @@ function passFixture() {
         db.transaction = (...options) => {
           const tx = start(...options);
           if (options[1] !== "readwrite") return tx;
-          if (h.failPassWrites) {
+          if (h.failPassWrites || h.abortNextPassWrite) {
+            h.abortNextPassWrite = false;
             queueMicrotask(() => tx.abort());
             return tx;
           }
@@ -194,7 +196,7 @@ const definitions = {
   startDriverLocationShare: `options=>{const share={stopped:false};h.locationShares.push(share);options.onState("sharing");return {stop(){share.stopped=true},retry(){}}}`,
   winterCheckDelay: `()=>Infinity`, wasWinterCheckAsked: `()=>false`, winterCheckNeedsAnswer: `()=>false`, serverMs: `()=>NaN`,
   formatWhen: `()=>''`, priceLabel: `n=>String(n)`, payMethodLabel: `()=>''`,
-  SubHeader: `'SubHeader'`, AlertDialog: `'AlertDialog'`, YandexMap: `'YandexMap'`, Link: `'a'`, PayTripCard: `'PayTripCard'`, SbpPay: `'SbpPay'`,
+  SubHeader: `'SubHeader'`, ErrorState: `'ErrorState'`, AlertDialog: `'AlertDialog'`, YandexMap: `'YandexMap'`, Link: `'a'`, PayTripCard: `'PayTripCard'`, SbpPay: `'SbpPay'`,
 };
 async function compile(path, exported = 'default') {
   const source = readFileSync(new URL('../src/' + path, import.meta.url), 'utf8');
@@ -253,6 +255,7 @@ function reset({ role = 'passenger', status = 'confirmed', lang = 'ru', shares =
   globalThis.window = new EventTarget();
   globalThis.document = new EventTarget();
   passFixture();
+  h.abortNextPassWrite = false;
   Object.assign(h, { markHolds: [], markHeldRequests: [], markReplyTransform: null, boardingAt: BOARDING_AT, undoResponses: [], undoResponseHolds: [], userId: 7, bookingId: 42, detailsError: false, tripError: false, failPassWrites: false, denyPassRead: false, tripHolds: [], tripHeldRequests: [], detailsHolds: [], detailsHeldRequests: [], locationConnections: [], locationShares: [], cancelCalls: [], cancelResult: { status: 'cancelled', contact_then_cancel: true }, failRoleAfterCancel: false, refreshOwnCalls: 0, detailsById: new Map(), tripById: new Map(), codeHolds: new Map(), codeRequests: [], records: new Map(), passes: new Map(), passWrites: [], diskFenced: false, stateCalls: [], instances: new Map(), effects: [], dirty: false, lang, generation: 'A', requests: [], sent: [], queued: [], thanks: [], navigation: [], shares, sharesError, contacts: [], sendError: null, statusCommands: [], statusResult: undefined, statusRefusal: 'Доехал — после посадки', failRoleAfterStatus: false, boarded: [], unboarded: [],
     details: { booking_id: 42, ride_id: 7, role, status, from_city: 'Уфа', to_city: 'Сибай', depart_at: '2026-10-15T10:00:00Z', contact_unlocked: true, driver_name: 'QA Driver', driver_car: 'QA Car', driver_plate: 'QA001', driver_phone: '+79990000000', pickup: 'QA Pickup', price: 300, pay_method: 'cash', seats: 1 },
     trip: { role, status, onboard_at: status === 'onboard' ? BOARDING_AT : null, driver_phase: 'arriving', arrival_verified: true, peer_id: role === 'driver' ? 7 : 3, boarding_undo_sec: 0 },
@@ -682,6 +685,111 @@ for (const oldReplyFirst of [true, false]) await test(`booking42→43: old reply
 // Actual storage/parser and OfflineTripPass, rather than a hand-written copy of
 // the code-clearing rule. Only HTTP and localStorage availability are controlled.
 const codeCards = () => all(h.tree).filter(n => n.props?.className === 'code-card');
+const bookingError = () => all(h.tree).find(n => n.type === 'ErrorState');
+const showsDriverPhone = () => all(h.tree).some(n => n.type === 'a' && n.props.href === 'tel:+79990000000');
+
+for (const endpoint of ['details', 'role']) {
+  await test(`live ${endpoint} refusal clears contacts, boarding code and passport from the open booking`, async () => {
+    reset();
+    await settle(Active);
+    assert.ok(showsDriverPhone());
+    assert.ok(text(h.tree).includes('4931'));
+    assert.equal(storedPass(42).driverPlate, 'QA001');
+
+    const realNow = Date.now;
+    try {
+      if (endpoint === 'role') h.tripError = 403;
+      else {
+        h.detailsError = 403;
+        const afterRefresh = realNow() + h.detailsSync.DETAILS_REFRESH_MS + 1;
+        Date.now = () => afterRefresh;
+      }
+      await h.interval();
+      await settle(Active);
+    } finally {
+      Date.now = realNow;
+    }
+    assert.ok(bookingError());
+    assert.equal(showsDriverPhone(), false);
+    assert.equal(text(h.tree).includes('4931'), false);
+    assert.equal(text(h.tree).includes('QA001'), false);
+    assert.equal(storedPass(42), null);
+  });
+}
+
+await test('a refusal in another tab closes the live booking until fresh details are received', async () => {
+  reset();
+  window.BroadcastChannel = BroadcastChannel;
+  try {
+    await settle(Active);
+    assert.ok(showsDriverPhone());
+    const otherTab = await import(passModuleUrl + '#revoking-tab');
+    h.tripError = 403;
+    await assert.rejects(otherTab.fetchTripState(42), { status: 403 });
+    await until(() => h.dirty);
+    await settle(Active);
+    assert.ok(bookingError());
+    assert.equal(showsDriverPhone(), false);
+    assert.equal(text(h.tree).includes('QA001'), false);
+    assert.equal(text(h.tree).includes('4931'), false);
+
+    h.tripError = false;
+    h.details.driver_plate = 'QA002';
+    bookingError().props.onRetry();
+    await settle(Active);
+    assert.ok(showsDriverPhone());
+    assert.ok(text(h.tree).includes('QA002'));
+    assert.equal(text(h.tree).includes('QA001'), false);
+    assert.equal(storedPass(42).driverPlate, 'QA002');
+    await reloadWithoutBookingApi();
+    assert.ok(text(h.tree).includes('QA002'), 'The newly authorized passport remains available after an offline remount');
+    assert.equal(text(h.tree).includes('QA001'), false);
+  } finally {
+    await settle(Empty);
+  }
+});
+
+await test('a refusal in another tab closes the live booking even if its IndexedDB write aborts', async () => {
+  reset();
+  window.BroadcastChannel = BroadcastChannel;
+  try {
+    await settle(Active);
+    assert.ok(showsDriverPhone());
+    assert.ok(text(h.tree).includes('4931'));
+    const otherTab = await import(passModuleUrl + '#aborted-revoking-tab');
+    const notice = { kind: 'access-refused', bookingId: 42, userId: h.userId, generation: h.generation,
+      apiBase: storedPass(42).apiBase, accessRevision: 'synthetic-foreign-refusal' };
+    let received = 0;
+    const unsubscribe = h.passStorage.subscribeTripPassChanges(() => received++);
+    try {
+      for (const otherScope of [
+        { bookingId: 43 }, { userId: 8 }, { generation: 'B' }, { apiBase: 'https://other-pass.test' },
+      ]) otherTab.publishTripPassChange({ ...notice, ...otherScope });
+      await until(() => received === 4);
+      await settle(Active);
+      assert.ok(showsDriverPhone(), 'Refusals for other scopes must not close the current booking');
+
+      h.abortNextPassWrite = true;
+      h.tripError = 403;
+      await assert.rejects(otherTab.fetchTripState(42), { status: 403 });
+      assert.equal(h.abortNextPassWrite, false);
+      assert.equal(storedPass(42).driverPlate, 'QA001', 'Abort left the old copy in IndexedDB');
+      await until(() => received > 4);
+    } finally {
+      unsubscribe();
+    }
+    await settle(Active);
+    assert.ok(bookingError());
+    assert.equal(showsDriverPhone(), false);
+    assert.equal(text(h.tree).includes('4931'), false);
+
+    assert.equal(h.diskFenced, false, 'The scoped fallback does not quarantine the account');
+    assert.equal((await h.passStorage.readOfflineTrip(42)).pass, null, 'The scoped fallback closes the old copy');
+  } finally {
+    await settle(Empty);
+  }
+});
+
 async function reloadWithoutBookingApi() {
   await settle(Empty); h.detailsError = true; await settle(Active);
   assert.ok(text(h.tree).includes(h.lang === 'ba' ? 'Бәйләнеш юҡ — һаҡланғанды күрһәтәбеҙ' : 'Нет связи — показываем сохранённое'));

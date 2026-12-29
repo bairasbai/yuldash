@@ -6,7 +6,7 @@
 //  оценивает завершённую поездку. Квитанция — GET /trips/{id}/receipt.
 // ================================================================
 import { apiGet, apiPost, getAccountSession, isAccountSession } from "./client";
-import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, readTripPassStamp, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
+import { observeTripPass, observeTripPassList, readTripPassRevision, readTripPassRevisions, readTripPassStamp, revokeTripPassAccess, saveTripPassCode, saveTripPassPayment } from "../utils/offlineTripPass";
 import type { TripPassOwner } from "../utils/tripPass";
 import type { DetourReference } from "./incidents";
 import type { CodriverSummary } from "./rides";
@@ -137,6 +137,8 @@ export function answerBookingSchedule(id: number, version: number, accept: boole
 }
 
 export interface BookingDetails extends BoardingUndoTerms, CompletedContactWindow, ManualBookingFields {
+  /** Local access check for this authenticated read. */
+  accessRevision?: string;
   roadway_pin?: import("./roadwayPin").RoadwayBooking | null;
   codriver?: CodriverSummary | null;
   codriver_crew_version?: number | null;
@@ -338,6 +340,30 @@ function requireCurrentBookingSession(owner: TripPassOwner | null, signal?: Abor
   }
 }
 
+async function readParticipantBooking<T>(
+  id: number, resource: "details" | "role", owner: TripPassOwner | null, signal?: AbortSignal,
+): Promise<T> {
+  try {
+    return await apiGet<T>(`/bookings/${id}/${resource}`, { signal, cache: "no-store", _generation: owner?.generation });
+  } catch (error) {
+    // 404 can also mean an unavailable endpoint. Only a confirmed refusal revokes the pass.
+    if (error instanceof Error && "status" in error && error.status === 403) {
+      await revokeTripPassAccess(owner, id);
+    }
+    throw error;
+  }
+}
+
+async function requireCurrentBookingAccess(
+  owner: TripPassOwner | null, id: number, accessRevision: string | undefined, signal?: AbortSignal,
+): Promise<void> {
+  const current = await readTripPassStamp(owner, id);
+  requireCurrentBookingSession(owner, signal);
+  if (current && current.accessRevision !== accessRevision) {
+    throw new DOMException("Booking access changed", "AbortError");
+  }
+}
+
 function setTravelerNameDeadline(value: {
   traveler_name?: string | null; traveler_name_remaining_ms?: number | null; travelerNameDeadline?: number;
 }, started: number): void {
@@ -359,7 +385,7 @@ export async function fetchBookingDetails(
   const owner = getAccountSession();
   const stamp = await readTripPassStamp(owner, id);
   const started = readContactClock();
-  const details = await apiGet<BookingDetails>(`/bookings/${id}/details`, { signal, cache: "no-store", _generation: owner?.generation });
+  const details = await readParticipantBooking<BookingDetails>(id, "details", owner, signal);
   setCompletedContactDeadline(details, started);
   setTravelerNameDeadline(details, started.monotonic);
   if (details.booking_id === id && (details.role === "driver" || details.role === "passenger")) {
@@ -392,18 +418,20 @@ export async function fetchBookingDetails(
           seats: details.seats,
         }
       : undefined;
-    await observeTripPass(owner, id, details, stamp?.revision, snapshot, signal, stamp?.pauseRevision);
+    await observeTripPass(owner, id, details, stamp ?? { revision: undefined }, snapshot, signal, stamp?.pauseRevision);
   }
-  requireCurrentBookingSession(owner, signal);
+  await requireCurrentBookingAccess(owner, id, stamp?.accessRevision, signal);
+  details.accessRevision = stamp?.accessRevision;
   return details;
 }
 
 export async function fetchTripState(id: number, signal?: AbortSignal): Promise<TripState> {
   const owner = getAccountSession();
-  const revision = await readTripPassRevision(owner, id);
-  const state = await apiGet<TripState>(`/bookings/${id}/role`, { signal, _generation: owner?.generation });
+  const stamp = await readTripPassStamp(owner, id);
+  const revision = stamp ?? { revision: undefined };
+  const state = await readParticipantBooking<TripState>(id, "role", owner, signal);
   if (state.role === "driver" || state.role === "passenger") await observeTripPass(owner, id, state, revision, undefined, signal);
-  requireCurrentBookingSession(owner, signal);
+  await requireCurrentBookingAccess(owner, id, stamp?.accessRevision, signal);
   return state;
 }
 
