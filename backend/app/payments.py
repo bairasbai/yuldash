@@ -33,9 +33,13 @@ def payments_closed() -> bool:
     return provider not in PAYMENTS_PROVIDERS or (settings.is_prod and provider == "mock")
 
 
+def _yookassa_credentials_present() -> bool:
+    return bool(settings.yookassa_shop_id and settings.yookassa_secret_key)
+
+
 def _yookassa_live() -> bool:
     """Настоящий приём денег: провайдер yookassa и оба ключа на месте."""
-    return settings.payments_provider == "yookassa" and bool(settings.yookassa_shop_id and settings.yookassa_secret_key)
+    return settings.payments_provider == "yookassa" and _yookassa_credentials_present()
 
 
 def _fake_success_allowed() -> bool:
@@ -122,6 +126,8 @@ def create_payment(amount_kop: int, description: str, metadata: dict, customer_p
     )
     r.raise_for_status()
     data = r.json()
+    if settings.is_prod and not _matches_created_payment(data, body):
+        raise PaymentsUnavailable("ЮKassa returned inconsistent payment details")
     return {
         "provider_id": data.get("id", ""),
         "confirmation_url": (data.get("confirmation") or {}).get("confirmation_url", ""),
@@ -130,14 +136,45 @@ def create_payment(amount_kop: int, description: str, metadata: dict, customer_p
     }
 
 
+def _has_consistent_yookassa_status(info: dict) -> bool:
+    status = info.get("status")
+    if status == "succeeded":
+        return info.get("paid") is True
+    return status in ("pending", "canceled") and info.get("paid") is False
+
+
+def _matches_created_payment(info: dict, request: dict) -> bool:
+    provider_id = info.get("id")
+    return (
+        isinstance(provider_id, str)
+        and bool(provider_id)
+        and info.get("test") is False
+        and info.get("amount") == request["amount"]
+        and info.get("metadata", {}) == request["metadata"]
+        and _has_consistent_yookassa_status(info)
+    )
+
+
 def fetch_payment(provider_id: str) -> dict:
-    """Перепроверить платёж по id в ЮKassa (для вебхука — не доверяем телу).
-    Возврат: {status, metadata, confirmation_url}. mock (только dev) — всегда succeeded;
-    в проде и при неизвестном провайдере — `PaymentsUnavailable` (вызывающие ловят и ничего не меняют)."""
+    """Получить статус, metadata и ссылку платежа с прежним контрактом dev/mock."""
     if not _yookassa_live():
         if not _fake_success_allowed():
             raise PaymentsUnavailable(f"онлайн-оплата недоступна (PAYMENTS_PROVIDER={settings.payments_provider!r})")
         return {"status": "succeeded", "metadata": {}, "confirmation_url": ""}
+    info = fetch_yookassa_payment(provider_id)
+    if info.get("id") not in (None, provider_id) or (settings.is_prod and info.get("id") != provider_id):
+        raise PaymentsUnavailable("ЮKassa returned another payment")
+    return {
+        "status": info.get("status", "pending"),
+        "metadata": info["metadata"],
+        "confirmation_url": info["confirmation_url"],
+    }
+
+
+def fetch_yookassa_payment(provider_id: str) -> dict:
+    """Read a provider payment even if new invoices use manual SBP."""
+    if settings.payments_provider not in {"yookassa", "sbp_manual"} or not _yookassa_credentials_present():
+        raise PaymentsUnavailable("Сверка реального платежа ЮKassa недоступна")
     import httpx
     r = httpx.get(
         f"{YOOKASSA_API}/{provider_id}",
@@ -147,11 +184,29 @@ def fetch_payment(provider_id: str) -> dict:
     r.raise_for_status()
     data = r.json()
     return {
-        "status": data.get("status", "pending"),
+        "id": data.get("id"),
+        **({"status": data["status"]} if "status" in data else {}),
         "metadata": data.get("metadata") or {},
+        "amount": data.get("amount"),
+        "paid": data.get("paid"),
+        "test": data.get("test"),
         # Если платёж ещё ждёт оплаты — URL страницы ЮKassa, чтобы повторно открыть (дедуп pending).
         "confirmation_url": (data.get("confirmation") or {}).get("confirmation_url", ""),
     }
+
+
+def matches_yookassa_payment(info: dict, provider_id: str, payment_id: int, amount_kop: int) -> bool:
+    amount, metadata = info.get("amount"), info.get("metadata")
+    return (
+        info.get("id") == provider_id
+        and info.get("test") is False
+        and isinstance(metadata, dict)
+        and metadata.get("payment_id") == str(payment_id)
+        and isinstance(amount, dict)
+        and amount.get("currency") == "RUB"
+        and amount.get("value") == _rub(amount_kop)
+        and _has_consistent_yookassa_status(info)
+    )
 
 
 # ============================ Выплаты водителям (Модель Б, Фаза 3 v2) ============================
