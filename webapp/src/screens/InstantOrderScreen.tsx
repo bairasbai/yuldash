@@ -59,12 +59,12 @@ import TaxiTripActions, { isQueueSnapshot, WaitForCarCard } from "../components/
 import PriceComplaint from "../components/PriceComplaint";
 import PriceFactors from "../components/PriceFactors";
 import TaxiPriceConsent from "../components/TaxiPriceConsent";
-import PayMethodPicker, { PAY_METHODS_OPEN, rememberedPayMethod } from "../components/PayMethodPicker";
+import PayMethodPicker, { rememberedPayMethod } from "../components/PayMethodPicker";
 import { TaxiOptions, TaxiRoundTrip, TaxiStops, type OrderStop } from "../components/TaxiOrderExtras";
 import WaitlistForm from "../components/WaitlistForm";
 import { LoadingList } from "../components/States";
 import YandexMap, { type GeoPoint } from "../components/YandexMap";
-import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, IconClock, IconBolt, IconChevron, IconClose, IconProfile, IconShield, IconWallet } from "../components/Icons";
+import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, IconClock, IconBolt, IconChevron, IconClose, IconProfile, IconShield } from "../components/Icons";
 import { YuMoon, YuWomenOnly } from "../components/BrandIcons";
 import { priceLabel, kopExactLabel } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
@@ -1284,15 +1284,7 @@ export function ComposeView({
               )}
               <div className="taxi-order-footer">
                 {/* Чип способа оплаты 54dp (InstantControlShape) + «Заказать» CanonGreen2/CanonOnFilled, как в Android. */}
-                <button
-                  type="button"
-                  className="taxi-order-footer__pay"
-                  onClick={() => navigate("/payment-methods")}
-                  aria-label={appText("Способ оплаты", "Түләү ысулы")}
-                >
-                  <IconWallet size={20} />
-                  <span>{PAY_METHODS_OPEN.find((m) => m.code === payMethod)?.[ru ? "shortRu" : "shortBa"] ?? ""}</span>
-                </button>
+                <PayMethodPicker value={payMethod} onChange={setPayMethod} orderFooter />
                 <button
                   type="button"
                   className="btn-primary submit-btn taxi-order-footer__cta"
