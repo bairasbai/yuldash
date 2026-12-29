@@ -69,6 +69,10 @@ internal class SnapshotAuthorityGate(private val activeOwner: AtomicReference<Sn
         SnapshotTicket(it, process, Math.addExact(sequence, 1).also { next -> sequence = next })
     }
     @Synchronized fun current(ticket: SnapshotTicket): Boolean = ticket.process == process && ticket.sequence in 1L..sequence && current(ticket.owner)
+    /** Terminal data kept in memory shares the access revocations of the booking's history. */
+    @Synchronized fun terminalAccessEpoch(owner: SnapshotOwner, bookingId: Int): Long? =
+        if (current(owner) && bookingId > 0) entries[Key(owner, bookingId)]?.historyEpoch ?: 0L else null
+
     @Synchronized fun beginRead(bookingId: Int, kind: SnapshotAuthorityKind): SnapshotReadTicket? {
         if (bookingId <= 0) return null
         val ticket = ticket() ?: return null

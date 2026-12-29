@@ -134,7 +134,7 @@ internal class CancelledCarDetailsAdmissionTest : SnapshotWiringFixture() {
             } finally { active.decrementAndGet() }
         }
         try {
-            var state = CancelledInTransitState(false).apply { accept(role()) }
+            var state = CancelledInTransitState(false, InTransitCancels.access(11, ApiClient.queueSessionGeneration())).apply { accept(role()) }
             val originalOwner = owner()
             var replay: Result<BookingDetailsDto>? = null
             var original: TripPrivateProjection? = null
@@ -161,7 +161,7 @@ internal class CancelledCarDetailsAdmissionTest : SnapshotWiringFixture() {
                     }
                     5 -> {
                         ApiClient.saveToken(jwt(8))
-                        state = CancelledInTransitState(false).apply { accept(role()) }
+                        state = CancelledInTransitState(false, InTransitCancels.access(11, ApiClient.queueSessionGeneration())).apply { accept(role()) }
                         assertNotEquals(originalOwner, owner())
                         assertEquals(8, owner().userId)
                         assertFalse(OfflineTripSnapshots.current(projection.owner))

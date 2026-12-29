@@ -415,6 +415,36 @@ class CancelledInTransitTest {
         compose.onNodeWithText("SOS — ярҙам кәрәк").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun openBookingDetailsUseTheNewAcceptedVehicleData() {
+        val first = runBlocking { ApiClient.getBookingDetails(42).getOrThrow() }
+        assertTrue(OfflineTripSnapshots.freshDetails(first))
+        val displayed = mutableStateOf(first)
+        mounted.value = true
+        contentSet = true
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                bookingCancelledOverride(displayed.value, "cancelled", false, { sosCalls++ }, {})
+            }
+        }
+        waitForText(first.driverPlate)
+        compose.onNodeWithText(first.driverPlate).performScrollTo().assertIsDisplayed()
+
+        detailsBody = JSONObject(detailsJson())
+            .put("driver_car", "")
+            .put("driver_car_color", "")
+            .put("driver_plate", "")
+            .toString()
+        val second = runBlocking { ApiClient.getBookingDetails(42).getOrThrow() }
+        assertTrue(OfflineTripSnapshots.currentAcceptedDetails(second))
+        assertEquals(first.bookingId, second.bookingId)
+        compose.runOnIdle { displayed.value = second }
+
+        compose.onAllNodesWithText(first.driverPlate).assertCountEquals(0)
+        compose.onAllNodesWithText("серая Лада Веста").assertCountEquals(0)
+        compose.onNodeWithText("SOS — нужна помощь").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, sosCalls)
+    }
+
     @Test fun `обычная отмена в деталях брони — «Найти другую поездку», как раньше`() {
         inTransit = false
         openBooking()

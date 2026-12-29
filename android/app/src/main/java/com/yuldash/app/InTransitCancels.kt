@@ -1,16 +1,19 @@
 package com.yuldash.app
 
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.OfflineTripSnapshots
+import com.yuldash.app.data.SnapshotOwner
 
 /**
  * Отмены в пути, которые этот вход уже видел: номер брони, машина, госномер и имя водителя —
  * без телефона. Память процесса: переживает уход на SOS и обратно и поворот экрана — а офлайн-паспорт
  * к этому моменту уже удалён, и сети на трассе может не быть. Пуш без сети сюда не смотрит: переход по
  * нему сначала спрашивает сервер (не покрыто, docs/tasks.md). Выход из аккаунта
- * стирает всё; запись чужого входа (другое поколение сессии) не видна и стирается при первом же обращении.
+ * стирает всё. Отзыв доступа к брони закрывает запись и не даёт старому экрану сохранить её снова.
  */
 internal object InTransitCancels {
-    private data class Entry(val owner: Long, val car: InTransitCar?, val driverName: String)
+    internal data class Access(val bookingId: Int, val owner: SnapshotOwner, val epoch: Long)
+    private data class Entry(val access: Access, val car: InTransitCar?, val driverName: String)
 
     private val entries = HashMap<Int, Entry>()
 
@@ -19,16 +22,28 @@ internal object InTransitCancels {
         ApiClient.onSessionReset { synchronized(this) { entries.clear() } }
     }
 
+    fun access(bookingId: Int?, generation: Long): Access? {
+        val id = bookingId ?: return null
+        val owner = OfflineTripSnapshots.currentOwner()?.takeIf { it.generation == generation } ?: return null
+        val epoch = OfflineTripSnapshots.gate.terminalAccessEpoch(owner, id) ?: return null
+        return Access(id, owner, epoch)
+    }
+
     @Synchronized
-    fun record(bookingId: Int, owner: Long, car: InTransitCar?, driverName: String) {
-        val old = entries[bookingId]?.takeIf { it.owner == owner }
-        entries[bookingId] = Entry(owner, car ?: old?.car, driverName.ifBlank { old?.driverName.orEmpty() })
+    fun record(bookingId: Int, owner: Long, car: InTransitCar?, driverName: String, observed: Access? = access(bookingId, owner)) {
+        if (observed == null || observed != access(bookingId, owner)) return
+        val old = entries[bookingId]?.takeIf { it.access == observed }
+        entries[bookingId] = Entry(observed, car ?: old?.car, driverName.ifBlank { old?.driverName.orEmpty() })
     }
 
     @Synchronized
     private fun entry(bookingId: Int?, owner: Long): Entry? {
-        entries.values.removeAll { it.owner != owner }
-        return if (bookingId == null) null else entries[bookingId]
+        entries.values.removeAll { it.access.owner.generation != owner }
+        val id = bookingId ?: return null
+        val value = entries[id] ?: return null
+        if (value.access == access(id, owner)) return value
+        entries.remove(id)
+        return null
     }
 
     /** Подсказка экрану поездки: отменённая в пути бронь пассажира — экран помощи сразу, без опроса. */
@@ -47,5 +62,5 @@ internal object InTransitCancels {
     /** Для сообщений тестов: что помнит процесс (номер брони, вход, есть ли госномер) — без самих данных. */
     @Synchronized
     internal fun describeForTest(): String =
-        entries.entries.joinToString { (id, e) -> "$id@${e.owner}:plate=${e.car?.plate?.isNotBlank() == true}" }
+        entries.entries.joinToString { (id, e) -> "$id@${e.access.owner.generation}:plate=${e.car?.plate?.isNotBlank() == true}" }
 }

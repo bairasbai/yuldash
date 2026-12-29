@@ -24,6 +24,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Actual parent/HTTP boundary, with one receipt response and no replacement authority DTO. */
@@ -73,6 +74,7 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
         releaseRole.countDown()
         compose.runOnIdle { mounted.value = false }
         compose.waitForIdle()
+        InTransitCancels.clearForTest()
     }
 
     @Test fun receiptReplacesTerminalAuthorityAndKeepsCompletedHeaderAndRatingReachable(): Unit = runBlocking {
@@ -176,6 +178,95 @@ internal class ActiveTripTerminalAuthorityTest : SnapshotWiringFixture() {
         } finally {
             releaseReceipt.countDown()
             releaseRole.countDown()
+        }
+    }
+
+    @Test fun revokedCancellationDoesNotRestoreOldPlateWithoutFreshDetails(): Unit = runBlocking {
+        ApiClient.testTimeoutMs = 45000
+        val denyRole = AtomicBoolean(false)
+        val holdDetails = AtomicBoolean(false)
+        val detailsRequested = CountDownLatch(1)
+        val releaseDetails = CountDownLatch(1)
+        val plate = "QA-plate"
+        val newPlate = "QA-new-number"
+        val help = "Поездку отменили в пути"
+        fun cancelledDetails(vehiclePlate: String) = MockResponse().setBody(detailsJson(status = "cancelled")
+            .put("cancelled_in_transit", true).put("driver_phone", "")
+            .put("driver_plate", vehiclePlate).toString())
+        handler = { request -> when (request.path) {
+            "/bookings/11/role" -> if (denyRole.get()) MockResponse().setResponseCode(403).setBody("{}")
+                else MockResponse().setBody(roleJson(status = "cancelled")
+                    .put("cancelled_in_transit", true).toString())
+            "/bookings/11/details" -> if (holdDetails.get()) {
+                detailsRequested.countDown()
+                check(releaseDetails.await(30, TimeUnit.SECONDS))
+                cancelledDetails(newPlate)
+            } else cancelledDetails(plate)
+            else -> defaultResponse(request)
+        } }
+
+        val vm = YuldashViewModel(SavedStateHandle()).apply {
+            activeBookingId.value = 11
+            selectedRide.value = bookingLinkStubRide(11)
+            screen.value = Screen.ActiveTrip
+        }
+        val originalOwner = owner()
+        try {
+            mount(vm)
+            compose.waitUntil(15000) {
+                settle()
+                compose.onAllNodesWithText(plate).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(plate).performScrollTo().assertIsDisplayed()
+            val generation = ApiClient.queueSessionGeneration()
+            val previousAccess = requireNotNull(InTransitCancels.access(11, generation))
+
+            denyRole.set(true)
+            val denied = ApiClient.getTripState(11).exceptionOrNull()
+            assertTrue(denied is ApiException && denied.status == 403)
+            assertNull(OfflineTripSnapshots.terminal(11))
+            compose.waitUntil(15000) {
+                settle()
+                compose.onAllNodesWithText(help).fetchSemanticsNodes().isEmpty()
+            }
+            compose.onAllNodesWithText(plate).assertCountEquals(0)
+            assertEquals(originalOwner, owner())
+
+            compose.runOnIdle {
+                vm.navigateLocally { vm.screen.value = Screen.Home }
+                mounted.value = false
+            }
+            compose.waitForIdle()
+            holdDetails.set(true)
+            denyRole.set(false)
+            compose.runOnIdle {
+                vm.navigateLocally { vm.screen.value = Screen.ActiveTrip }
+                mounted.value = true
+            }
+            compose.waitUntil(15000) {
+                settle()
+                detailsRequested.count == 0L &&
+                    OfflineTripSnapshots.terminal(11)?.inTransit == true &&
+                    compose.onAllNodesWithText(help).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(originalOwner, owner())
+            assertEquals("passenger", OfflineTripSnapshots.terminal(11)?.role)
+            compose.onNodeWithText(help).assertIsDisplayed()
+            compose.onAllNodesWithText(plate).assertCountEquals(0)
+            assertNotEquals(previousAccess, InTransitCancels.access(11, generation))
+            InTransitCancels.record(11, generation, InTransitCar("QA-car", plate), "", previousAccess)
+            val reopened = CancelledInTransitState(false)
+            InTransitCancels.restoreInto(11, generation, reopened)
+            assertFalse(reopened.car?.known == true)
+            releaseDetails.countDown()
+            compose.waitUntil(15000) {
+                settle()
+                compose.onAllNodesWithText(newPlate).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(newPlate).performScrollTo().assertIsDisplayed()
+            compose.onAllNodesWithText(plate).assertCountEquals(0)
+        } finally {
+            releaseDetails.countDown()
         }
     }
 }
