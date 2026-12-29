@@ -710,7 +710,10 @@ def _locked_review(session: Session, app_id: int, version: str | None):
         raise herr(404, "Заявка не найдена", "Заявка табылманы")
     dp = session.exec(select(DriverProfile).where(DriverProfile.user_id == uid)
                       .with_for_update().execution_options(populate_existing=True)).first()
-    if version is not None and version != _review_version(app, dp):
+    if version is None:
+        raise herr(409, "Открой актуальную очередь в обновлённом Юлдаше.",
+                   "Яңыртылған Юлдашта ағымдағы сиратты ас.", code="taxi_review_version_required")
+    if version != _review_version(app, dp):
         raise herr(409, "Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт.")
     return app, dp
 
@@ -738,8 +741,6 @@ def _admin_apply_car(session: Session, user_id: int, dp: DriverProfile | None, b
     selected = set(body.confirmed_classes or [])
     if body.car_class and body.car_class != cc.ECONOMY:
         selected.add(body.car_class)
-    if (selected or body.confirmed_classes is not None) and not body.review_version:
-        raise herr(409, "Обнови заявку перед выбором классов", "Кластарҙы һайлар алдынан ғаризаны яңырт")
     if selected and dp is None:
         raise herr(400, "Сначала нужны данные машины", "Башта машина тураһында мәғлүмәт кәрәк")
     if dp is None:
@@ -772,14 +773,12 @@ def _admin_apply_car(session: Session, user_id: int, dp: DriverProfile | None, b
 @router.post("/admin/taxi-applications/{app_id}/approve")
 def admin_approve_taxi(app_id: int, body: ApproveIn | None = None,
                        user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
-    """Первый допуск и отдельная повторная проверка машины после одобрения."""
+    """Первый допуск или повторная проверка машины по актуальному review_version."""
     body = body or ApproveIn()
     app, dp = _locked_review(session, app_id, body.review_version)
     if app.status == TaxiApplicationStatus.approved:
-        # Повторное одобрение со старого клиента не должно менять допуск или слать push.
+        # Повторное одобрение без изменения класса не меняет допуск и не шлёт push.
         if body.confirmed_classes is not None or body.car_class is not None:
-            if not body.review_version:
-                raise herr(409, "Обнови заявку перед выбором классов", "Кластарҙы һайлар алдынан ғаризаны яңырт")
             _admin_apply_car(session, app.user_id, dp, body)
             # Дата первого допуска определяет льготы и срок фотоконтроля.
             session.commit()
@@ -818,7 +817,7 @@ class RejectIn(BaseModel):
 @router.post("/admin/taxi-applications/{app_id}/reject")
 def admin_reject_taxi(app_id: int, body: RejectIn, user: User = Depends(require_telegram_admin),
                       session: Session = Depends(get_session)):
-    """Отклонить заявку (с комментарием — водитель увидит и сможет подать снова)."""
+    """Отклонить заявку по актуальному review_version, передать водителю комментарий."""
     app, _ = _locked_review(session, app_id, body.review_version)
     app.status = TaxiApplicationStatus.rejected
     app.comment = body.comment.strip() or None
