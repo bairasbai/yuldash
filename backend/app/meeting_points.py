@@ -29,6 +29,7 @@ from .config import settings
 from .errors import herr
 from .models import Booking, BookingChildRestraintMode, BookingStatus, PayMethod, PickupPoint, Ride
 from .schemas import ChildRestraintCount
+from .services import is_blocked
 from .timeutil import utcnow
 
 
@@ -318,14 +319,17 @@ def booking_public_dto(session, booking: Booking, ride: Ride, viewer_id: int) ->
     out["meeting_proposal_pending"] = proposal is not None
     if is_passenger or is_driver:
         _project_seasonal_availability(session, booking, ride, out, "pickup", "dropoff")
-    if hidden_for_review or status in (BookingStatus.cancelled.value, BookingStatus.done.value):
-        # Спорное место и закрытая бронь не дают водителю контакты взрослого при повторе,
-        # а водитель теряет и остановки, и точные точки сразу (RS-03 §3.6) — независимо от окна связи.
+    closed_for_driver = hidden_for_review or status in (BookingStatus.cancelled.value, BookingStatus.done.value)
+    if closed_for_driver or (
+        is_driver and not is_passenger
+        and (out["minor_guardian_name"] or out["minor_guardian_phone"])
+        and is_blocked(session, ride.driver_id, booking.passenger_id)
+    ):
         out["minor_guardian_name"] = ""
         out["minor_guardian_phone"] = ""
-        if is_driver:
-            out["pickup_stop"] = None
-            out["dropoff_stop"] = None
+    if closed_for_driver and is_driver:
+        out["pickup_stop"] = None
+        out["dropoff_stop"] = None
     return out
 
 
