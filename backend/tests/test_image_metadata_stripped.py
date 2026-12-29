@@ -9,8 +9,10 @@
 Здесь две половины, и обе обязательны: метаданные должны исчезнуть, а картинка — остаться
 валидной. Чистка, которая ломает фото, хуже, чем её отсутствие.
 """
+from io import BytesIO
 import struct
 
+from PIL import Image, PngImagePlugin
 import pytest
 
 from app.imagemeta import strip_image_metadata
@@ -38,35 +40,40 @@ def _jpeg(with_exif: bool = True) -> bytes:
     return b"".join(parts)
 
 
-def _png_chunk(ctype: bytes, data: bytes = b"") -> bytes:
-    import zlib
-    return (struct.pack(">I", len(data)) + ctype + data
-            + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF))
+def _picture() -> Image.Image:
+    image = Image.new("RGB", (3, 2))
+    image.putdata([(250, 15, 15), (10, 240, 15), (20, 60, 230),
+                   (70, 80, 90), (120, 50, 160), (210, 220, 80)])
+    return image
+
+
+def _description() -> Image.Exif:
+    exif = Image.Exif()
+    exif[270] = "synthetic description"
+    return exif
 
 
 def _png(with_meta: bool = True) -> bytes:
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    out = [b"\x89PNG\r\n\x1a\n", _png_chunk(b"IHDR", ihdr)]
-    if with_meta:
-        out.append(_png_chunk(b"eXIf", b"MM\x00\x2a\x00\x00\x00\x08"))
-        out.append(_png_chunk(b"tEXt", b"Comment\x00snyato doma"))
-    out.append(_png_chunk(b"IDAT", b"\x78\x9c\x62\x00\x00\x00\x02\x00\x01"))
-    out.append(_png_chunk(b"IEND"))
-    return b"".join(out)
-
-
-def _webp_chunk(ctype: bytes, data: bytes) -> bytes:
-    pad = b"\x00" if len(data) & 1 else b""
-    return ctype + struct.pack("<I", len(data)) + data + pad
+    buffer = BytesIO()
+    with _picture() as image:
+        if with_meta:
+            pnginfo = PngImagePlugin.PngInfo()
+            pnginfo.add_text("Comment", "snyato doma")
+            image.save(buffer, format="PNG", pnginfo=pnginfo, exif=_description())
+        else:
+            image.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _webp(with_exif: bool = True) -> bytes:
-    body = [b"WEBP", _webp_chunk(b"VP8L", b"\x2f\x00\x00\x00\x00\x88\x88\x08")]
-    if with_exif:
-        body.append(_webp_chunk(b"EXIF", b"Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08"))
-        body.append(_webp_chunk(b"XMP ", b"<x:xmpmeta/>"))
-    payload = b"".join(body)
-    return b"RIFF" + struct.pack("<I", len(payload)) + payload
+    buffer = BytesIO()
+    with _picture() as image:
+        if with_exif:
+            image.save(buffer, format="WEBP", lossless=True, exif=_description(),
+                       xmp=b"<x:xmpmeta/>")
+        else:
+            image.save(buffer, format="WEBP", lossless=True)
+    return buffer.getvalue()
 
 
 # ----------------------------- метаданные исчезают -----------------------------
@@ -87,12 +94,20 @@ def test_картинка_остаётся_валидной(ext, make):
         assert cleaned.endswith(b"\xff\xd9"), "потерян конец файла"
         assert b"\xff\xda" in cleaned, "потеряны сами данные картинки (SOS)"
         assert b"\x00\x11\x22\x33" in cleaned, "изменены пиксели — так нельзя"
-    if ext == "png":
-        assert b"IHDR" in cleaned and b"IDAT" in cleaned and cleaned.endswith(b"IEND\xae\x42\x60\x82")
-    if ext == "webp":
-        assert b"VP8L" in cleaned
-        # Размер в заголовке RIFF обязан совпасть с фактическим, иначе файл битый.
-        assert struct.unpack("<I", cleaned[4:8])[0] == len(cleaned) - 8
+    else:
+        expected_format = {"png": "PNG", "webp": "WEBP"}[ext]
+        with Image.open(BytesIO(make(True))) as original:
+            assert original.getexif().get(270) == "synthetic description"
+        with Image.open(BytesIO(cleaned)) as decoded, _picture() as expected:
+            decoded.load()
+            assert decoded.format == expected_format
+            assert decoded.size == expected.size
+            assert decoded.convert("RGB").tobytes() == expected.tobytes()
+            assert not decoded.getexif()
+            assert "Comment" not in decoded.info and "xmp" not in decoded.info
+        if ext == "webp":
+            # Размер в заголовке RIFF обязан совпасть с фактическим, иначе файл битый.
+            assert struct.unpack("<I", cleaned[4:8])[0] == len(cleaned) - 8
 
 
 @pytest.mark.parametrize("ext,make", [("jpg", _jpeg), ("png", _png), ("webp", _webp)])
@@ -109,6 +124,21 @@ def test_битый_файл_не_роняет_загрузку():
     assert strip_image_metadata(broken, "jpg")  # что-то вернули, не упали
     assert strip_image_metadata(b"", "jpg") == b""
     assert strip_image_metadata(b"\xff\xd8\xff\xff\xff", "jpg")
+
+
+@pytest.mark.parametrize("ext,make,chunk", [("png", _png, b"IDAT"), ("webp", _webp, b"VP8L")])
+@pytest.mark.parametrize("chunk_bytes", [6, 10], ids=["partial-header", "partial-payload"])
+def test_обрезанная_картинка_не_роняет_очистку(ext, make, chunk, chunk_bytes):
+    original = make(False)
+    type_offset = original.index(chunk)
+    header_start = type_offset - 4 if ext == "png" else type_offset
+    broken = original[:header_start + chunk_bytes]
+    cleaned = strip_image_metadata(broken, ext)
+
+    assert isinstance(cleaned, bytes) and cleaned
+    for candidate in (broken, cleaned):
+        with pytest.raises(OSError), Image.open(BytesIO(candidate)) as image:
+            image.load()
 
 
 def test_чужие_форматы_не_трогаем():

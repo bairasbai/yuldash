@@ -1293,20 +1293,21 @@ class BlockIn(BaseModel):
 
 @router.post("/blocks", response_model=Block)
 def create_block(body: BlockIn, user: User = Depends(current_user), session: Session = Depends(get_session)):
-    if body.blocked_user_id == user.id:
+    actor_id = user.id
+    if body.blocked_user_id == actor_id:
         raise herr(400, "Нельзя заблокировать себя", "Үҙеңде блоклап булмай")
+    # Замок пары используется также при принятии предложения такси.
+    lock_receipt_pair(session, actor_id, body.blocked_user_id)
     # Закрыться человек вправе от кого угодно — в том числе заранее, от соседа, с которым
     # ещё не ездил. Ограничивать это нельзя: кнопка «Заблокировать» и есть его защита.
     if not session.get(User, body.blocked_user_id):
         raise herr(404, "Пользователь не найден", "Ҡулланыусы табылманы")
-    if settings.chat_receipts_since is not None:
-        lock_receipt_pair(session, user.id, body.blocked_user_id)
     existing = session.exec(
-        select(Block).where(Block.user_id == user.id, Block.blocked_user_id == body.blocked_user_id)
+        select(Block).where(Block.user_id == actor_id, Block.blocked_user_id == body.blocked_user_id)
     ).first()
     if existing:
         return existing
-    block = Block(user_id=user.id, **body.model_dump())
+    block = Block(user_id=actor_id, **body.model_dump())
     session.add(block)
     session.commit()
     session.refresh(block)
@@ -1315,7 +1316,7 @@ def create_block(body: BlockIn, user: User = Depends(current_user), session: Ses
     # человек только что закрылся (приёмка PR157). Заблокировали уже «в пути» (после посадки) —
     # канал водителя не закрывается, а перестаёт пересылать: точка машины пишется дальше для
     # ссылки близким пассажирки и SOS (решение 17.10.2026, `location._пишем_без_пересылки`).
-    a, b = user.id, body.blocked_user_id
+    a, b = actor_id, body.blocked_user_id
     for bid in session.exec(select(Booking.id).join(Ride, Ride.id == Booking.ride_id).where(
         Booking.status.in_([BookingStatus.confirmed, BookingStatus.onboard]),
         or_(and_(Booking.passenger_id == a, Ride.driver_id == b),
@@ -1359,10 +1360,10 @@ def list_blocks(user: User = Depends(current_user), session: Session = Depends(g
 @router.delete("/blocks/{blocked_user_id}")
 def unblock(blocked_user_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Убрать пользователя из чёрного списка."""
-    if settings.chat_receipts_since is not None:
-        lock_receipt_pair(session, user.id, blocked_user_id)
+    actor_id = user.id
+    lock_receipt_pair(session, actor_id, blocked_user_id)
     rows = session.exec(
-        select(Block).where(Block.user_id == user.id, Block.blocked_user_id == blocked_user_id)
+        select(Block).where(Block.user_id == actor_id, Block.blocked_user_id == blocked_user_id)
     ).all()
     for r in rows:
         session.delete(r)
