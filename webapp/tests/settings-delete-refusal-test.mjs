@@ -39,7 +39,12 @@ async function openSettings(failure, options = {}) {
         pendingDeletedAccountCleanup=async()=>{const s=globalThis.__set;if(s.pendingHook)await s.pendingHook();return [...s.pendingCleanup.values()];},
         purgeBookingCommands=async owner=>{const s=globalThis.__set;s.purged.push({...owner});
           if(s.purgeHook)await s.purgeHook();if(s.purgeFailure)throw new Error("synthetic purge failure");},
-        finishDeletedAccountCleanup=async owner=>{await purgeBookingCommands(owner);globalThis.__set.pendingCleanup.delete(owner.generation);},
+        finishDeletedAccountCleanup=async (owner,{retainTask=false}={})=>{
+          const s=globalThis.__set;
+          if(s.journalFailure)throw new Error(s.journalFailure);
+          await purgeBookingCommands(owner);
+          if(!retainTask)s.pendingCleanup.delete(owner.generation);
+        },
         retryDeletedAccountCleanup=async()=>{};`,
       "/utils/storageHealth": `export const reportStorageFailure=()=>{globalThis.__set.storageReports++;};export const storageFenced=()=>false;`,
       "/api/auth": `import {ApiError} from "/api/client";
@@ -83,6 +88,20 @@ await t.test("удаление прошло — выход и экран ста�
   assert.equal(globalThis.__set.loggedOut, 1);
   assert.deepEqual(globalThis.__set.nav, ["/splash"]);
 });
+
+for (const journalFailure of ["backup unreadable", "conflicting owners"]) {
+  await t.test(`подтверждённое удаление при отказе выхода ждёт проверки журнала (${journalFailure})`, async () => {
+    const h = await openSettings(null, { logoutFailure: true, journalFailure });
+    const state = globalThis.__set;
+    const owner = { userId: 1, generation: "settings-session", namespace: "owner:1" };
+    assert.deepEqual(state.purged, []);
+    assert.deepEqual([...state.pendingCleanup.values()], [owner]);
+    assert.equal(state.storageReports, 1, "the confirmed deleted session must be fenced");
+    assert.equal(state.deleteCalls, 1);
+    assert.ok(text(h.tree).includes("Аккаунт удалён на сервере"));
+    assert.deepEqual(state.nav, []);
+  });
+}
 
 await t.test("подтверждённое удаление: ошибка logout не пропускает адресную очистку и не предлагает DELETE снова", async () => {
   const h = await openSettings(null, { logoutFailure: true });
