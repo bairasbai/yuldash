@@ -25,13 +25,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
@@ -39,7 +36,6 @@ import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -47,33 +43,28 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.ReportProblem
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,8 +108,6 @@ internal fun TaxiReceiptScreen(
         TaxiReceiptContent(orderId, onBack, onOpenChat, initialReceipt, loadRemote, generation, isCurrentParent)
     }
 }
-
-private class TaxiReceiptSharePreview(val receipt: InstantReceiptDto, val text: String)
 
 @Composable
 private fun TaxiReceiptContent(
@@ -166,25 +155,8 @@ private fun TaxiReceiptContent(
         errorStatus == null && receipt == shown && shown.orderId == orderId
     // Чек не гасим, когда он перестал быть текущим: экран ещё уезжает анимацией (было: вспышка фона); действия режет commit.
 
-    val context = LocalContext.current
     val shareChooser = appText("Поделиться чеком", "Чек менән бүлешеү")
-    val shareTitle = appText("Юлдаш · Чек за поездку", "Юлдаш · Сәфәр чегы")
-    val shareAmount = appText("Сумма", "Сумма")
-    val shareDriver = appText("Водитель", "Йөрөтөүсе")
-    val sharePayment = receipt?.let { taxiPayMethodLabel(it.paymentMethod) }.orEmpty()
-    val shareOrder = receipt?.let { appText("Заказ № ${it.orderId}", "Заказ № ${it.orderId}") }.orEmpty()
-    val shareText = receipt?.let { r ->
-        remember(r, shareTitle, shareAmount, shareDriver, shareOrder, sharePayment) {
-            buildString {
-                appendLine(shareTitle)
-                appendLine(shareOrder)
-                appendLine("${r.fromText.ifBlank { "—" }} → ${r.toText.ifBlank { "—" }}")
-                appendLine(formatDepart(r.doneAt))
-                appendLine("$shareAmount: ${kopToRub(r.amountKop)} · $sharePayment")
-                if (r.driverName.isNotBlank()) appendLine("$shareDriver: ${r.driverName}")
-            }
-        }
-    }
+    val shareText = rememberTaxiReceiptShareText(receipt)
     val shownReceipt = receipt
     val latestReceipt by rememberUpdatedState(shownReceipt)
     val latestShareText by rememberUpdatedState(shareText)
@@ -273,66 +245,10 @@ private fun TaxiReceiptContent(
         }
     }
     if (preview != null && showPreview) {
-        val sendError = appText("Не удалось открыть меню отправки.", "Ебәреү менюһын асып булманы.")
-        val copyError = appText("Не удалось скопировать чек.", "Чекте күсереп булманы.")
-        key(preview) {
-            AlertDialog(
-                onDismissRequest = { closeShare(preview) },
-                containerColor = CanonSurface,
-                shape = CanonCardShape,
-                title = { Text(shareChooser, style = CanonHeading, color = CanonText) },
-                text = {
-                    Column(
-                        modifier = Modifier.verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
-                    ) {
-                        Text(preview.text, style = CanonBody, color = CanonText)
-                        TextButton(onClick = { confirmShare(preview, copyError) { copySensitive(context, it) } }) {
-                            Text(appText("Копировать", "Күсереү"), style = CanonBodyStrong, color = CanonGreen2)
-                        }
-                        shareError?.let { Text(it, style = CanonBody, color = CanonText) }
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { closeShare(preview) }) {
-                        Text(appText("Закрыть", "Ябыу"), style = CanonBody, color = CanonMuted)
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { confirmShare(preview, sendError) { shareRide(context, it, shareChooser) } }) {
-                        Text(appText("Отправить", "Ебәреү"), style = CanonBodyStrong, color = CanonGreen2)
-                    }
-                },
-            )
+        TaxiReceiptShareDialog(preview, shareError, shareChooser, onClose = { closeShare(preview) }) { failure, action ->
+            confirmShare(preview, failure, action)
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TaxiReceiptTopBar(onBack: () -> Unit, onShare: (() -> Unit)?) {
-    TopAppBar(
-        title = {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(appText("Детали поездки", "Сәфәр ентеклектәре"), style = CanonHeading, color = CanonText)
-            }
-        },
-        navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBackIosNew, contentDescription = appText("Назад", "Артҡа"), tint = CanonText)
-            }
-        },
-        actions = {
-            IconButton(onClick = { onShare?.invoke() }, enabled = onShare != null) {
-                Icon(
-                    Icons.Default.IosShare,
-                    contentDescription = appText("Поделиться чеком", "Чек менән бүлешеү"),
-                    tint = if (onShare != null) CanonText else CanonMuted,
-                )
-            }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = CanonBg),
-    )
 }
 
 @Composable
