@@ -1074,54 +1074,14 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
 
     if (confirmPeace) {
         val i = inc
-        AlertDialog(
-            onDismissRequest = { dismissPeace() },
-            containerColor = CanonSurface,
-            shape = CanonCardShape,
-            title = {
-                Text(
-                    if (i?.type == CHILD_RESTRAINT_INCIDENT_TYPE) appText("Мы решили миром", "Тыныслыҡ менән хәл иттек")
-                    else appText("Закрыть спор миром?", "Бәхәсте тыныслыҡ менән ябырғамы?"),
-                    color = CanonText,
-                    fontWeight = FontWeight.Bold,
-                )
-            },
-            text = {
-                // Скролл на случай крупного системного шрифта: Material-диалог сам не прокручивает
-                // и просто обрезал бы текст предупреждения.
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        if (i?.type == CHILD_RESTRAINT_INCIDENT_TYPE) childRestraintPeaceNotice() else appText(
-                            "Спор закроется без последствий для второй стороны. Открыть его заново по этой же поездке будет нельзя.",
-                            "Бәхәс икенсе яҡ өсөн эҙемтәһеҙ ябыла. Ошо сәфәр буйынса уны ҡабат асып булмаясаҡ.",
-                        ),
-                        color = CanonMuted,
-                        fontSize = FairBody,
-                        lineHeight = FairBodyLine,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !busy,
-                    modifier = Modifier.heightIn(min = FairTouch),
-                    onClick = {
-                        confirmPeace = false
-                        if (i != null) act(fromPeaceRequest = true) { ApiClient.withdrawIncident(i.id) }
-                    },
-                ) {
-                    Text(
-                        appText("Да, решили миром", "Эйе, килештек"),
-                        color = CanonGreen2,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = FairBody,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { dismissPeace() }, modifier = Modifier.heightIn(min = FairTouch)) {
-                    Text(appText("Отмена", "Кире алыу"), color = CanonMuted, fontSize = FairBody)
-                }
+        IncidentPeaceDialog(
+            isChildRestraint = i?.type == CHILD_RESTRAINT_INCIDENT_TYPE,
+            busy = busy,
+            minimumTouchSize = FairTouch,
+            onDismiss = { dismissPeace() },
+            onConfirm = {
+                confirmPeace = false
+                if (i != null) act(fromPeaceRequest = true) { ApiClient.withdrawIncident(i.id) }
             },
         )
     }
