@@ -158,3 +158,59 @@ def test_yookassa_timeout_reuses_same_donate_or_support_payment(
             assert len(rows) == 1
     finally:
         settings.payments_provider, settings.yookassa_shop_id, settings.yookassa_secret_key = old
+
+
+@pytest.mark.parametrize(
+    ("path", "purpose", "input_body", "amount_kop"),
+    [
+        ("/boost/create", "boost", {"tier": "quick"}, 2000),
+        ("/donate", "donate", {"amount": 50}, 5000),
+        ("/support/donate", "support", {"amount_kop": 5000}, 5000),
+    ],
+)
+@pytest.mark.parametrize(("provider", "method"), [("yookassa", "yookassa"), ("sbp_manual", "sbp_manual")])
+def test_invoice_method_is_committed_before_payment_handoff(
+    client, user_factory, monkeypatch, path, purpose, input_body, amount_kop, provider, method,
+):
+    payer = user_factory("Be06FirstWrite", role=UserRole.driver)
+    admin = user_factory("Be06FirstWriteAdmin", role=UserRole.admin)
+    body = {**input_body}
+    if purpose == "boost":
+        ride = _publish(client, payer, frm="Be06FirstWriteFrom", to="Be06FirstWriteTo")
+        body["ride_id"] = ride["id"]
+
+    monkeypatch.setattr(settings, "payments_provider", provider)
+    observed = []
+
+    def read_first_commit(payment):
+        with Session(engine) as observer:
+            saved = observer.get(Payment, payment.id)
+            assert saved is not None
+            observed.append((saved.id, saved.method, saved.status, saved.provider_id, saved.amount_kop))
+
+    def send_to_yookassa(_session, payment, _description, _phone):
+        read_first_commit(payment)
+        return {
+            "provider_id": "yk_first_write_fixture",
+            "status": "pending",
+            "confirmation_url": "https://pay.example/first-write",
+        }
+
+    def notify_sbp(_session, payment):
+        read_first_commit(payment)
+
+    monkeypatch.setattr("app.routers.payments._start_yookassa", send_to_yookassa)
+    monkeypatch.setattr("app.routers.payments._notify_new_payment", notify_sbp)
+    response = client.post(path, headers=payer["auth"], json=body)
+    assert response.status_code == 200
+    payment_id = response.json()["payment_id"]
+    assert response.json()["method"] == method
+    assert observed == [(payment_id, method, "pending", "", amount_kop)]
+
+    if method == "sbp_manual":
+        again = client.post(path, headers=payer["auth"], json=body)
+        assert again.json()["payment_id"] == payment_id
+        assert len(observed) == 1
+        queue = client.get("/admin/payments/pending", headers=admin["auth"])
+        assert queue.status_code == 200
+        assert payment_id in {row["payment_id"] for row in queue.json()}
