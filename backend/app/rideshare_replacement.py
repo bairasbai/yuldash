@@ -112,7 +112,7 @@ def capture(booking: Booking, ride: Ride, now: datetime, *, same_day_only: bool 
 
 
 def _candidate(ride: Ride, segment: OriginalSegment, start: list[str], end: list[str], entry: dict,
-               now: datetime) -> Candidate | None:
+               now: datetime, *, needs_review: bool) -> Candidate | None:
     fit = stop_search.route_fit(ride, start, end, entry, strict=True)
     span = stop_search.matched_span(fit)
     if span is None:
@@ -128,7 +128,6 @@ def _candidate(ride: Ride, segment: OriginalSegment, start: list[str], end: list
         return None
     if segment.same_day_as is not None and local_date(pickup_at) != segment.same_day_as:
         return None
-    needs_review = segment.large_baggage or segment.minor or segment.for_other
     if ride_booking_policy.uses_v52_policy(ride) and ride_booking_policy.needs_manual_confirmation(
         ride, now, passenger_needs_review=needs_review,
     ):
@@ -146,6 +145,9 @@ def _candidate(ride: Ride, segment: OriginalSegment, start: list[str], end: list
 
 def _alternatives(session: Session, booking: Booking, segment: OriginalSegment, user: User,
                   now: datetime) -> list[Candidate]:
+    if booking.boarding_assistance and not ride_booking_policy.boarding_assistance_enabled():
+        return []
+    needs_review = booking.boarding_assistance or segment.large_baggage or segment.minor or segment.for_other
     entry = stop_search.request_snapshot(settlements_snapshot(session))
     start = stop_search.variants(session, segment.from_city, entry)
     end = stop_search.variants(session, segment.to_city, entry)
@@ -186,7 +188,7 @@ def _alternatives(session: Session, booking: Booking, segment: OriginalSegment, 
     choices = [
         candidate for ride in visible_rides(session.exec(query).all(), user, session)
         if (pilot is None or pilot.allows_route(ride))
-        and (candidate := _candidate(ride, segment, start, end, entry, now)) is not None
+        and (candidate := _candidate(ride, segment, start, end, entry, now, needs_review=needs_review)) is not None
     ]
     return sorted(choices, key=lambda row: (row.pickup_at, row.ride_id))[:MAX_RESULTS]
 

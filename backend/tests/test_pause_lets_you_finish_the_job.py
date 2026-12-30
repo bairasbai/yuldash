@@ -23,9 +23,10 @@ from sqlmodel import Session, select
 
 from app.config import settings
 from app.db import engine
-from app.models import (Booking, BookingStatus, CourierApplication, InstantOrder,
-                        InstantOrderStatus as S, ParcelDelivery, Ride, RideStatus,
-                        SafetyProfile, UserRole)
+from app.models import (
+    Booking, BookingStatus, CourierApplication, Incident, InstantOrder, InstantOrderStatus as S,
+    Message, ParcelDelivery, Rating, Ride, RideStatus, SafetyProfile, SosEvent, UserRole,
+)
 from app.timeutil import utcnow
 from conftest import upload_doc
 
@@ -69,6 +70,8 @@ def test_водитель_на_паузе_довозит_и_отчитывает
 
     assert client.post(f"/bookings/{bid}/driver-status", headers=a,
                        json={"status": "arriving"}).status_code == 200
+    with Session(engine) as s:
+        assert s.get(Booking, bid).driver_phase == "arriving"
     assert client.post(f"/bookings/{bid}/messages", headers=a,
                        json={"text": "жду у подъезда"}).status_code == 200
     assert client.post("/sos", headers=a, json={
@@ -76,6 +79,20 @@ def test_водитель_на_паузе_довозит_и_отчитывает
     assert client.post(f"/bookings/{bid}/driver-status", headers=a,
                        json={"status": "done"}).status_code == 200
     assert client.post(f"/bookings/{bid}/rate", headers=a, json={"stars": 1}).status_code == 200
+
+    with Session(engine) as s:
+        booking = s.get(Booking, bid)
+        assert booking.status == BookingStatus.done and booking.done_at is not None
+        message = s.exec(select(Message).where(
+            Message.booking_id == bid, Message.sender_id == drv["id"],
+        )).one()
+        assert message.text == "жду у подъезда"
+        sos = s.exec(select(SosEvent).where(
+            SosEvent.booking_id == bid, SosEvent.user_id == drv["id"],
+        )).one()
+        assert (sos.category, sos.status) == ("other", "open")
+        rating = s.exec(select(Rating).where(Rating.booking_id == bid, Rating.rater_id == drv["id"])).one()
+        assert (rating.ratee_id, rating.stars) == (pax["id"], 1)
 
 
 def test_водитель_на_паузе_может_пожаловаться_на_пассажира(client, user_factory):
@@ -90,7 +107,13 @@ def test_водитель_на_паузе_может_пожаловаться_н
         "respondent_id": pax["id"], "booking_id": bid,
         "type": "rude", "description": "пассажир хамил всю дорогу",
     })
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
+    with Session(engine) as s:
+        incident = s.get(Incident, r.json()["id"])
+        assert (incident.booking_id, incident.reporter_id, incident.respondent_id) == (
+            bid, drv["id"], pax["id"],
+        )
+        assert incident.type == "rude"
 
 
 def test_таксист_на_паузе_довозит_заказ(client, user_factory, services_on):
@@ -111,25 +134,38 @@ def test_таксист_на_паузе_довозит_заказ(client, user_f
     assert client.post(f"/instant/orders/{oid}/messages", headers=a,
                        json={"text": "подъезжаю"}).status_code == 200
     assert client.post(f"/instant/orders/{oid}/done", headers=a, json={}).status_code == 200
-    assert client.post("/incidents", headers=a, json={
+    complaint = client.post("/incidents", headers=a, json={
         "respondent_id": pax["id"], "order_id": oid,
-        "type": "rude", "description": "хамил"}).status_code == 200
+        "type": "rude", "description": "хамил"})
+    assert complaint.status_code == 200, complaint.text
+
+    with Session(engine) as s:
+        assert s.get(InstantOrder, oid).status == S.done
+        message = s.exec(select(Message).where(
+            Message.order_id == oid, Message.sender_id == drv["id"],
+        )).one()
+        assert message.text == "подъезжаю"
+        incident = s.get(Incident, complaint.json()["id"])
+        assert (incident.order_id, incident.reporter_id, incident.respondent_id) == (
+            oid, drv["id"], pax["id"],
+        )
+        assert incident.type == "rude"
 
 
 def test_курьер_на_паузе_довозит_посылку(client, user_factory, services_on):
     sender = user_factory("FinishSender", role=UserRole.passenger)
     cour = user_factory("FinishCour", role=UserRole.passenger)
     selfie = upload_doc(client, cour["auth"])
-    client.post("/courier/apply", headers=cour["auth"], json={
+    application = client.post("/courier/apply", headers=cour["auth"], json={
         "transport": "car", "full_name": "Курьер Курьеров", "car_plate": "А111АА102",
         "selfie_url": selfie, "rules_accepted": True,
     })
+    assert application.status_code == 200, application.text
     with Session(engine) as s:
         row = s.exec(select(CourierApplication).where(
-            CourierApplication.user_id == cour["id"])).first()
-        if row is not None:
-            row.status = "approved"
-            s.add(row)
+            CourierApplication.user_id == cour["id"])).one()
+        row.status = "approved"
+        s.add(row)
         p = ParcelDelivery(sender_id=sender["id"], courier_id=cour["id"], from_city="Баймак",
                            to_city="Сибай", size="small", description="лекарство",
                            receiver_name="Гөлнара", receiver_phone="+79995550001",
@@ -146,6 +182,14 @@ def test_курьер_на_паузе_довозит_посылку(client, user
                        json={"text": "подъезжаю"}).status_code == 200
     assert client.post(f"/parcels/{pid}/status", headers=a,
                        json={"status": "delivered", "code": "654321"}).status_code == 200
+
+    with Session(engine) as s:
+        parcel = s.get(ParcelDelivery, pid)
+        assert parcel.status == "delivered" and parcel.delivered_at is not None
+        message = s.exec(select(Message).where(
+            Message.parcel_id == pid, Message.sender_id == cour["id"],
+        )).one()
+        assert message.text == "подъезжаю"
 
 
 def test_но_новую_работу_на_паузе_не_берут(client, user_factory, services_on):

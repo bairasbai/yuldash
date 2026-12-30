@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from sqlmodel import Session
 
@@ -86,13 +88,17 @@ def test_переход_на_дорогой_работает_сразу(client, 
     """Обратная сторона: за повышение платят, чтобы оно случилось сегодня, а не через месяц."""
     владелец, админ, pid = бизнес
     _оплатить(client, админ, владелец, pid, "basic")
+    план_до, срок_до = _подписка(pid)
+    assert план_до == "basic"
+    assert срок_до is not None
 
     _оплатить(client, админ, владелец, pid, "premium")
 
-    план, _ = _подписка(pid)
+    план, срок_после = _подписка(pid)
     assert план == "premium", (
         f"бизнес заплатил за «Премиум», а остался на «{план}»: повышение должно работать сразу"
     )
+    assert срок_после == срок_до + timedelta(days=PARTNER_PLANS["premium"]["period_days"])
 
 
 def test_после_окончания_срока_берётся_новый_тариф(client, бизнес):
@@ -102,7 +108,6 @@ def test_после_окончания_срока_берётся_новый_та
     который выбрал.
     """
     from app.timeutil import utcnow
-    from datetime import timedelta
     владелец, админ, pid = бизнес
     _оплатить(client, админ, владелец, pid, "premium")
     with Session(engine) as s:                       # премиум-месяц закончился

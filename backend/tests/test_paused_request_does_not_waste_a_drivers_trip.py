@@ -17,7 +17,9 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from app.db import get_session
+from sqlmodel import Session
+
+from app.db import engine
 from app.models import SafetyProfile, UserRole
 from app.timeutil import utcnow
 
@@ -32,9 +34,9 @@ def _request(client, who) -> int:
 
 
 def _pause(user_id: int, days: int = 7):
-    s = next(get_session())
-    s.add(SafetyProfile(user_id=user_id, suspended_until=utcnow() + timedelta(days=days)))
-    s.commit()
+    with Session(engine) as s:
+        s.add(SafetyProfile(user_id=user_id, suspended_until=utcnow() + timedelta(days=days)))
+        s.commit()
 
 
 def _ids(client, who, door: str) -> list[int]:

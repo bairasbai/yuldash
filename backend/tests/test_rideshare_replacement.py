@@ -225,6 +225,51 @@ def test_availability_filters_are_applied_before_limiting(client, user_factory, 
     assert get_replacement(client, passenger, bid)["items"] == []
 
 
+@pytest.mark.parametrize("assisted", [False, True])
+def test_replacement_respects_manual_deadline_for_boarding_assistance(
+    client, user_factory, clock, monkeypatch, assisted,
+):
+    monkeypatch.setattr(settings, "rideshare_booking_policy_v52", True)
+    monkeypatch.setattr(settings, "rideshare_boarding_assistance_enabled", True)
+    monkeypatch.setattr(settings, "rideshare_replacement_support_enabled", True)
+    original_driver = user_factory(role=UserRole.driver)
+    replacement_driver = user_factory(role=UserRole.driver)
+    passenger = user_factory()
+    route = (f"Посадка для замены {original_driver['id']}", "Высадка для замены")
+    original = publish(original_driver, clock[0] + timedelta(minutes=20), route)
+    bid = reserved(passenger, original, clock[0], boarding_assistance=assisted)
+    cancel(client, original_driver, bid, original, whole=True)
+
+    at_deadline = publish(replacement_driver, clock[0] + timedelta(minutes=10), route)
+    deadline_result = get_replacement(client, passenger, bid)
+    assert deadline_result["state"] == "ready"
+    assert [item["ride_id"] for item in deadline_result["items"]] == ([] if assisted else [at_deadline])
+    assert deadline_result["can_create_support_ticket"] is assisted
+
+    earlier = publish(replacement_driver, clock[0] + timedelta(minutes=11), route)
+    expected = [earlier] if assisted else [at_deadline, earlier]
+    result = get_replacement(client, passenger, bid)
+    assert [item["ride_id"] for item in result["items"]] == expected
+    assert result["can_create_support_ticket"] is False
+    support_path = f"/bookings/{bid}/replacement-support"
+    denied = client.post(support_path, headers=passenger["auth"])
+    assert denied.status_code == 409
+    assert denied.json()["detail"]["code"] == "replacement_support_unavailable"
+
+    monkeypatch.setattr(settings, "rideshare_boarding_assistance_enabled", False)
+    disabled = get_replacement(client, passenger, bid)
+    assert [item["ride_id"] for item in disabled["items"]] == ([] if assisted else expected)
+    assert disabled["can_create_support_ticket"] is assisted
+    if assisted:
+        opened = client.post(support_path, headers=passenger["auth"])
+        assert opened.status_code == 200
+        ticket_id = opened.json()["ticket_id"]
+        assert type(ticket_id) is int and ticket_id > 0
+        replay = client.post(support_path, headers=passenger["auth"])
+        assert replay.status_code == 200
+        assert replay.json() == {"ticket_id": ticket_id}
+
+
 def test_replacement_snapshot_follows_winning_booking_state_on_postgres(client, user_factory, clock):
     if engine.dialect.name != "postgresql":
         pytest.skip("Requires row locks in two PostgreSQL transactions")
