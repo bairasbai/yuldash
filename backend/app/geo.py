@@ -21,6 +21,7 @@ import json
 import math
 import re
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
@@ -670,10 +671,16 @@ def _trip_km(a: Area, b: Area) -> Optional[float]:
     return haversine_km(a.settlement.lat, a.settlement.lng, b.settlement.lat, b.settlement.lng)
 
 
-def _direction_matches(session: Session, direction_id: int, b: Area) -> bool:
+def load_direction_targets(session: Session, direction_ids: Iterable[Optional[int]]) -> dict[int, Settlement]:
+    ids = {direction_id for direction_id in direction_ids if direction_id is not None}
+    if not ids:
+        return {}
+    return {row.id: row for row in session.exec(select(Settlement).where(Settlement.id.in_(ids)))}
+
+
+def _direction_matches(target: Optional[Settlement], b: Area) -> bool:
     """Заказ идёт в закреплённую сторону? Совпадение по самому НП или по его району
     (закрепил «Уфа» — заказ в уфимское село по пути тоже считаем своим)."""
-    target = session.get(Settlement, direction_id)
     if target is None:
         return True                        # направление удалили из справочника — не режем подбор
     if b.settlement is not None and b.settlement.id == target.id:
@@ -686,7 +693,8 @@ def _direction_matches(session: Session, direction_id: int, b: Area) -> bool:
 def zone_allows(session: Session, *, zone: Optional[str], work_city: Optional[str],
                 work_district: Optional[str], intercity: bool, regions: bool,
                 direction_id: Optional[int], a: Area, b: Area,
-                local_km: Optional[float] = None) -> bool:
+                local_km: Optional[float] = None,
+                direction_targets: Optional[dict[int, Settlement]] = None) -> bool:
     """Подходит ли заказ (точка А → точка Б) под зону работы. Общая для такси и курьера.
 
     По-человечески:
@@ -712,7 +720,9 @@ def zone_allows(session: Session, *, zone: Optional[str], work_city: Optional[st
         # «По делам»: закрепил сторону — везу только туда (так же было до районов).
         if not intercity or (other_region and not regions):
             return False
-        return _direction_matches(session, direction_id, b)
+        target = (session.get(Settlement, direction_id) if direction_targets is None
+                  else direction_targets.get(direction_id))
+        return _direction_matches(target, b)
     if not a_in:
         return False
     km = _trip_km(a, b)
