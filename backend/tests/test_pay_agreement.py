@@ -4,7 +4,10 @@
 Проверяем: запись способа/суммы при создании, дефолт (способ «договоримся» + сумма из
 цены поездки), видимость обеим сторонам, правку через /pay-agreement, валидацию enum и суммы.
 """
-from app.models import UserRole
+from sqlmodel import Session
+
+from app.db import engine
+from app.models import Booking, PayMethod, UserRole
 
 
 def _publish(client, drv, frm="Баймак", to="Сибай", seats=3, price=300, **extra):
@@ -94,7 +97,18 @@ def test_pay_agreement_edit_forbidden_for_outsider(client, user_factory):
     """Посторонний не может менять чужую договорённость."""
     drv, pax, ride = _pair(client, user_factory)
     outsider = user_factory("Outsider")
-    booking = client.post("/bookings", headers=pax["auth"], json={"ride_id": ride["id"]}).json()
-    r = client.post(f"/bookings/{booking['id']}/pay-agreement", headers=outsider["auth"],
-                    json={"pay_method": "cash"})
-    assert r.status_code == 403
+    created = client.post("/bookings", headers=pax["auth"], json={"ride_id": ride["id"]})
+    assert created.status_code == 200, created.text
+    booking_id = created.json()["id"]
+    expected = (PayMethod.negotiate, ride["price"])
+    with Session(engine) as session:
+        before = session.get(Booking, booking_id)
+        assert (before.pay_method, before.pay_amount) == expected
+
+    denied = client.post(f"/bookings/{booking_id}/pay-agreement", headers=outsider["auth"],
+                         json={"pay_method": "cash", "pay_amount": ride["price"] + 100})
+    assert denied.status_code == 403, denied.text
+
+    with Session(engine) as session:
+        after = session.get(Booking, booking_id)
+        assert (after.pay_method, after.pay_amount) == expected
