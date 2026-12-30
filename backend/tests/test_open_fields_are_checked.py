@@ -17,10 +17,12 @@
 import pytest
 from sqlmodel import Session, select
 
-from test_instant import fake_redis  # noqa: F401 — фикстура Redis для заказов такси
+import test_instant
 
 from app.db import engine
 from app.models import TextFlag, UserRole
+
+fake_redis = test_instant.fake_redis
 
 
 def _flags(user_id: int, place: str) -> int:
@@ -35,15 +37,17 @@ def driver(user_factory):
     return user_factory("Водитель с номером в марке", role=UserRole.driver)
 
 
-def test_телефон_в_данных_машины_помечается(client, driver):
-    """Карточку машины видит каждый пассажир — это такое же открытое поле, как комментарий."""
+@pytest.mark.parametrize("field", ["car_make", "car_model", "car_color", "car_plate"])
+def test_телефон_в_данных_машины_помечается(client, driver, field):
     before = _flags(driver["id"], "car_profile")
-    r = client.post("/driver/profile", headers=driver["auth"], json={
-        "car_make": "Лада", "car_model": "Гранта звони 89871234567",
+    profile = {
+        "car_make": "Лада", "car_model": "Гранта",
         "car_color": "белый", "car_plate": "А123БВ102", "seats": 4,
-    })
-    assert r.status_code == 200, r.text
-    assert _flags(driver["id"], "car_profile") == before + 1, "телефон в марке машины проехал мимо"
+    }
+    profile[field] = "89871234567"
+    response = client.post("/driver/profile", headers=driver["auth"], json=profile)
+    assert response.status_code == 200, response.text
+    assert _flags(driver["id"], "car_profile") == before + 1, field
 
 
 def test_обычная_машина_метку_не_получает(client, driver):
@@ -57,18 +61,18 @@ def test_обычная_машина_метку_не_получает(client, dr
     assert _flags(driver["id"], "car_profile") == before
 
 
-def test_телефон_в_адресе_заказа_помечается(client, user_factory, fake_redis):
-    """Адрес пишет человек руками, и его читает водитель — правило то же, что для комментария."""
-    pax = user_factory("Пассажир с телефоном в адресе")
-    before = _flags(pax["id"], "order_comment")
-    r = client.post("/instant/orders", headers=pax["auth"], json={
+@pytest.mark.parametrize("field", ["from_text", "to_text"])
+def test_телефон_в_адресе_заказа_помечается(client, user_factory, fake_redis, field):
+    passenger = user_factory("Пассажир с телефоном в адресе")
+    before = _flags(passenger["id"], "order_comment")
+    order = {
         "from_lat": 52.59, "from_lng": 58.31, "to_lat": 52.71, "to_lng": 58.66,
-        "from_text": "Баймак, ул. Ленина 1",
-        "to_text": "Сибай, звони 89871234567",
-        "comment": "",
-    })
-    assert r.status_code in (200, 201), r.text
-    assert _flags(pax["id"], "order_comment") == before + 1, "телефон в поле «Куда» проехал мимо"
+        "from_text": "Баймак, ул. Ленина 1", "to_text": "Сибай, автовокзал", "comment": "",
+    }
+    order[field] += ", звони 89871234567"
+    response = client.post("/instant/orders", headers=passenger["auth"], json=order)
+    assert response.status_code in (200, 201), response.text
+    assert _flags(passenger["id"], "order_comment") == before + 1, field
 
 
 def test_обычный_адрес_метку_не_получает(client, user_factory, fake_redis):
