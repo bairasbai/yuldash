@@ -97,13 +97,17 @@ def test_parcel_chat_closed_before_courier_accepts(client, user_factory):
     """Пока курьера нет — чата нет: отправителю 409 (говорить не с кем), чужому по-прежнему 403."""
     sender = user_factory(name="РаноОтпр")
     stranger = user_factory(name="РаноЧужой", role=UserRole.driver)
-    pid = _create_parcel(client, sender).json()["id"]
+    created = _create_parcel(client, sender)
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
 
     assert client.post(f"/parcels/{pid}/messages", headers=sender["auth"],
                        json={"text": "рано"}).status_code == 409
     assert client.get(f"/parcels/{pid}/messages", headers=sender["auth"]).status_code == 409
-    # Курьер, который заявку ещё НЕ взял, участником не является — телефоны и чат ему закрыты.
+    # Курьер до назначения не может читать и писать в чат заявки.
     assert client.get(f"/parcels/{pid}/messages", headers=stranger["auth"]).status_code == 403
+    assert client.post(f"/parcels/{pid}/messages", headers=stranger["auth"],
+                       json={"text": "Заберу позже"}).status_code == 403
 
 
 def test_parcel_chat_respects_block(client, user_factory):
@@ -218,10 +222,12 @@ def test_parcel_chat_ws_rejects_outsider(client, user_factory):
     """Чужак в WS чата посылки — Forbidden, канал закрывается."""
     sender, courier, pid = _accepted_parcel(client, user_factory, "ВсЧужОтпр", "ВсЧужКурьер")
     outsider = user_factory(name="ВсЧужак")
-    with pytest.raises((WebSocketDisconnect, Exception)):
-        with client.websocket_connect(f"/ws/parcel/{pid}/chat") as ws:
-            ws.send_text(json.dumps({"type": "auth", "token": outsider["token"]}))
+    with client.websocket_connect(f"/ws/parcel/{pid}/chat") as ws:
+        ws.send_text(json.dumps({"type": "auth", "token": outsider["token"]}))
+        with pytest.raises(WebSocketDisconnect) as rejected:
             ws.receive_text()
+    assert rejected.value.code == 1008
+    assert rejected.value.reason == "Forbidden"
 
 
 # ============================ Чужие чаты не задеты ============================

@@ -16,11 +16,13 @@ internal data class RideSeriesResult(
     }
 }
 
+internal data class RideSeriesBody(val body: String, val createdAt: Long)
+
 /** Access runs inside the session monitor shared with single-ride publication. */
 internal class RideSeriesStore(
     private val read: (String) -> String?,
     private val write: (String, String?) -> Boolean,
-    private val readBody: () -> String?,
+    private val readBody: () -> Result<RideSeriesBody?>,
     private val writeBody: (String, Long) -> Boolean,
     private val eraseBody: () -> Boolean,
     private val failedAccounts: MutableSet<String>,
@@ -31,7 +33,7 @@ internal class RideSeriesStore(
     data class Slot(val key: String, val rideBody: String?, val createdAt: Long, val rows: List<Row>) {
         val pending: List<Row> get() = rows.filter { it.result.state == CommandIntent.State.Unknown }
         fun mayRepeat(now: Long = System.currentTimeMillis()): Boolean =
-            pending.isNotEmpty() && now - createdAt in 0L until RETRY_MS
+            rideBody != null && pending.isNotEmpty() && now - createdAt in 0L until RETRY_MS
     }
 
     companion object {
@@ -45,9 +47,10 @@ internal class RideSeriesStore(
             val record = JSONObject(value)
             val key = record.getString("key")
             val legacyBody = record.opt("ride") as? String
-            val body = (legacyBody ?: readBody())?.let(::JSONObject)
             val createdAt = record.getLong("created")
             require(createdAt >= 0)
+            val securedBody = if (legacyBody == null) readBody().getOrNull()?.takeIf { it.createdAt <= createdAt } else null
+            val body = (legacyBody ?: securedBody?.body)?.let(::JSONObject)
             val entries = record.getJSONArray("dates")
             require(entries.length() in 1..RideSeriesIntent.MAX_DATES)
             val rows = List(entries.length()) { index ->
@@ -111,9 +114,33 @@ internal class RideSeriesStore(
             }) {
             throw RidePublicationIntent.Failure(CommandIntent.Problem.Changed)
         }
-        val rows = (retained + retry.rows).sortedBy { it.date.departureUtc }
-        return retry.copy(rows = rows).also { save(account, it) }
+        val replacement = retry.copy(rows = (retained + retry.rows).sortedBy { it.date.departureUtc })
+        // matching() may migrate a legacy record. Roll back only to the resulting clean record.
+        val previousMetadata = storage { checkNotNull(read(account)) }
+        val previousBody = storage {
+            checkNotNull(readBody().getOrThrow()).also { check(JSONObject(it.body).toString() == body) }
+        }
+        if (!runCatching { writeBody(body, replacement.createdAt) }.getOrDefault(false)) {
+            if (!restoreBody(previousBody)) failedAccounts.add(account)
+            throw RidePublicationIntent.Failure(CommandIntent.Problem.Storage)
+        }
+        try {
+            save(account, replacement)
+        } catch (failure: RidePublicationIntent.Failure) {
+            val bodyRestored = restoreBody(previousBody)
+            val metadataRestored = runCatching {
+                read(account) == previousMetadata || write(account, previousMetadata)
+            }.getOrDefault(false)
+            if (bodyRestored && metadataRestored) failedAccounts.remove(account)
+            throw failure
+        }
+        return replacement
     }
+
+    private fun restoreBody(previous: RideSeriesBody): Boolean = runCatching {
+        // A failed commit can change the in-memory value. Only skip a restore when it is still old.
+        readBody().getOrThrow() == previous || writeBody(previous.body, previous.createdAt)
+    }.getOrDefault(false)
 
     fun release(account: String, key: String) {
         if (matching(account, key).pending.isNotEmpty()) throw RidePublicationIntent.Failure(CommandIntent.Problem.Unknown)
