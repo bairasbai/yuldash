@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { AnimatePresence, m } from "framer-motion";
 import { useLang, type DictKey } from "./lang";
 import { Reveal } from "./Reveal";
@@ -16,6 +16,7 @@ const qa: { q: DictKey; a: DictKey }[] = [
 
 export function FAQ() {
   const { tr } = useLang();
+  const id = useId();
   const [open, setOpen] = useState<number | null>(0);
 
   return (
@@ -32,13 +33,18 @@ export function FAQ() {
         <div className="space-y-3">
           {qa.map((item, i) => {
             const isOpen = open === i;
+            const buttonId = `${id}-question-${i}`;
+            const panelId = `${id}-answer-${i}`;
             return (
               <Reveal key={item.q} delay={i * 0.06}>
                 <div className="glass overflow-hidden rounded-canon">
                   <button
+                    type="button"
+                    id={buttonId}
+                    aria-controls={panelId}
                     onClick={() => setOpen(isOpen ? null : i)}
                     aria-expanded={isOpen}
-                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left"
+                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-green-glow"
                   >
                     <span className="font-display text-base font-bold sm:text-lg">{tr(item.q)}</span>
                     <m.span
@@ -52,20 +58,22 @@ export function FAQ() {
                       </svg>
                     </m.span>
                   </button>
-                  <AnimatePresence initial={false}>
-                    {isOpen && (
-                      <m.div
-                        initial={{ height: 0, opacity: 0 }}
-                        animate={{ height: "auto", opacity: 1 }}
-                        exit={{ height: 0, opacity: 0 }}
-                        transition={{ duration: 0.3, ease: [0.21, 0.47, 0.32, 0.98] }}
-                      >
-                        <p className="px-5 pb-5 text-sm leading-relaxed text-white/65">
-                          {tr(item.a)}
-                        </p>
-                      </m.div>
-                    )}
-                  </AnimatePresence>
+                  <div id={panelId} role="region" aria-labelledby={buttonId} aria-hidden={!isOpen}>
+                    <AnimatePresence initial={false}>
+                      {isOpen && (
+                        <m.div
+                          initial={{ height: 0, opacity: 0 }}
+                          animate={{ height: "auto", opacity: 1 }}
+                          exit={{ height: 0, opacity: 0 }}
+                          transition={{ duration: 0.3, ease: [0.21, 0.47, 0.32, 0.98] }}
+                        >
+                          <p className="px-5 pb-5 text-sm leading-relaxed text-white/65">
+                            {tr(item.a)}
+                          </p>
+                        </m.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
                 </div>
               </Reveal>
             );
