@@ -1869,7 +1869,7 @@ private fun InstantOrderContent(
                             onSecondary = onBack,
                             tone = InstantTone.Bad,   // отмена — красный кружок, не зелёный
                             // B8-8: телефон/чат уже открывались → мягко напоминаем завершать поездку в приложении.
-                            extra = if (o.contactThenCancel) ({ ContactCancelSoftBanner() }) else null,
+                            extra = if (o.contactThenCancel && !o.closedWithoutBoarding) ({ ContactCancelSoftBanner() }) else null,
                         )
                     }
                     else -> current?.let { o ->   // done

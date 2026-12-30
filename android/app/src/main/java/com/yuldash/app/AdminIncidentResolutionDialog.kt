@@ -79,6 +79,7 @@ private val faultOptions = listOf(
 internal fun incidentResolutionLabel(key: String): String = when (key) {
     "taxi_boarding_restore" -> appText("Заказ возвращён на подачу", "Заказ ултыртыу этабына ҡайтарылды")
     "taxi_boarding_keep" -> appText("Поездка продолжается", "Сәфәр дауам итә")
+    "taxi_boarding_no_trip" -> appText("Поездка не состоялась", "Сәфәр булманы")
     "dismissed" -> appText("Не подтвердилось", "Раҫланманы")
     "mutual_resolved" -> appText("Договорились", "Килештеләр")
     "warning" -> appText("Предупреждение", "Иҫкәртеү")
@@ -106,7 +107,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
     val boarding = inc.isTaxiBoarding
     val canRestore = inc.taxiBoardingMotionDetected == false
     val refresh = (inc.isDriverDisruption && inc.disruptionRevision == null) ||
-        (boarding && (inc.taxiBoardingRevision == null || inc.taxiBoardingMotionDetected == null)) ||
+        (boarding && inc.taxiBoardingRevision == null) ||
         (childRestraint && inc.childRestraintRevision == null) ||
         (detour && inc.detourRevision == null) || (controlCallReview && callRevision == null) || stale
     val refreshHint = appText("Обнови материалы перед решением.", "Ҡарар алдынан мәғлүмәтте яңырт.")
@@ -115,7 +116,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
     val conflict = fault == "reporter" && chosen != null &&
         chosen.key in listOf("warning", "strike", "suspend")
     val canSave = !busy && resolution.isNotBlank() && note.isNotBlank() && !conflict &&
-        (!boarding || (inc.status == "under_review" && (resolution == "taxi_boarding_keep" ||
+        (!boarding || (inc.status == "under_review" && (resolution in setOf("taxi_boarding_keep", "taxi_boarding_no_trip") ||
             (canRestore && resolution == "taxi_boarding_restore")))) &&
         (!controlCallReview || (inc.status == "under_review" && resolution in controlCallOutcomes))
 
@@ -169,6 +170,14 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                             appText("Оставить поездку в пути", "Сәфәрҙе юлда ҡалдырырға"),
                             resolution == "taxi_boarding_keep",
                         ) { resolution = "taxi_boarding_keep" }
+                        Text(
+                            appText("Если машина уже уехала без пассажира", "Машина пассажирһыҙ киткән булһа"),
+                            style = CanonCaption, color = CanonMutedStrong,
+                        )
+                        ChoiceRow(
+                            appText("Закрыть как несостоявшуюся", "Сәфәр булманы тип ябырға"),
+                            resolution == "taxi_boarding_no_trip",
+                        ) { resolution = "taxi_boarding_no_trip" }
                     } else if (controlCallReview) {
                         controlCallOutcomes.forEach { key ->
                             ChoiceRow(controlCallOutcomeLabel(key), resolution == key) { resolution = key }

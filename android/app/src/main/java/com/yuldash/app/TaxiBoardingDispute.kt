@@ -60,17 +60,24 @@ internal fun TaxiBoardingAction(
 ) {
     if (order.status != "onboard" || order.boardingDisputeId != null) return
     val scope = rememberCoroutineScope()
+    val latest by rememberUpdatedState(order)
     val isCurrent by rememberUpdatedState(current)
     val update by rememberUpdatedState(onOrder)
-    fun ownsOrder() = scope.isActive && ApiClient.isCurrentSession(generation) && isCurrent()
+    fun ownsOrder() = scope.isActive && ApiClient.isCurrentSession(generation) && isCurrent() &&
+        latest.id == order.id && latest.role == order.role && latest.status == "onboard" &&
+        latest.boardingRevision == order.boardingRevision && latest.boardingDisputeId == null
     fun matches(reply: InstantOrderDto) = reply.canReplaceTaxiOrder(order) && reply.role == order.role &&
         (if (order.role == "driver") reply.matchesDriverTrip(order.id, ApiClient.myUserId())
         else reply.role == "passenger" && reply.passengerId == order.passengerId && (reply.isActive || reply.isTerminal))
 
-    if (review.failed) {
+    if (review.sending) {
+        Text(appText("Проверяем заказ…", "Заказды тикшерәбеҙ…"), style = CanonCaption, color = CanonMutedStrong)
+    } else if (review.failed) {
         Text(
-            if (review.needsRead) appText("Не удалось проверить заказ.", "Заказды тикшереп булманы.")
-            else appText("Не удалось открыть спор. Попробуй ещё раз.", "Бәхәсте асып булманы. Ҡабатлап ҡара."),
+            if (review.needsRead) appText(
+                "Пока не удалось проверить, открыт ли разбор.", "Бәхәс асылғанмы икәнен әлегә тикшереп булманы.",
+            )
+            else appText("Разбор не открыт. Попробуй ещё раз.", "Бәхәс асылманы. Тағы бер тапҡыр һынап ҡара."),
             style = CanonCaption, color = CanonRed,
         )
     }
@@ -89,13 +96,14 @@ internal fun TaxiBoardingAction(
             scope.launch {
                 try {
                     if (!review.needsRead) {
+                        // Сворачивание шторки удаляет кнопку из композиции. Проверка живёт у заказа.
+                        review.needsRead = true
                         val reply = ApiClient.disputeBoarding(order, generation).getOrNull()
                         if (!isActive || !ownsOrder()) return@launch
                         if (reply != null && matches(reply)) {
                             update(reply)
                             return@launch
                         }
-                        review.needsRead = true
                     }
                     // Ответ мог потеряться уже после записи. Повтор кнопки до сверки делает только GET.
                     val fresh = ApiClient.getInstantOrder(order.id, generation, freshRead = true).getOrNull()

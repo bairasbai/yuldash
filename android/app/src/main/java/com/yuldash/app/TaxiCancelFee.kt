@@ -31,8 +31,15 @@ internal fun taxiCancelWarning(order: InstantOrderDto, short: Boolean = false): 
     return listOf(summary, details, warning).filter { it.isNotEmpty() }.joinToString("\n")
 }
 
+internal val InstantOrderDto.closedWithoutBoarding: Boolean
+    get() = status == "cancelled" && cancelReason == "boarding_dispute_no_trip" && cancelFeeKop == 0 && !noShow
+
 @Composable
 internal fun taxiCancelReceipt(order: InstantOrderDto): String {
+    if (order.closedWithoutBoarding) return appText(
+        "Поездка не состоялась. За отмену не начислено.",
+        "Сәфәр булманы. Кире алған өсөн түләү иҫәпләнмәне.",
+    )
     val lines = mutableListOf<String>()
     if (order.noShow) lines += appText(
         "Водитель ждал ${order.waitFreeMin}+ минут, но не дождался.",

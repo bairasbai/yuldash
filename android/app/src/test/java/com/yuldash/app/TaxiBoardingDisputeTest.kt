@@ -16,6 +16,8 @@ import com.yuldash.app.data.instantOnboard
 import com.yuldash.app.data.toIncidentDto
 import com.yuldash.app.data.toInstantOrderDto
 import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
@@ -29,6 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -108,7 +111,7 @@ class TaxiBoardingDisputeTest {
             }
         }
         compose.onNodeWithText("Ултырыу яңылыш билдәләнгән").performScrollTo().performClick()
-        awaitText("Заказды тикшереп булманы.")
+        awaitText("Бәхәс асылғанмы икәнен әлегә тикшереп булманы.")
         compose.onNodeWithText("Сәфәр тамамланды").assertDoesNotExist()
         compose.onNodeWithText("Заказды тикшерергә").performScrollTo().performClick()
         awaitText("Ултырыу буйынса бәхәс асылды · №92")
@@ -123,6 +126,48 @@ class TaxiBoardingDisputeTest {
             assertEquals("/instant/orders/71", read.path)
         }
         assertEquals(3, server.requestCount)
+    }
+
+    @Test fun collapsingSheetDuringPostRequiresReadingBeforeAnyRetry() {
+        val initial = order("driver").toInstantOrderDto()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        ApiClient.testTimeoutMs = 20000
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "POST") {
+                    started.countDown()
+                    release.await(20, TimeUnit.SECONDS)
+                }
+                return MockResponse().setBody(pending("driver").toString())
+            }
+        }
+        compose.setContent {
+            if (mounted.value) InstantDriverTripScreen(
+                71, {}, {}, initialOrder = initial, observeRemote = false, mapContent = { Box(it) },
+            )
+        }
+        try {
+            compose.onNodeWithText("Посадка отмечена ошибочно").performScrollTo().performClick()
+            compose.waitUntil(10000) { started.count == 0L }
+            compose.onNodeWithTag("taxiSheetDragArea").performTouchInput {
+                swipe(center, center.copy(y = center.y + 160f), 300)
+            }
+            compose.waitForIdle()
+            compose.onNodeWithText("Проверяем заказ…").assertDoesNotExist()
+        } finally {
+            release.countDown()
+        }
+        compose.onNodeWithTag("taxiSheetDragArea").performTouchInput {
+            swipe(center, center.copy(y = center.y - 160f), 300)
+        }
+        awaitText("Проверить заказ")
+        compose.onNodeWithText("Завершить поездку").assertIsNotEnabled()
+        compose.onNodeWithText("Проверить заказ").performScrollTo().assertIsEnabled().performClick()
+        awaitText("Разбор посадки открыт · №92")
+        assertEquals("POST", nextRequest().method)
+        assertEquals("GET", nextRequest().method)
+        assertEquals(2, server.requestCount)
     }
 
     @Test fun staleOnboardCannotEraseDisputeOrReopenItAfterDecision() {
@@ -166,7 +211,7 @@ class TaxiBoardingDisputeTest {
         verify("waypoints") { ApiClient.setWaypoints(71, emptyList(), generation, 25000, 2) }
     }
 
-    private fun adminDialog(motion: Boolean) {
+    private fun adminDialog(motion: Boolean?) {
         val inc = JSONObject().put("id", 92).put("type", "taxi_boarding_dispute").put("status", "under_review")
             .put("taxi_boarding_revision", 1).put("taxi_boarding_motion_detected", motion).toIncidentDto()
         compose.setContent {
@@ -174,10 +219,16 @@ class TaxiBoardingDisputeTest {
         }
     }
 
-    @Test fun supportMustExplainRestoreAndSendsNoSanctions() {
-        server.enqueue(MockResponse().setBody("""{"id":92,"status":"resolved","resolution":"taxi_boarding_restore"}"""))
-        adminDialog(motion = false)
-        compose.onNodeWithText("Вернуть заказ на подачу").performScrollTo().performClick()
+    @Test fun supportMustExplainRestoreAndSendsNoSanctions() =
+        verifyDecision(false, "Вернуть заказ на подачу", "taxi_boarding_restore")
+
+    @Test fun supportCanCloseWithoutTelemetryWithReasonAndNoSanctions() =
+        verifyDecision(null, "Закрыть как несостоявшуюся", "taxi_boarding_no_trip")
+
+    private fun verifyDecision(motion: Boolean?, option: String, resolution: String) {
+        server.enqueue(MockResponse().setBody("""{"id":92,"status":"resolved","resolution":"$resolution"}"""))
+        adminDialog(motion)
+        compose.onNodeWithText(option).performScrollTo().performClick()
         compose.onNodeWithText("Сохранить решение").assertIsNotEnabled()
         compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("Ошибочная отметка")
         compose.onNodeWithText("Сохранить решение").assertIsEnabled().performClick()
@@ -188,7 +239,7 @@ class TaxiBoardingDisputeTest {
         val post = nextRequest()
         assertEquals("/admin/incidents/92/resolve", post.path)
         val body = JSONObject(post.body.readUtf8())
-        assertEquals("taxi_boarding_restore", body.getString("resolution"))
+        assertEquals(resolution, body.getString("resolution"))
         assertEquals("Ошибочная отметка", body.getString("note"))
         assertEquals("none", body.getString("fault"))
         assertEquals(1, body.getInt("expected_boarding_revision"))
@@ -196,11 +247,30 @@ class TaxiBoardingDisputeTest {
         assertEquals(0, body.getInt("compensation_kop"))
     }
 
+    @Test fun cancellationAfterDisputeShowsNoFeeOnlyForConfirmedZero() {
+        val cancelled = order("passenger").put("status", "cancelled").put("cancel_by", "system")
+            .put("cancel_reason", "boarding_dispute_no_trip").put("cancel_fee_kop", 0).toInstantOrderDto()
+        val current = mutableStateOf(cancelled)
+        val language = mutableStateOf(AppLanguage.Ru)
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides language.value) {
+                androidx.compose.material3.Text(taxiCancelReceipt(current.value))
+            }
+        }
+        compose.onNodeWithText("Поездка не состоялась. За отмену не начислено.").assertExists()
+        compose.runOnIdle { language.value = AppLanguage.Ba }
+        compose.onNodeWithText("Сәфәр булманы. Кире алған өсөн түләү иҫәпләнмәне.").assertExists()
+        compose.runOnIdle { current.value = cancelled.copy(cancelFeeKop = 4400) }
+        compose.onNodeWithText("Кире алған өсөн түләү иҫәпләнмәне.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("44", substring = true).assertExists()
+    }
+
     @Test fun supportCannotRestoreAfterMovement() {
         adminDialog(motion = true)
         compose.onNodeWithText("После посадки обнаружено движение").assertExists()
         compose.onNodeWithText("Вернуть заказ на подачу").assertDoesNotExist()
         compose.onNodeWithText("Оставить поездку в пути").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Закрыть как несостоявшуюся").performScrollTo().assertIsEnabled()
         compose.onNodeWithText("Сохранить решение").assertIsNotEnabled()
         assertEquals(0, server.requestCount)
     }
