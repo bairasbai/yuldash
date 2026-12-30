@@ -15,6 +15,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.ui.theme.YuldashTheme
+import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -25,6 +26,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -34,6 +36,7 @@ import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import org.robolectric.shadows.ShadowToast
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -61,6 +64,8 @@ class AdminPaymentRequestsReadTest {
     private val showScreen = mutableStateOf(true)
     private val reads = ConcurrentHashMap<String, AtomicInteger>()
     private val writes = CopyOnWriteArrayList<String>()
+    private val writeBodies = CopyOnWriteArrayList<String>()
+    private val refreshes = AtomicInteger()
     private val unexpected = CopyOnWriteArrayList<String>()
     private val logouts = LinkedBlockingQueue<Unit>()
     private val gates = mutableListOf<CountDownLatch>()
@@ -95,6 +100,7 @@ class AdminPaymentRequestsReadTest {
     private fun start(
         language: AppLanguage = AppLanguage.Ru,
         timeoutMs: Int = 15_000,
+        withRefresh: Boolean = false,
         onWrite: (String) -> MockResponse = { failed(500) },
         onRead: (String, Int) -> MockResponse,
     ) {
@@ -108,12 +114,22 @@ class AdminPaymentRequestsReadTest {
                     val ordinal = reads.computeIfAbsent(path) { AtomicInteger() }.incrementAndGet()
                     return onRead(path, ordinal)
                 }
+                if (withRefresh && request.method == "POST") {
+                    when (path) {
+                        "/auth/verify" -> return json("""{"access_token":"synthetic-a","refresh_token":"synthetic-r","user":{"role":"admin"}}""")
+                        "/auth/refresh" -> {
+                            refreshes.incrementAndGet()
+                            return json("""{"access_token":"synthetic-b","refresh_token":"synthetic-next"}""")
+                        }
+                    }
+                }
                 if (request.method == "POST" && path == "/auth/logout") {
                     logouts.add(Unit)
                     return json("{}")
                 }
                 if (request.method == "POST" && (path.startsWith("$pending/") ||
                         path.startsWith("/admin/payments/") || path.startsWith("$debts/"))) {
+                    writeBodies.add(request.body.readUtf8())
                     writes.add(path)
                     return onWrite(path)
                 }
@@ -125,8 +141,12 @@ class AdminPaymentRequestsReadTest {
         ApiClient.testBaseUrl = local.url("/").toString().trimEnd('/')
         ApiClient.testTimeoutMs = timeoutMs
         ApiClient.init(ApplicationProvider.getApplicationContext())
-        ApiClient.saveToken("synthetic-admin-payments-a")
-        ApiClient.saveRole("admin")
+        if (withRefresh) {
+            runBlocking { ApiClient.verifyCode("70000000000", "0000", "Local admin").getOrThrow() }
+        } else {
+            ApiClient.saveToken("synthetic-admin-payments-a")
+            ApiClient.saveRole("admin")
+        }
         entered = true
         compose.mainClock.autoAdvance = false
         compose.setContent {
@@ -164,6 +184,141 @@ class AdminPaymentRequestsReadTest {
 
     private fun hasText(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     private fun waitText(text: String) = await { hasText(text) }
+
+    private val denied = "Доступ к заявкам на оплату закрыт."
+
+    private fun assertClosedWithoutMoreRequests(expectedWrites: List<String> = emptyList()) {
+        compose.onNodeWithText(denied).assertExists()
+        for (text in listOf(snapshotName, paymentName, "Списать долг?", "Донаты подтверждённые", confirm, "Повторить")) {
+            compose.onNodeWithText(text).assertDoesNotExist()
+        }
+        assertEquals(1, count(summary))
+        assertEquals(1, count(debts))
+        assertEquals(1, count(pending))
+        assertEquals(expectedWrites, writes)
+    }
+
+    private fun forbiddenReadClosesOtherVisibleSection(pathDenied: String) {
+        val forbidden = gate()
+        start { path, _ ->
+            when (path) {
+                pathDenied -> held(forbidden, failed(403))
+                summary -> donations()
+                debts -> debt(17, snapshotName)
+                else -> payments(payment(19, paymentName))
+            }
+        }
+        waitText(if (pathDenied == debts) paymentName else snapshotName)
+        await { count(summary) == 1 && count(debts) == 1 && count(pending) == 1 }
+        val staleClick = requireNotNull(
+            compose.onAllNodesWithText(confirm)[0].fetchSemanticsNode().config[SemanticsActions.OnClick].action,
+        )
+        forbidden.countDown()
+        waitText(denied)
+        compose.runOnIdle { staleClick() }
+        compose.waitForIdle()
+        assertClosedWithoutMoreRequests()
+    }
+
+    @Test
+    fun forbiddenSummaryReadClosesVisibleDebtAndBlocksRetainedAction() {
+        forbiddenReadClosesOtherVisibleSection(summary)
+    }
+
+    @Test
+    fun forbiddenDebtReadClosesVisiblePaymentAndBlocksRetainedAction() {
+        forbiddenReadClosesOtherVisibleSection(debts)
+    }
+
+    @Test
+    fun forbiddenPendingReadClosesVisibleDebtAndBlocksRetainedAction() {
+        forbiddenReadClosesOtherVisibleSection(pending)
+    }
+
+    @Test
+    fun initialForbiddenSummaryDoesNotOpenQueuesWhenOtherReadsAnswerLater() {
+        val late = gate()
+        start { path, _ ->
+            when (path) {
+                summary -> failed(403)
+                debts -> held(late, debt(17, snapshotName))
+                else -> held(late, payments(payment(19, paymentName)))
+            }
+        }
+        waitText(denied)
+        late.countDown()
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+        compose.onNodeWithText(denied).assertExists()
+        for (text in listOf(snapshotName, paymentName, confirm, "Повторить")) {
+            compose.onNodeWithText(text).assertDoesNotExist()
+        }
+        assertEquals(1, count(summary))
+        assertTrue(count(debts) <= 1 && count(pending) <= 1)
+        assertEquals(emptyList<String>(), writes)
+    }
+
+    @Test
+    fun forbiddenReadWhilePostPendingIgnoresLateSuccessAndDoesNotReloadQueues() {
+        val forbidden = gate()
+        val action = gate()
+        val returned = gate()
+        val paymentPath = "/admin/payments/19/confirm"
+        start(onWrite = {
+            held(action, json("""{"payment_id":19,"status":"succeeded"}""")).also { returned.countDown() }
+        }) { path, _ ->
+            when (path) {
+                summary -> held(forbidden, failed(403))
+                debts -> debt(17, snapshotName)
+                else -> payments(payment(19, paymentName))
+            }
+        }
+        val controls = compose.onAllNodesWithText(confirm)
+        await { controls.fetchSemanticsNodes().size == 2 && count(summary) == 1 }
+        val staleClick = requireNotNull(controls[0].fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        controls[1].performClick()
+        await { writes.size == 1 }
+        forbidden.countDown()
+        waitText(denied)
+        assertEquals(1L, returned.count)
+        action.countDown()
+        await { returned.count == 0L }
+        compose.runOnIdle { staleClick() }
+        compose.waitForIdle()
+        assertClosedWithoutMoreRequests(listOf(paymentPath))
+        assertNull(ShadowToast.getTextOfLatestToast())
+    }
+
+    @Test
+    fun lateForbiddenReadFromPreviousSessionDoesNotCloseFreshSession() {
+        val previous = gate()
+        val returned = gate()
+        start { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> if (ordinal == 1) {
+                    held(previous, failed(403)).also { returned.countDown() }
+                } else debt(18, newName)
+                else -> payments()
+            }
+        }
+        await { count(debts) == 1 && count(summary) == 1 && count(pending) == 1 }
+        compose.runOnIdle {
+            ApiClient.saveToken("synthetic-admin-payments-b")
+            ApiClient.saveRole("admin")
+        }
+        waitText(newName)
+        await { count(summary) == 2 && count(pending) == 2 }
+        previous.countDown()
+        await { returned.count == 0L }
+        compose.waitForIdle()
+        compose.onNodeWithText(newName).assertExists()
+        compose.onNodeWithText(denied).assertDoesNotExist()
+        assertEquals(2, count(debts))
+        assertEquals(2, count(summary))
+        assertEquals(2, count(pending))
+        assertEquals(emptyList<String>(), writes)
+    }
 
     @Test
     fun debtHttpFailurePreventsFalseEmptyAndRetryReadsOnlyDebts() {
@@ -247,6 +402,111 @@ class AdminPaymentRequestsReadTest {
     }
 
     @Test
+    fun lostDebtReplyInvalidatesOldClickAndRetryOnlyReadsExactDebtQueue() {
+        start(onWrite = { MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }) { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> when (ordinal) {
+                    1 -> debt(17, snapshotName, 2379)
+                    2 -> failed(500)
+                    else -> debt(18, newName)
+                }
+                else -> payments()
+            }
+        }
+        waitText(snapshotName)
+        val oldClick = requireNotNull(compose.onNodeWithText(confirm).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle { oldClick() }
+        waitText("Результат не подтверждён. Сверь свежий список долгов.")
+        waitText(debtError)
+        compose.onNodeWithText(snapshotName).assertDoesNotExist()
+        assertEquals(2, count(debts))
+        assertEquals(2379, JSONObject(writeBodies.single()).get("amount_kop"))
+        compose.runOnIdle { oldClick() }
+        compose.onNodeWithText("Повторить").performClick()
+        waitText(newName)
+        compose.runOnIdle { oldClick() }
+        assertEquals(3, count(debts))
+        assertEquals(1, count(summary))
+        assertEquals(1, count(pending))
+        assertEquals(listOf("$debts/17/confirm"), writes)
+    }
+
+    @Test
+    fun wrongPaymentReceiptRefreshesQueueAndSummaryWithoutClaimingSuccess() {
+        start(onWrite = { json("""{"payment_id":20,"status":"succeeded"}""") }) { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> json("[]")
+                else -> if (ordinal == 1) payments(payment(19, paymentName)) else payments()
+            }
+        }
+        waitText(paymentName)
+        compose.onNodeWithText(confirm).performClick()
+        waitText("Результат не подтверждён. Сверь свежий список заявок.")
+        waitText(noPayments)
+        await { count(summary) == 2 }
+        compose.onNodeWithText(paymentName).assertDoesNotExist()
+        assertNull(ShadowToast.getTextOfLatestToast())
+        assertEquals(2, count(pending))
+        assertEquals(1, count(debts))
+        assertEquals(listOf("/admin/payments/19/confirm"), writes)
+    }
+
+    @Test
+    fun unauthorizedPostDoesNotRefreshOrReplayEvenWithRefreshToken() {
+        start(withRefresh = true, onWrite = { failed(401) }) { path, ordinal ->
+            when (path) {
+                summary -> donations()
+                debts -> json("[]")
+                else -> if (ordinal == 1) payments(payment(19, paymentName)) else payments()
+            }
+        }
+        waitText(paymentName)
+        compose.onNodeWithText("Отклонить").performClick()
+        waitText("Результат не подтверждён. Сверь свежий список заявок.")
+        waitText(noPayments)
+        assertEquals(2, count(pending))
+        assertEquals(0, refreshes.get())
+        assertEquals(listOf("/admin/payments/19/reject"), writes)
+    }
+
+    @Test
+    fun forbiddenPostClosesDialogAndRevokesOldClicksDespiteLateSummary() {
+        val action = gate()
+        val late = gate()
+        val released = gate()
+        start(onWrite = { held(action, failed(403)) }) { path, _ ->
+            when (path) {
+                summary -> held(late, donations()).also { released.countDown() }
+                debts -> debt(17, snapshotName)
+                else -> payments(payment(19, paymentName))
+            }
+        }
+        val controls = compose.onAllNodesWithText(confirm)
+        await { count(summary) == 1 && controls.fetchSemanticsNodes().size == 2 }
+        val oldDebtClick = requireNotNull(controls[0].fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        controls[1].performClick()
+        await { writes.size == 1 }
+        openForgiveDialog()
+        waitText("Списать долг?")
+        action.countDown()
+        val denied = "Доступ к заявкам на оплату закрыт."
+        waitText(denied)
+        await { !hasText("Списать долг?") }
+        assertEquals(1L, released.count)
+        late.countDown()
+        await { released.count == 0L }
+        compose.runOnIdle { oldDebtClick() }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText(denied).assertExists()
+        for (text in listOf(snapshotName, paymentName, "Списать долг?", "Донаты подтверждённые", confirm)) {
+            compose.onNodeWithText(text).assertDoesNotExist()
+        }
+        assertEquals(listOf("/admin/payments/19/confirm"), writes)
+    }
+
+    @Test
     fun newerReadWinsAfterDifferentActionsAndRetainedClickOnlyWritesOnce() {
         val firstAction = gate()
         val secondAction = gate()
@@ -255,8 +515,8 @@ class AdminPaymentRequestsReadTest {
         val secondPath = "/admin/payments/20/confirm"
         start(onWrite = { path ->
             when (path) {
-                firstPath -> held(firstAction, json("""{"status":"succeeded"}"""))
-                secondPath -> held(secondAction, json("""{"status":"succeeded"}"""))
+                firstPath -> held(firstAction, json("""{"payment_id":19,"status":"succeeded"}"""))
+                secondPath -> held(secondAction, json("""{"payment_id":20,"status":"succeeded"}"""))
                 else -> failed(500)
             }
         }) { path, ordinal ->
@@ -312,7 +572,7 @@ class AdminPaymentRequestsReadTest {
         val refreshed = gate()
         val paymentPath = "/admin/payments/19/confirm"
         start(onWrite = { path ->
-            if (path == paymentPath) held(action, json("""{"status":"succeeded"}""")) else failed(500)
+            if (path == paymentPath) held(action, json("""{"payment_id":19,"status":"succeeded"}""")) else failed(500)
         }) { path, ordinal ->
             when (path) {
                 summary -> donations()
