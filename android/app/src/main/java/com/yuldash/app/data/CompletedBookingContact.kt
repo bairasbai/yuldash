@@ -25,11 +25,12 @@ internal suspend fun ApiClient.getCompletedBookingContact(
         "GET", "/bookings/$bookingId/completed-contact$query", null, owner = generation,
         freshRead = true, retryOnNetwork = false,
     ).mapCatching { body ->
-        require(body.optInt("booking_id") == bookingId && body.optString("role") == role)
+        require(body.opt("booking_id") == bookingId && body.opt("role") == role)
         val deadline = parseCompletedContactDeadline(body, started)
+        val canSend = body.opt("can_send_message") == true && deadline != null
         CompletedBookingContact(
-            canSendMessage = body.opt("can_send_message") == true && deadline != null,
-            phone = body.optString("phone").takeIf { includePhone && completedContactPhonePattern.matches(it) },
+            canSendMessage = canSend,
+            phone = (body.opt("phone") as? String)?.takeIf { includePhone && canSend && completedContactPhonePattern.matches(it) },
             deadlineElapsedMs = deadline,
         )
     }

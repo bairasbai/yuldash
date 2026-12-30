@@ -95,6 +95,7 @@ class TripReceiptContractTest {
         val request = server.takeRequest()
         assertEquals("/bookings/42/completed-contact?include_phone=true", request.path)
         assertEquals("Bearer synthetic-receipt-contract-a", request.getHeader("Authorization"))
+        assertEquals("no-cache, no-store", request.getHeader("Cache-Control"))
         val deadline = requireNotNull(contact.deadlineElapsedMs)
         assertEquals("+79000000004", contact.currentPhone(deadline - 1))
         assertNull(contact.currentPhone(deadline))
@@ -109,6 +110,14 @@ class TripReceiptContractTest {
         server.enqueue(MockResponse().setBody(response.toString()))
         val legacy = ApiClient.getCompletedBookingContact(42, "passenger", generation, includePhone = true)
         assertNull(legacy.getOrThrow().currentPhone(0L))
+
+        val closed = raw()
+            .put("phone", "+79000000004")
+            .put("can_send_message", false)
+            .put("completed_contact_remaining_ms", 3_000)
+        server.enqueue(MockResponse().setBody(closed.toString()))
+        val forbidden = ApiClient.getCompletedBookingContact(42, "passenger", generation, includePhone = true)
+        assertNull(forbidden.getOrThrow().currentPhone(0L))
 
         server.enqueue(MockResponse().setBody(response.put("role", "driver").toString()))
         assertTrue(ApiClient.getCompletedBookingContact(42, "passenger", generation).isFailure)
