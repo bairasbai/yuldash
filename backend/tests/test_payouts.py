@@ -12,6 +12,8 @@
 
 DB тестов общая на сессию → балансы проверяем на свежих (уникальных) водителях.
 """
+import re
+
 import pytest
 from sqlmodel import Session, select
 
@@ -82,9 +84,19 @@ def test_requisite_stores_only_last4(client, user_factory):
     """Карта вводится в UI, но на сервере оседают ТОЛЬКО последние 4 — полного PAN нет нигде."""
     drv = user_factory("PoReqDrv", role=UserRole.driver)
     r = _save_card(client, drv)
-    assert r.status_code == 200 and r.json()["card_last4"] == "9876"
+    assert r.status_code == 200, r.text
+    assert r.json()["card_last4"] == "9876"
+
+    status = client.get("/wallet/payout/status", headers=drv["auth"])
+    assert status.status_code == 200, status.text
+    assert status.json()["has_requisite"] is True
+    assert status.json()["card_last4"] == "9876"
+    for response in (r, status):
+        assert _TEST_PAN not in re.sub(r"[\s-]", "", response.text)
+
     with Session(engine) as s:
-        dp = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
+        dp = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).one_or_none()
+        assert dp is not None
         assert dp.payout_card_last4 == "9876"
         assert dp.payout_token == ""                       # PAN не осел в токене
         # ни одно строковое поле профиля не содержит полный номер карты
@@ -121,13 +133,35 @@ def test_payout_more_than_balance_rejected(client, user_factory, payouts_on):
     assert _bal(drv["id"]) == 20000          # ничего не списано
 
 
-def test_payout_below_min_rejected(client, user_factory, payouts_on):
+def test_payout_minimum_boundary(client, user_factory, payouts_on, monkeypatch):
     drv = user_factory("PoMinDrv", role=UserRole.driver)
-    _seed_balance(drv["id"], 50000)
-    _save_card(client, drv)
-    r = client.post("/wallet/payout", headers=drv["auth"], json={"amount_kop": 500})  # 5 ₽ < 100 ₽
-    assert r.status_code == 400
-    assert _bal(drv["id"]) == 50000
+    minimum = settings.payout_min_kop
+    initial_balance = minimum * 2
+    _seed_balance(drv["id"], initial_balance)
+    saved = _save_card(client, drv)
+    assert saved.status_code == 200, saved.text
+    provider_amounts = []
+
+    def fake_payout(amount_kop, *args, **kwargs):
+        provider_amounts.append(amount_kop)
+        return {"payout_id": "minimum-fixture", "status": "succeeded", "mock": True}
+
+    monkeypatch.setattr("app.payments.create_payout", fake_payout)
+    below = client.post("/wallet/payout", headers=drv["auth"], json={
+        "amount_kop": minimum - 1, "idempotency_key": "below-minimum-fixture",
+    })
+    assert below.status_code == 400, below.text
+    assert below.json()["detail"]["code"] == "min"
+    assert _bal(drv["id"]) == initial_balance
+    assert not provider_amounts
+
+    accepted = client.post("/wallet/payout", headers=drv["auth"], json={
+        "amount_kop": minimum, "idempotency_key": "exact-minimum-fixture",
+    })
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["amount_kop"] == minimum
+    assert provider_amounts == [minimum]
+    assert _bal(drv["id"]) == initial_balance - minimum
 
 
 # ============================ Идемпотентность ============================

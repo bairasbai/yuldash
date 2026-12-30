@@ -100,17 +100,32 @@ def test_payout_provider_exception_keeps_reserve(client, user_factory, payouts_o
     что резерв закоммичен ДО вызова банка (V8): запись payout существует, хотя банк упал."""
     drv = user_factory("PoExcDrv", role=UserRole.driver)
     _seed_balance(drv["id"], 50000)
-    _save_card(client, drv)
+    saved = _save_card(client, drv)
+    assert saved.status_code == 200, saved.text
+    key = f"payout:{drv['id']}:k-exc"
+    reserved_at_provider = []
 
-    def _boom(*a, **k):
+    def provider_timeout(*args, **kwargs):
+        reserved_at_provider.append([
+            (entry.kind, entry.amount_kop) for entry in _payout_rows(drv["id"], key)
+        ])
         raise RuntimeError("provider timeout")
-    monkeypatch.setattr("app.payments.create_payout", _boom)
+
+    monkeypatch.setattr("app.payments.create_payout", provider_timeout)
     r = client.post("/wallet/payout", headers=drv["auth"],
                     json={"amount_kop": 30000, "idempotency_key": "k-exc"})
     assert r.status_code == 400, r.text
-    assert _bal(drv["id"]) == 20000                     # резерв остался (50000 − 30000): контроль над суммой не потерян
-    kinds = [e.kind for e in _payout_rows(drv["id"], f"payout:{drv['id']}:k-exc")]
-    assert LedgerKind.payout in kinds and LedgerKind.adj not in kinds   # списание есть, компенсации нет
+    assert r.json()["detail"]["code"] == "provider_unclear"
+    assert reserved_at_provider == [[(LedgerKind.payout, -30000)]]
+    assert _bal(drv["id"]) == 20000
+    with Session(engine) as session:
+        entries = session.exec(select(LedgerEntry).where(
+            LedgerEntry.driver_id == drv["id"],
+            LedgerEntry.kind.in_([LedgerKind.payout, LedgerKind.adj]),
+        )).all()
+        assert [(entry.kind, entry.amount_kop, entry.ext_id) for entry in entries] == [
+            (LedgerKind.payout, -30000, key),
+        ]
 
 
 def test_payout_success_still_debits_once(client, user_factory, payouts_on):

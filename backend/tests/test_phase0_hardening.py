@@ -70,7 +70,8 @@ def test_geocode_ok_for_authed_user(client, user_factory):
 
 # --------------------------- оплата: реквизиты СБП строго из конфига ---------------------------
 
-def test_sbp_payee_comes_from_config_only(client, user_factory, monkeypatch):
+@pytest.mark.parametrize("configured_name", ["", "Тестовый получатель"], ids=["empty", "configured"])
+def test_sbp_payee_comes_from_config_only(client, user_factory, monkeypatch, configured_name):
     """В sbp_manual ответ /donate отдаёт реквизиты ИЗ КОНФИГА (телефон+банк+имя-как-задано).
     Имя получателя показываем ОСОЗНАННО (решение аудита 2026-07-26): при СБП-переводе банк
     всё равно показывает имя, а совпадение с нашим — защита плательщика от подмены реквизитов.
@@ -80,16 +81,18 @@ def test_sbp_payee_comes_from_config_only(client, user_factory, monkeypatch):
     monkeypatch.setattr(pay.settings, "payments_provider", "sbp_manual")
     monkeypatch.setattr(pay.settings, "sbp_phone", "+79990001122")
     monkeypatch.setattr(pay.settings, "sbp_bank", "Сбербанк")
-    monkeypatch.setattr(pay.settings, "sbp_name", "Александр А.")
+    monkeypatch.setattr(pay.settings, "sbp_name", configured_name)
     monkeypatch.setattr(pay, "_notify_new_payment", lambda *a, **k: None)  # без сети/Telegram
 
     u = user_factory("PayeeUser")
     r = client.post("/donate", headers=u["auth"], json={"amount": 100})
-    assert r.status_code == 200
-    payee = r.json().get("payee", {})
-    assert payee.get("phone") == "+79990001122", "телефон нужен для перевода — остаётся"
-    assert payee.get("bank") == "Сбербанк"
-    assert payee.get("name", "") in ("", "Александр А."), "имя — только строка из конфига, не из User"
+    assert r.status_code == 200, r.text
+    payload = r.json()
+    assert payload["method"] == "sbp_manual"
+    payee = payload["payee"]
+    assert payee["phone"] == "+79990001122"
+    assert payee["bank"] == "Сбербанк"
+    assert payee["name"] == configured_name
 
 
 # --------------------------- прод-гейт: SBP_PHONE ≠ ADMIN_PHONES ---------------------------
