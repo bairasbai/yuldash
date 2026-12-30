@@ -664,21 +664,19 @@ internal fun NearbyMoreCard(loading: Boolean, onMore: () -> Unit) {
 
 @Composable
 internal fun NearbyRideCard(dto: com.yuldash.app.data.RideDto, soonest: Boolean, onOpen: () -> Unit) {
+    val cardHeight = 152.dp + (if (dto.womenOnly) CanonSpace.xxl else 0.dp)
     Card(
         modifier = Modifier
             .width(286.dp)
-            .height(152.dp)
+            .height(cardHeight)
             .clickable(onClick = onOpen),
         colors = CardDefaults.cardColors(containerColor = CanonSurface),
         shape = CanonItemShape,
         elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card)
     ) {
         Column(
-            // Зазор xs, а не sm: карточка ФИКСИРОВАННОЙ высоты 152dp, а родитель режет всё, что
-            // не влезло, причём срезает ВЕРХ — пропадают маршрут и время, остаются цена с кнопкой.
-            // Пять строк + четыре зазора по 8dp + поля 24dp давали ~154dp, то есть перебор.
-            // Поймано в тёмной теме на эмуляторе; тесты и компилятор молчат — обрезанный текст
-            // в дереве элементов присутствует, он просто не на экране.
+            // В базовой карточке высотой 152dp зазор sm обрезал маршрут и время на эмуляторе.
+            // Зазор xs сохраняет их, а строка условия посадки получает дополнительную высоту.
             modifier = Modifier.fillMaxSize().padding(horizontal = CanonSpace.lg, vertical = CanonSpace.md),
             verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)
         ) {
@@ -729,11 +727,14 @@ internal fun NearbyRideCard(dto: com.yuldash.app.data.RideDto, soonest: Boolean,
                 Spacer(Modifier.width(8.dp))
                 Text(dto.driverName.ifBlank { appText("Водитель", "Йөрөтөүсе") }, style = CanonCaption, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (dto.driverOnline) { Spacer(Modifier.width(4.dp)); OnlineBadge() }
-                if (dto.driverIsWoman) { Spacer(Modifier.width(4.dp)); WomanDriverBadge() }
+                if (dto.driverIsWoman && !dto.womenOnly) { Spacer(Modifier.width(4.dp)); WomanDriverBadge() }
                 Spacer(Modifier.weight(1f))
                 Icon(Icons.Default.Star, contentDescription = null, tint = CanonStar, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(if (dto.driverRating > 0.0) dto.driverRating.toString() else appText("Нет оценок", "Баһалар юҡ"), style = CanonCaption)
+            }
+            if (dto.womenOnly) {
+                WomanDriverBadge(womenOnly = true)
             }
             // F8: стаж/поездки водителя — в гибкой зоне (weight), высоту карточки не увеличивает.
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
@@ -2832,10 +2833,9 @@ internal fun OnlineBadge() {
     }
 }
 
-/** Бейдж «Водитель-женщина» — деликатный сигнал для пассажирок (F9, строго opt-in).
- *  Показываем ТОЛЬКО когда сама водитель указала пол «женщина». Мужской пол не выпячиваем. */
+/** Условие посадки или отметка подтверждённой женщины за рулём. */
 @Composable
-internal fun WomanDriverBadge() {
+internal fun WomanDriverBadge(womenOnly: Boolean = false) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -2844,7 +2844,12 @@ internal fun WomanDriverBadge() {
     ) {
         Icon(Icons.Default.Woman, contentDescription = null, tint = CanonWoman, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(4.dp))
-        Text(appText("За рулём женщина", "Рулдә ҡатын-ҡыҙ"), color = CanonWoman, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        val label = if (womenOnly) {
+            appText("Только женщины", "Тик ҡатын-ҡыҙ")
+        } else {
+            appText("За рулём женщина", "Рулдә ҡатын-ҡыҙ")
+        }
+        Text(label, color = CanonWoman, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }
 
