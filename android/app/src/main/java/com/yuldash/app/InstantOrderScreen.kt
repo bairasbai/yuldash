@@ -5292,14 +5292,14 @@ internal fun InstantDriverOnlineController(
     val offerEndedMsg = appText("Предложение больше недоступно", "Тәҡдим бүтән ғәмәлдә түгел")
     val acceptNetMsg = appText("Не удалось взять заказ. Проверь связь и попробуй снова.", "Заказды алып булманы. Бәйләнеште тикшереп ҡабатла.")
 
-    // Дублируем сервис линии в фоне. Читаем текущий фикс на каждом тике,
-    // даже если карта показывает сохранённую точку или меняется только компас.
+    // Системный GPS-кэш может пережить выход. Отправляем только замеры текущего цикла.
     LaunchedEffect(online, offerSession) {
         if (!online) return@LaunchedEffect
+        val presenceSince = SystemClock.elapsedRealtimeNanos()
         while (isActive && ApiClient.isCurrentSession(offerSession)) {
             val fix = locationFix
-            if (fix != null && ctx.canSendTaxiPresence(fix.measuredNanos)) {
-                val result = ApiClient.instantPresence(fix.point.latitude, fix.point.longitude) {
+            if (fix != null && fix.measuredNanos >= presenceSince && ctx.canSendTaxiPresence(fix.measuredNanos)) {
+                val result = ApiClient.instantPresence(fix.point.latitude, fix.point.longitude, offerSession) {
                     ApiClient.isCurrentSession(offerSession) && ctx.canSendTaxiPresence(fix.measuredNanos)
                 }
                 if (!isActive || !ApiClient.isCurrentSession(offerSession)) return@LaunchedEffect
