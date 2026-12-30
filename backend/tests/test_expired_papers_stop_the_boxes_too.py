@@ -19,15 +19,15 @@
 А про таксиста мы знаем точно: срок кончился, дату он вписал сам. Закрывать на это глаза,
 пока он возит чужие вещи, нельзя.
 """
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlmodel import Session, select
 
 from app.config import settings
 from app.db import engine
-from app.models import TaxiApplication, TaxiApplicationStatus, UserRole
-from app.timeutil import utcnow
+from app.models import TaxiApplication, TaxiApplicationStatus
+from app.timeutil import local_date, utcnow
 
 
 @pytest.fixture(autouse=True)
@@ -41,16 +41,20 @@ def _modes_on():
 from test_courier_c4 import _make_courier, _order  # noqa: E402,F401 — общие помощники
 
 
-def _просрочить(user_id: int, дней_назад: int = 1):
-    """Одобренная заявка таксиста с истёкшим ОСАГО."""
+def _set_osago_until(user_id: int, until: date):
+    """Одобренная заявка таксиста с заданным сроком ОСАГО."""
     with Session(engine) as s:
         app = s.exec(select(TaxiApplication).where(TaxiApplication.user_id == user_id)).first()
         if app is None:
             app = TaxiApplication(user_id=user_id, status=TaxiApplicationStatus.approved)
         app.status = TaxiApplicationStatus.approved
-        app.osago_until = (utcnow() - timedelta(days=дней_назад)).date()
+        app.osago_until = until
         s.add(app)
         s.commit()
+
+
+def _просрочить(user_id: int):
+    _set_osago_until(user_id, local_date(utcnow()) - timedelta(days=1))
 
 
 # ==================== 1. Дыра закрыта ====================
@@ -94,8 +98,8 @@ def test_a_plain_courier_is_not_asked_for_papers_he_never_gave(client, user_fact
     sender = user_factory("ОтправительПростой")
     pid = _order(client, sender).json()["id"]
 
-    with Session(engine) as s:      # заявки в такси у него нет вовсе
-        s.exec(select(TaxiApplication).where(TaxiApplication.user_id == courier["id"])).all()
+    with Session(engine) as s:
+        assert s.exec(select(TaxiApplication).where(TaxiApplication.user_id == courier["id"])).first() is None
 
     r = client.post(f"/parcels/{pid}/accept", headers=courier["auth"])
     assert r.status_code == 200, f"курьеру закрыли доставку за документы, которых не просили: {r.text}"
@@ -105,18 +109,14 @@ def test_valid_papers_do_not_block_anything(client, user_factory):
     """Документы в порядке — доставка открыта. Гейт не должен ловить здоровых."""
     courier = _make_courier(client, user_factory, name="ДокументыВПорядке")
     sender = user_factory("ОтправительПорядок")
-    pid = _order(client, sender).json()["id"]
+    order = _order(client, sender)
+    assert order.status_code == 200, order.text
+    pid = order.json()["id"]
 
-    with Session(engine) as s:
-        app = s.exec(select(TaxiApplication).where(
-            TaxiApplication.user_id == courier["id"])).first()
-        if app is not None:
-            app.status = TaxiApplicationStatus.approved
-            app.osago_until = (utcnow() + timedelta(days=180)).date()
-            s.add(app)
-            s.commit()
+    _set_osago_until(courier["id"], local_date(utcnow()) + timedelta(days=180))
 
-    assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
+    response = client.post(f"/parcels/{pid}/accept", headers=courier["auth"])
+    assert response.status_code == 200, response.text
 
 
 def test_the_parcel_already_in_the_car_is_still_delivered(client, user_factory):
