@@ -222,13 +222,18 @@ export function rejectReport(reportId: number, resolution?: string): Promise<Adm
 export function qualityPause(
   userId: number,
   hours: number
-): Promise<{ ok: boolean; taxi_paused_until: string; reason: string }> {
+): Promise<{ ok: boolean; taxi_paused_until: string | null; reason: string | null }> {
   return apiPost(`/admin/quality/${userId}/pause`, { hours });
 }
 
-/** POST /admin/quality/{id}/unpause — снять паузу такси. */
-export function qualityUnpause(userId: number): Promise<{ ok: boolean }> {
-  return apiPost(`/admin/quality/${userId}/unpause`);
+/** POST /admin/quality/{id}/unpause — снять ручную паузу и получить остаток ограничений. */
+export async function qualityUnpause(userId: number): Promise<{ ok: true; taxi_paused_until: string | null }> {
+  const result = await apiPost<{ ok?: unknown; taxi_paused_until?: unknown } | null>(`/admin/quality/${userId}/unpause`);
+  const deadline = result?.taxi_paused_until;
+  if (result?.ok !== true || (deadline !== null && (typeof deadline !== "string" || !deadline.trim()))) {
+    throw new TypeError("Invalid manual taxi pause release");
+  }
+  return { ok: true, taxi_paused_until: deadline };
 }
 
 // ----------------------------- 6. Заявки на оплату (СБП «на доверии») -----------------------------

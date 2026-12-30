@@ -1189,6 +1189,12 @@ internal fun AdminReportsScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     val loadErr = appText("Не удалось загрузить. Проверь интернет.", "Йөкләп булманы. Интернетты тикшер.")
     val doneMsg = appText("Готово", "Әҙер")
+    val pauseSet = appText("Ручная пауза установлена. Попутка работает.", "Ҡулдан пауза ҡуйылды. Юлдаш эшләй.")
+    val pauseCleared = appText("Ручная пауза снята.", "Ҡулдан ҡуйылған пауза алынды.")
+    val pauseRemains = appText(
+        "Ручная пауза снята. Другие ограничения ещё действуют.",
+        "Ҡулдан ҡуйылған пауза алынды. Башҡа сикләүҙәр әле ғәмәлдә.",
+    )
     val actionErr = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
     // error отделяет «сеть упала» от «жалоб нет» — иначе сбой выглядит как «всё хорошо».
     fun reload() {
@@ -1203,9 +1209,9 @@ internal fun AdminReportsScreen(onBack: () -> Unit) {
             screenTrace { "экран Жалобы: стейт записан, loading=false (поток ${Thread.currentThread().name})" }
         }
     }
-    fun act(block: suspend () -> Result<Unit>) {
+    fun <T> act(message: (T) -> String = { doneMsg }, block: suspend () -> Result<T>) {
         scope.launch {
-            block().onSuccess { Toast.makeText(ctx, doneMsg, Toast.LENGTH_SHORT).show(); reload() }
+            block().onSuccess { result -> Toast.makeText(ctx, message(result), Toast.LENGTH_SHORT).show(); reload() }
                 .onFailure { Toast.makeText(ctx, serverSaid(it, actionErr), Toast.LENGTH_LONG).show() }
         }
     }
@@ -1219,8 +1225,12 @@ internal fun AdminReportsScreen(onBack: () -> Unit) {
             modifier = Modifier.padding(padding),
             onResolve = { r, keepPause -> act { ApiClient.adminResolveReport(r.id, resolution = "", keepPause = keepPause) } },
             onReject = { r -> act { ApiClient.adminRejectReport(r.id) } },
-            onPause = { userId -> act { ApiClient.adminQualityPause(userId, hours = 72) } },
-            onUnpause = { userId -> act { ApiClient.adminQualityUnpause(userId) } },
+            onPause = { userId -> act({ pauseSet }) { ApiClient.adminQualityPause(userId, hours = 72) } },
+            onUnpause = { userId ->
+                act({ remains: Boolean -> if (remains) pauseRemains else pauseCleared }) {
+                    ApiClient.adminQualityUnpause(userId)
+                }
+            },
         )
     }
 }
@@ -1308,7 +1318,7 @@ internal fun AdminReportsContent(
                                     Text(appText("⏸ Пауза такси 72ч", "⏸ Такси паузаһы 72сәғ"), color = CanonWarn, fontSize = 12.sp)
                                 }
                                 TextButton(onClick = { onUnpause(r.targetUserId) }, modifier = Modifier.weight(1f)) {
-                                    Text(appText("▶ Снять паузу", "▶ Паузаны алыу"), color = CanonGreen2, fontSize = 12.sp)
+                                    Text(appText("▶ Снять ручную паузу", "▶ Ҡулдан ҡуйылған паузаны алыу"), color = CanonGreen2, fontSize = 12.sp)
                                 }
                             }
                         }

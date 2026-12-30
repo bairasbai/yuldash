@@ -1603,9 +1603,16 @@ object ApiClient {
     suspend fun adminQualityPause(userId: Int, hours: Int): Result<Unit> =
         call("POST", "/admin/quality/$userId/pause", JSONObject().put("hours", hours), auth = true).map { }
 
-    /** Админ: снять паузу такси (разбор закончен / поставлено ошибочно). */
-    suspend fun adminQualityUnpause(userId: Int): Result<Unit> =
-        call("POST", "/admin/quality/$userId/unpause", JSONObject(), auth = true).map { }
+    /** Снять ручную паузу. Ответ сообщает, остались ли активные ограничения такси. */
+    suspend fun adminQualityUnpause(userId: Int): Result<Boolean> =
+        call("POST", "/admin/quality/$userId/unpause", JSONObject(), auth = true).mapCatching { body ->
+            check(body.opt("ok") == true && body.has("taxi_paused_until")) { "Unconfirmed manual taxi pause release" }
+            when (val deadline = body.opt("taxi_paused_until")) {
+                JSONObject.NULL -> false
+                is String -> deadline.isNotBlank().also { check(it) { "Invalid taxi pause deadline" } }
+                else -> error("Missing taxi pause deadline")
+            }
+        }
 
     /** Админ создаёт заявку ЗА пользователя по телефону (после звонка «перезвоните мне»). */
     suspend fun adminRequestForPhone(phone: String, name: String, fromCity: String, toCity: String, seats: Int, comment: String): Result<Unit> =

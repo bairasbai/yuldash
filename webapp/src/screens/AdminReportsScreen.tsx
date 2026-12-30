@@ -193,11 +193,13 @@ function ReportCard({ report, onDecision, isCurrent }: {
       if (on) {
         await qualityPause(report.target_user_id, 72);
         if (!isCurrent()) return;
-        setPauseMsg(appText("Такси на паузе 72 ч (попутка работает).", "Такси 72 сәғ паузала (юлдаш эшләй).")); // DRAFT
+        setPauseMsg(appText("Ручная пауза установлена. Попутка работает.", "Ҡулдан пауза ҡуйылды. Юлдаш эшләй.")); // DRAFT
       } else {
-        await qualityUnpause(report.target_user_id);
+        const remaining = await qualityUnpause(report.target_user_id);
         if (!isCurrent()) return;
-        setPauseMsg(appText("Пауза снята.", "Пауза алынды.")); // DRAFT
+        setPauseMsg(remaining.taxi_paused_until
+          ? appText("Ручная пауза снята. Другие ограничения ещё действуют.", "Ҡулдан ҡуйылған пауза алынды. Башҡа сикләүҙәр әле ғәмәлдә.") // DRAFT
+          : appText("Ручная пауза снята.", "Ҡулдан ҡуйылған пауза алынды.")); // DRAFT
       }
     } catch (e) {
       if (!isCurrent()) return;
@@ -269,7 +271,7 @@ function ReportCard({ report, onDecision, isCurrent }: {
             {busy === "pause" ? appText("…", "…") : appText("⏸ Пауза такси 72ч", "⏸ Такси паузаһы 72сәғ")}
           </button>
           <button type="button" className="abtn abtn--text abtn--small" onClick={() => pause(false)} disabled={busy !== null}>
-            {busy === "unpause" ? appText("…", "…") : appText("▶ Снять паузу", "▶ Паузаны алыу")}
+            {busy === "unpause" ? appText("…", "…") : appText("▶ Снять ручную паузу", "▶ Ҡулдан ҡуйылған паузаны алыу")}
           </button>
         </div>
       )}
