@@ -5,9 +5,13 @@ import { wheelchairUnavailableText } from "../utils/requestWheelchair";
 export default function RequestWheelchairNotice({ showHelp = true }: { showHelp?: boolean }) {
   const { appText } = useLang();
   return (
-    <p className="field__hint" role="status">
-      {appText(...wheelchairUnavailableText)}.
-      {showHelp && <>{" "}<Link to="/help">{appText("Помощь", "Ярҙәм")}</Link></>}
-    </p>
+    <div>
+      <p className="field__hint" role="status">{appText(...wheelchairUnavailableText)}.</p>
+      {showHelp && (
+        <Link to="/help" className="btn-ghost request-wheelchair-help">
+          {appText("Помощь", "Ярҙәм")}
+        </Link>
+      )}
+    </div>
   );
 }

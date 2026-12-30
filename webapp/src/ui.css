@@ -3344,6 +3344,13 @@ button.list-row:active {
   line-height: 1.4;
 }
 
+.request-wheelchair-help {
+  display: inline-flex;
+  min-width: 48px;
+  align-items: center;
+  justify-content: center;
+}
+
 /* Кнопка-иконка (удалить в строке списка) */
 .icon-btn {
   flex: none;
