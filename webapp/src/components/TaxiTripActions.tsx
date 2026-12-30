@@ -1063,7 +1063,7 @@ export default function TaxiTripActions({
 
       {!boardingBlocked && <ChangeDestination key={"to" + routeKey} order={order} onDone={onChanged} />}
       {!boardingBlocked && <Stops key={"stops" + routeKey} order={order} onDone={onChanged} />}
-      <PayMethod order={order} onDone={onChanged} />
+      {!boardingBlocked && <PayMethod order={order} onDone={onChanged} />}
       {onboard && <RoadsideButton orderId={order.id} />}
     </div>
   );

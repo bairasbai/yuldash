@@ -21,10 +21,12 @@ const labels = {
   ru: {
     open: "Посадка отмечена ошибочно", pending: "Разбор посадки открыт · №45", expand: "Развернуть панель",
     finish: "Завершить поездку", route: "Изменить адрес", standing: "Стоим на остановке", sos: "Экстренная помощь",
+    payment: /^Расчёт:/, paymentPicker: "Чем рассчитаемся",
   },
   ba: {
     open: "Ултырыу яңылыш билдәләнгән", pending: "Ултырыу буйынса бәхәс асылды · №45", expand: "Панелде йәйеү",
     finish: "Сәфәрҙе тамамлау", route: "Адрес үҙгәртергә", standing: "Туҡталышта торабыҙ", sos: "Ашығыс ярҙам",
+    payment: /^Түләү:/, paymentPicker: "Нимә менән түләйбеҙ",
   },
 };
 const profileReads = {
@@ -107,6 +109,12 @@ async function run(browser, origin, role, lang, theme) {
     const grip = page.getByRole("button", { name: copy.expand, exact: true });
     await grip.press("Enter");
     const report = page.getByRole("button", { name: copy.open, exact: true });
+    const payment = page.getByRole("button", { name: copy.payment });
+    const paymentPicker = page.getByText(copy.paymentPicker, { exact: true });
+    if (!driver) {
+      await payment.click();
+      await paymentPicker.waitFor();
+    }
     await report.click();
     const pending = page.getByRole("status").filter({ hasText: copy.pending });
     await pending.getByText(copy.pending, { exact: true }).scrollIntoViewIfNeeded();
@@ -116,6 +124,8 @@ async function run(browser, origin, role, lang, theme) {
     if (driver) assert.equal(await page.getByRole("button", { name: copy.finish, exact: true }).isDisabled(), true);
     assert.equal(await page.getByRole("button", { name: copy.route, exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: copy.standing, exact: true }).count(), 0);
+    assert.equal(await payment.count(), 0);
+    assert.equal(await paymentPicker.count(), 0);
     assert.equal(await page.locator(".wait-counter").count(), 0);
     assert.equal(await report.count(), 0);
     await page.getByRole("button", { name: copy.sos, exact: true }).click({ trial: true });
