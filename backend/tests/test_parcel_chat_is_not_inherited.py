@@ -109,8 +109,9 @@ def test_courier_after_admin_release_also_starts_clean(client, user_factory):
     first = _make_courier(client, user_factory, name="ЧатКурьер3")
     sender = user_factory(name="ЧатОтпр2")
     pid = _order(client, sender)["id"]
-    client.post(f"/parcels/{pid}/accept", headers=first["auth"])
+    assert client.post(f"/parcels/{pid}/accept", headers=first["auth"]).status_code == 200
     _say(client, sender, pid, SECRET)
+    assert _texts(client, first, pid) == [SECRET]
     assert client.post(f"/admin/parcels/{pid}/release-courier", headers=admin["auth"],
                        json={"reason": "курьер не отвечает"}).status_code == 200
 
@@ -126,10 +127,11 @@ def test_single_courier_sees_the_whole_delivery(client, user_factory):
     sender = user_factory(name="ЧатОтпр3")
     order = _order(client, sender)
     pid, code = order["id"], order["confirm_code"]
-    client.post(f"/parcels/{pid}/accept", headers=courier["auth"])
+    assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
     _say(client, sender, pid, "Домофон не работает, позвоните")
     _say(client, courier, pid, "Хорошо")
-    client.post(f"/parcels/{pid}/status", headers=courier["auth"], json={"status": "in_transit"})
+    assert client.post(f"/parcels/{pid}/status", headers=courier["auth"],
+                       json={"status": "in_transit"}).status_code == 200
     _say(client, courier, pid, "Подъезжаю")
     assert client.post(f"/parcels/{pid}/status", headers=courier["auth"],
                        json={"status": "delivered", "code": code}).status_code == 200
@@ -142,7 +144,7 @@ def test_outsider_still_has_no_access(client, user_factory):
     sender = user_factory(name="ЧатОтпр4")
     stranger = user_factory(name="ЧатЧужой")
     pid = _order(client, sender)["id"]
-    client.post(f"/parcels/{pid}/accept", headers=courier["auth"])
+    assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
     _say(client, sender, pid, "секрет")
     assert client.get(f"/parcels/{pid}/messages", headers=stranger["auth"]).status_code == 403
     with Session(engine) as s:                      # заявка цела, дело не в удалении

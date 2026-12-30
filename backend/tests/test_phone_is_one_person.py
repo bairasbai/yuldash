@@ -22,7 +22,9 @@
 """
 from __future__ import annotations
 
+import ast
 import itertools
+from pathlib import Path
 
 import pytest
 from sqlmodel import Session
@@ -85,6 +87,11 @@ def test_телеграм_заглушка_и_пустое_остаются_ка
     assert normalize_phone(None) == ""
 
 
+@pytest.mark.parametrize("raw", [" \t\n", "\u00a0\u202f"], ids=["ascii", "unicode"])
+def test_пробельный_номер_становится_пустым(raw):
+    assert normalize_phone(raw) == ""
+
+
 # ---------- поиск человека ----------
 
 def test_человек_находится_по_любому_написанию(db, phones):
@@ -127,6 +134,50 @@ def test_пустой_номер_никого_не_находит(db, phones):
 
 # ---------- обе двери к полю `User.phone` ----------
 
+def _is_user_phone(node):
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "phone"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "User"
+    )
+
+
+def _raw_phone_lookup_lines(source):
+    lines = set()
+    for node in ast.walk(ast.parse(source)):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"where", "filter"}
+        ):
+            continue
+
+        for predicate in node.args:
+            for comparison in ast.walk(predicate):
+                if not isinstance(comparison, ast.Compare):
+                    continue
+                operands = [comparison.left, *comparison.comparators]
+                for left, operator, right in zip(operands, comparison.ops, operands[1:]):
+                    if isinstance(operator, ast.Eq) and (_is_user_phone(left) or _is_user_phone(right)):
+                        lines.add(comparison.lineno)
+    return sorted(lines)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_lines"),
+    [
+        ("select(User).where(\n    User.phone == value\n)", [2]),
+        ("sa.select(User).filter(value == User.phone)", [1]),
+        ("stmt = select(User)\nstmt.where(User.phone == value)", [2]),
+        ('doc = "select(User).where(User.phone == value)"', []),
+        ("select(User).where(User.id == value)", []),
+    ],
+)
+def test_phone_lookup_guard_checks_query_structure(source, expected_lines):
+    assert _raw_phone_lookup_lines(source) == expected_lines
+
+
 def test_поиск_по_телефону_идёт_через_одну_дверь():
     """Дверей к `User.phone` две: вход по коду и «поделился номером» из Telegram. Первую я
     починил, вторая осталась бы со старым сравнением — и правило держалось бы наполовину.
@@ -135,10 +186,7 @@ def test_поиск_по_телефону_идёт_через_одну_двер�
     (`services.find_user_by_phone`). Всё остальное обязано звать её — иначе сравнение снова
     поедет по написанию номера.
     """
-    import pathlib
-    import re
-
-    app_dir = pathlib.Path(__file__).resolve().parents[1] / "app"
+    app_dir = Path(__file__).resolve().parents[1] / "app"
     # Где сравнение по сырому полю оправдано, с причиной:
     allowed = {
         # сама дверь: она и перебирает написания
@@ -146,19 +194,17 @@ def test_поиск_по_телефону_идёт_через_одну_двер�
         # приглашение по номеру и владелец промокода ищут ЧУЖОЙ номер, введённый вручную;
         # переводить их на дверь надо отдельной задачей — она чинит строку в базе, а это
         # побочный эффект, которого поиск «есть ли такой человек» не ждёт.
-        "promo.py",
-        "requests.py",
+        "routers/promo.py",
+        "routers/requests.py",
     }
     hits = []
     for path in sorted(app_dir.rglob("*.py")):
-        if path.name in allowed:
-            continue
-        src = path.read_text(encoding="utf-8")
-        for num, line in enumerate(src.splitlines(), 1):
-            # `select(` на той же строке — чтобы не ловить упоминания в комментариях и
-            # docstring'ах: настоящая дверь всегда выглядит как select(User).where(User.phone == …).
-            if "select(" in line and re.search(r"User\.phone\s*==", line):
-                hits.append(f"{path.relative_to(app_dir.parent).as_posix()}:{num}  {line.strip()[:90]}")
+        relative = path.relative_to(app_dir).as_posix()
+        if relative not in allowed:
+            hits.extend(
+                f"app/{relative}:{lineno}"
+                for lineno in _raw_phone_lookup_lines(path.read_text(encoding="utf-8"))
+            )
     assert not hits, (
         "поиск человека по телефону мимо find_user_by_phone() — %d шт. "
         "Разные написания одного номера снова дадут разные аккаунты:\n%s"

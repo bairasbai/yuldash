@@ -152,3 +152,18 @@ def test_offer_card_has_no_rating_before_the_first_ride(client, user_factory):
         rating, trips = isv.passenger_stats(s, pax["id"])
     assert rating is None
     assert trips == 0
+
+
+def test_offer_card_ignores_driver_only_history(client, user_factory):
+    driver = user_factory("OnlyDriverHistory", role=UserRole.driver)
+    taxi_passenger = user_factory("OnlyDriverTaxiPassenger")
+    pooling_passenger = user_factory("OnlyDriverPoolingPassenger")
+    with Session(engine) as session:
+        _rate_as_driver(session, driver_id=driver["id"], passenger_id=taxi_passenger["id"], stars=2)
+        _rate_as_pooling_driver(
+            session, driver_id=driver["id"], passenger_id=pooling_passenger["id"], stars=3,
+        )
+        rating, trips = isv.passenger_stats(session, driver["id"])
+
+    assert rating is None
+    assert trips == 0

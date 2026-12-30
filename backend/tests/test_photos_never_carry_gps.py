@@ -15,17 +15,23 @@
 """
 from __future__ import annotations
 
+import ast
+import base64
 import io
-import pathlib
-import re
+from pathlib import Path
 
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import Response
+from fastapi.testclient import TestClient
 
+from app.config import settings
 from app.imagemeta import strip_image_metadata
+from app.services import read_upload
 
 
-def _jpeg_with_gps() -> bytes:
-    """JPEG с координатами съёмки в EXIF — ровно то, что кладёт телефон.
+def _image_with_gps(image_format="JPEG") -> bytes:
+    """Синтетическая фотография с GPS в EXIF.
 
     Собираем через Pillow (он уже есть в проекте): пишем GPS IFD и сохраняем.
     Сам `strip_image_metadata` намеренно написан БЕЗ Pillow — он режет сегменты руками,
@@ -40,7 +46,7 @@ def _jpeg_with_gps() -> bytes:
     }
     exif[0x8825] = gps                               # GPSInfo IFD
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", exif=exif.tobytes())
+    img.save(buf, format=image_format, exif=exif.tobytes())
     return buf.getvalue()
 
 
@@ -52,7 +58,7 @@ def _has_gps(data: bytes) -> bool:
 
 
 def test_координаты_съёмки_из_фото_вырезаются():
-    data = _jpeg_with_gps()
+    data = _image_with_gps()
     assert _has_gps(data), "тест собрал фото БЕЗ GPS — проверять было бы нечего"
     cleaned = strip_image_metadata(data, "jpg")
     assert not _has_gps(cleaned), (
@@ -65,53 +71,105 @@ def test_чистка_не_портит_саму_картинку():
     размер. Иначе «защита приватности» превратилась бы в порчу того, что человек прислал."""
     from PIL import Image
 
-    cleaned = strip_image_metadata(_jpeg_with_gps(), "jpg")
+    cleaned = strip_image_metadata(_image_with_gps(), "jpg")
     with Image.open(io.BytesIO(cleaned)) as im:
         assert im.size == (8, 8), "чистка изменила изображение, а должна была тронуть только метаданные"
 
 
-def test_обработчик_загрузки_реально_зовёт_чистку():
-    """Сквозная проверка проводки, а не только самой чистки.
+@pytest.fixture
+def image_upload_client():
+    app = FastAPI()
 
-    Нашёл на себе: сломал вызов `strip_image_metadata` ВНУТРИ обработчика загрузки — и оба
-    прежних теста остались зелёными. Один проверял функцию напрямую, второй — что флаг
-    проставлен в ручках. А между ними, в самом обработчике, дыра никем не закрывалась.
-    """
-    from app.config import settings
-    from app.services import decode_upload_b64
-    import base64
+    @app.post("/photo")
+    async def upload_photo(request: Request):
+        data, ext = await read_upload(request, settings.image_ext_set, "jpg", "фото", sniff_image=True)
+        media_type = "image/jpeg" if ext == "jpg" else f"image/{ext}"
+        return Response(data, media_type=media_type)
 
-    raw = base64.b64encode(_jpeg_with_gps()).decode()
-    data, ext = decode_upload_b64(raw, settings.image_ext_set, "jpg", "фото", sniff_image=True)
-    assert ext == "jpg"
-    assert not _has_gps(data), (
-        "обработчик загрузки вернул фото с координатами — значит чистку он не позвал"
-    )
+    with TestClient(app) as client:
+        yield client
+
+
+@pytest.mark.parametrize(("image_format", "media_type"), [
+    ("JPEG", "image/jpeg"),
+    ("PNG", "image/png"),
+    ("WEBP", "image/webp"),
+])
+@pytest.mark.parametrize("transport", ["multipart", "json", "data-uri"])
+def test_загрузка_фото_удаляет_gps(image_upload_client, image_format, media_type, transport):
+    from PIL import Image
+
+    photo = _image_with_gps(image_format)
+    # Маленький снимок: пережатие пропускается, удаление GPS проверяется отдельно.
+    assert _has_gps(photo), "в исходном синтетическом фото должны быть геометки"
+    if transport == "multipart":
+        response = image_upload_client.post("/photo", files={"file": ("photo.jpg", photo, media_type)})
+    else:
+        encoded = base64.b64encode(photo).decode("ascii")
+        if transport == "data-uri":
+            encoded = f"data:{media_type};base64,{encoded}"
+        response = image_upload_client.post("/photo", json={"photo_b64": encoded, "ext": "jpg"})
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == media_type
+    assert not _has_gps(response.content)
+    with Image.open(io.BytesIO(response.content)) as image:
+        image.load()
+        assert image.format == image_format
+        assert image.size == (8, 8)
+
+
+def _argument(call, position, name):
+    if position < len(call.args):
+        return call.args[position]
+    return next((keyword.value for keyword in call.keywords if keyword.arg == name), None)
+
+
+def _image_uploads_without_sniffing(source):
+    for call in ast.walk(ast.parse(source)):
+        if not isinstance(call, ast.Call):
+            continue
+        function = call.func
+        if isinstance(function, ast.Name):
+            name = function.id
+        elif isinstance(function, ast.Attribute):
+            name = function.attr
+        else:
+            continue
+        if name not in {"read_upload", "decode_upload_b64"}:
+            continue
+        allowed = _argument(call, 1, "allowed_ext")
+        if allowed is None or not any(
+            isinstance(part, ast.Attribute) and part.attr == "image_ext_set" for part in ast.walk(allowed)
+        ):
+            continue
+        sniff = _argument(call, 4, "sniff_image")
+        if not (isinstance(sniff, ast.Constant) and sniff.value is True):
+            yield call.lineno
+
+
+@pytest.mark.parametrize(("source", "expected"), [
+    ("read_upload(req, settings.image_ext_set, 'jpg', 'image')", [1]),
+    ("decode_upload_b64(raw, settings.image_ext_set, 'jpg', 'image', False)", [1]),
+    ("read_upload(req, allowed_ext=cfg().image_ext_set, default_ext='jpg', kind='image')", [1]),
+    ("read_upload(req, settings.image_ext_set, 'jpg', 'image', sniff_image = True)", []),
+    ("svc.read_upload(req, settings.image_ext_set, 'jpg', 'image', True)", []),
+    ("read_upload(req, settings.audio_ext_set, 'm4a', 'audio')", []),
+    ('doc = "read_upload(req, settings.image_ext_set)"', []),
+])
+def test_сторож_разбирает_вызовы_загрузки(source, expected):
+    assert list(_image_uploads_without_sniffing(source)) == expected
 
 
 def test_ни_одна_загрузка_картинки_не_идёт_мимо_чистки():
-    """Сторож на причину: чистка включается флагом, и флаг легко забыть.
-
-    Ищем вызовы `read_upload(...)` / `decode_upload_b64(...)`, где среди разрешённых
-    расширений картинки (`image_ext_set`), и требуем `sniff_image=True`. Аудио и документы
-    другого рода сюда не попадают — у них EXIF нет.
-    """
-    app_dir = pathlib.Path(__file__).resolve().parents[1] / "app"
-    call = re.compile(r"(read_upload|decode_upload_b64)\((?:[^()]|\([^()]*\))*\)", re.S)
+    """Все прямые вызовы общих загрузчиков изображений явно включают чистку."""
+    app_dir = Path(__file__).resolve().parents[1] / "app"
     bad = []
     for path in sorted(app_dir.rglob("*.py")):
-        if path.name == "services.py":
-            continue    # там сама реализация и внутренняя переброска флага
-        src = path.read_text(encoding="utf-8")
-        for m in call.finditer(src):
-            text = m.group(0)
-            if "image_ext_set" not in text:
-                continue
-            if "sniff_image=True" in text.replace(" ", ""):
-                continue
-            line = src[: m.start()].count("\n") + 1
-            bad.append(f"{path.relative_to(app_dir.parent).as_posix()}:{line}  {text[:90]}")
-    assert not bad, (
-        "загрузка картинки без sniff_image=True — %d шт. Координаты съёмки уедут вместе с фото:\n%s"
-        % (len(bad), "\n".join(bad))
-    )
+        if path == app_dir / "services.py":
+            continue  # реализация общего загрузчика и внутренняя передача флага
+        bad.extend(
+            f"{path.relative_to(app_dir.parent).as_posix()}:{line}"
+            for line in _image_uploads_without_sniffing(path.read_text(encoding="utf-8"))
+        )
+    assert not bad, "Загрузка изображения без sniff_image=True:\n" + "\n".join(bad)

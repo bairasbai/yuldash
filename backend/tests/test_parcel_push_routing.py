@@ -41,8 +41,10 @@ def pushes(monkeypatch):
 def _make_courier(client, user_factory, name):
     admin = user_factory(name=f"Админ{name}", role=UserRole.admin)
     c = user_factory(name=name)
-    aid = client.post("/courier/apply", headers=c["auth"],
-                      json={"transport": "car", "selfie_url": upload_doc(client, c["auth"])}).json()["id"]
+    application = client.post("/courier/apply", headers=c["auth"],
+                              json={"transport": "car", "selfie_url": upload_doc(client, c["auth"])})
+    assert application.status_code == 200, application.text
+    aid = application.json()["id"]
     assert client.post(f"/admin/courier-applications/{aid}/approve",
                        headers=admin["auth"]).status_code == 200
     assert client.post("/courier/online", headers=c["auth"],
@@ -62,15 +64,14 @@ def _order(client, sender):
     return r.json()["id"]
 
 
-def _parcel_pushes(sent, user_id):
-    return [p for p in sent if p["user_id"] == user_id and p["data"]]
-
-
-def _assert_routes_to_parcel(push, parcel_id):
-    data = push["data"]
-    assert data, f"пуш без data не ведёт никуда: {push['title']}"
-    assert str(data.get("type", "")).startswith("parcel"), data
-    assert str(data.get("id")) == str(parcel_id), data
+def _assert_routes_to_parcel(sent, user_id, parcel_id, missing_message):
+    received = [push for push in sent if push["user_id"] == user_id]
+    assert received, missing_message
+    for push in received:
+        data = push["data"]
+        assert isinstance(data, dict) and data, f"пуш без data: {push['title']}"
+        assert str(data.get("type", "")).startswith("parcel"), data
+        assert str(data.get("id")) == str(parcel_id), data
 
 
 def test_full_parcel_lifecycle_pushes_carry_routing_data(client, user_factory, pushes):
@@ -81,25 +82,25 @@ def test_full_parcel_lifecycle_pushes_carry_routing_data(client, user_factory, p
 
     pushes.clear()
     assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
-    found = _parcel_pushes(pushes, sender["id"])
-    assert found, "«Курьер найден» обязан дойти до отправителя"
-    _assert_routes_to_parcel(found[-1], pid)
+    _assert_routes_to_parcel(
+        pushes, sender["id"], pid, "«Курьер найден» обязан дойти до отправителя",
+    )
 
     pushes.clear()
     assert client.post(f"/parcels/{pid}/status", headers=courier["auth"],
                        json={"status": "in_transit"}).status_code == 200
-    moved = _parcel_pushes(pushes, sender["id"])
-    assert moved, "«курьер забрал и повёз» раньше не сообщалось вообще"
-    _assert_routes_to_parcel(moved[-1], pid)
+    _assert_routes_to_parcel(
+        pushes, sender["id"], pid, "«курьер забрал и повёз» раньше не сообщалось вообще",
+    )
 
     with Session(engine) as s:
         code = s.get(ParcelDelivery, pid).confirm_code
     pushes.clear()
     assert client.post(f"/parcels/{pid}/status", headers=courier["auth"],
                        json={"status": "delivered", "code": code}).status_code == 200
-    done = _parcel_pushes(pushes, sender["id"])
-    assert done, "«доставлено» обязано дойти до отправителя"
-    _assert_routes_to_parcel(done[-1], pid)
+    _assert_routes_to_parcel(
+        pushes, sender["id"], pid, "«доставлено» обязано дойти до отправителя",
+    )
 
 
 def test_release_and_cancel_pushes_carry_routing_data(client, user_factory, pushes):
@@ -112,17 +113,17 @@ def test_release_and_cancel_pushes_carry_routing_data(client, user_factory, push
     pushes.clear()
     assert client.post(f"/parcels/{pid}/release", headers=courier["auth"],
                        json={"reason": "Сломалась машина"}).status_code == 200
-    released = _parcel_pushes(pushes, sender["id"])
-    assert released, "отправителю обязаны сказать, что курьер снялся"
-    _assert_routes_to_parcel(released[-1], pid)
+    _assert_routes_to_parcel(
+        pushes, sender["id"], pid, "отправителю обязаны сказать, что курьер снялся",
+    )
 
     pid2 = _order(client, sender)
     assert client.post(f"/parcels/{pid2}/accept", headers=courier["auth"]).status_code == 200
     pushes.clear()
     assert client.post(f"/parcels/{pid2}/cancel", headers=sender["auth"]).status_code == 200
-    cancelled = _parcel_pushes(pushes, courier["id"])
-    assert cancelled, "курьеру обязаны сказать об отмене — он уже выехал"
-    _assert_routes_to_parcel(cancelled[-1], pid2)
+    _assert_routes_to_parcel(
+        pushes, courier["id"], pid2, "курьеру обязаны сказать об отмене — он уже выехал",
+    )
 
 
 def test_return_pushes_carry_routing_data(client, user_factory, pushes):
@@ -135,15 +136,15 @@ def test_return_pushes_carry_routing_data(client, user_factory, pushes):
     pushes.clear()
     assert client.post(f"/parcels/{pid}/return-start", headers=courier["auth"],
                        json={"reason": "Получателя нет дома"}).status_code == 200
-    back = _parcel_pushes(pushes, sender["id"])
-    assert back
-    _assert_routes_to_parcel(back[-1], pid)
+    _assert_routes_to_parcel(
+        pushes, sender["id"], pid, "отправитель должен узнать, что посылку возвращают",
+    )
 
     pushes.clear()
     assert client.post(f"/parcels/{pid}/return-done", headers=courier["auth"]).status_code == 200
-    returned = _parcel_pushes(pushes, sender["id"])
-    assert returned
-    _assert_routes_to_parcel(returned[-1], pid)
+    _assert_routes_to_parcel(
+        pushes, sender["id"], pid, "отправитель должен узнать о завершении возврата",
+    )
 
 
 def test_new_parcel_broadcast_routes_couriers_to_the_screen(client, user_factory, pushes):
@@ -153,9 +154,9 @@ def test_new_parcel_broadcast_routes_couriers_to_the_screen(client, user_factory
 
     pushes.clear()
     pid = _order(client, sender)
-    offered = _parcel_pushes(pushes, courier["id"])
-    assert offered, "курьер на линии должен узнать о новой заявке"
-    _assert_routes_to_parcel(offered[-1], pid)
+    _assert_routes_to_parcel(
+        pushes, courier["id"], pid, "курьер на линии должен узнать о новой заявке",
+    )
 
 
 def test_notification_feed_stays_bilingual(client, user_factory, pushes):

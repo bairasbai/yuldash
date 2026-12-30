@@ -144,13 +144,17 @@ def test_delivered_requires_pickup_first(client, user_factory):
     pid, code = order["id"], order["confirm_code"]
     assert client.post(f"/parcels/{pid}/accept", headers=courier["auth"]).status_code == 200
 
+    before = _parcel(pid)
+    commission = (before.commission_kop, before.commission_paid)
+    assert before.commission_paid is False
+
     r = client.post(f"/parcels/{pid}/status", headers=courier["auth"],
                     json={"status": "delivered", "code": code})
     assert r.status_code == 409, f"доставку закрыли, не забрав посылку: {r.text}"
     _bilingual(r)
     p = _parcel(pid)
     assert p.status == "accepted" and p.delivered_at is None
-    assert (p.commission_kop or 0) >= 0 and not p.commission_paid
+    assert (p.commission_kop, p.commission_paid) == commission
 
 
 def test_normal_delivery_still_works(client, user_factory):

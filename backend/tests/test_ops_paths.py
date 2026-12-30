@@ -25,7 +25,10 @@ from sqlmodel import Session
 from app import cleanup, digest, rate_reminder, taxi_worker
 from app.config import settings
 from app.db import engine
+from app.models import InstantOrder, UserRole
 from app.routers import health
+
+from test_rate_reminder_covers_all_three_services import _done_order
 
 
 # ---------- Пробы здоровья ----------
@@ -65,30 +68,30 @@ def test_проверка_базы_не_бросает_исключение(monk
 
 
 def test_redis_не_настроен_так_и_говорим(monkeypatch):
-    monkeypatch.setattr(settings, "redis_url", "", raising=False)
+    monkeypatch.setattr(settings, "redis_url", "")
     assert health._check_redis() == "off"
 
 
 def test_настроенный_но_мёртвый_redis_отмечается_как_сбой(monkeypatch):
-    monkeypatch.setattr(settings, "redis_url", "redis://127.0.0.1:1/0", raising=False)
+    monkeypatch.setattr(settings, "redis_url", "redis://127.0.0.1:1/0")
     # Порт 1 никто не слушает → ping не пройдёт. Проба обязана сказать «fail», а не упасть.
     assert health._check_redis() == "fail"
 
 
 def test_ключ_firebase_не_задан(monkeypatch):
-    monkeypatch.setattr(settings, "firebase_credentials", "", raising=False)
+    monkeypatch.setattr(settings, "firebase_credentials", "")
     assert health._check_fcm() == "not"
 
 
 def test_путь_к_ключу_firebase_задан_но_файла_нет(monkeypatch):
-    monkeypatch.setattr(settings, "firebase_credentials", "/нет/такого/файла.json", raising=False)
+    monkeypatch.setattr(settings, "firebase_credentials", "/нет/такого/файла.json")
     assert health._check_fcm() == "not", "путь есть, а файла нет — пуши не поедут, это не «configured»"
 
 
 def test_ключ_firebase_на_месте(monkeypatch, tmp_path):
     key = tmp_path / "firebase.json"
     key.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(settings, "firebase_credentials", str(key), raising=False)
+    monkeypatch.setattr(settings, "firebase_credentials", str(key))
     assert health._check_fcm() == "configured"
 
 
@@ -103,14 +106,14 @@ def test_версия_и_минимальная_версия_отдаются(cl
 
 def test_воркер_такси_выключен_и_честно_об_этом_говорит(monkeypatch, capsys):
     monkeypatch.setattr(taxi_worker.sys, "argv", ["taxi_worker", "--dry-run"], raising=False)
-    monkeypatch.setattr(settings, "taxi_worker_enabled", False, raising=False)
+    monkeypatch.setattr(settings, "taxi_worker_enabled", False)
     taxi_worker.main()
     assert "выключен" in capsys.readouterr().out
 
 
 def test_воркер_такси_печатает_итог_по_каждому_виду_работы(monkeypatch, capsys, client):
     monkeypatch.setattr(taxi_worker.sys, "argv", ["taxi_worker", "--dry-run"], raising=False)
-    monkeypatch.setattr(settings, "taxi_worker_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "taxi_worker_enabled", True)
     taxi_worker.main()
     out = capsys.readouterr().out
     # Итог читает человек в логе таймера: непонятный вывод = задача, за которой не следят.
@@ -120,23 +123,37 @@ def test_воркер_такси_печатает_итог_по_каждому_�
 
 def test_напоминание_об_оценке_выключено(monkeypatch, capsys):
     monkeypatch.setattr(rate_reminder.sys, "argv", ["rate_reminder", "--dry-run"], raising=False)
-    monkeypatch.setattr(settings, "rate_reminder_enabled", False, raising=False)
+    monkeypatch.setattr(settings, "rate_reminder_enabled", False)
     rate_reminder.main()
     assert "выключено" in capsys.readouterr().out
 
 
 def test_напоминание_об_оценке_печатает_итог(monkeypatch, capsys, client):
     monkeypatch.setattr(rate_reminder.sys, "argv", ["rate_reminder", "--dry-run"], raising=False)
-    monkeypatch.setattr(settings, "rate_reminder_enabled", True, raising=False)
+    monkeypatch.setattr(settings, "rate_reminder_enabled", True)
     rate_reminder.main()
     assert "Итог" in capsys.readouterr().out
 
 
-def test_сухой_прогон_напоминаний_ничего_не_меняет(client):
-    with Session(engine) as s:
-        first = rate_reminder.rate_reminder_once(s, dry_run=True)
-        second = rate_reminder.rate_reminder_once(s, dry_run=True)
-    assert first == second, "сухой прогон не имеет права помечать поездки как «напомнили»"
+def test_сухой_прогон_напоминаний_ничего_не_меняет(client, user_factory, monkeypatch, capsys):
+    driver = user_factory("DryRunDriver", role=UserRole.driver)
+    passenger = user_factory("DryRunPassenger")
+    sent = []
+    monkeypatch.setattr(rate_reminder, "push_notification", lambda *args, **kwargs: sent.append(args))
+    monkeypatch.setattr(rate_reminder.sys, "argv", ["rate_reminder", "--dry-run"])
+    monkeypatch.setattr(settings, "rate_reminder_enabled", True)
+    now = rate_reminder.utcnow()
+    monkeypatch.setattr(rate_reminder, "utcnow", lambda: now)
+    with Session(engine) as session:
+        before = rate_reminder.rate_reminder_once(session, dry_run=True)
+        order_id = _done_order(session, driver["id"], passenger["id"]).id
+    rate_reminder.main()
+
+    assert f"=== Итог: напомнилось бы — {len(before) + 2} ===" in capsys.readouterr().out
+    assert sent == []
+    with Session(engine) as session:
+        order = session.get(InstantOrder, order_id)
+        assert order is not None and order.rate_reminded is False
 
 
 # ---------- Чистка старого ----------

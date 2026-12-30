@@ -110,10 +110,18 @@ def test_accessibility_is_free_forever_and_config_cannot_change_it(monkeypatch):
     assert cc.option_price_rub("seat_1_4") == 200
 
 
-def test_broken_config_value_does_not_break_the_order(monkeypatch):
-    """Кривое значение в .env не должно ронять заказ — падаем на цену по умолчанию."""
-    monkeypatch.setattr(settings, "option_prices_rub", {"seat_1_4": "дорого"})
-    assert cc.option_price_rub("seat_1_4") == 150
+@pytest.mark.parametrize(("configured", "expected"), [
+    ("дорого", 150),
+    (None, 150),
+    (-1, 0),
+    (0, 0),
+    (1, 1),
+    ("200", 200),
+])
+def test_configured_option_price_keeps_numeric_boundaries(monkeypatch, configured, expected):
+    monkeypatch.setattr(settings, "option_prices_rub", {"seat_1_4": configured})
+    assert cc.option_price_rub("seat_1_4") == expected
+    assert cc.options_fee_rub("seat_1_4") == expected
 
 
 # ============================ Цена до заказа ============================
@@ -194,10 +202,10 @@ def test_commission_is_not_taken_from_the_seat(client, user_factory, fake_redis)
 
     with Session(engine) as s:
         order = s.get(InstantOrder, oid)
-        debt = s.exec(select(CommissionDebt).where(
-            CommissionDebt.driver_id == d["id"]).order_by(CommissionDebt.id.desc())).first()
+        debt = s.exec(select(CommissionDebt).where(CommissionDebt.order_id == oid)).one()
         percent = debt_mod.driver_fee_percent(s, d["id"], order.created_at)
 
+    assert debt.driver_id == d["id"]
     ride_only_kop = (order.price_final - 150 - order.pickup_fee_kop // 100) * 100
     assert debt.amount_kop == debt_mod.fee_kop_for(ride_only_kop, percent)
     assert debt.amount_kop < debt_mod.fee_kop_for(order.price_final * 100, percent)

@@ -79,8 +79,8 @@ function publicBookingSelection(body: CreateBookingInput): PublicBookingSelectio
     traveler_count: travelerCount, baggage_seats: baggageSeats, expected_booking_mode: expectedMode } = body;
   const place = (value: unknown) => {
     if (typeof value !== "string" || value.length > 120 || !/\p{L}/u.test(value)) return false;
-    // Numbered settlement names are already checked against the public route before storage.
-    const name = boardingAssistance || travelerCount !== undefined ? value.replace(/(^| )\d{1,2}-(?:е|й|я|се|сы)(?= |$)/giu, "$1") : value;
+    // Only stops matching the published route in order are stored.
+    const name = value.replace(/(^| )\d{1,2}-(?:е|й|я|се|сы)(?= |$)/giu, "$1");
     return /^[\p{L} .()\-]+$/u.test(name);
   };
   if (!pickup || !dropoff || pickup === dropoff || !place(pickup) || !place(dropoff) ||

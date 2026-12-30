@@ -12,6 +12,8 @@
 - получатель по трек-ссылке — только to_address (его собственный адрес), from_address никогда;
 - админ — оба (поддержка и разбор спора, там же где receiver_phone и confirm_code).
 """
+import pytest
+
 from app.models import UserRole
 
 from test_parcels import _create_parcel
@@ -30,16 +32,20 @@ def _create_with_address(client, sender, **overrides):
 
 def test_addresses_saved_on_create(client, user_factory):
     """Адреса сохраняются как есть, пробелы по краям обрезаем, поля опциональны (старый
-    клиент их не шлёт → пустые строки, без 422), длиннее 200 символов — 422."""
+    клиент их не шлёт → пустые строки, без 422)."""
     sender = user_factory(name="АдрОтпр")
 
-    p = _create_with_address(client, sender).json()
+    created = _create_with_address(client, sender)
+    assert created.status_code == 200, created.text
+    p = created.json()
     assert p["from_address"] == _FROM
     assert p["to_address"] == _TO
 
-    trimmed = _create_with_address(
+    edited = _create_with_address(
         client, sender, from_address="   за магазином  ", to_address="  у мечети   ",
-    ).json()
+    )
+    assert edited.status_code == 200, edited.text
+    trimmed = edited.json()
     assert trimmed["from_address"] == "за магазином"
     assert trimmed["to_address"] == "у мечети"
 
@@ -48,8 +54,19 @@ def test_addresses_saved_on_create(client, user_factory):
     assert old_client.json()["from_address"] == ""
     assert old_client.json()["to_address"] == ""
 
-    too_long = _create_with_address(client, sender, to_address="я" * 201)
-    assert too_long.status_code == 422, too_long.text
+
+@pytest.mark.parametrize("field", ["from_address", "to_address"])
+@pytest.mark.parametrize(("length", "status"), [(199, 200), (200, 200), (201, 422)])
+def test_address_length_boundary(client, user_factory, field, length, status):
+    sender = user_factory(name="АдрГраница")
+    address = "я" * length
+    response = _create_with_address(client, sender, **{field: address})
+    assert response.status_code == status, response.text
+    if status == 200:
+        assert response.json()[field] == address
+    else:
+        detail = response.json()["detail"]
+        assert field in detail["ru"] and field in detail["ba"]
 
 
 # ============================ Приватность по ролям ============================

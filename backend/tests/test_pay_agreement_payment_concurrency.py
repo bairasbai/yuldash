@@ -135,7 +135,8 @@ class SqlLocks:
                 last = dict(row) if row else None
                 if last and blocker in last["blockers"] and last["wait_event_type"] == "Lock":
                     assert expected_table in last["query"].lower(), last
-                    self.observations.append({"phase": "pg_confirmed_wait", "observer_pid": observer_pid, **last})
+                    with self.mutex:
+                        self.observations.append({"phase": "pg_confirmed_wait", "observer_pid": observer_pid, **last})
                     return last
                 if future.done():
                     future.result()  # preserve an actual handler/DB error rather than a fake timeout
