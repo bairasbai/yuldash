@@ -22,7 +22,8 @@ import pytest
 from sqlmodel import Session
 
 from app.db import engine
-from app.models import Ad, UserRole
+from app.models import Ad, Payment, UserRole
+from app.routers.coupons import PARTNER_PLANS
 from app.timeutil import utcnow
 
 from test_ads_edges import _ad_payload
@@ -32,25 +33,45 @@ from test_ads_edges import _ad_payload
 def кафе(client, user_factory):
     хозяйка = user_factory("ДеньгиХозяйка")
     админ = user_factory("ДеньгиАдмин", role=UserRole.admin)
-    pid = client.post("/partner", headers=хозяйка["auth"], json={
+    created = client.post("/partner", headers=хозяйка["auth"], json={
         "name": "Чак-чак кафе", "city": "Сибай", "address": "Ленина 1",
         "phone": "+79990000125", "category": "cafe",
-    }).json()["id"]
+    })
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
     assert client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"]).status_code == 200
     return хозяйка, админ, pid
 
 
-def test_передумал_на_другой_тариф_счёт_меняется(client, кафе):
-    хозяйка, _, _ = кафе
+@pytest.mark.parametrize(
+    ("first_plan", "second_plan", "increase"),
+    [("basic", "premium", True), ("premium", "basic", False)],
+)
+def test_передумал_на_другой_тариф_счёт_меняется(client, кафе, first_plan, second_plan, increase):
+    хозяйка, _, partner_id = кафе
 
-    базовый = client.post("/partner/subscribe", headers=хозяйка["auth"], json={"plan": "basic"}).json()
-    премиум = client.post("/partner/subscribe", headers=хозяйка["auth"], json={"plan": "premium"}).json()
+    first = client.post("/partner/subscribe", headers=хозяйка["auth"], json={"plan": first_plan})
+    assert first.status_code == 200, first.text
+    initial = first.json()
+    assert initial["plan"] == first_plan
+    assert initial["amount_kop"] == PARTNER_PLANS[first_plan]["amount_kop"]
 
-    assert премиум["plan"] == "premium", (
-        f"выбрали «Премиум», а счёт остался на «{премиум['plan']}»: человек заплатит одну сумму, "
-        "а получит другой тариф"
-    )
-    assert премиум["amount_kop"] > базовый["amount_kop"], (базовый, премиум)
+    second = client.post("/partner/subscribe", headers=хозяйка["auth"], json={"plan": second_plan})
+    assert second.status_code == 200, second.text
+    updated = second.json()
+    assert updated["plan"] == second_plan
+    assert updated["amount_kop"] == PARTNER_PLANS[second_plan]["amount_kop"]
+    assert updated["payment_id"] != initial["payment_id"]
+    assert updated["amount_kop"] != initial["amount_kop"]
+    assert (updated["amount_kop"] > initial["amount_kop"]) is increase
+
+    with Session(engine) as session:
+        invoice = session.get(Payment, updated["payment_id"])
+        assert invoice is not None
+        assert (invoice.user_id, invoice.partner_id) == (хозяйка["id"], partner_id)
+        assert (invoice.purpose, invoice.tier, invoice.amount_kop, invoice.status) == (
+            "partner_sub", second_plan, updated["amount_kop"], "pending",
+        )
 
 
 def test_повторное_нажатие_того_же_тарифа_не_плодит_счета(client, кафе):

@@ -473,11 +473,13 @@ def revoke_verification_on_car_change(session: Session, user: User,
 
 # ----------------------------- Push (FCM) -----------------------------
 _fcm_app = None
+PushPayloadRefresh = Callable[[], tuple[str, str, dict] | None]
 
 
 def send_push(session: Session, user_id: int, title: str, body: str,
               data: dict | None = None, data_only: bool = False, *,
-              before_send: Callable[[], bool] | None = None) -> None:
+              before_send: Callable[[], bool] | None = None,
+              refresh_payload: PushPayloadRefresh | None = None) -> None:
     """Push на все устройства пользователя — и в приложение (FCM), и в браузер (Web Push).
 
     Два канала намеренно: Firebase доставляет только в приложение из магазина, а человек,
@@ -492,13 +494,18 @@ def send_push(session: Session, user_id: int, title: str, body: str,
     title/body кладём в data; высокий приоритет сохраняет доставку оффера такси через сервис.
     Параметр data_only оставлен для совместимости вызовов, безопасный формат общий для всех.
     В браузере такого различия нет: там уведомление рисует service worker в любом случае.
-    before_send обновляет допуск непосредственно перед вызовом транспорта."""
+    before_send обновляет допуск непосредственно перед вызовом транспорта.
+    refresh_payload дополнительно пересобирает текст и адрес для каждого транспорта.
+    Если актуального сообщения нет, отправка пропускается.
+    """
     # Браузер — ПЕРВЫМ и отдельно: раньше функция выходила на первой же строке, когда
     # Firebase не настроен, и веб-подписки не получали вообще ничего.
-    if before_send is None:
-        _send_web_push(session, user_id, title, body, data)
-    else:
-        _send_web_push(session, user_id, title, body, data, before_send=before_send)
+    web_options = {}
+    if before_send is not None:
+        web_options["before_send"] = before_send
+    if refresh_payload is not None:
+        web_options["refresh_payload"] = refresh_payload
+    _send_web_push(session, user_id, title, body, data, **web_options)
     if not settings.firebase_credentials:
         return
     try:
@@ -507,14 +514,19 @@ def send_push(session: Session, user_id: int, title: str, body: str,
         from firebase_admin import credentials, messaging
         if _fcm_app is None:
             _fcm_app = firebase_admin.initialize_app(credentials.Certificate(settings.firebase_credentials))
+        tokens = [d.token for d in session.exec(select(DeviceToken).where(DeviceToken.user_id == user_id)).all()]
+        if not tokens:
+            return
+        if refresh_payload is not None:
+            refreshed = refresh_payload()
+            if refreshed is None:
+                return
+            title, body, data = refreshed
         payload_data = {k: str(v) for k, v in data.items()} if data else {}
         payload_data.setdefault("title", title)
         payload_data.setdefault("body", body)
         # Получателя задаёт адресат отправки, а не произвольный payload вызывающего.
         payload_data["recipient_user_id"] = str(user_id)
-        tokens = [d.token for d in session.exec(select(DeviceToken).where(DeviceToken.user_id == user_id)).all()]
-        if not tokens:
-            return
         messages = []
         for t in tokens:
             messages.append(messaging.Message(token=t, data=payload_data,
@@ -597,8 +609,20 @@ def _rating_web_push(session: Session, recipient_id: int, data: dict | None) -> 
     }
 
 
+def _web_push_message(session: Session, user_id: int, title: str, body: str,
+                      data: dict | None, *, include_rating: bool) -> dict:
+    tag_parts = [str((data or {}).get("type") or (data or {}).get("ref_kind") or ""),
+                 str((data or {}).get("id") or (data or {}).get("ref_id") or "")]
+    tag = "-".join(part for part in tag_parts if part)
+    message = {"title": title, "body": body, "tag": tag or None, "url": _web_push_url(data)}
+    if include_rating:
+        message.update(_rating_web_push(session, user_id, data))
+    return message
+
+
 def _send_web_push(session: Session, user_id: int, title: str, body: str,
-                   data: dict | None = None, *, before_send: Callable[[], bool] | None = None) -> None:
+                   data: dict | None = None, *, before_send: Callable[[], bool] | None = None,
+                   refresh_payload: PushPayloadRefresh | None = None) -> None:
     """Web Push во все браузеры человека. Тихо ничего, если VAPID-ключи не настроены.
 
     Сообщение шифруется ключами САМОЙ подписки (`p256dh` + `auth`) — этим занимается
@@ -632,16 +656,20 @@ def _send_web_push(session: Session, user_id: int, title: str, body: str,
     if not subs:
         return
 
-    tag_parts = [str((data or {}).get("type") or (data or {}).get("ref_kind") or ""),
-                 str((data or {}).get("id") or (data or {}).get("ref_id") or "")]
-    tag = "-".join([x for x in tag_parts if x])
-    message = {"title": title, "body": body, "tag": tag or None, "url": _web_push_url(data)}
-    if any(s.auth_session_id and s.binding_id for s in subs):
-        message.update(_rating_web_push(session, user_id, data))
+    message = {}
+    if refresh_payload is None:
+        scoped = any(s.auth_session_id and s.binding_id for s in subs)
+        message = _web_push_message(session, user_id, title, body, data, include_rating=scoped)
     dead = []
     for s in subs:
         if s.auth_session_id and not s.binding_id:
             continue
+        if refresh_payload is not None:
+            refreshed = refresh_payload()
+            if refreshed is None:
+                break
+            if s.auth_session_id:
+                message = _web_push_message(session, user_id, *refreshed, include_rating=True)
         # A worker from before scoped push may still be active during a PWA update.
         if s.auth_session_id:
             content = {**message, "session_id": s.auth_session_id, "binding_id": s.binding_id}
@@ -940,7 +968,11 @@ def _city_keys(name: str) -> set[str]:
 
 def send_push_item(session: Session, item: tuple) -> None:
     user_id, title, body, data, *checks = item
-    options = {"before_send": checks[0]} if checks else {}
+    options = {}
+    if checks and checks[0] is not None:
+        options["before_send"] = checks[0]
+    if len(checks) > 1:
+        options["refresh_payload"] = checks[1]
     send_push(session, user_id, title, body, data=data, **options)
 
 

@@ -14,15 +14,18 @@ from __future__ import annotations
 
 from datetime import timedelta, timezone
 
+import pytest
 from sqlmodel import Session
 
 from app.db import engine
 from app.models import Booking, UserRole
 from app.timeutil import utcnow
 
-from test_booking_payment_agreement_amount import (  # noqa: F401 — fixture reuse
-    _complete, _create, _rows, captured_provider,
+from test_booking_payment_agreement_amount import (
+    _complete, _create, _rows, captured_provider as _captured_provider,
 )
+
+captured_provider = _captured_provider
 
 
 def _agree(client, who, booking_id, amount):
@@ -143,16 +146,19 @@ def test_при_бронировании_ниже_цены_не_предложи
     assert "водител" in str(created.json()["detail"]).lower()
 
 
-def test_при_бронировании_цена_или_больше_проходят(client, user_factory):
+@pytest.mark.parametrize("amount", [1000, 1200], ids=["listed-price", "above-listed-price"])
+def test_при_бронировании_цена_или_больше_проходят(client, user_factory, amount):
     driver = user_factory("QA_FAIR_DRIVER", role=UserRole.driver)
     passenger = user_factory("QA_FAIR_PASSENGER")
-    ride_id = _ride(client, driver)
+    ride_id = _ride(client, driver, price=1000)
 
-    ровно = client.post("/bookings", headers=passenger["auth"],
-                        json={"ride_id": ride_id, "seats": 1, "pay_amount": 1000})
+    created = client.post("/bookings", headers=passenger["auth"],
+                          json={"ride_id": ride_id, "seats": 1, "pay_amount": amount})
 
-    assert ровно.status_code == 200, ровно.text
-    assert ровно.json()["pay_amount"] == 1000
+    assert created.status_code == 200, created.text
+    booking = created.json()
+    assert booking["pay_amount"] == amount
+    assert _amount(client, passenger, booking["id"]) == amount
 
 
 def test_пассажир_откатывает_свою_опечатку(client, user_factory):

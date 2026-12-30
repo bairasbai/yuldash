@@ -25,7 +25,7 @@ const modules = {
   rides: `export const confirmRideSeatReview=()=>{throw new Error("unexpected seat review")}; export const closeRideBoarding=()=>{throw new Error("unexpected driver action")}; export const fetchRide=(id,signal)=>globalThis.__ridePath.fetchRide(id,signal);`,
   client: `export class ApiError extends Error {} export const getSessionGeneration=()=>globalThis.__ridePath.generation??"same-session";
     export const isAccountSession=()=>false,apiGet=async()=>({});`,
-  ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{};`,
+  ownBookings: `export const useOwnBooking=()=>null,useRefreshOwnBookings=()=>()=>{},useOwnBookingQuery=()=>({booking:null,status:"idle",retry:()=>{}});`,
   features: `const flags={rides:true,taxi:true,courier:true,parcels:true,ads:true,business:true,ready:true};export const useFeatures=()=>flags,getFeatures=()=>flags;`,
   soon: `export default ()=>null;`,
   analytics: `export const track=()=>{};`,

@@ -69,6 +69,7 @@ def test_sbp_donate_can_be_rejected_by_admin(client, user_factory):
 def test_admin_confirm_ad_payment_publishes_ad(client, user_factory):
     owner = user_factory("AdPaymentOwner")
     admin = user_factory("AdPaymentAdmin", role=UserRole.admin)
+    driver = user_factory("AdPaymentDriver", role=UserRole.driver)
     with Session(engine) as session:
         ad = Ad(
             partner_name="Local Partner",
@@ -88,14 +89,27 @@ def test_admin_confirm_ad_payment_publishes_ad(client, user_factory):
         payment_id = payment.id
         ad_id = ad.id
 
-    confirm = client.post(f"/admin/payments/{payment_id}/confirm", headers=admin["auth"])
-    assert confirm.status_code == 200
+    confirm_url = f"/admin/payments/{payment_id}/confirm"
+    for non_admin in (owner, driver):
+        denied = client.post(confirm_url, headers=non_admin["auth"])
+        assert denied.status_code == 403, denied.text
+        with Session(engine) as session:
+            assert session.get(Payment, payment_id).status == "pending"
+            assert session.get(Ad, ad_id).status == "draft"
+
+    confirm = client.post(confirm_url, headers=admin["auth"])
+    assert confirm.status_code == 200, confirm.text
     assert confirm.json()["status"] == "succeeded"
     assert client.post("/admin/payments/99999999/confirm", headers=admin["auth"]).status_code == 404
 
     with Session(engine) as session:
-        assert session.get(Payment, payment_id).status == "succeeded"
-        assert session.get(Ad, ad_id).status == "active"
+        payment = session.get(Payment, payment_id)
+        assert payment is not None
+        assert (payment.status, payment.purpose, payment.ad_id) == ("succeeded", "ad", ad_id)
+        assert (payment.user_id, payment.amount_kop) == (owner["id"], 9900)
+        ad = session.get(Ad, ad_id)
+        assert ad is not None
+        assert (ad.status, ad.created_by) == ("active", owner["id"])
 
 
 def test_rejected_sbp_boost_does_not_boost_ride(client, user_factory):
@@ -191,11 +205,21 @@ def test_support_donate_mock_succeeds_and_no_driver_ledger(client, user_factory)
 def test_support_donate_in_admin_summary(client, user_factory):
     """Подтверждённая поддержка попадает в админ-сводку (счётчик дохода платформы)."""
     user = user_factory("SupSummary")
-    assert client.post("/support/donate", headers=user["auth"], json={"amount_kop": 10000}).status_code == 200
     admin = user_factory("SupSummaryAdmin", role=UserRole.admin)
-    summary = client.get("/admin/payments/summary", headers=admin["auth"]).json()
-    assert summary["support"]["count"] >= 1
-    assert summary["support"]["sum_rub"] >= 100
+    before = client.get("/admin/payments/summary", headers=admin["auth"])
+    assert before.status_code == 200, before.text
+    support_before = before.json()["support"]
+
+    donation = client.post("/support/donate", headers=user["auth"], json={"amount_kop": 10000})
+    assert donation.status_code == 200, donation.text
+    assert donation.json()["status"] == "succeeded"
+
+    after = client.get("/admin/payments/summary", headers=admin["auth"])
+    assert after.status_code == 200, after.text
+    assert after.json()["support"] == {
+        "count": support_before["count"] + 1,
+        "sum_rub": support_before["sum_rub"] + 100,
+    }
 
 
 def test_support_donate_webhook_idempotent(client, user_factory, monkeypatch):

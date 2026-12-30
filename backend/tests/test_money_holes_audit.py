@@ -158,7 +158,7 @@ def test_авто_закрытие_не_задваивает_комиссию(cl
     cleanup.close_stale_orders()
     with Session(engine) as s:
         rows = s.exec(select(CommissionDebt).where(CommissionDebt.order_id == oid)).all()
-    assert len(rows) == 1
+    assert [row.amount_kop for row in rows] == [1_200]
 
 
 def test_auto_finish_charges_only_recorded_waiting(client, user_factory, monkeypatch):

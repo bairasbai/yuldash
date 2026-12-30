@@ -92,8 +92,12 @@ def test_only_the_assigned_courier_can_mark_an_attempt(client, user_factory):
     stranger = _make_courier(client, user_factory, name="ЧужойКурьер")
     sender = user_factory(name="ПопыткаЧужой")
     p = _in_transit(client, sender, courier, receiver_phone="+79990010004")
-    assert client.post(f"/parcels/{p['id']}/attempt-failed",
-                       headers=stranger["auth"]).status_code == 404
+    denied = client.post(f"/parcels/{p['id']}/attempt-failed", headers=stranger["auth"])
+    assert denied.status_code == 404, denied.text
+    with Session(engine) as s:
+        saved = s.get(ParcelDelivery, p["id"])
+        assert saved is not None
+        assert (saved.status, saved.courier_id, saved.delivery_attempts) == ("in_transit", courier["id"], 0)
 
 
 def test_attempt_before_pickup_is_rejected(client, user_factory):
@@ -101,9 +105,14 @@ def test_attempt_before_pickup_is_rejected(client, user_factory):
     courier = _make_courier(client, user_factory)
     sender = user_factory(name="ПопыткаРано")
     p = _order(client, sender, receiver_phone="+79990010005")
-    client.post(f"/parcels/{p['id']}/accept", headers=courier["auth"])
-    assert client.post(f"/parcels/{p['id']}/attempt-failed",
-                       headers=courier["auth"]).status_code == 409
+    accepted = client.post(f"/parcels/{p['id']}/accept", headers=courier["auth"])
+    assert accepted.status_code == 200, accepted.text
+    denied = client.post(f"/parcels/{p['id']}/attempt-failed", headers=courier["auth"])
+    assert denied.status_code == 409, denied.text
+    with Session(engine) as s:
+        saved = s.get(ParcelDelivery, p["id"])
+        assert saved is not None
+        assert (saved.status, saved.courier_id, saved.delivery_attempts) == ("accepted", courier["id"], 0)
 
 
 def test_tracking_sms_carries_the_confirm_code(client, user_factory, monkeypatch):
