@@ -3579,12 +3579,24 @@ def booking_lost_item(booking_id: int, user: User = Depends(current_user),
 
     Доступно обеим сторонам: водитель тоже находит вещи и ищет, чьи они."""
     from datetime import timedelta
-    from sqlalchemy import func, or_
+    from sqlalchemy import and_, func, or_
 
     booking, ride = booking_and_ride_for_user(session, booking_id, user)   # 403/404 если не участник
+    participant_id = user.id
+    other_id = ride.driver_id if participant_id == booking.passenger_id else booking.passenger_id
+    contact_block = select(Block.id).where(or_(
+        and_(Block.user_id == participant_id, Block.blocked_user_id == other_id),
+        and_(Block.user_id == other_id, Block.blocked_user_id == participant_id),
+    ))
+
+    def require_unblocked_contact() -> None:
+        if session.exec(contact_block).first() is not None:
+            raise herr(403, "Переписка недоступна", "Яҙышыу мөмкин түгел")
+
     if booking.status != BookingStatus.done:
         raise herr(409, "Доступно после завершения поездки",
                    "Сәфәр тамамланғандан һуң мөмкин")
+    require_unblocked_contact()
     # Кнопка открывает чат заново — и раньше её можно было жать бесконечно (волна 151).
     #
     # Проверено пробой: поездка была 400 дней назад, пять нажатий подряд — пять раз «готово»
@@ -3610,19 +3622,20 @@ def booking_lost_item(booking_id: int, user: User = Depends(current_user),
     # Два запроса могли прочитать старое закрытое окно. Уведомляет только победитель.
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.status == BookingStatus.done,
+        ~contact_block.exists(),
         func.coalesce(Booking.lost_item_calls, 0) < LOST_ITEM_MAX_CALLS,
         or_(Booking.lost_item_until.is_(None), Booking.lost_item_until <= now),
     ).values(lost_item_calls=func.coalesce(Booking.lost_item_calls, 0) + 1,
-             lost_item_until=now + timedelta(hours=48))).rowcount
+             lost_item_until=now + timedelta(hours=48)).execution_options(synchronize_session=False)).rowcount
     session.commit()
     session.refresh(booking)
     if not moved:
+        require_unblocked_contact()
         if booking.lost_item_until is not None and booking.lost_item_until > now:
             return {"ok": True, "chat_open_until": booking.lost_item_until.isoformat()}
         raise herr(409,
                    "Чат уже открывали несколько раз. Дальше поможет поддержка.",
                    "Чат бер нисә тапҡыр асылған инде. Артабан ярҙам хеҙмәте кәрәк.")
-    other_id = ride.driver_id if user.id == booking.passenger_id else booking.passenger_id
     if other_id:
         push_notification(
             session, other_id, "message",
@@ -3630,5 +3643,6 @@ def booking_lost_item(booking_id: int, user: User = Depends(current_user),
             "Вторая сторона ищет вещь из этой поездки — чат снова открыт на 48 часов.",
             "Сәфәрҙән әйбер эҙләйҙәр — чат 48 сәғәткә асыҡ.",
             ref_kind="booking", ref_id=booking.id,
+            record_if=lambda notification_session: notification_session.exec(contact_block).first() is None,
         )
     return {"ok": True, "chat_open_until": booking.lost_item_until.isoformat()}

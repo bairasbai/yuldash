@@ -10,10 +10,13 @@
 """
 from datetime import timedelta
 
-from sqlmodel import Session
+import pytest
+from sqlalchemy import event
+from sqlmodel import Session, select
 
+from app import services
 from app.db import engine
-from app.models import Booking, BookingStatus, Ride, RideStatus, UserRole
+from app.models import Block, Booking, BookingStatus, Notification, Ride, RideStatus, UserRole
 from app.timeutil import utcnow
 
 
@@ -81,6 +84,76 @@ def test_stranger_cannot_reopen_someone_elses_chat(client, user_factory):
 
     r = client.post(f"/bookings/{b.id}/lost-item", headers=stranger["auth"])
     assert r.status_code in (403, 404), f"посторонний открыл чужой чат: {r.status_code}"
+
+
+@pytest.mark.parametrize("actor_is_driver", [True, False])
+@pytest.mark.parametrize("blocked_by_actor", [True, False])
+@pytest.mark.parametrize("already_open", [True, False])
+def test_contact_block_prevents_reopening_lost_item_chat(
+    client, user_factory, monkeypatch, actor_is_driver, blocked_by_actor, already_open,
+):
+    monkeypatch.setattr(services, "_send_notification_push", lambda *args, **kwargs: None)
+    driver = user_factory("LostBlockDriver", role=UserRole.driver)
+    passenger = user_factory("LostBlockPassenger")
+    actor, peer = (driver, passenger) if actor_is_driver else (passenger, driver)
+    blocker, blocked = (actor, peer) if blocked_by_actor else (peer, actor)
+    _, booking = _done_ride_with_booking(driver["id"], passenger["id"])
+    previous_until = utcnow() + timedelta(hours=1) if already_open else None
+    previous_count = int(already_open)
+
+    with Session(engine) as session:
+        stored = session.get(Booking, booking.id)
+        stored.lost_item_until = previous_until
+        stored.lost_item_calls = previous_count
+        session.add(Block(user_id=blocker["id"], blocked_user_id=blocked["id"]))
+        session.commit()
+
+    response = client.post(f"/bookings/{booking.id}/lost-item", headers=actor["auth"])
+    assert response.status_code == 403, response.text
+    with Session(engine) as session:
+        stored = session.get(Booking, booking.id)
+        assert stored.lost_item_until == previous_until
+        assert stored.lost_item_calls == previous_count
+        notice = session.exec(select(Notification.id).where(
+            Notification.ref_kind == "booking", Notification.ref_id == booking.id,
+        )).first()
+        assert notice is None
+
+
+def test_contact_block_committed_during_lost_item_update(client, user_factory, monkeypatch):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Requires a second transaction during the booking update")
+
+    monkeypatch.setattr(services, "_send_notification_push", lambda *args, **kwargs: None)
+    driver = user_factory("LostRaceDriver", role=UserRole.driver)
+    passenger = user_factory("LostRacePassenger")
+    _, booking = _done_ride_with_booking(driver["id"], passenger["id"])
+    inserted = False
+
+    def add_block_before_update(connection, cursor, statement, parameters, context, executemany):
+        nonlocal inserted
+        if inserted or not statement.startswith("UPDATE booking SET") or "lost_item_until" not in statement:
+            return
+        with Session(engine) as session:
+            session.add(Block(user_id=driver["id"], blocked_user_id=passenger["id"]))
+            session.commit()
+        inserted = True
+
+    event.listen(engine, "before_cursor_execute", add_block_before_update)
+    try:
+        response = client.post(f"/bookings/{booking.id}/lost-item", headers=passenger["auth"])
+    finally:
+        event.remove(engine, "before_cursor_execute", add_block_before_update)
+
+    assert inserted
+    assert response.status_code == 403, response.text
+    with Session(engine) as session:
+        stored = session.get(Booking, booking.id)
+        assert stored.lost_item_until is None
+        assert not stored.lost_item_calls
+        assert session.exec(select(Notification.id).where(
+            Notification.ref_kind == "booking", Notification.ref_id == booking.id,
+        )).first() is None
 
 
 def test_not_available_before_the_trip_is_over(client, user_factory):
