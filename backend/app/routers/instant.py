@@ -525,6 +525,8 @@ def _create_now(body: OrderIn, user: User, session: Session, key: str | None = N
             return isv.order_payload(session, prior, user)
         attempt = taxi_attempts.read(session, user.id, key)
     if isinstance(body, PricedAttemptIn):
+        # Keep the promo lock before any update of the previous waiting order.
+        promo_ride.lock_for_order_change(session, user.id)
         taxi_consent.check_estimate(session, user.id, est, body.max_price_kop)
     # «Заказать заново» из очереди «подожду машину». Заказ в очереди лежит в статусе `expired`
     # с живым `wait_until` — воркер по нему продолжает искать, но в список активных ниже он
@@ -765,6 +767,7 @@ def approve_fare(order_id: int, body: FareConsentIn, user: User = Depends(curren
         InstantOrder.id == order_id, InstantOrder.passenger_id == user.id, InstantOrder.status == S.scheduled,
     )).first() is not None:
         isv.lock_search_passenger(session, user.id)
+    promo_ride.lock_for_order_change(session, user.id)
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
