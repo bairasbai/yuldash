@@ -952,20 +952,17 @@ def test_error_handler_logs_through_the_scrubber(caplog):
     import asyncio
     import logging
 
+    from fastapi import Request
+
     from app.middleware import unhandled_exception_handler
 
-    class _FakeURL:
-        path = "/rides"
-
-    class _FakeReq:
-        method = "POST"
-        url = _FakeURL()
+    request = Request({"type": "http", "method": "POST", "path": "/audit-unmatched-fixture"})
 
     exc = ValueError("[parameters: ('+79991234567', 'Айгуль')]")
     loop = asyncio.new_event_loop()
     try:
         with caplog.at_level(logging.ERROR):
-            loop.run_until_complete(unhandled_exception_handler(_FakeReq(), exc))
+            loop.run_until_complete(unhandled_exception_handler(request, exc))
     finally:
         loop.close()
 
@@ -976,3 +973,5 @@ def test_error_handler_logs_through_the_scrubber(caplog):
     assert caplog.records, "обработчик не записал в лог ничего — тест ничего не проверяет"
     assert "+79991234567" not in logged, f"телефон в логе: {logged[:300]}"
     assert "<телефон>" in logged, "скруб не сработал в самом обработчике"
+    assert "[ERR] POST <unmatched>:" in logged
+    assert "/audit-unmatched-fixture" not in logged
