@@ -4,6 +4,7 @@ import os
 import threading
 
 import pytest
+from starlette.websockets import WebSocketDisconnect
 
 from app.models import UserRole
 
@@ -197,38 +198,41 @@ def test_push_register_idempotent_and_reassign(client, user_factory):
     assert rows[0].user_id == b["id"]
 
 
+@pytest.mark.timeout(30)
 def test_ws_rejects_non_participant(client, user_factory):
     drv = user_factory("WsDrv", role=UserRole.driver)
     rid = _ride(client, drv)
     pax = user_factory("WsPax")
-    bid = client.post("/bookings", headers=pax["auth"], json={"ride_id": rid, "seats": 1}).json()["id"]
+    booking = client.post("/bookings", headers=pax["auth"], json={"ride_id": rid, "seats": 1})
+    assert booking.status_code == 200, booking.text
+    bid = booking.json()["id"]
+    assert client.get(f"/bookings/{bid}/messages", headers=pax["auth"]).status_code == 200
     outsider = user_factory("WsOut")
-    # посторонний к чужому чату по WS → соединение отклоняется
-    import json
-    import pytest
-    from starlette.websockets import WebSocketDisconnect
     # Токен — первым сообщением (R4: ?token= в URL больше не принимаем).
-    with pytest.raises((WebSocketDisconnect, Exception)):
-        with client.websocket_connect(f"/ws/bookings/{bid}") as ws:
-            ws.send_text(json.dumps({"type": "auth", "token": outsider["token"]}))
+    with client.websocket_connect(f"/ws/bookings/{bid}") as ws:
+        ws.send_json({"type": "auth", "token": outsider["token"]})
+        with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (1008, "Forbidden")
 
 
+@pytest.mark.timeout(30)
 def test_ws_rejects_token_revoked_by_logout(client, user_factory):
     """Регресс V1: после logout старый токен НЕ открывает WS-чат (ревокация honored)."""
     drv = user_factory("WsRevDrv", role=UserRole.driver)
     rid = _ride(client, drv)
     pax = user_factory("WsRevPax")
-    bid = client.post("/bookings", headers=pax["auth"], json={"ride_id": rid, "seats": 1}).json()["id"]
+    booking = client.post("/bookings", headers=pax["auth"], json={"ride_id": rid, "seats": 1})
+    assert booking.status_code == 200, booking.text
+    bid = booking.json()["id"]
+    assert client.get(f"/bookings/{bid}/messages", headers=pax["auth"]).status_code == 200
     # участник выходит со всех устройств → его access-токен отозван
     assert client.post("/auth/logout", headers=pax["auth"]).status_code == 200
-    import json
-    import pytest
-    from starlette.websockets import WebSocketDisconnect
-    with pytest.raises((WebSocketDisconnect, Exception)):
-        with client.websocket_connect(f"/ws/bookings/{bid}") as ws:
-            ws.send_text(json.dumps({"type": "auth", "token": pax["token"]}))
+    with client.websocket_connect(f"/ws/bookings/{bid}") as ws:
+        ws.send_json({"type": "auth", "token": pax["token"]})
+        with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (1008, "Invalid token")
 
 
 def test_ws_location_relay(client, user_factory):
@@ -264,20 +268,21 @@ def test_ws_location_relay(client, user_factory):
             assert abs(m2["lat"] - 53.05) < 1e-6 and abs(m2["lng"] - 59.06) < 1e-6
 
 
+@pytest.mark.timeout(30)
 def test_ws_location_rejects_unconfirmed(client, user_factory):
     """Приватность: до подтверждения брони (pending) live-позиция НЕ ретранслируется (close 1008)."""
-    import json
-    import pytest
-    from starlette.websockets import WebSocketDisconnect
     drv = user_factory("LocPendDrv", role=UserRole.driver)
     rid = _ride(client, drv, seats=1)
     pax = user_factory("LocPendPax")
-    bid = client.post("/bookings", headers=pax["auth"], json={"ride_id": rid, "seats": 1}).json()["id"]
-    # бронь pending (не подтверждена) → WS локаций должен отбить
-    with pytest.raises((WebSocketDisconnect, Exception)):
-        with client.websocket_connect(f"/ws/trip/{bid}/location") as ws:
-            ws.send_text(json.dumps({"type": "auth", "token": pax["token"]}))
+    booking = client.post("/bookings", headers=pax["auth"], json={"ride_id": rid, "seats": 1})
+    assert booking.status_code == 200, booking.text
+    assert booking.json()["status"] == "pending"
+    bid = booking.json()["id"]
+    with client.websocket_connect(f"/ws/trip/{bid}/location") as ws:
+        ws.send_json({"type": "auth", "token": pax["token"]})
+        with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (1008, "Trip not active")
 
 
 def test_app_review_submit_moderation_and_public(client, user_factory):
