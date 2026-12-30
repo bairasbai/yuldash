@@ -8,12 +8,13 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 import { IDBFactory } from "fake-indexeddb";
 import { fileURLToPath } from "node:url";
+import { setImmediate as nextTurn } from "node:timers/promises";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const bundle = await build({
   stdin: {
     contents:
-      "export * from './src/api/client'; export * from './src/nearbyFeed'; export { fetchRideCities, parseRideCities } from './src/api/discovery';",
+      "export * from './src/api/client'; export * from './src/nearbyFeed'; export { fetchRideCities, parseRideCities } from './src/api/discovery'; export { useNearbyCityFilter } from './src/nearbyCityFilter';",
     resolveDir: root,
     loader: "ts",
   },
@@ -22,6 +23,20 @@ const bundle = await build({
   platform: "node",
   format: "esm",
   define: { "import.meta.env": "{}" },
+  plugins: [{
+    name: "city-filter-lifecycle",
+    setup(plugin) {
+      plugin.onResolve({ filter: /^react$/ }, () => ({ path: "hooks", namespace: "city-filter-test" }));
+      plugin.onLoad({ filter: /.*/, namespace: "city-filter-test" }, () => ({
+        loader: "js",
+        contents: [
+          "const hook = name => (...args) => globalThis.nearbyCityTestHooks[name](...args);",
+          "export const useEffect = hook('effect'), useRef = hook('ref'), useState = hook('state');",
+          "export const useMemo = compute => compute(), useCallback = callback => callback;",
+        ].join("\n"),
+      }));
+    },
+  }],
 });
 
 let serial = 0;
@@ -39,7 +54,7 @@ async function env() {
   const calls = [];
   let reply = () => new Response(JSON.stringify({ from: [{ ru: "Баймак", ba: "Баймаҡ" }], to: [] }), { status: 200 });
   globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), headers: init?.headers ?? {} });
+    calls.push({ url: String(url), headers: init?.headers ?? {}, signal: init?.signal });
     return reply();
   };
   return { m, calls, setReply: (fn) => (reply = fn) };
@@ -110,6 +125,84 @@ await test("пора перечитывать: ни разу не приходи
   assert.equal(m.citiesStale(1000, 1000 + 2 * MIN - 1), false);
   assert.equal(m.citiesStale(1000, 1000 + 2 * MIN), true);
   assert.equal(m.citiesStale(5000, 1000), true, "часы телефона ушли назад — не ждём «будущего»");
+});
+
+function cityFilterScreen(useFilter) {
+  const slots = [];
+  const effects = new Map();
+  return {
+    render(reloadKey) {
+      let cursor = 0;
+      const pending = [];
+      globalThis.nearbyCityTestHooks = {
+        ref: initial => slots[cursor++] ??= { current: initial },
+        state: initial => {
+          const slot = slots[cursor++] ??= { value: initial };
+          return [slot.value, update => {
+            slot.value = typeof update === "function" ? update(slot.value) : update;
+          }];
+        },
+        effect: (setup, deps) => {
+          const key = cursor++;
+          const previous = effects.get(key);
+          if (previous && deps.every((value, index) => Object.is(value, previous.deps[index]))) return;
+          pending.push(() => {
+            previous?.cleanup?.();
+            effects.set(key, { deps, cleanup: setup() });
+          });
+        },
+      };
+      try {
+        const view = useFilter(reloadKey);
+        for (const effect of pending) effect();
+        return view;
+      } finally {
+        delete globalThis.nearbyCityTestHooks;
+      }
+    },
+    unmount() {
+      for (const { cleanup } of effects.values()) cleanup?.();
+      effects.clear();
+    },
+  };
+}
+
+async function waitFor(condition, message) {
+  const deadline = performance.now() + 1_000;
+  while (!condition()) {
+    assert.ok(performance.now() < deadline, message);
+    await nextTurn();
+  }
+}
+
+await test("уход отменяет чтение городов, повтор эффекта читает новый список, а обновление ленты ждёт текущий запрос", async ({ m, calls, setReply }) => {
+  const replies = [];
+  setReply(() => new Promise(resolve => replies.push(resolve)));
+  const screen = cityFilterScreen(m.useNearbyCityFilter);
+  const cityResponse = ru => new Response(JSON.stringify({ from: [{ ru }], to: [] }));
+
+  try {
+    screen.render(0);
+    await waitFor(() => replies.length === 1, "первый запрос дошёл до подмены fetch");
+    screen.render(1);
+    await nextTurn();
+    assert.equal(calls.length, 1, "перезагрузка ленты не запускает второй запрос");
+    assert.notEqual(calls[0].signal?.aborted, true, "перезагрузка не отменяет первый запрос");
+    screen.unmount();
+    assert.equal(calls[0].signal?.aborted, true, "запрос отменяется при уходе");
+
+    screen.render(1);
+    await waitFor(() => replies.length === 2, "повторное подключение эффектов не ждёт старый запрос");
+    replies[1](cityResponse("Уфа"));
+    await waitFor(() => screen.render(1).fromOptions[0]?.ru === "Уфа", "новый список оказался на экране");
+
+    replies[0](cityResponse("Баймак"));
+    await nextTurn();
+    assert.deepEqual(screen.render(1).fromOptions.map(city => city.ru), ["Уфа"], "старый список не перезаписал новый");
+  } finally {
+    screen.unmount();
+    for (const reply of replies) reply(cityResponse("Остаток проверки"));
+  }
 });
 
 function fakeClock(start = 1_000_000) {
