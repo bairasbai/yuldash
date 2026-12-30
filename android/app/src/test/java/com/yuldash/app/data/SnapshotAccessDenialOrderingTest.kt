@@ -21,6 +21,27 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 internal class SnapshotAccessDenialOrderingTest : SnapshotWiringFixture() {
+    @Test fun deniedRoleErasesOnlyTheStoredPassportForThatBooking() = runBlocking {
+        val plain = MemoryDiskPreferences()
+        val encrypted = MemoryDiskPreferences()
+        TripPassStore.initStores(plain, encrypted)
+        for (id in listOf(11, 12)) {
+            ApiClient.getBookingDetails(id).getOrThrow()
+            val pass = requireNotNull(OfflineTripSnapshots.privatePass(id))
+            assertEquals(SnapshotPersistence.COMMITTED, OfflineTripSnapshots.saveColdPassport(context, pass))
+            assertNotNull(TripPassAuthorityFixture.durable(encrypted, id))
+        }
+        handler = { request ->
+            if (request.path == "/bookings/11/role") forbidden() else defaultResponse(request)
+        }
+        val denied = ApiClient.getTripStateForNavigation(11)
+        assertEquals(403, (denied.result.exceptionOrNull() as ApiException).status)
+        assertFalse(plain.restarted().contains("pass_11"))
+        assertNull(TripPassAuthorityFixture.durable(encrypted, 11))
+        assertNotNull(TripPassAuthorityFixture.durable(encrypted, 12))
+        assertFalse(TripPassDeletion.blocks(plain.restarted(), 11))
+    }
+
     @Test fun denialHeaderSupersedesBothHeldTerminalReadsBeforeItsDiskCommit() = runBlocking {
         tripStatus = "cancelled"
         ApiClient.testTimeoutMs = 15000

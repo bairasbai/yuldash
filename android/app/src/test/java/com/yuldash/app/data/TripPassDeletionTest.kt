@@ -22,6 +22,33 @@ class TripPassDeletionTest {
         JSONObject().put("booking_id", id).put("boarding_code", code),
     )
 
+    @Test fun revocationRetriesAfterRestartAndAllowsAStillAuthorizedSave() {
+        val plain = MemoryDiskPreferences()
+        val secure = MemoryDiskPreferences()
+        TripPassStore.initStores(plain, secure)
+        val active = authority.authorizePositive(pass(7, "current"))
+        val other = authority.authorizePositive(pass(99, "another"))
+        assertTrue(TripPassStore.save(context, active))
+        assertTrue(TripPassStore.save(context, other))
+
+        secure.failRemovalOf = "pass_7"
+        TripPassStore.revokeStoredCopy(7)
+        assertNotNull(TripPassAuthorityFixture.durable(secure, 7))
+        assertTrue(TripPassDeletion.revocationPending(plain.restarted(), 7))
+        assertFalse("An unfinished removal cannot race a new write", TripPassStore.save(context, active))
+
+        val reopenedPlain = plain.restarted()
+        val reopenedSecure = secure.restarted()
+        TripPassStore.initStores(reopenedPlain, reopenedSecure)
+        assertNull(TripPassAuthorityFixture.durable(reopenedSecure, 7))
+        assertEquals(other, TripPassAuthorityFixture.durable(reopenedSecure, 99))
+        assertFalse(TripPassDeletion.revocationPending(reopenedPlain, 7))
+        assertFalse(TripPassDeletion.blocks(reopenedPlain, 7))
+        assertTrue(TripPassStore.save(context, active))
+        TripPassStore.initStores(reopenedPlain.restarted(), reopenedSecure.restarted())
+        assertEquals(active, TripPassAuthorityFixture.durable(reopenedSecure, 7))
+    }
+
     @Test fun deletionWhileSecureIsUnavailableSurvivesItsReturn() {
         val plain = MemoryDiskPreferences()
         val secure = MemoryDiskPreferences()

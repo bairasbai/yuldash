@@ -558,7 +558,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
 
     override suspend fun persistDenial(ticket: SnapshotTicket?, bookingId: Int) {
         ticket ?: return
-        if (closeWithPersistence(ticket, bookingId, false) != SnapshotPersistence.NOT_DURABLE) return
+        if (closeWithPersistence(ticket, bookingId, false, revokeStoredPass = true) != SnapshotPersistence.NOT_DURABLE) return
         // If both closure writes fail, retain the independent cold barrier without reopening live authority.
         val revocation = gate.revokeCold(ticket, bookingId) ?: return
         val store = repo(ticket.owner) ?: return
@@ -568,7 +568,9 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     suspend fun closeBookingWithPersistence(ticket: SnapshotTicket?, bookingId: Int): SnapshotPersistence =
         closeWithPersistence(ticket, bookingId, false)
     suspend fun close(ticket: SnapshotTicket?, id: Int, ride: Boolean) { closeWithPersistence(ticket, id, ride) }
-    private suspend fun closeWithPersistence(ticket: SnapshotTicket?, id: Int, ride: Boolean): SnapshotPersistence {
+    private suspend fun closeWithPersistence(
+        ticket: SnapshotTicket?, id: Int, ride: Boolean, revokeStoredPass: Boolean = false,
+    ): SnapshotPersistence {
         ticket ?: return SnapshotPersistence.STALE
         synchronized(this) {
             if (!current(ticket.owner) || !gate.close(ticket, id, ride)) return SnapshotPersistence.STALE
@@ -581,11 +583,20 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             changed()
         }
         val store = repo(ticket.owner)
-        return when {
-            store != null -> publish(durableAck = true) { store.close(ticket, id, ride) }
+        val noStore = when {
             !current(ticket.owner) || resetPending -> SnapshotPersistence.STALE
             durable -> SnapshotPersistence.NOT_DURABLE
             else -> SnapshotPersistence.UNCHANGED
+        }
+        if (store == null && !revokeStoredPass) return noStore
+        return publish(durableAck = true) {
+            val saved = store?.close(ticket, id, ride) ?: noStore
+            if (revokeStoredPass && saved != SnapshotPersistence.STALE) {
+                ApiClient.runIfCurrentSession(ticket.owner.generation) {
+                    if (cacheEnabled(ticket.owner) && gate.current(ticket)) TripPassStore.revokeStoredCopy(id)
+                }
+            }
+            saved
         }
     }
     /** Explicit logout/auth-reset only. No encrypted preferences/key is opened or inspected. */
