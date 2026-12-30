@@ -148,6 +148,17 @@ class TripReceiptContractTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test fun repeatedLostItemKeepsOriginalExpiryAndRespectsFreshAuthority() {
+        val nowWall = java.time.Instant.parse("2026-12-31T10:00:00Z").toEpochMilli()
+        val nowElapsed = 10_000L
+        val fiveMinutesLater = "2026-12-31T10:05:00"
+        assertEquals(310_000L, lostItemDisplayDeadline(fiveMinutesLater, 600_000L, nowElapsed, nowWall))
+        assertEquals(40_000L, lostItemDisplayDeadline(fiveMinutesLater, 40_000L, nowElapsed, nowWall))
+        assertNull(lostItemDisplayDeadline("2026-12-31T10:00:00", 600_000L, nowElapsed, nowWall))
+        assertNull(lostItemDisplayDeadline(fiveMinutesLater, nowElapsed, nowElapsed, nowWall))
+        assertNull(lostItemDisplayDeadline("invalid", 600_000L, nowElapsed, nowWall))
+    }
+
     @Test fun completedChatHistoryDoesNotReplayMissingHistoryThroughLegacyApi() = runBlocking<Unit> {
         val owner = ApiClient.queueSessionGeneration()
         server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))

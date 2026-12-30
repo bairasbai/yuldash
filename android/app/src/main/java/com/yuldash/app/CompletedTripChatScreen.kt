@@ -31,6 +31,7 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.CompletedBookingContact
 import com.yuldash.app.data.MessageDto
+import com.yuldash.app.data.deniesCompletedContact
 import com.yuldash.app.data.getBookingChatMessagePage
 import com.yuldash.app.data.getCompletedBookingContact
 import com.yuldash.app.data.sendCompletedBookingMessage
@@ -89,6 +90,7 @@ private fun CompletedTripChatContent(
     var starting by remember { mutableStateOf(true) }
     var loadRequest by remember { mutableIntStateOf(0) }
     var revision by remember { mutableIntStateOf(0) }
+    var writeRevision by remember { mutableIntStateOf(0) }
     var draft by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<ArchivedChatFeedback?>(null) }
@@ -136,21 +138,24 @@ private fun CompletedTripChatContent(
             val started = revision
             do {
                 if (!current() || revision != started) return@repeatOnLifecycle
+                val startedWrite = writeRevision
                 val decision = ApiClient.getCompletedBookingContact(bookingId, null, generation)
                 if (!current() || revision != started) return@repeatOnLifecycle
                 val grant = decision.getOrNull()
                 if (grant == null) {
-                    if (decision.exceptionOrNull().isArchivedAccessDenied()) {
+                    if (decision.exceptionOrNull().deniesCompletedContact()) {
                         deny()
                         return@repeatOnLifecycle
                     }
-                    access = null
-                    feedback = ArchivedChatFeedback.Failed
+                    if (writeRevision == startedWrite && !sending) {
+                        access = null
+                        feedback = ArchivedChatFeedback.Failed
+                    }
                     starting = false
                 } else {
                     val page = ApiClient.getBookingChatMessagePage(bookingId, null, generation, freshRead = true)
                     if (!current() || revision != started) return@repeatOnLifecycle
-                    if (page.exceptionOrNull().isArchivedAccessDenied()) {
+                    if (page.exceptionOrNull().deniesCompletedContact()) {
                         deny()
                         return@repeatOnLifecycle
                     }
@@ -164,13 +169,17 @@ private fun CompletedTripChatContent(
                         }
                         messages = latestPage.messages
                         if (!loadedOlder) olderCursor = latestPage.nextBeforeId.takeIf { latestPage.hasMore }
-                        access = grant
+                        if (writeRevision == startedWrite && !sending) {
+                            access = grant
+                            if (feedback != ArchivedChatFeedback.RetrySend) feedback = null
+                        }
                         starting = false
-                        if (feedback != ArchivedChatFeedback.RetrySend) feedback = null
                     }.onFailure {
-                        access = null
+                        if (writeRevision == startedWrite && !sending) {
+                            access = null
+                            feedback = ArchivedChatFeedback.Failed
+                        }
                         starting = false
-                        feedback = ArchivedChatFeedback.Failed
                     }
                 }
                 delay(12_000)
@@ -191,15 +200,17 @@ private fun CompletedTripChatContent(
         val attempt = pending?.takeIf { it.text == text } ?: ArchivedMessageAttempt(text, UUID.randomUUID().toString())
         pending = attempt
         val started = revision
+        writeRevision++
         sending = true
         feedback = null
         scope.launch {
             val latest = ApiClient.getCompletedBookingContact(bookingId, null, generation)
             if (!current() || revision != started) return@launch
+            writeRevision++
             access = latest.getOrNull()
             if (access?.canSendNow() != true) {
                 sending = false
-                if (latest.exceptionOrNull().isArchivedAccessDenied()) {
+                if (latest.exceptionOrNull().deniesCompletedContact()) {
                     deny()
                 } else if (latest.isFailure) {
                     feedback = ArchivedChatFeedback.Failed
@@ -242,7 +253,7 @@ private fun CompletedTripChatContent(
         scope.launch {
             val result = ApiClient.getBookingChatMessagePage(bookingId, cursor, generation, freshRead = true)
             if (!current() || revision != started) return@launch
-            if (result.exceptionOrNull().isArchivedAccessDenied()) {
+            if (result.exceptionOrNull().deniesCompletedContact()) {
                 deny()
                 return@launch
             }
@@ -340,6 +351,3 @@ private fun CompletedChatLayout(
 
 private fun CompletedBookingContact.canSendNow(): Boolean =
     canSendMessage && (deadlineElapsedMs ?: 0L) > SystemClock.elapsedRealtime()
-
-private fun Throwable?.isArchivedAccessDenied(): Boolean =
-    this is ApiException && status in setOf(401, 403, 404, 409)

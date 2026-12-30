@@ -1,7 +1,9 @@
 package com.yuldash.app.data
 
 import android.os.SystemClock
+import com.yuldash.app.parseIsoUtcMillis
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 internal data class CompletedBookingContact(
     val canSendMessage: Boolean,
@@ -11,6 +13,20 @@ internal data class CompletedBookingContact(
     fun currentPhone(nowElapsedMs: Long = SystemClock.elapsedRealtime()): String? =
         phone?.takeIf { deadlineElapsedMs != null && nowElapsedMs < deadlineElapsedMs }
 }
+
+internal fun lostItemDisplayDeadline(
+    openUntilIso: String,
+    allowedUntilElapsedMs: Long,
+    nowElapsedMs: Long,
+    nowWallMs: Long,
+): Long? {
+    val lostItemUntilMs = parseIsoUtcMillis(openUntilIso) ?: return null
+    val remainingMs = (lostItemUntilMs - nowWallMs).coerceIn(0L, TimeUnit.HOURS.toMillis(48))
+    return minOf(allowedUntilElapsedMs, nowElapsedMs + remainingMs).takeIf { it > nowElapsedMs }
+}
+
+internal fun Throwable?.deniesCompletedContact(): Boolean =
+    this is ApiException && status in setOf(401, 403, 404, 409)
 
 private val completedContactPhonePattern = Regex("""\+?[0-9]{10,15}""")
 
