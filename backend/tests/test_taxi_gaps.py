@@ -90,6 +90,8 @@ def test_arrived_rejects_faraway_driver(client, user_factory):
     near = client.post(f"/instant/orders/{oid}/arrived", headers=drv["auth"],
                        json={"lat": 52.591, "lng": 58.311})  # рядом с подачей
     assert near.status_code == 200, near.text
+    assert near.json()["waiting_started_at"] is None
+    assert near.json()["no_show_at"] is None
 
 
 def test_arrived_without_coords_still_works(client, user_factory):

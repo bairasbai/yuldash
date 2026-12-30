@@ -1075,6 +1075,9 @@ def _arrival_confirmed(order: InstantOrder, body: ArrivedIn | None, now: datetim
         if measured_at < order.accepted_at or not (0 <= (now - measured_at).total_seconds() <= _ARRIVED_POS_FRESH_SEC):
             return False
         lat, lng = body.lat, body.lng
+    elif body is not None and body.lat is not None and body.lng is not None:
+        # Старый запрос ещё проверяем на дальность. Его координаты не запускают ожидание.
+        lat, lng = body.lat, body.lng
     else:
         lat, lng = _legacy_arrival_position(order, now)
 
