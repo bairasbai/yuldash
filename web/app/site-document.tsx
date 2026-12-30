@@ -1,8 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
-import Script from "next/script";
-import { SITE_URL, METRIKA_ID } from "@/components/config";
+import { SITE_URL } from "@/components/config";
+import { LandingAnalytics } from "@/components/analytics";
 import { StructuredData } from "@/components/StructuredData";
+import type { Lang } from "@/components/lang";
 import { MotionProvider } from "@/components/MotionProvider";
 import "./globals.css";
 
@@ -34,7 +35,7 @@ const title = "Юлдаш — попутки между своими";
 const description =
   "Юлдаш — приложение попуток по Башкортостану между своими. Доверие, тёплые поездки и честная цена. Скачать для Android.";
 
-export const metadata: Metadata = {
+export const siteMetadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title,
   description,
@@ -74,44 +75,22 @@ export const metadata: Metadata = {
   },
 };
 
-export const viewport: Viewport = {
+export const siteViewport: Viewport = {
   themeColor: "#0A1410",
   width: "device-width",
   initialScale: 1,
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export function SiteDocument({ lang, children }: { lang: Lang; children: React.ReactNode }) {
   return (
-    <html lang="ru" className={`${inter.variable} ${montserrat.variable}`}>
+    <html lang={lang} className={`${inter.variable} ${montserrat.variable}`}>
       <head>
         <StructuredData />
       </head>
       <body>
-        {/* skip-link для клавиатуры/скринридеров */}
-        <a
-          href="#top"
-          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[100] focus:rounded-full focus:bg-green-bright focus:px-4 focus:py-2 focus:font-semibold focus:text-night"
-        >
-          Перейти к содержимому
-        </a>
-
         <MotionProvider>{children}</MotionProvider>
 
-        {/* Яндекс.Метрика — грузится только если задан METRIKA_ID */}
-        {METRIKA_ID && (
-          <>
-            <Script id="yandex-metrika" strategy="afterInteractive">
-              {`(function(m,e,t,r,i,k,a){if(typeof m[i]!=="function"){m[i]=function(){(m[i].a=m[i].a||[]).push(arguments)}}m[i].l=1*new Date();k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,"script","https://mc.yandex.ru/metrika/tag.js","ym");window.ym(${METRIKA_ID},"init",{clickmap:true,trackLinks:true,accurateTrackBounce:true,webvisor:false,defer:true});`}
-            </Script>
-            {/* фолбэк без JS */}
-            <noscript>
-              <div>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={`https://mc.yandex.ru/watch/${METRIKA_ID}`} style={{ position: "absolute", left: "-9999px" }} alt="" />
-              </div>
-            </noscript>
-          </>
-        )}
+        <LandingAnalytics />
       </body>
     </html>
   );
