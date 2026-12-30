@@ -229,7 +229,8 @@ object TripPassStore {
     /** Called under the snapshot write lock for a confirmed access denial. */
     @Synchronized internal fun revokeStoredCopy(bookingId: Int) {
         val plain = plainPrefs ?: return
-        if (OfflineMigration.resetUnconfirmed(plain) || !TripPassDeletion.requestRevocation(plain, bookingId)) return
+        if (OfflineMigration.resetUnconfirmed(plain)) return
+        TripPassDeletion.requestRevocation(plain, bookingId)
         TripPassDeletion.reconcileRevocations(plain, securePrefs, migration?.writable == true, bookingId)
     }
 

@@ -49,6 +49,25 @@ class TripPassDeletionTest {
         assertEquals(active, TripPassAuthorityFixture.durable(reopenedSecure, 7))
     }
 
+    @Test fun failedInitialRevocationMarkerDoesNotPreventPhysicalDeletion() {
+        val plain = MemoryDiskPreferences()
+        val secure = MemoryDiskPreferences()
+        TripPassStore.initStores(plain, secure)
+        assertTrue(TripPassStore.save(context, authority.authorizePositive(pass(7, "revoked"))))
+        val other = authority.authorizePositive(pass(99, "another"))
+        assertTrue(TripPassStore.save(context, other))
+        plain.failWriteOf = TripPassDeletion.REVOCATIONS
+
+        TripPassStore.revokeStoredCopy(7)
+
+        val restartedPlain = plain.restarted()
+        val restartedSecure = secure.restarted()
+        assertFalse(restartedPlain.contains("pass_7"))
+        assertNull(TripPassAuthorityFixture.durable(restartedSecure, 7))
+        assertEquals(other, TripPassAuthorityFixture.durable(restartedSecure, 99))
+        assertFalse(TripPassDeletion.revocationPending(restartedPlain, 7))
+    }
+
     @Test fun deletionWhileSecureIsUnavailableSurvivesItsReturn() {
         val plain = MemoryDiskPreferences()
         val secure = MemoryDiskPreferences()

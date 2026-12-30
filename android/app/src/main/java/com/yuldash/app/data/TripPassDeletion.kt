@@ -68,7 +68,8 @@ internal object TripPassDeletion {
         val remove = if (bookingId == null) pending else pending.intersect(setOf(bookingId))
         if (remove.isEmpty()) return@runCatching true
         if (!migrationFinished || secure == null) return@runCatching false
-        if (uncommittedRevocations.containsKey(plain) && !saveRevocations(plain, pending)) return@runCatching false
+        // Retry the marker, but still erase the old data if both stores can delete it now.
+        if (uncommittedRevocations.containsKey(plain)) saveRevocations(plain, pending)
         if (!erase(plain, secure, remove)) return@runCatching false
         // A failed commit can mutate memory. Keep the old queue until the durable update succeeds.
         uncommittedRevocations[plain] = pending
@@ -78,7 +79,10 @@ internal object TripPassDeletion {
     }.getOrDefault(false)
 
     private fun saveRevocations(plain: SharedPreferences, pending: Set<Int>): Boolean =
-        plain.edit().putString(REVOCATIONS, JSONArray(pending.sorted()).toString()).commit()
+        plain.edit().apply {
+            if (pending.isEmpty()) remove(REVOCATIONS)
+            else putString(REVOCATIONS, JSONArray(pending.sorted()).toString())
+        }.commit()
 
     @Synchronized fun reconcile(
         plain: SharedPreferences,
