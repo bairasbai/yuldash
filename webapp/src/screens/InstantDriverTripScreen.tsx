@@ -93,6 +93,7 @@ import {
   isReleasedDriverOrderStatus,
 } from "../utils/driverActiveOrder";
 import { DriverOfferExpiry } from "../utils/driverOfferExpiry";
+import { driverOfferDeadline, driverOfferRemaining } from "../utils/driverOfferDeadline";
 import { openNavigator } from "../utils/navigator";
 import TaxiDriverCompleted, { passengerPayKop } from "./TaxiDriverCompletedScreen";
 import TaxiDriverCancelled, { PayMethodIcon } from "./TaxiDriverCancelledScreen";
@@ -526,9 +527,11 @@ export default function InstantDriverTripScreen() {
           offerPoll.current.applied = poll;
           // Пустой ответ при назначении не должен открыть кнопку ухода с линии под Enter.
           // Новую карточку при этом принимаем, поздние ошибки отделяет lastNew.
-          if (pendingAccept.current && !r.offer) return;
+          const incoming = r.offer && driverOfferRemaining(driverOfferDeadline(r.offer.offer_expires_at), Date.now()) > 0
+            ? r.offer : null;
+          if (pendingAccept.current && !incoming) return;
           setOfferBlocked(r.blocked ?? null);
-          const next = r.offer ? offerWindow(r.offer) : null;
+          const next = incoming ? offerWindow(incoming) : null;
           // Опрос может обогнать запись отказа. Не возвращаем ту же карточку.
           if (next && next === lastDecline.current?.window) return;
           if (next && next !== offerPoll.current.visible) {
@@ -539,7 +542,7 @@ export default function InstantDriverTripScreen() {
             ringOffer();
           }
           offerPoll.current.visible = next;
-          setOffer(r.offer);
+          setOffer(incoming);
         })
         .catch(() => {});
     };
@@ -722,9 +725,19 @@ export default function InstantDriverTripScreen() {
     }
   }
 
+  function expireOffer(shown: InstantOrder) {
+    // Сервер сам снимает просроченное предложение. Закрываем только свою карточку.
+    if (currentDriver() && !pendingAccept.current && offerPoll.current.visible === offerWindow(shown)) closeOffer();
+  }
+
   async function accept(): Promise<"accepted" | "retry" | "closed"> {
     if (!offer || !account || !assignmentKey || !currentDriver() || uncertainOffer.current !== null ||
         offer.price_consent_waiting || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return "closed";
+    const expiresAt = driverOfferDeadline(offer.offer_expires_at);
+    if (driverOfferRemaining(expiresAt, Date.now()) <= 0) {
+      expireOffer(offer);
+      return "closed";
+    }
     try {
       const previous = pendingAssignment(assignmentKey);
       if (previous) {
@@ -788,23 +801,29 @@ export default function InstantDriverTripScreen() {
    * Без причин платформа видит только «не берут» и продолжает слать те же
    * заказы тем же людям.
    */
-  async function skip(automatic = false) {
+  async function skip() {
     if (!offer || !currentDriver() || pendingAccept.current || offerPoll.current.visible !== offerWindow(offer)) return;
     const { id, offer_expires_at: expiresAt } = offer;
-    if (!automatic) setAcceptNote("");
+    setAcceptNote("");
     closeOffer();
-    if (typeof expiresAt !== "string" || !expiresAt.trim()) return;
+    if (!expiresAt || driverOfferRemaining(driverOfferDeadline(expiresAt), Date.now()) <= 0) return;
     const attempt = { window: offerWindow(offer), prompt: null as ReasonPrompt | null };
     lastDecline.current = attempt;
     try {
-      const result = await assignmentRequest(s => declineOrder(id, expiresAt, !automatic, generation, s));
-      if (automatic || lastDecline.current !== attempt || !currentDriver() || result?.id !== id) return;
+      const result = await assignmentRequest(s => declineOrder(id, expiresAt, true, generation, s));
+      if (lastDecline.current !== attempt || !currentDriver() || result?.id !== id) return;
       const eventId = result.decline_event_id;
       if (eventId == null || !Number.isSafeInteger(eventId) || eventId <= 0) return;
       attempt.prompt = { orderId: id, eventId };
       setAskWhy(attempt.prompt);
-    } catch {
-      /* Без подтверждения нет вопроса и повторного отказа. */
+    } catch (error) {
+      const status = error instanceof ApiError ? error.status : 0;
+      if (lastDecline.current === attempt && currentDriver() &&
+          (status <= 0 || status === 408 || status === 429 || status >= 500)) {
+        // Ту же версию может вернуть только опрос, начатый после сбоя.
+        offerPoll.current.applied = offerPoll.current.requested;
+        lastDecline.current = null;
+      }
     }
   }
 
@@ -1092,6 +1111,7 @@ export default function InstantDriverTripScreen() {
             note={acceptNote}
             onAccept={accept}
             onSkip={skip}
+            onExpire={() => expireOffer(offer)}
           />
         )}
       </>
@@ -1480,12 +1500,14 @@ function OfferOverlay({
   note,
   onAccept,
   onSkip,
+  onExpire,
 }: {
   order: InstantOrder;
   accepting: boolean;
   note: string;
   onAccept: () => Promise<"accepted" | "retry" | "closed">;
-  onSkip: (automatic?: boolean) => void;
+  onSkip: () => void;
+  onExpire: () => void;
 }) {
   const { appText } = useLang();
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -1510,23 +1532,18 @@ function OfferOverlay({
     noteRef.current.scrollIntoView({ block: "start" });
   }, [note]);
 
+  // Ключ карточки включает версию предложения.
   const expiryRef = useRef(new DriverOfferExpiry(order.id));
-  if (expiryRef.current.orderId !== order.id) {
-    expiryRef.current = new DriverOfferExpiry(order.id);
-  }
-  const onSkipRef = useRef(onSkip);
-  onSkipRef.current = onSkip;
-  // Окно решения фиксируем при появлении карточки: по нему считается кольцо таймера.
-  const expMs = serverMs(order.offer_expires_at);
-  const exp = Number.isNaN(expMs) ? Date.now() + 20000 : expMs;
-  const windowRef = useRef<{ id: number; ms: number }>({ id: order.id, ms: Math.max(1, exp - Date.now()) });
-  if (windowRef.current.id !== order.id) windowRef.current = { id: order.id, ms: Math.max(1, exp - Date.now()) };
+  const onExpireRef = useRef(onExpire);
+  onExpireRef.current = onExpire;
+  const expiresAt = driverOfferDeadline(order.offer_expires_at);
+  const [initialWindow] = useState(() => Math.max(1, driverOfferRemaining(expiresAt, Date.now())));
   const now = useNowMs();
-  const remaining = Math.max(0, exp - now);
+  const remaining = driverOfferRemaining(expiresAt, now);
   const stopCount = Array.isArray(order.stops) ? order.stops.length : 0;
   const secondsLeft = remaining <= 0 ? 0 : Math.ceil(remaining / 1000);
   const canAccept = remaining > 0 && !order.price_consent_waiting;
-  const progress = Math.min(1, Math.max(0, remaining / windowRef.current.ms));
+  const progress = Math.min(1, remaining / initialWindow);
 
   const beginAccept = () => {
     if (!canAccept) return;
@@ -1534,19 +1551,19 @@ function OfferOverlay({
     // Кнопка станет disabled: не отдавать фокус странице и не повторять команду.
     titleRef.current?.focus({ preventScroll: true });
     void onAccept().then((result) => {
-      const declineAfterFailure = expiryRef.current.finishAccept(order.id, result !== "retry");
-      if (declineAfterFailure) onSkipRef.current(true);
+      const closeAfterFailure = expiryRef.current.finishAccept(order.id, result !== "retry");
+      if (closeAfterFailure) onExpireRef.current();
     });
   };
 
   const skipOnce = () => {
-    if (expiryRef.current.manualDecline(order.id)) onSkipRef.current();
+    if (expiryRef.current.manualDecline(order.id)) onSkip();
   };
 
+  const expired = remaining <= 0;
   useEffect(() => {
-    // Дедлайн истёк (или пришёл битым) — безопасно пропускаем без вопросов.
-    if (remaining <= 0 && expiryRef.current.expire(order.id)) onSkipRef.current(true);
-  }, [remaining <= 0, order.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (expired && !accepting && expiryRef.current.expire(order.id)) onExpireRef.current();
+  }, [expired, accepting, order.id]);
 
   const fromPt = taxiMapPoint(order.from_lat, order.from_lng);
   const toPt = taxiMapPoint(order.to_lat, order.to_lng);
