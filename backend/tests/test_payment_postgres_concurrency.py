@@ -1,8 +1,8 @@
 """Real PostgreSQL row locks: run only with an isolated test DATABASE_URL."""
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import timedelta
-from threading import Barrier, Event
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -101,18 +101,23 @@ def test_stale_concurrent_activation_extends_boost_only_once(user_factory, monke
 def test_stale_opposite_provider_result_keeps_terminal_outcome(user_factory, monkeypatch, first_status):
     payer = user_factory("PgTerminal")
     payment_id = save_payment(user_id=payer["id"], purpose="donate", amount_kop=10000)
-    first_done = Event()
+    first_result = Future()
     from threading import local
     state = local()
     monkeypatch.setattr(payments, "fetch_payment", lambda _: {"status": state.status})
 
     def first(session, payment):
         state.status = first_status
-        payments._sync_provider_status(session, payment)
-        first_done.set()
+        try:
+            payments._sync_provider_status(session, payment)
+        except BaseException as error:
+            first_result.set_exception(error)
+            raise
+        else:
+            first_result.set_result(None)
 
     def second(session, payment):
-        assert first_done.wait(timeout=10)
+        first_result.result(timeout=10)
         state.status = "canceled" if first_status == "succeeded" else "succeeded"
         payments._sync_provider_status(session, payment)
 
