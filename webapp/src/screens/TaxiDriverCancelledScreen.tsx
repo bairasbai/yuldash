@@ -103,7 +103,7 @@ export default function TaxiDriverCancelled({
           : appText("Заказ закрыт", "Заказ ябылды");
 
   // Факты: прибыл (HH:mm) / заказ №; ожидание (мин) / кто отменил; тариф; оплата.
-  const arrivedAt = serverDate(order.waiting_started_at);
+  const arrivedAt = serverDate(order.arriving_at === undefined ? order.waiting_started_at : order.arriving_at);
   const arrival = arrivedAt ? hhmm(arrivedAt) : null;
   const waitMinutes = (() => {
     const start = serverMs(order.waiting_started_at);

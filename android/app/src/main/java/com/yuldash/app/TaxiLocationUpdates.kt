@@ -3,6 +3,9 @@ package com.yuldash.app
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
@@ -13,13 +16,36 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationCompat
 import com.yandex.mapkit.geometry.Point
+import com.yuldash.app.data.TaxiArrivalFix
+
+/** Живёт только в рамках активного назначения. Последняя известная точка карты сюда не попадает. */
+internal class TaxiArrivalLocation {
+    private val since = SystemClock.elapsedRealtimeNanos()
+    var fix: TaxiArrivalFix? = null
+        private set
+
+    fun update(location: Location?) {
+        if (location == null) {
+            fix = null
+            return
+        }
+        if (location.provider != LocationManager.GPS_PROVIDER || LocationCompat.isMock(location) ||
+            location.elapsedRealtimeNanos < since || location.elapsedRealtimeNanos <= (fix?.measuredNanos ?: 0L) ||
+            !location.hasAccuracy() || !location.accuracy.isFinite() || location.accuracy <= 0f
+        ) return
+        val sample = TaxiArrivalFix(location.latitude, location.longitude, location.time, location.elapsedRealtimeNanos)
+        if (sample.isFresh()) fix = sample
+    }
+}
 
 /** GPS-фикс для умной метки: координаты, реальная погрешность и курс только при движении. */
 @Composable
 internal fun rememberMyLocationFix(
     active: Boolean = true,
     stationary: Boolean = false,
+    arrival: TaxiArrivalLocation? = null,
     onLiveFix: ((TaxiLocationFix?, Long) -> Unit)? = null,
 ): State<TaxiLocationFix?> {
     val context = LocalContext.current
@@ -36,9 +62,10 @@ internal fun rememberMyLocationFix(
     }
     // Разрешение может быть выдано, пока экран уже открыт. Поэтому оно — ключ эффекта:
     // после системного диалога GPS-listener запускается сразу, без перезапуска экрана.
-    DisposableEffect(active, granted, precise, stationary) {
+    DisposableEffect(active, granted, precise, stationary, arrival) {
         if (!active) return@DisposableEffect onDispose { }
         if (!precise) {
+            arrival?.update(null)
             state.value = state.value?.copy(measuredNanos = 0L)
             liveSink?.invoke(null, 0L)
         }
@@ -76,13 +103,21 @@ internal fun rememberMyLocationFix(
             )
         }
         val listener = object : android.location.LocationListener {
+            private var lastTrackGps: Location? = null
             override fun onLocationChanged(loc: android.location.Location) = updateLocation(loc, live = true)
 
             fun updateLocation(loc: android.location.Location, live: Boolean) {
                 if (!registered) return
                 if (ContextCompat.checkSelfPermission(context, requiredPermission) != PackageManager.PERMISSION_GRANTED) {
+                    arrival?.update(null)
                     if (live && precise) liveSink?.invoke(null, loc.elapsedRealtimeNanos)
                     return
+                }
+                if (arrival != null && live && precise && loc.provider == LocationManager.GPS_PROVIDER) {
+                    arrival.update(loc)
+                    // Машина может стоять. Дополнительные замеры нужны только для проверки подачи.
+                    if (lastTrackGps?.let { it.distanceTo(loc) < 10f } == true) return
+                    lastTrackGps = Location(loc)
                 }
                 val accuracy = loc.accuracy.takeIf { loc.hasAccuracy() && it.isFinite() && it > 0f }
                 val bearingAccuracy = if (
@@ -112,7 +147,7 @@ internal fun rememberMyLocationFix(
             override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
         }
         try {
-            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 3000L, if (stationary || arrival != null) 0f else 10f, listener)
             lm.requestLocationUpdates(android.location.LocationManager.NETWORK_PROVIDER, 3000L, if (stationary) 0f else 10f, listener)
             (lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER)
                 ?: lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER))
@@ -122,6 +157,7 @@ internal fun rememberMyLocationFix(
         }
         onDispose {
             registered = false
+            arrival?.update(null)
             runCatching { lm.removeUpdates(listener) }
             runCatching { sensorManager.unregisterListener(compassListener) }
         }

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import BaseModel, Field, UUID4
+from pydantic import AwareDatetime, BaseModel, Field, UUID4
 from sqlalchemy import case, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
@@ -1034,58 +1034,68 @@ def record_decline_reason(order_id: int, body: DeclineReasonIn,
 
 
 class ArrivedIn(BaseModel):
-    """Координаты водителя в момент «Я на месте» (опц.: старый клиент их не шлёт)."""
+    """Замер GPS в текущем назначении. Старый клиент может отправить пустой запрос."""
+    reassigns: Optional[int] = Field(None, ge=0, strict=True)
     lat: Optional[float] = Field(None, ge=-90, le=90)
     lng: Optional[float] = Field(None, ge=-180, le=180)
+    measured_at: Optional[AwareDatetime] = None
 
 
-# Насколько далеко от точки подачи ещё считаем «на месте» (GPS в селе гуляет, дом большой).
 _ARRIVED_RADIUS_KM = 0.5
-# Насколько СВЕЖЕЙ должна быть позиция из кэша WS-трека, чтобы по ней судить «где водитель».
-# Кэш живёт 2 минуты, а за две минуты машина проезжает километр-полтора: у водителя, который
-# реально доехал, но потерял связь на подъезде (в селе это обычное дело), последняя точка
-# осталась бы позади — и кнопка «Я на месте» отбилась бы у честного человека. Судим только
-# по свежей точке; протухла — проверку пропускаем. Недобросовестного это не спасает: он сидит
-# дома с открытым приложением, и его трек как раз свежий.
 _ARRIVED_POS_FRESH_SEC = 60
+
+
+def _legacy_arrival_position(order: InstantOrder, now: datetime) -> tuple[float | None, float | None]:
+    # Время записи в Redis годится для прежней проверки расстояния, но не подтверждает время GPS-замера.
+    from .. import livepos
+    try:
+        kind = livepos.taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns)
+        point = livepos.livepos_get(kind, order.id) if kind is not None else None
+        if point and point.get("ts"):
+            age = (now - datetime.fromisoformat(point["ts"])).total_seconds()
+            if 0 <= age <= _ARRIVED_POS_FRESH_SEC:
+                return point.get("lat"), point.get("lng")
+    except Exception:  # noqa: BLE001 — сбой кэша не останавливает поездку
+        pass
+    return None, None
+
+
+def _arrival_confirmed(order: InstantOrder, body: ArrivedIn | None, now: datetime) -> bool:
+    """Вызывается после проверки роли под блокировкой текущего назначения."""
+    has_assignment = body is not None and body.reassigns is not None
+    if has_assignment and body.reassigns != order.reassigns:
+        raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
+    if order.waiting_started_at is not None:
+        return False
+
+    if has_assignment:
+        if body.lat is None or body.lng is None or body.measured_at is None or order.accepted_at is None:
+            return False
+        measured_at = body.measured_at.astimezone(timezone.utc).replace(tzinfo=None)
+        if measured_at < order.accepted_at or not (0 <= (now - measured_at).total_seconds() <= _ARRIVED_POS_FRESH_SEC):
+            return False
+        lat, lng = body.lat, body.lng
+    else:
+        lat, lng = _legacy_arrival_position(order, now)
+
+    if lat is None or lng is None or not (order.from_lat or order.from_lng):
+        return False
+    from ..services import haversine_km
+    if haversine_km(lat, lng, order.from_lat, order.from_lng) > _ARRIVED_RADIUS_KM:
+        raise herr(409, "Ты ещё не на месте подачи — ожидание начнётся, когда подъедешь",
+                   "Һин әле килеп етмәнең — көтөү килеп еткәс башлана")
+    return has_assignment
 
 
 @router.post("/instant/orders/{order_id}/arrived")
 def arrived(order_id: int, body: ArrivedIn | None = None,
             user: User = Depends(current_user), session: Session = Depends(get_session)):
-    """«Я на месте»: accepted → arriving. С этого момента идёт ожидание пассажира
-    (wait_free_minutes бесплатно, дальше wait_fee_rub_per_min ₽/мин — фиксируется на onboard).
-
-    Гео-проверка (аудит 2026-07-26): раньше кнопку можно было нажать откуда угодно — прямо из
-    дома. С неё идёт ПЛАТНОЕ ожидание, а через 8 минут открывается «пассажир не вышел» со
-    штрафом и страйком: невиновный человек получал деньги в минус и блокировку такси на сутки.
-    Координаты берём из тела, иначе из последней СВЕЖЕЙ позиции водителя (WS-трек, Redis).
-    Нет ни того, ни другого — пропускаем (не ломаем работу там, где GPS недоступен)."""
-    # Права — ПЕРЕД гео-проверкой. Раньше порядок был обратный, и разные ответы («ты ещё не
-    # на месте» против успеха) отвечали постороннему на вопрос «водитель в 500 м от точки
-    # подачи?» для ЛЮБОГО заказа. Перебором координат так находится чужой адрес подачи —
-    # гео-оракул, утечка без всякой витрины (аудит 2026-08-07).
-    order = _order_for_view(session, order_id, user)
-    lat = body.lat if body else None
-    lng = body.lng if body else None
-    if lat is None or lng is None:
-        try:
-            from .. import livepos
-            # Общий кэш заказа может ещё содержать точку прежнего назначения.
-            position_kind = livepos.taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns)
-            pos = livepos.livepos_get(position_kind, order_id) if position_kind is not None else None
-            if pos and pos.get("ts"):
-                age = (utcnow() - datetime.fromisoformat(pos["ts"])).total_seconds()
-                if 0 <= age <= _ARRIVED_POS_FRESH_SEC:
-                    lat, lng = pos.get("lat"), pos.get("lng")
-        except Exception:  # noqa: BLE001 — Redis недоступен: проверку пропускаем, поездку не рубим
-            lat = lng = None
-    if lat is not None and lng is not None and order.from_lat and order.from_lng:
-        from ..services import haversine_km
-        if haversine_km(lat, lng, order.from_lat, order.from_lng) > _ARRIVED_RADIUS_KM:
-            raise herr(409, "Ты ещё не на месте подачи — ожидание начнётся, когда подъедешь",
-                       "Һин әле килеп етмәнең — көтөү килеп еткәс башлана")
-    order = isv.transition(session, order_id, isv.Actor.driver, S.arriving, user.id)
+    """Отметка прибытия доступна без GPS. Ожидание начинается после свежего замера у точки подачи."""
+    _order_for_view(session, order_id, user)
+    order = isv.transition(
+        session, order_id, isv.Actor.driver, S.arriving, user.id,
+        verify_arrival=lambda current, now: _arrival_confirmed(current, body, now),
+    )
     return isv.order_payload(session, order, user)
 
 

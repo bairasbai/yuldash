@@ -242,6 +242,72 @@ class TaxiTripAdaptiveInstrumentedTest {
         composeRule.runOnIdle { assertEquals(1, navigatorRequests) }
     }
 
+    @Test fun arrivalRuLight() = arrivalWithoutGps(AppLanguage.Ru, dark = false)
+    @Test fun arrivalRuDark() = arrivalWithoutGps(AppLanguage.Ru, dark = true)
+    @Test fun arrivalBaLight() = arrivalWithoutGps(AppLanguage.Ba, dark = false)
+    @Test fun arrivalBaDark() = arrivalWithoutGps(AppLanguage.Ba, dark = true)
+
+    private fun arrivalWithoutGps(language: AppLanguage, dark: Boolean) {
+        val ru = language == AppLanguage.Ru
+        val driver = mutableStateOf(false)
+        val order = previewOrder().copy(
+            status = "arriving", arrivingAt = "2026-12-30T14:00:00Z", waitingStartedAt = null,
+            driverPhone = "", passengerPhone = "", driverName = "Тест", passengerName = "Тест",
+        )
+        val reported = if (ru) "Водитель отметил прибытие" else "Йөрөтөүсе килеп етеүен билдәләне"
+        val free = if (ru) "Ожидание пока бесплатно" else "Көтөү әлегә бушлай"
+        val prompt = if (ru) "Проверь местоположение, чтобы начать ожидание." else "Көтөү башланһын өсөн, урыныңды тикшер."
+        val check = if (ru) "Проверить местоположение" else "Урынды тикшерергә"
+        val board = if (ru) "Пассажир сел" else "Пассажир ултырҙы"
+        fun capture(state: String) {
+            if (InstrumentationRegistry.getArguments().getString("taxiArrivalCapture") == "1") {
+                val variant = "${if (ru) "ru" else "ba"}-${if (dark) "dark" else "light"}"
+                captureMatrix("taxi03-arrival-$variant-$state.png")
+            }
+        }
+        fun noTimer() {
+            composeRule.onNodeWithText(if (ru) "Бесплатное ожидание" else "Бушлай көтөү", substring = true).assertDoesNotExist()
+            composeRule.onNodeWithText(if (ru) "Платное ожидание" else "Түләүле көтөү", substring = true).assertDoesNotExist()
+        }
+        composeRule.setContent {
+            val base = LocalDensity.current
+            CompositionLocalProvider(
+                LocalAppLanguage provides language, LocalNightRide provides dark,
+                LocalDensity provides Density(base.density, base.fontScale * FontScaleOption.ExtraLarge.multiplier),
+            ) {
+                YuldashTheme(darkTheme = dark) {
+                    if (driver.value) {
+                        InstantDriverTripScreen(
+                            orderId = order.id, initialOrder = order.copy(role = "driver"), observeRemote = false,
+                            onBack = {}, onFinished = {}, mapContent = { Box(it) },
+                        )
+                    } else {
+                        InstantDriverEnRouteCard(order, onCancel = {}, enableLiveTracking = false, mapContent = { Box(it) })
+                    }
+                }
+            }
+        }
+        composeRule.onNodeWithText(reported).performScrollTo().assertIsDisplayed()
+        assertDriverLabelFits(reported, fullyVisible = true)
+        composeRule.onNodeWithText(if (ru) "Машина на месте" else "Машина урынында").assertDoesNotExist()
+        composeRule.onNodeWithText("≈ 3 мин").assertDoesNotExist()
+        noTimer()
+        capture("passenger")
+        composeRule.onNodeWithText(free).performScrollTo().assertIsDisplayed()
+        assertDriverLabelFits(free, fullyVisible = true)
+        capture("passenger-free")
+        composeRule.runOnIdle { driver.value = true }
+        composeRule.onNodeWithText(prompt).performScrollTo().assertIsDisplayed()
+        assertDriverLabelFits(prompt, fullyVisible = true)
+        composeRule.onNodeWithText(check).performScrollTo().assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+        assertDriverLabelFits(check, fullyVisible = true)
+        composeRule.onNodeWithText(board).assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+        assertDriverLabelFits(board, fullyVisible = true)
+        composeRule.onNodeWithText(if (ru) "Пассажир не вышел" else "Пассажир сыҡманы").assertDoesNotExist()
+        noTimer()
+        capture("driver")
+    }
+
     @Test fun driverNavigatorLargeTextRuLight() = driverNavigatorLargeText(AppLanguage.Ru, dark = false)
 
     @Test fun driverNavigatorLargeTextRuDark() = driverNavigatorLargeText(AppLanguage.Ru, dark = true)
@@ -337,11 +403,15 @@ class TaxiTripAdaptiveInstrumentedTest {
     private fun captureDriverMatrix(state: String) {
         val prefix = InstrumentationRegistry.getArguments().getString("taxiDriverCapture") ?: return
         require(prefix.matches(Regex("(?:normal|reduced)-(?:320|640|short-320)")))
+        captureMatrix("taxi09-driver-$prefix-$state.png")
+    }
+
+    private fun captureMatrix(name: String) {
         composeRule.waitForIdle()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val screenshot = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
         try {
-            File(instrumentation.targetContext.filesDir, "taxi09-driver-$prefix-$state.png").outputStream().use {
+            File(instrumentation.targetContext.filesDir, name).outputStream().use {
                 assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         } finally {

@@ -2496,8 +2496,7 @@ def passenger_cancel_fee_kop(session: Session, order: InstantOrder, now=None) ->
 
 
 def no_show_available_at(order: InstantOrder):
-    """С какого момента водителю доступна кнопка «Пассажир не вышел»:
-    «Я на месте» + бесплатное ожидание + no_show_extra_minutes. До «Я на месте» — None."""
+    """Подтверждённое прибытие + бесплатное ожидание + запас для отметки неявки."""
     if order.waiting_started_at is None:
         return None
     return order.waiting_started_at + timedelta(
@@ -2507,9 +2506,12 @@ def no_show_available_at(order: InstantOrder):
 def _guard_no_show(order: InstantOrder, now) -> None:
     """No-show отмечается только когда водитель на месте («Я на месте») и честно отждал
     бесплатное окно + запас — защита пассажира от поспешной кнопки."""
-    if order.status != S.arriving or order.waiting_started_at is None:
+    if order.status != S.arriving:
         raise herr(409, "«Пассажир не вышел» доступно после кнопки «Я на месте»",
                    "«Юлаусы сыҡманы» — «Мин урында» төймәһенән һуң мөмкин")
+    if order.waiting_started_at is None:
+        raise herr(409, "Подтверди местоположение, чтобы отметить неявку",
+                   "Юлсының сыҡмауын билдәләү өсөн урыныңды раҫла")
     allowed_at = no_show_available_at(order)
     if allowed_at is not None and now < allowed_at:
         raise herr(409,
@@ -2717,7 +2719,8 @@ def _stage_pickup_fee_notice(
 
 def transition(session: Session, order_id: int, actor: Actor, target: S,
                user_id: int, idempotent: bool = True, *,
-               before_commit: Callable[[InstantOrder], None] | None = None) -> InstantOrder:
+               before_commit: Callable[[InstantOrder], None] | None = None,
+               verify_arrival: Callable[[InstantOrder, datetime], bool] | None = None) -> InstantOrder:
     """Один переход состояния заказа. Гонки безопасны на любой БД:
     — row-lock (`with_for_update`, паттерн из bookings.py) для Postgres в проде;
     — атомарный условный UPDATE `WHERE status = <ожидаемый>` — корректно и на SQLite
@@ -2732,18 +2735,23 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
 
-    # Двойной тап (не гонка accept): уже в целевом статусе — вернуть как есть.
-    if idempotent and order.status == target:
-        _guard_owns(order, actor, user_id)
-        return order
-
     source = order.status
-    if ALLOWED.get((source, actor)) != target:
-        raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
-    _guard_actor(order, actor, user_id, target)
+    repeated = idempotent and source == target
+    if repeated:
+        _guard_owns(order, actor, user_id)
+        if target != S.arriving:
+            return order
+    else:
+        if ALLOWED.get((source, actor)) != target:
+            raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
+        _guard_actor(order, actor, user_id, target)
 
     now = utcnow()
-    values = {"status": target, f"{target.value}_at": now}
+    confirmed_arrival = target == S.arriving and verify_arrival is not None and verify_arrival(order, now)
+    if repeated and (not confirmed_arrival or order.waiting_started_at is not None):
+        return order
+    # Позднее подтверждение не меняет первоначальную отметку прибытия.
+    values = {} if repeated else {"status": target, f"{target.value}_at": now}
     pickup_fee_before = int(getattr(order, "pickup_fee_kop", 0) or 0)
     pickup_settlement = {}
     if target == S.accepted:
@@ -2757,8 +2765,7 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
                            code="price_consent_required")
             values["fare_consent"] = "{}"
         values.update(pickup_settlement)
-    if target == S.arriving:
-        # «Я на месте»: подача завершена → пошло ожидание (5 мин бесплатно, дальше платно).
+    if confirmed_arrival:
         values["waiting_started_at"] = now
     if target == S.onboard and order.waiting_started_at is not None:
         # Пассажир сел → фиксируем платное ожидание (целые копейки, задним числом не меняем).
@@ -2783,6 +2790,11 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
                             InstantOrder.price_estimate == order.price_estimate,
                             InstantOrder.current_offer_driver_id == user_id,
                             InstantOrder.offer_expires_at == order.offer_expires_at)
+    if target == S.arriving:
+        claim = claim.where(InstantOrder.driver_id == order.driver_id,
+                            InstantOrder.accepted_at == order.accepted_at,
+                            InstantOrder.reassigns == order.reassigns,
+                            InstantOrder.waiting_started_at == order.waiting_started_at)
     result = session.execute(claim.values(**values))
     if result.rowcount == 0:
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
@@ -2795,7 +2807,8 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     if target == S.accepted:
         _cleanup_tried(order_id)
     fresh = session.get(InstantOrder, order_id)
-    _notify_transition(session, fresh, target)
+    if not repeated:
+        _notify_transition(session, fresh, target)
     if pickup_notice is not None:
         from .services import send_recorded_notification
 
@@ -3777,6 +3790,9 @@ def _notify_transition(session: Session, order: InstantOrder, target: S) -> None
         S.onboard: ("В пути", "Юлда", "Хорошей поездки!", "Хәйерле юл!"),
         S.done: ("Поездка завершена", "Сәфәр тамамланды", route, route),
     }
+    if target == S.arriving and order.waiting_started_at is None:
+        titles[S.arriving] = ("Водитель отметил прибытие", "Йөрөтөүсе килеп етеүен билдәләне",
+                              "Ожидание пока бесплатно", "Көтөү әлегә бушлай")
     if target in titles:
         title_ru, title_ba, body_ru, body_ba = titles[target]
         push_bilingual(session, order.passenger_id, title_ru, title_ba, body_ru, body_ba,
@@ -4211,6 +4227,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         # баннер «Договорились ехать? Заверши поездку в приложении…».
         "contact_then_cancel": order.contact_then_cancel,
         # Ожидание/отмены (волна 2 §5): всё для честных таймеров и предупреждений в UI.
+        "arriving_at": order.arriving_at.isoformat() if order.arriving_at else None,
         "waiting_started_at": order.waiting_started_at.isoformat() if order.waiting_started_at else None,
         "waiting_fee_kop": order.waiting_fee_kop,
         "cancel_fee_kop": order.cancel_fee_kop,
@@ -4220,7 +4237,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "no_show": order.no_show,
         "wait_free_min": settings.wait_free_minutes,
         "wait_fee_rub_per_min": settings.wait_fee_rub_per_min,
-        # Когда водителю станет доступна кнопка «Пассажир не вышел» (None до «Я на месте»).
+        # Когда водителю доступна неявка. До подтверждённого прибытия срока нет.
         "no_show_at": no_show_at.isoformat() if no_show_at else None,
         # Сколько будет стоить отмена пассажиру ПРЯМО СЕЙЧАС (0 = бесплатно) — предупреждаем до тапа.
         "cancel_fee_now_kop": cancel_parts["total_kop"] if order.status not in TERMINAL else 0,

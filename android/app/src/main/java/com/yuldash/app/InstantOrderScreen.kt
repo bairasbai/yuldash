@@ -12,7 +12,6 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -170,6 +169,7 @@ import com.yuldash.app.data.InstantEstimateDto
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.TaxiOrderAttempt
 import com.yuldash.app.data.TaxiDeclineEvent
+import com.yuldash.app.data.instantArrived
 import com.yuldash.app.data.instantDecline
 import com.yuldash.app.data.instantDeclineReason
 import kotlinx.coroutines.async
@@ -256,7 +256,7 @@ private fun InstantTripPhaseBar(step: Int, modifier: Modifier = Modifier) {
 
 // ------------------------------ Время сервера (UTC ISO) ------------------------------
 /** Сервер обычно шлёт наивный UTC ISO, но принимаем также Z/offset и безопасно отвергаем мусор. */
-private fun isoUtcToEpochMs(iso: String): Long? {
+internal fun isoUtcToEpochMs(iso: String): Long? {
     val value = iso.trim()
     if (value.isEmpty()) return null
     return runCatching { java.time.Instant.parse(value).toEpochMilli() }.getOrNull()
@@ -3761,64 +3761,6 @@ private fun InstantOptionsBlock(
     }
 }
 
-// ------------------------------ Таймер ожидания (обе стороны) ------------------------------
-/** До конца бесплатного окна — таймер, затем ставка. Общий потолок знает только сервер. */
-@Composable
-internal fun InstantWaitingRow(order: InstantOrderDto) {
-    val startMs = order.waitingStartedAt?.let { isoUtcToEpochMs(it) } ?: return
-    val now by rememberNowMs()
-    val elapsedSec = ((now - startMs) / 1000).coerceAtLeast(0)
-    val freeSec = order.waitFreeMin * 60L
-    val isFree = elapsedSec < freeSec
-    val showRate = order.waitFeeRubPerMin > 0
-    val accent by animateColorAsState(
-        if (isFree) CanonGreen2 else if (showRate) CanonRed else CanonMuted,
-        tween(CanonMotion.SLOW), label = "waitAccent",
-    )
-    // Доля бесплатного окна, что ещё осталась. Тикает раз в секунду — тянем плавно, чтобы
-    // полоска ползла, а не дёргалась. Стартовое значение = реальный остаток (это обратный
-    // отсчёт, а не «рост»: анимировать его с нуля было бы враньём).
-    val freeLeftFraction = if (freeSec > 0) ((freeSec - elapsedSec).toFloat() / freeSec).coerceIn(0f, 1f) else 0f
-    val freeProgress by animateFloatAsState(freeLeftFraction, tween(CanonMotion.TICK, easing = LinearEasing), label = "waitFree")
-    Surface(shape = CanonItemShape, color = accent.copy(alpha = 0.08f), border = BorderStroke(1.dp, accent.copy(alpha = 0.4f))) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.AccessTime, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                if (isFree) {
-                    val left = freeSec - elapsedSec
-                    // Locale явно: без него в локалях с восточно-арабскими цифрами таймер
-                    // рисуется чужими знаками. В остальных местах такси Locale уже указан.
-                    val leftMmSs = String.format(java.util.Locale.US, "%d:%02d", left / 60, left % 60)
-                    Text(
-                        appText("Бесплатное ожидание $leftMmSs", "Бушлай көтөү $leftMmSs"),
-                        color = CanonText, fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
-                    )
-                } else {
-                    Text(
-                        if (showRate) appText(
-                            "Платное ожидание · +${order.waitFeeRubPerMin} ₽/мин",
-                            "Түләүле көтөү · +${order.waitFeeRubPerMin} ₽/мин",
-                        ) else appText("Ожидание", "Көтөү"),
-                        color = CanonText, fontSize = TxBody, lineHeight = LhBody, fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-            // Пока окно бесплатное — видно, СКОЛЬКО его осталось, без чтения цифр.
-            if (isFree) {
-                LinearProgressIndicator(
-                    progress = { freeProgress },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
-                    color = accent, trackColor = CanonBorder,
-                )
-            }
-        }
-    }
-}
-
 // ------------------------------ Соседний класс, когда своих машин нет ------------------------------
 /**
  * Через `after_sec` секунд поиска показываем классы, в которых машины есть, — с ценой.
@@ -3944,10 +3886,10 @@ internal fun InstantDriverEnRouteCard(
     val stopsSession = remember(order.id) { ApiClient.queueSessionGeneration() }
     val changeStops = rememberStopChange(order, stopsSession, { true }) {}
     // Семантика фаз (§5, структура как Яндекс): accepted = водитель едет к тебе,
-    // arriving = «Я на месте» (машина ждёт — тикает ожидание), onboard = в пути.
+    // arriving = водитель отметил прибытие, onboard = в пути.
     val phaseTitle = when (order.status) {
         "accepted" -> appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
-        "arriving" -> appText("Машина на месте", "Машина урынында")
+        "arriving" -> taxiArrivalTitle(order)
         "onboard" -> appText("В пути", "Юлда")
         else -> appText("Водитель едет", "Йөрөтөүсе килә")
     }
@@ -4019,10 +3961,11 @@ internal fun InstantDriverEnRouteCard(
                     ) { title ->
                         Text(
                             title, color = CanonText, fontSize = TxTitle, lineHeight = LhTitle,
-                            fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            fontWeight = FontWeight.Bold, maxLines = if (order.awaitingPickupCheck) Int.MAX_VALUE else 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (order.etaMin > 0 && order.status != "onboard") {
+                    if (order.etaMin > 0 && order.status == "accepted") {
                         Spacer(Modifier.width(8.dp))
                         // «Сколько ещё ждать» — второе по важности число после статуса.
                         // Меняется плавно: скачущие минуты выглядят как ошибка связи.
@@ -4034,7 +3977,7 @@ internal fun InstantDriverEnRouteCard(
                         }
                     }
                 }
-                TaxiTripProgress(status = order.status)
+                TaxiTripProgress(status = order.status, awaitingPickupCheck = order.awaitingPickupCheck)
                 // MapView не участвует в TalkBack-дереве как текстовый маршрут: даём человеку
                 // явные точки А/Б, которые читаются одним осмысленным описанием.
                 MobilityRouteTimeline(
@@ -4170,7 +4113,6 @@ internal fun InstantDriverEnRouteCard(
                         Text(formatTaxiKop(order.waitingFeeKop), style = CanonBody, color = CanonText, fontWeight = FontWeight.Bold)
                     }
                 }
-                // «Я на месте» → живой таймер ожидания (бесплатное окно → платно).
                 if (order.status == "arriving") {
                     InstantWaitingRow(order)
                 }
@@ -6463,8 +6405,7 @@ private fun InstantPointRow(icon: androidx.compose.ui.graphics.vector.ImageVecto
 
 // ------------------------------ Экран поездки водителя ------------------------------
 /** После accept: навигация к пассажиру + кнопки «Я на месте» → «Пассажир сел» → «Завершить».
- *  На месте — живой таймер ожидания; по таймингу (5 бесплатных + 3 сверх) появляется
- *  «Пассажир не вышел» (no-show: заказ закрывается, штраф-подача фиксируется пассажиру). */
+ *  Подтверждённое ожидание и доступность неявки приходят с сервера независимо от посадки. */
 @Composable
 internal fun InstantDriverTripScreen(
     orderId: Int,
@@ -6484,14 +6425,18 @@ internal fun InstantDriverTripScreen(
     fun ownsTrip(snapshot: InstantOrderDto) = ApiClient.isCurrentSession(driverSession) &&
         snapshot.matchesDriverTrip(orderId, ApiClient.myUserId())
     fun canAct(shown: InstantOrderDto) = !checkingCancel && shown.isActive && ownsTrip(shown) &&
-        order?.let { it.status == shown.status && ownsTrip(it) } == true
+        order?.let { it.status == shown.status && it.reassigns == shown.reassigns && ownsTrip(it) } == true
     val latestOrder by rememberUpdatedState(order)
     var decidingRoute by remember(orderId) { mutableStateOf(false) }
     var changingStop by remember(orderId) { mutableStateOf(false) }
     var orderReadRevision by remember(orderId) { mutableIntStateOf(0) }
     var loading by remember(orderId, initialOrder) { mutableStateOf(initialOrder == null) }
     var busy by remember(orderId) { mutableStateOf(false) }
-    var confirmNoShow by remember(orderId) { mutableStateOf(false) }
+    var confirmNoShow by remember(orderId, order?.reassigns, order?.status, order?.noShowAt, order?.waitingStartedAt) {
+        mutableStateOf(false)
+    }
+    var arrivalError by remember(orderId, order?.reassigns) { mutableStateOf<String?>(null) }
+    var locationNotConfirmed by remember(orderId, order?.reassigns, order?.awaitingPickupCheck) { mutableStateOf(false) }
     var confirmCancel by remember(orderId) { mutableStateOf(false) }
     var actionError by remember(orderId) { mutableStateOf<String?>(null) }
     val actionFailMsg = appText(
@@ -6543,6 +6488,7 @@ internal fun InstantDriverTripScreen(
                     result.onSuccess { detail ->
                         order = detail.takeIf(::ownsTrip)
                         loadError = order == null
+                        if (order != null) arrivalError = null
                     }.onFailure { e ->
                         if (order?.isActive == true && e is ApiException && e.status in setOf(403, 404)) {
                             confirmCancel = false
@@ -6572,7 +6518,13 @@ internal fun InstantDriverTripScreen(
     val publishLocation = rememberTaxiTripLocationPublisher(orderId, isOrderActive) {
         trackingTerminated.value = true
     }
-    val myLocationFix by rememberMyLocationFix(active = isOrderActive, onLiveFix = publishLocation)
+    val needArrival = isOrderActive && (order?.status == "accepted" || order?.awaitingPickupCheck == true)
+    val arrivalLocation = remember(orderId, driverSession, order?.reassigns, needArrival) {
+        if (needArrival) TaxiArrivalLocation() else null
+    }
+    val myLocationFix by rememberMyLocationFix(
+        active = isOrderActive, arrival = arrivalLocation, onLiveFix = publishLocation,
+    )
 
     // Одни и те же действия нужны до посадки и в новом onboard-навигаторе.
     // API-вызовы определены один раз, чтобы ветки экрана не расходились снова.
@@ -6666,26 +6618,43 @@ internal fun InstantDriverTripScreen(
         }
     }
 
-    fun advanceTrip(shown: InstantOrderDto) {
-        if (busy || decidingRoute || changingStop || !canAct(shown)) return
-        orderReadRevision++
+    fun advanceTrip(shown: InstantOrderDto, checkLocation: Boolean = false) {
+        fun current() = currentTripAction(shown) && (!checkLocation || order?.awaitingPickupCheck == true)
+        if (busy || decidingRoute || changingStop || !current()) return
+        val markArrival = shown.status == "accepted" || checkLocation
+        val revision = ++orderReadRevision
         busy = true
         scope.launch {
             try {
-                if (!canAct(shown)) return@launch
-                val result = when (shown.status) {
-                    "accepted" -> ApiClient.instantArrived(orderId)
-                    "arriving" -> ApiClient.instantOnboard(orderId)
-                    "onboard" -> ApiClient.instantDone(orderId)
+                if (!current()) return@launch
+                val result = when {
+                    markArrival -> ApiClient.instantArrived(orderId, shown.reassigns, driverSession, arrivalLocation?.fix) {
+                        current() && !trackingTerminated.value && ctx.hasPreciseTaxiLocation()
+                    }
+                    shown.status == "arriving" -> ApiClient.instantOnboard(orderId)
+                    shown.status == "onboard" -> ApiClient.instantDone(orderId)
                     else -> return@launch
                 }
-                if (!isActive || !ApiClient.isCurrentSession(driverSession)) return@launch
-                result.onSuccess { updated ->
-                    order = updated.takeIf(::ownsTrip)
-                    loadError = order == null
+                if (!isActive || revision != orderReadRevision || !current()) return@launch
+                val updated = result.getOrNull()?.takeIf(::ownsTrip)
+                if (updated != null) {
+                    order = updated
+                    loadError = false
+                    arrivalError = null
+                    locationNotConfirmed = checkLocation && updated.awaitingPickupCheck
                     actionError = null
+                } else {
+                    locationNotConfirmed = false
+                    val message = (result.exceptionOrNull() as? ApiException)?.message ?: actionFailMsg
+                    if (markArrival) {
+                        actionError = null
+                        arrivalError = message
+                        reloadTick++ // Ответ мог потеряться после записи. Сверяем свежим GET, без повтора POST.
+                    } else {
+                        arrivalError = null
+                        actionError = message
+                    }
                 }
-                    .onFailure { actionError = (it as? ApiException)?.message ?: actionFailMsg }
             } finally {
                 busy = false
             }
@@ -6785,7 +6754,7 @@ internal fun InstantDriverTripScreen(
                                 .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            TaxiTripProgress(status = current.status)
+                            TaxiTripProgress(status = current.status, awaitingPickupCheck = current.awaitingPickupCheck)
                             DriverMutableTripControls(
                                 order = current,
                                 onDestinationAck = { acknowledgeDestination(current) },
@@ -6889,19 +6858,36 @@ internal fun InstantDriverTripScreen(
                                     color = CanonGreen2, fontWeight = FontWeight.Bold,
                                 )
                             }
-                            // «Я на месте» → таймер ожидания (бесплатное окно и платные минуты — как у пассажира).
-                            if (current.status == "arriving") {
+                            if (current.awaitingPickupCheck) {
+                                Text(
+                                    appText("Проверь местоположение, чтобы начать ожидание.", "Көтөү башланһын өсөн, урыныңды тикшер."),
+                                    style = CanonBody, color = CanonText,
+                                )
+                                if (locationNotConfirmed) {
+                                    Text(
+                                        appText("Не получилось подтвердить местоположение", "Урыныңды раҫлап булманы"),
+                                        style = CanonCaption, color = CanonRed,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { advanceTrip(current, checkLocation = true) },
+                                    enabled = !busy && !checkingCancel && !decidingRoute && !changingStop,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                    shape = CanonFieldShape,
+                                ) {
+                                    Text(appText("Проверить местоположение", "Урынды тикшерергә"), color = CanonGreen2)
+                                }
+                            } else if (current.status == "arriving") {
                                 InstantWaitingRow(current)
                             }
-                            // «Пассажир не вышел» — появляется по честному таймингу сервера
-                            // (5 бесплатных минут + 3 сверх после «Я на месте»).
+                            // Только после подтверждения точки подачи и серверного срока неявки.
                             val nowMs by rememberNowMs()
-                            val noShowReady = current.status == "arriving" &&
+                            val noShowReady = current.status == "arriving" && !current.awaitingPickupCheck &&
                                 (current.noShowAt?.let { isoUtcToEpochMs(it) }?.let { nowMs >= it } == true)
                             AnimatedVisibility(visible = noShowReady, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                                 OutlinedButton(
                                     onClick = { confirmNoShow = true },
-                                    enabled = !busy && !checkingCancel,
+                                    enabled = noShowReady && !busy && !checkingCancel,
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                 ) {
@@ -6911,8 +6897,8 @@ internal fun InstantDriverTripScreen(
                             if (checkingCancel) {
                                 Text(appText("Уточняем, отменилась ли поездка. Проверь связь.",
                                     "Сәфәрҙең кире алыныуын тикшерәбеҙ. Бәйләнеште тикшер."), color = CanonMuted, style = CanonCaption)
-                            } else if (actionError != null) {
-                                Text(actionError!!, color = CanonRed, fontSize = 14.sp)
+                            } else {
+                                (arrivalError ?: actionError)?.let { Text(it, color = CanonRed, style = CanonBody) }
                             }
                             // SOS (B7b-2): безопасность водителя — тоже продукт (обе стороны заказа).
                             InstantSafetyRow(orderId = current.id, onSos = {
@@ -6954,7 +6940,7 @@ internal fun InstantDriverTripScreen(
         }
     }
     val activeOrder = order?.takeIf(::canAct)
-    if ((confirmCancel || confirmNoShow) && activeOrder != null) {
+    if ((confirmCancel || confirmNoShow) && activeOrder != null && (!confirmNoShow || !activeOrder.awaitingPickupCheck)) {
         val noShow = confirmNoShow
         TaxiDriverCancellationDialog(
             noShow = noShow,

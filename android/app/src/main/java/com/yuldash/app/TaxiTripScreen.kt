@@ -330,7 +330,6 @@ private fun TaxiTripContent(
                 if (order.status == "onboard") {
                     TripOnboardRouteSummary(order)
                 }
-                // «Я на месте» → живой таймер: бесплатное окно, потом платно.
                 if (order.status == "arriving") {
                     InstantWaitingRow(order)
                 }
@@ -657,7 +656,7 @@ private fun TripMapStatusPill(order: InstantOrderDto, modifier: Modifier = Modif
     val fallback = appText("Водитель", "Йөрөтөүсе")
     val who = order.driverName.ifBlank { fallback }
     val status = when (order.status) {
-        "arriving" -> appText("Машина на месте", "Машина урынында")
+        "arriving" -> taxiArrivalTitle(order)
         "onboard" -> appText("В пути", "Юлда")
         else -> appText("$who едет", "$who килә")
     }
@@ -677,7 +676,7 @@ private fun TripMapStatusPill(order: InstantOrderDto, modifier: Modifier = Modif
                 status,
                 style = CanonBodyStrong,
                 color = CanonText,
-                maxLines = 1,
+                maxLines = if (order.awaitingPickupCheck) 3 else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
@@ -711,14 +710,14 @@ private fun TripStatusHeader(order: InstantOrderDto) {
         } else {
             appText("$who едет к тебе", "$who һиңә килә")
         }
-        "arriving" -> appText("Машина на месте", "Машина урынында")
+        "arriving" -> taxiArrivalTitle(order)
         "onboard" -> if (eta > 0) appText("В пути · $eta мин", "Юлда · $eta мин")
                      else appText("В пути", "Юлда")
         else -> appText("Водитель едет", "Йөрөтөүсе килә")
     }
     val subtitle = when (order.status) {
         "accepted" -> appText("Едет к тебе", "Һиңә килә")
-        "arriving" -> appText("Можно выходить", "Сығырға була")
+        "arriving" -> if (order.awaitingPickupCheck) "" else appText("Можно выходить", "Сығырға була")
         "onboard" -> arrivalClock?.let {
             appText("Приедем около $it", "$it тирәһендә барып етәбеҙ")
         } ?: appText("Следим за маршрутом", "Юлды күҙәтәбеҙ")
@@ -739,7 +738,7 @@ private fun TripStatusHeader(order: InstantOrderDto) {
                 t,
                 style = CanonTitle,
                 color = CanonText,
-                maxLines = 2,
+                maxLines = if (order.awaitingPickupCheck) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -1481,7 +1480,7 @@ internal fun ActiveTripBar(onOpen: () -> Unit) {
             else -> appText("едет", "килә")
         }
         val who = o.driverName.ifBlank { whoDefault }
-        val eta = if (o.etaMin > 0 && o.status != "onboard") "  ·  ${o.etaMin.toInt()} " + appText("мин", "мин") else ""
+        val eta = if (o.etaMin > 0 && o.status == "accepted") "  ·  ${o.etaMin.toInt()} " + appText("мин", "мин") else ""
         Surface(
             onClick = {
                 if (publication != null) TaxiNavigationState.runIfCurrentTrip(publication) {
@@ -1498,8 +1497,9 @@ internal fun ActiveTripBar(onOpen: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
             ) {
-                Text("$who $phase$eta", style = CanonBodyStrong, color = CanonOnAccent,
-                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(if (o.awaitingPickupCheck) taxiArrivalTitle(o) else "$who $phase$eta",
+                    style = CanonBodyStrong, color = CanonOnAccent, maxLines = if (o.awaitingPickupCheck) 3 else 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 Text(appText("Открыть", "Асырға"), style = CanonCaption, color = CanonOnAccent)
             }
         }

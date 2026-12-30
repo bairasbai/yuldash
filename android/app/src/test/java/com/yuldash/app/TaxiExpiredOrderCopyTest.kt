@@ -247,6 +247,7 @@ class TaxiExpiredOrderCopyTest {
 
     @Test fun queueDeadlineOnAnAssignedRideDoesNotHideOwnFinalResult() {
         order = JSONObject(queued()).put("status", "arriving").put("driver_id", 10)
+            .put("waiting_started_at", "2026-12-13T00:00:00Z")
             .put("driver_name", "Тестовый водитель").toString()
         mount(AppLanguage.Ru)
         visible("Машина на месте")

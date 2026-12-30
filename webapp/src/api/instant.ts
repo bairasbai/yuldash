@@ -88,6 +88,8 @@ export interface InstantOrder {
   reassigns?: number;
   cancel_reason: string | null;
   contact_then_cancel: boolean;
+  /** Первая отметка водителя. Старый сервер сообщал только начало ожидания. */
+  arriving_at?: string | null;
   waiting_started_at: string | null;
   waiting_fee_kop: number;
   cancel_fee_kop: number;
@@ -504,8 +506,12 @@ export const DECLINE_REASONS: { key: DeclineReason; ru: string; ba: string }[] =
   { key: "break", ru: "Перерыв", ba: "Тәнәфес" },
   { key: "other", ru: "Другое", ba: "Башҡаһы" },
 ];
-export function arrivedOrder(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/arrived`, undefined);
+export function arrivedOrder(
+  id: number, reassigns: number, fix: { lat: number; lng: number; measured_at: string } | null,
+  generation: string, signal: AbortSignal,
+): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(`/instant/orders/${id}/arrived`, { reassigns, ...fix },
+    { oneShot: true, _generation: generation, signal });
 }
 export function onboardOrder(id: number): Promise<InstantOrder> {
   return apiPost<InstantOrder>(`/instant/orders/${id}/onboard`, undefined);

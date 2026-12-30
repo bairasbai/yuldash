@@ -2887,10 +2887,12 @@ object ApiClient {
         return TaxiOrderAttempt.send(appCtx, expectedGeneration ?: queueSessionGeneration(), body)
     }
 
-    internal suspend fun taxiAttemptPost(path: String, body: JSONObject, generation: Long, timeoutMs: Long = 0) =
+    internal suspend fun taxiAttemptPost(
+        path: String, body: JSONObject, generation: Long, timeoutMs: Long = 0, admitWire: (() -> Boolean)? = null,
+    ) =
         call("POST", path, body, auth = true, expectedGeneration = generation, retryOnNetwork = false,
             singleAttemptMutation = true, mutationTimeoutMs = timeoutMs,
-            withoutAuthReplay = path != "/instant/orders/close-attempt/v1")
+            withoutAuthReplay = path != "/instant/orders/close-attempt/v1", admitWire = admitWire)
     internal suspend fun restoreTaxiOrder(generation: Long) =
         TaxiOrderAttempt.restore(appCtx, generation)
 
@@ -3101,11 +3103,6 @@ object ApiClient {
         taxiAttemptPost("/instant/orders/$id/accept", JSONObject(), expectedGeneration, timeoutMs = readMs.toLong())
             .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
-
-    /** Водитель поехал к пассажиру: accepted → arriving. */
-    suspend fun instantArrived(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/arrived", JSONObject(), auth = true)
-            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
     /** Пассажир сел: arriving → onboard. */
     suspend fun instantOnboard(id: Int): Result<InstantOrderDto> =
@@ -5953,7 +5950,7 @@ data class InstantOrderDto(
     val contactThenCancel: Boolean = false,  // B8-8: отмена после открытия телефона/чата → мягкий баннер
     // Деньги-правила (волна 2 §5): сурж/ожидание/отмены. Всё считает сервер, UI только показывает.
     val surgeK: Double,           // применённый сурж (зафиксирован при создании)
-    val waitingStartedAt: String?, // ISO UTC — водитель нажал «Я на месте» (пошло ожидание)
+    val waitingStartedAt: String?, // ISO UTC — сервер подтвердил точку подачи и запустил ожидание
     val waitingFeeKop: Int,       // платное ожидание, копейки (фиксируется на посадке)
     val cancelFeeKop: Int,        // штраф за позднюю отмену / no-show (Модель А: фиксация, не списание)
     val noShow: Boolean,          // «пассажир не вышел»
@@ -6026,6 +6023,7 @@ data class InstantOrderDto(
     // Когда спросили водителя — для живого счётчика «ждём N минут».
     val pendingAskedAt: String? = null,
     val cancelFeeParts: TaxiCancelFeeParts? = null,
+    val arrivingAt: String? = null, // ISO UTC — отметка водителя, может быть раньше подтверждения
     private val pendingWithoutVersion: Boolean = false,
     // Водитель завершил поездку досрочно и почему: shift_end|out_of_zone|no_fuel|other.
     val earlyFinishReason: String = "",

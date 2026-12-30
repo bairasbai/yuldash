@@ -58,6 +58,8 @@ class TaxiDriverJourneyTest {
     @Volatile private var detailReply: (() -> MockResponse)? = null
     @Volatile private var destinationReply: (() -> MockResponse)? = null
     @Volatile private var cancelReply: (() -> MockResponse)? = null
+    @Volatile private var arrivalReply: (() -> MockResponse)? = null
+    private val arrivals = CopyOnWriteArrayList<JSONObject>()
     @Volatile private var returnedToLine = 0
     private var rejectFirst = false
     private val driverToken = "header.eyJzdWIiOiI5In0.signature"
@@ -122,6 +124,10 @@ class TaxiDriverJourneyTest {
                             if (rejectFirst && writes.size == 1) return json(
                                 """{"detail":{"ru":"Тестовый отказ принятия","ba":"Һынау","code":"pickup_position_unavailable"}}""", 503)
                             val action = writes.last()
+                            if (action == "arrived") {
+                                arrivals.add(JSONObject(request.body.readUtf8()))
+                                arrivalReply?.let { return it() }
+                            }
                             if (action == "accept") {
                                 savedAtAccept = ApiClient.recoverableTaxiDriverOrder(ApiClient.queueSessionGeneration())
                                 if (delayedAccept) return json("{}", 503)
@@ -379,10 +385,91 @@ class TaxiDriverJourneyTest {
         assertEquals(listOf("driver_cancel"), writes.toList())
     }
 
+    @Test fun arrivalWithoutGpsAllowsBoardingAndAnIndependentLocationCheck() {
+        status = "accepted"
+        openedOrder.value = 71
+        detailReply = { json(JSONObject(order()).put("reassigns", 2).put("no_show_at", "2020-01-01T00:00:00Z").toString()) }
+        arrivalReply = {
+            status = "arriving"
+            checkNotNull(detailReply).invoke()
+        }
+        mount()
+        waitForText("Я на месте")
+        compose.onNodeWithText("Я на месте").performClick()
+        waitForText("Пассажир сел")
+        compose.onNodeWithText("Пассажир сел").assertIsEnabled()
+        compose.onNodeWithText("Проверь местоположение, чтобы начать ожидание.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Пассажир не вышел").assertDoesNotExist()
+        compose.onNodeWithText("Проверить местоположение").performScrollTo().assertIsEnabled().performClick()
+        waitForText("Не получилось подтвердить местоположение")
+        assertEquals(2, arrivals.size)
+        for (body in arrivals) {
+            assertEquals(1, body.length())
+            assertEquals(2, body.getInt("reassigns"))
+        }
+        compose.onNodeWithText("Пассажир сел").assertIsEnabled().performClick()
+        waitForText("Завершить поездку")
+        assertEquals(listOf("arrived", "arrived", "onboard"), writes.toList())
+    }
+
+    @Test fun lostArrivalReplyIsReconciledByReadingTheOrderWithoutASecondPost() {
+        status = "accepted"
+        openedOrder.value = 71
+        arrivalReply = {
+            status = "arriving"
+            MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
+        }
+        mount(AppLanguage.Ba)
+        waitForText("Мин урында")
+        compose.onNodeWithText("Мин урында").performClick()
+        waitForText("Пассажир ултырҙы")
+        compose.onNodeWithText("Урынды тикшерергә").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Сәфәрҙе яңыртып булманы. Селтәрҙе тикшереп ҡабатла.").assertDoesNotExist()
+        compose.onNodeWithText("Мин урында").assertDoesNotExist()
+        assertEquals(listOf("arrived"), writes.toList())
+        assertTrue(reads.count { it == "/instant/orders/71" } >= 2)
+    }
+
+    @Test fun liveGpsAfterArrivalStartsTheServerTimerAndKeepsBoardingAvailable() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val locations = Shadows.shadowOf(requireNotNull(app.getSystemService(LocationManager::class.java)))
+        Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        locations.setProviderEnabled(LocationManager.GPS_PROVIDER, true)
+        locations.setProviderEnabled(LocationManager.NETWORK_PROVIDER, true)
+        status = "arriving"
+        openedOrder.value = 71
+        val started = Instant.now().toString()
+        arrivalReply = {
+            detailReply = { json(JSONObject(order()).put("waiting_started_at", started).toString()) }
+            checkNotNull(detailReply).invoke()
+        }
+        mount()
+        waitForText("Проверить местоположение")
+        val measured = System.currentTimeMillis() - 2_000L
+        compose.runOnIdle {
+            val listener = locations.getLocationUpdateListeners(LocationManager.GPS_PROVIDER).single()
+            fun reading(provider: String, timeMs: Long) = Location(provider).apply {
+                latitude = 54.735
+                longitude = 55.958
+                accuracy = 8f
+                time = timeMs
+                elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
+            }
+            listener.onLocationChanged(reading(LocationManager.GPS_PROVIDER, measured))
+            listener.onLocationChanged(reading(LocationManager.NETWORK_PROVIDER, measured + 1_000))
+        }
+        compose.onNodeWithText("Проверить местоположение").performScrollTo().performClick()
+        advanceUntil { compose.onAllNodesWithText("Бесплатное ожидание", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Проверить местоположение").assertDoesNotExist()
+        compose.onNodeWithText("Пассажир сел").assertIsEnabled()
+        assertEquals("arrived", writes.single())
+        assertEquals(Instant.ofEpochMilli(measured).toString(), arrivals.single().getString("measured_at"))
+    }
+
     @Test fun driverCancelNoShowDisplaysOwnFinalOrder() {
         status = "arriving"
         openedOrder.value = 71
-        detailReply = { json(order().dropLast(1) + ""","no_show_at":"2020-01-01T00:00:00"}""") }
+        detailReply = { json(order().dropLast(1) + ""","waiting_started_at":"2019-12-31T23:52:00Z","no_show_at":"2020-01-01T00:00:00"}""") }
         cancelReply = {
             status = "cancelled"
             json(order().dropLast(1) + ""","no_show":true}""")
