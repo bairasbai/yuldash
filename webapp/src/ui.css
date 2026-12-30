@@ -20110,6 +20110,9 @@ button.settings-row:active {
 .nrc:active {
   transform: scale(0.99);
 }
+.nrc--women-only {
+  height: auto;
+}
 .nrc__route {
   display: flex;
   align-items: center;
