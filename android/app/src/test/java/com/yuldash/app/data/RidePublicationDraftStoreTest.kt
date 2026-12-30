@@ -112,7 +112,7 @@ class RidePublicationDraftStoreTest {
         val intent = legacySeries()
         val saved = series().current("driver")!!
         assertEquals(intent.rideBody, saved.rideBody)
-        assertEquals(intent.rideBody, open().series(owner, "driver"))
+        assertEquals(intent.rideBody, open().series(owner, "driver")?.body)
         assertNull(open().series(owner, "same-number-new-account"))
         assertEquals(42, saved.rows.first().result.rideId)
         assertEquals(intent.dates.last(), saved.pending.single().date)
@@ -146,7 +146,7 @@ class RidePublicationDraftStoreTest {
         val original = RideSeriesIntent.create(JSONObject().put("from_city", "Сибай"), listOf("2030-01-02T10:00:00+05:00"))
         assertThrows(RidePublicationIntent.Failure::class.java) { series(metadataWritable = false).reserve("driver", original) }
         assertNull(series().current("driver"))
-        assertEquals(original.rideBody, open().series(owner, "driver"))
+        assertEquals(original.rideBody, open().series(owner, "driver")?.body)
         val next = RideSeriesIntent.create(JSONObject().put("from_city", "Баймак"), listOf("2030-01-03T10:00:00+05:00"))
         assertEquals(next.baseKey, series().reserve("driver", next).key)
         assertEquals(next.rideBody, series().current("driver")?.rideBody)
@@ -160,7 +160,7 @@ class RidePublicationDraftStoreTest {
                 true
             }
         },
-        readBody = { if (encrypted) open().series(owner, "driver") else null },
+        readBody = { Result.success(if (encrypted) open().series(owner, "driver") else null) },
         writeBody = { body, created -> if (encrypted) { open().saveSeries(owner, "driver", body, created); true } else false },
         eraseBody = { open().clearSeries(); true },
         failedAccounts = mutableSetOf(),
