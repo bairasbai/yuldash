@@ -387,13 +387,21 @@ def test_estimate_lists_all_four_classes(client, user_factory, monkeypatch):
 
 
 def test_closed_class_is_marked_not_hidden(client, user_factory, monkeypatch):
-    """Закрытый класс не исчезает, а приходит с open=false — клиент покажет «скоро»
-    и кнопку «сообщить». Так мы меряем спрос до того, как искать машины."""
-    monkeypatch.setattr(settings, "car_class_min_drivers", 99)
+    """При одном водителе Комфорт открыт, а Бизнес ждёт второго и остаётся в витрине."""
+    monkeypatch.setattr(settings, "car_class_min_drivers", 1)
+    monkeypatch.setattr(settings, "car_class_min_drivers_business", 2)
+    place = "Тестовый район витрины"
+    monkeypatch.setattr(class_rollout, "place_at", lambda _session, _lat, _lng: place)
     pax = user_factory("ClosedPax")
     body = {"from_lat": ORIG[0], "from_lng": ORIG[1], "to_lat": DEST[0], "to_lng": DEST[1],
             "from_text": "Уфа", "to_text": "Шакша"}
-    opts = {o["category"]: o for o in
-            client.post("/instant/estimate", headers=pax["auth"], json=body).json()["options"]}
-    assert opts["standard"]["open"] is True        # Эконом открыт всегда
-    assert opts["business"]["open"] is False
+
+    for driver, business_open in (("ShowcaseFirst", False), ("ShowcaseSecond", True)):
+        with Session(engine) as session:
+            _driver(session, driver, car_classes_available="economy,comfort,business", work_district=place)
+        response = client.post("/instant/estimate", headers=pax["auth"], json=body)
+        assert response.status_code == 200, response.text
+        opts = {o["category"]: o for o in response.json()["options"]}
+        assert opts["standard"]["open"] is True
+        assert opts["comfort"]["open"] is True
+        assert opts["business"]["open"] is business_open

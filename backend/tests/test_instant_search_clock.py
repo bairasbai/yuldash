@@ -11,7 +11,7 @@
 * searching_at — начало текущего круга подбора. У предзаказа «на время» это активация,
   а не бронирование (иначе на экране будет «ищем уже 2 дня»).
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlmodel import Session
 
@@ -48,7 +48,9 @@ def test_get_order_keeps_clocks(client, user_factory):
     o = _create(client, pax)
     got = client.get(f"/instant/orders/{o['id']}", headers=pax["auth"])
     assert got.status_code == 200, got.text
-    assert got.json()["created_at"] == o["created_at"]
+    current = got.json()
+    assert datetime.fromisoformat(current["created_at"]) == datetime.fromisoformat(o["created_at"])
+    assert datetime.fromisoformat(current["searching_at"]) == datetime.fromisoformat(o["searching_at"])
 
 
 def test_created_at_survives_search_restart(client, user_factory, request):
@@ -77,11 +79,13 @@ def test_created_at_survives_search_restart(client, user_factory, request):
         s.commit()
         assert o["id"] in taxi_worker.retry_waiting_orders(s)
 
-    again = client.get(f"/instant/orders/{o['id']}", headers=pax["auth"]).json()
-    assert again["created_at"] == first_round.isoformat(), (
-        "created_at сдвинулся при перезапуске поиска — счётчик ожидания обнулится и совравет"
+    response = client.get(f"/instant/orders/{o['id']}", headers=pax["auth"])
+    assert response.status_code == 200, response.text
+    again = response.json()
+    assert datetime.fromisoformat(again["created_at"]) == first_round, (
+        "created_at сдвинулся при перезапуске поиска"
     )
-    assert again["searching_at"] > again["created_at"], "новый круг подбора не отметился"
+    assert datetime.fromisoformat(again["searching_at"]) >= now, "новый круг подбора не отметился"
 
 
 def test_scheduled_has_no_search_clock_until_activation(client, user_factory):

@@ -5,55 +5,43 @@
 Обещание, которого сервер не выполнит, — обман, а не маркетинг. Теперь состояние набора
 приходит с сервера, и приложение показывает строку только когда она правда.
 """
-from datetime import timedelta
+from datetime import datetime
 
+import pytest
+
+from app import taxi
 from app.config import settings
-from app.taxi import launch_promo_state
-from app.timeutil import utcnow
 
 
-def _with_promo(until: str):
-    old = settings.launch_promo_until
-    settings.launch_promo_until = until
-    return old
+@pytest.fixture(autouse=True)
+def fixed_local_day(monkeypatch):
+    monkeypatch.setattr(taxi, "local_now", lambda: datetime(2030, 8, 15))
 
 
-def test_promo_is_off_when_no_date(client, user_factory):
-    old = _with_promo("")
-    try:
-        assert launch_promo_state()["on"] is False
-        body = client.get("/instant/availability?lat=52.6&lng=58.3",
-                          headers=user_factory("PromoOff")["auth"]).json()
-        assert body["launch_promo"]["on"] is False
-    finally:
-        settings.launch_promo_until = old
+@pytest.mark.parametrize("until", ["", "2030-08-14", "не-дата"])
+def test_promo_is_off_without_a_valid_current_date(monkeypatch, until):
+    monkeypatch.setattr(settings, "launch_promo_until", until)
+    assert taxi.launch_promo_state()["on"] is False
 
 
-def test_promo_is_on_while_the_window_lasts(client, user_factory):
-    old = _with_promo((utcnow() + timedelta(days=30)).date().isoformat())
-    try:
-        assert launch_promo_state()["on"] is True
-        body = client.get("/instant/availability?lat=52.6&lng=58.3",
-                          headers=user_factory("PromoOn")["auth"]).json()
-        assert body["launch_promo"]["on"] is True
-        assert body["launch_promo"]["days"] == settings.launch_promo_days
-    finally:
-        settings.launch_promo_until = old
+@pytest.mark.parametrize("until", ["2030-08-15", "2030-08-16"])
+def test_promo_is_active_through_its_last_local_day(monkeypatch, until):
+    monkeypatch.setattr(settings, "launch_promo_until", until)
+    assert taxi.launch_promo_state()["on"] is True
 
 
-def test_promo_is_off_after_the_window(client, user_factory):
-    """Дата прошла — набор закрыт. Раньше приложение звало тем же обещанием и через год."""
-    old = _with_promo((utcnow() - timedelta(days=1)).date().isoformat())
-    try:
-        assert launch_promo_state()["on"] is False
-    finally:
-        settings.launch_promo_until = old
-
-
-def test_broken_date_in_env_does_not_promise_anything(client, user_factory):
-    """Кривая дата в .env не должна включать промо «на всякий случай»."""
-    old = _with_promo("не-дата")
-    try:
-        assert launch_promo_state()["on"] is False
-    finally:
-        settings.launch_promo_until = old
+@pytest.mark.parametrize(
+    ("until", "expected"),
+    [("", False), ("2030-08-14", False), ("не-дата", False), ("2030-08-15", True), ("2030-08-16", True)],
+)
+def test_availability_reports_the_promo_state(client, user_factory, monkeypatch, until, expected):
+    monkeypatch.setattr(settings, "launch_promo_until", until)
+    user = user_factory("ПромоТакси")
+    response = client.get(
+        "/instant/availability", params={"lat": 52.6, "lng": 58.3}, headers=user["auth"],
+    )
+    assert response.status_code == 200, response.text
+    state = response.json()["launch_promo"]
+    assert state["on"] is expected
+    assert state["days"] == settings.launch_promo_days
+    assert state["percent"] == settings.launch_promo_percent

@@ -44,7 +44,7 @@ def _set_language(user_id: int, lang: str):
         s.commit()
 
 
-def _trip_shared_with_mother(client, user_factory, tag: str, lang: str):
+def _trip_shared_with_mother(client, user_factory, tag: str, lang: str, *, phone: str):
     driver = user_factory(f"{tag}Водитель", role=UserRole.driver)
     passenger = user_factory(f"{tag}Пассажир")
     _set_language(passenger["id"], lang)
@@ -57,7 +57,6 @@ def _trip_shared_with_mother(client, user_factory, tag: str, lang: str):
                              json={"ride_id": ride_id, "seats": 1}).json()["id"]
     assert client.post(f"/bookings/{booking_id}/confirm", headers=driver["auth"]).status_code == 200
 
-    phone = f"+7999100{abs(hash(tag)) % 9000 + 1000}"
     contact_id = client.post("/trusted-contacts", headers=passenger["auth"], json={
         "name": "Мама", "relation": "мать", "phone": phone, "notify_by_default": True,
     }).json()["id"]
@@ -77,7 +76,9 @@ def _texts_for(sms: list[tuple[str, str]], phone: str) -> list[str]:
 
 
 def test_башкироязычной_семье_пишут_по_башкирски(client, user_factory, caught_sms):
-    driver, booking_id, phone = _trip_shared_with_mother(client, user_factory, "СемьяБа", "ba")
+    driver, booking_id, phone = _trip_shared_with_mother(
+        client, user_factory, "СемьяБа", "ba", phone="+12025550143",
+    )
 
     share_sms = _texts_for(caught_sms, phone)
     assert share_sms, "ссылка слежения не ушла вовсе"
@@ -93,7 +94,9 @@ def test_башкироязычной_семье_пишут_по_башкирс�
 
 def test_русскоязычной_семье_пишут_по_русски(client, user_factory, caught_sms):
     """Обратная сторона: сделав башкирский возможным, нельзя навязать его всем."""
-    driver, booking_id, phone = _trip_shared_with_mother(client, user_factory, "СемьяРу", "ru")
+    driver, booking_id, phone = _trip_shared_with_mother(
+        client, user_factory, "СемьяРу", "ru", phone="+12025550144",
+    )
 
     assert "Следи за поездкой" in _texts_for(caught_sms, phone)[0]
 
@@ -106,6 +109,6 @@ def test_русскоязычной_семье_пишут_по_русски(clie
 
 def test_ссылка_слежения_осталась_в_сообщении(client, user_factory, caught_sms):
     """Главное в этом SMS — ссылка: без неё родные знают, что человек едет, но не видят где."""
-    _trip_shared_with_mother(client, user_factory, "СемьяСсылка", "ba")
+    _trip_shared_with_mother(client, user_factory, "СемьяСсылка", "ba", phone="+12025550145")
 
     assert any("/t/" in t for _, t in caught_sms), f"ссылка слежения пропала из SMS: {caught_sms}"
