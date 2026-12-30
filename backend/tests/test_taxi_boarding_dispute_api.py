@@ -114,7 +114,7 @@ def test_new_pickup_fix_keeps_prior_wait_and_excludes_the_dispute_interval(clien
     assert boarded.json()["waiting_fee_kop"] == confirmed_wait + expected_increment
 
 
-def test_support_can_close_a_moving_car_without_passenger_and_without_billing(client, boarding_trip):
+def test_support_can_close_a_moving_car_without_passenger_and_without_billing(client, boarding_trip, caplog):
     oid, passenger, driver, admin, _, confirmed_wait = boarding_trip
     with Session(engine) as session:
         order = session.get(InstantOrder, oid)
@@ -128,8 +128,13 @@ def test_support_can_close_a_moving_car_without_passenger_and_without_billing(cl
     restore = client.post(url, json={**payload, "resolution": taxi_boarding_dispute.RESTORE}, headers=admin)
     assert restore.status_code == 409
     payload["resolution"] = taxi_boarding_dispute.VOID
-    assert client.post(url, json=payload, headers=admin).status_code == 200
-    assert client.post(url, json=payload, headers=admin).status_code == 200
+    with caplog.at_level("INFO", logger="yuldash"):
+        assert client.post(url, json=payload, headers=admin).status_code == 200
+        assert client.post(url, json=payload, headers=admin).status_code == 200
+    audit = [record.getMessage() for record in caplog.records if "[ADMIN]" in record.getMessage()]
+    assert len(audit) == 1
+    assert "incident.resolve" in audit[0] and f"order_id={oid}" in audit[0]
+    assert f"resolution={taxi_boarding_dispute.VOID}" in audit[0]
     result = client.get(trip, headers=passenger).json()
     assert result["status"] == "cancelled" and result["cancel_reason"] == "boarding_dispute_no_trip"
     assert not result["no_show"] and result["cancel_fee_kop"] == result["waiting_fee_kop"] == 0

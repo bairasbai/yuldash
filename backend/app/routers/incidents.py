@@ -1133,27 +1133,31 @@ def _check_child_restraint_resolution(inc: Incident, body: ResolveIn, moderator_
     return False
 
 
+def _resolve_taxi_boarding(session: Session, incident_id: int, body: ResolveIn, moderator: User) -> IncidentOut:
+    if body.expected_boarding_revision is None:
+        raise herr(409, "Обнови обращение перед решением.", "Ҡарар алдынан мөрәжәғәтте яңырт.")
+    if body.compensation_kop or body.strike or body.suspend_days or body.exclude_rating or body.shield:
+        raise herr(422, "Денежные решения и ограничения оформляются отдельно.",
+                   "Түләү ҡарарҙары һәм сикләүҙәр айырым рәсмиләштерелә.")
+    inc = taxi_boarding_dispute.resolve_dispute(
+        session, incident_id, moderator, body.expected_boarding_revision, body.resolution, body.note,
+    )
+    if inc.resolution == taxi_boarding_dispute.VOID:
+        # Решение уже сохранено. Возврат скидки идемпотентен и сохраняет обычный порядок блокировок.
+        order = session.get(InstantOrder, inc.order_id)
+        if order is not None:
+            promo_ride.release(session, order)
+            session.refresh(inc)
+    return _incident_out(session, inc, moderator)
+
+
 @router.post("/admin/incidents/{incident_id}/resolve", response_model=IncidentOut)
 def resolve_incident(incident_id: int, body: ResolveIn,
                      user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     # Заезд берёт блокировки пользователей до дела, как отзыв роли и удаление аккаунта.
     incident_type = session.exec(select(Incident.type).where(Incident.id == incident_id)).first()
     if incident_type == taxi_boarding_dispute.INCIDENT_TYPE:
-        if body.expected_boarding_revision is None:
-            raise herr(409, "Обнови обращение перед решением.", "Ҡарар алдынан мөрәжәғәтте яңырт.")
-        if body.compensation_kop or body.strike or body.suspend_days or body.exclude_rating or body.shield:
-            raise herr(422, "Денежные решения и ограничения оформляются отдельно.",
-                       "Түләү ҡарарҙары һәм сикләүҙәр айырым рәсмиләштерелә.")
-        inc = taxi_boarding_dispute.resolve_dispute(
-            session, incident_id, user, body.expected_boarding_revision, body.resolution, body.note,
-        )
-        if inc.resolution == taxi_boarding_dispute.VOID:
-            # Решение уже сохранено. Возврат скидки идемпотентен и сохраняет обычный порядок блокировок.
-            order = session.get(InstantOrder, inc.order_id)
-            if order is not None:
-                promo_ride.release(session, order)
-                session.refresh(inc)
-        return _incident_out(session, inc, user)
+        return _resolve_taxi_boarding(session, incident_id, body, user)
     if incident_type == ride_control_call.REVIEW:
         return _resolve_call_review(session, incident_id, body, user)
     if incident_type == rideshare_detour_cases.INCIDENT_TYPE:
