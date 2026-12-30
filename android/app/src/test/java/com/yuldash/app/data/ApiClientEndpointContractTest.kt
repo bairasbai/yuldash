@@ -87,6 +87,23 @@ class ApiClientEndpointContractTest {
     }
 
     @Test
+    fun releaseManualTaxiPauseReportsOtherActiveRestrictions() = runBlocking {
+        val replies = listOf(
+            """{"ok":true,"taxi_paused_until":"2030-01-05T12:00:00"}""" to true,
+            """{"ok":true,"taxi_paused_until":null}""" to false,
+        )
+        for ((body, remains) in replies) {
+            server.enqueue(MockResponse().setBody(body))
+            assertEquals(remains, ApiClient.adminQualityUnpause(userId = 1).getOrThrow())
+            val request = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("POST", request.method)
+            assertEquals("/admin/quality/1/unpause", request.path)
+        }
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        assertTrue(ApiClient.adminQualityUnpause(userId = 1).isFailure)
+    }
+
+    @Test
     fun setInstantStopSendsVisibleRevisionAndReturnsUpdatedOrder() = runBlocking {
         val shown = JSONObject("""{"id":1,"standing":true,"stop_revision":0}""").toInstantOrderDto()
         server.enqueue(MockResponse().setBody(
@@ -385,7 +402,11 @@ class ApiClientEndpointContractTest {
         Ep("adminResolveReport", "POST", "/admin/reports/1/resolve") { ApiClient.adminResolveReport(id = 1, resolution = "x") },
         Ep("adminRejectReport", "POST", "/admin/reports/1/reject") { ApiClient.adminRejectReport(id = 1) },
         Ep("adminQualityPause", "POST", "/admin/quality/1/pause") { ApiClient.adminQualityPause(userId = 1, hours = 1) },
-        Ep("adminQualityUnpause", "POST", "/admin/quality/1/unpause") { ApiClient.adminQualityUnpause(userId = 1) },
+        Ep("adminQualityUnpause", "POST", "/admin/quality/1/unpause",
+            okBody = """{"ok":true,"taxi_paused_until":null}""",
+            strictEmptyReason = "снятие ручной паузы требует подтверждённого остатка ограничений") {
+            ApiClient.adminQualityUnpause(userId = 1)
+        },
         Ep("getOrderMessages", "GET", "/instant/orders/1/messages") { ApiClient.getOrderMessages(orderId = 1) },
         Ep("sendOrderMessage", "POST", "/instant/orders/1/messages") { ApiClient.sendOrderMessage(orderId = 1, text = "x") },
         Ep("getParcelMessages", "GET", "/parcels/1/messages") { ApiClient.getParcelMessages(parcelId = 1) },

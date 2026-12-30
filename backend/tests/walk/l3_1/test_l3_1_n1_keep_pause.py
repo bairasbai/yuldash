@@ -23,6 +23,7 @@ from app.db import engine
 from app.models import DriverProfile, InstantOrder, InstantOrderStatus as S, Report, User, UserRole
 from app.timeutil import utcnow
 from app import quality
+from app.config import settings
 
 
 def _ensure_profile(uid: int) -> None:
@@ -92,13 +93,13 @@ def test_подтвердить_и_оставить_укорачивает_па�
 
     with Session(engine) as s:
         prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        assert prof.taxi_pause_reason == quality.PAUSE_REASON_REVIEW, (
+        assert quality.taxi_pause_state(s, prof.user_id)[0] == quality.PAUSE_REASON_REVIEW, (
             "причина паузы не должна меняться на 'reports' — иначе дверь откроется"
         )
         expected = before + timedelta(hours=quality.settings.quality_pause_hours)
-        assert abs((prof.taxi_paused_until - expected).total_seconds()) < 30, (
+        assert abs((quality.taxi_pause_state(s, prof.user_id)[1] - expected).total_seconds()) < 30, (
             f"пауза должна стать ~72ч от решения, а не остаться вечной и не обнулиться: "
-            f"{prof.taxi_paused_until}"
+            f"{quality.taxi_pause_state(s, prof.user_id)[1]}"
         )
 
 
@@ -130,10 +131,10 @@ def test_другая_открытая_тяжёлая_жалоба_не_даёт
         # Пауза «до разбора» (REVIEW_PAUSE_DAYS, т.е. годы вперёд) НЕ должна была укоротиться
         # до 72ч, пока жалоба B открыта.
         far_future = utcnow() + timedelta(days=365)
-        assert prof.taxi_paused_until > far_future, (
+        assert quality.taxi_pause_state(s, prof.user_id)[1] > far_future, (
             "паузу укоротили до 72ч, хотя вторая тяжёлая жалоба ещё не разобрана"
         )
-        assert prof.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
+        assert quality.taxi_pause_state(s, prof.user_id)[0] == quality.PAUSE_REASON_REVIEW
 
 
 def test_подтвердить_и_оставить_не_присылает_ложное_пауза_снята(client, user_factory, monkeypatch):
@@ -185,26 +186,15 @@ def test_более_длинную_ручную_паузу_админа_оста
         s.add(prof)
         s.commit()
     rid = _severe_report_pauses_driver(drv["id"], pax["id"])
-    # _severe_report_pauses_driver уже заново вызвал pause_taxi(reason=review) — но pause_taxi
-    # только УДЛИНЯЕТ, поэтому ручная годовая пауза (300 дней < REVIEW_PAUSE_DAYS) всё равно
-    # станет review. Пересоздадим сценарий без этого побочного эффекта: уберём сам вызов,
-    # имитируя "жалоба создана, но pause_taxi ещё не звали" — правим профиль обратно.
-    with Session(engine) as s:
-        prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        prof.taxi_pause_reason = quality.PAUSE_REASON_ADMIN
-        prof.taxi_paused_until = utcnow() + timedelta(days=300)
-        s.add(prof)
-        s.commit()
-
     r = client.post(f"/admin/reports/{rid}/resolve", headers=admin["auth"],
                     json={"resolution": "confirmed", "keep_pause": True})
     assert r.status_code == 200, r.text
 
     with Session(engine) as s:
         prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        assert prof.taxi_pause_reason == quality.PAUSE_REASON_ADMIN, "ручная причина не должна подмениться"
+        assert quality.taxi_pause_state(s, prof.user_id)[0] == quality.PAUSE_REASON_ADMIN, "ручная причина не должна подмениться"
         far_future = utcnow() + timedelta(days=200)
-        assert prof.taxi_paused_until > far_future, "ручная годовая пауза не должна укоротиться до 72ч"
+        assert quality.taxi_pause_state(s, prof.user_id)[1] > far_future, "ручная годовая пауза не должна укоротиться до 72ч"
 
 
 def test_повторный_нарушитель_третья_жалоба_не_открывает_дверь(client, user_factory):
@@ -248,7 +238,7 @@ def test_повторный_нарушитель_третья_жалоба_не_
             "самому проблемному водителю в том же запросе, где его наказали"
         )
         prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        assert prof.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
+        assert quality.taxi_pause_state(s, prof.user_id)[0] == quality.PAUSE_REASON_REVIEW
 
 
 def test_лестница_в_чужом_запросе_не_ослабляет_уже_идущую_review_паузу(
@@ -280,8 +270,8 @@ def test_лестница_в_чужом_запросе_не_ослабляет_�
     assert r.status_code == 200, r.text
     with Session(engine) as s:
         prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        assert prof.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
-        until_after_a = prof.taxi_paused_until
+        assert quality.taxi_pause_state(s, prof.user_id)[0] == quality.PAUSE_REASON_REVIEW
+        until_after_a = quality.taxi_pause_state(s, prof.user_id)[1]
 
     def _make_report(pax, status="new"):
         with Session(engine) as s:
@@ -316,9 +306,11 @@ def test_лестница_в_чужом_запросе_не_ослабляет_�
             "и переставил причину уже идущей паузы на 'reports' — курьерская/посылочная дверь "
             "открылась самому проблемному водителю, хотя его тяжёлая жалоба всё ещё в силе"
         )
-        prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        assert prof.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
-        assert prof.taxi_paused_until >= until_after_a
+        assert quality.under_severe_review(s, drv["id"], until_after_a - timedelta(seconds=1))
+        assert not quality.under_severe_review(s, drv["id"], until_after_a)
+        assert quality.taxi_pause_state(s, drv["id"], until_after_a) == (
+            quality.PAUSE_REASON_REPORTS, t1 + timedelta(hours=settings.quality_pause_hours),
+        )
 
 
 def test_третья_тяжёлая_жалоба_обычной_кнопкой_ставит_лестничные_72_часа(client, user_factory):
@@ -355,8 +347,8 @@ def test_третья_тяжёлая_жалоба_обычной_кнопкой_
 
     with Session(engine) as s:
         prof = s.exec(select(DriverProfile).where(DriverProfile.user_id == drv["id"])).first()
-        assert prof.taxi_paused_until is not None and \
-            prof.taxi_paused_until > utcnow() + timedelta(hours=70), (
+        assert quality.taxi_pause_state(s, prof.user_id)[1] is not None and \
+            quality.taxi_pause_state(s, prof.user_id)[1] > utcnow() + timedelta(hours=70), (
                 "третья подтверждённая жалоба за 30 дней сняла водителя с паузы вместо 72 часов: "
-                f"until={prof.taxi_paused_until} reason={prof.taxi_pause_reason}"
+                f"until={quality.taxi_pause_state(s, prof.user_id)[1]} reason={quality.taxi_pause_state(s, prof.user_id)[0]}"
             )
