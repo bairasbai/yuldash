@@ -7,7 +7,9 @@
 """
 import math
 import time
-from collections import defaultdict, deque
+from collections import OrderedDict, deque
+from threading import Lock
+from typing import TypeVar
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -17,6 +19,11 @@ from .config import settings
 from .logs import log
 
 _WINDOW_SEC = 60  # окно счёта запросов (согласовано с *_per_min в config)
+# На каждый локальный IP-бюджет и воркер. При штатных лимитах пять бюджетов
+# плюс резерв SOS хранят до 4096 × (300 + 20 + 30 + 30 + 60) + 30 отметок времени.
+_LOCAL_IP_KEYS_PER_BUCKET = 4096
+_LOCAL_USER_KEYS_PER_BUCKET = 4096
+_WindowKey = TypeVar("_WindowKey")
 
 # После сбоя не создаём Redis-клиент на каждом HTTP-запросе, но и не остаёмся навсегда
 # на локальном счётчике. Пять секунд достаточно, чтобы пережить короткий обрыв без шторма
@@ -115,6 +122,13 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _expire_windows(store: OrderedDict[_WindowKey, deque[float]], edge: float) -> None:
+    # Ключи упорядочены по последнему засчитанному запросу, поэтому достаточно
+    # удалять полностью истёкшие окна с начала. Отказы порядок не меняют.
+    while store and next(iter(store.values()))[-1] < edge:
+        store.popitem(last=False)
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Лимит запросов на IP, окно 60с. Три бюджета: общий, строгий (auth/sos) и оценка цены
     (`/instant/estimate`, `/courier/estimate` — за ними платный внешний API).
@@ -128,11 +142,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 
     def __init__(self, app):
         super().__init__(app)
-        self._hits: dict[str, deque] = defaultdict(deque)
-        self._hits_strict: dict[str, deque] = defaultdict(deque)
-        self._hits_sos: dict[str, deque] = defaultdict(deque)
-        self._hits_estimate: dict[str, deque] = defaultdict(deque)
-        self._hits_events: dict[str, deque] = defaultdict(deque)
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
+        self._hits_strict: OrderedDict[str, deque[float]] = OrderedDict()
+        self._hits_sos: OrderedDict[str, deque[float]] = OrderedDict()
+        self._hits_estimate: OrderedDict[str, deque[float]] = OrderedDict()
+        self._hits_events: OrderedDict[str, deque[float]] = OrderedDict()
+        self._sos_overflow: deque[float] = deque()
         self._redis = None
         self._redis_next_retry_at = 0.0
 
@@ -146,22 +161,47 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self._redis = aioredis.from_url(
                 settings.redis_url, encoding="utf-8", decode_responses=True,
             )
-        except Exception as e:  # noqa: BLE001
-            log.warning(f"[RATELIMIT] redis init failed, fallback in-memory: {e}")
+        except Exception:  # noqa: BLE001
+            log.warning("[RATELIMIT] redis init failed, fallback in-memory")
             self._redis = None
             self._redis_next_retry_at = time.monotonic() + _REDIS_RETRY_SEC
         return self._redis
 
-    def _over_mem(self, store: dict[str, deque], key: str, limit: int, now: float) -> tuple[bool, int]:
+    def _over_mem(
+        self, store: OrderedDict[str, deque[float]], key: str, limit: int, now: float,
+        *, overflow: deque[float] | None = None,
+    ) -> tuple[bool, int]:
         """Скользящее окно. Возвращает (превышен?, сек до освобождения слота)."""
-        dq = store[key]
+        if limit <= 0:
+            return True, _WINDOW_SEC
+
         edge = now - _WINDOW_SEC
+        _expire_windows(store, edge)
+
+        if overflow and overflow[-1] < edge:
+            overflow.clear()
+        dq = store.get(key)
+        if dq is None:
+            at_capacity = len(store) >= _LOCAL_IP_KEYS_PER_BUCKET
+            # Пока резерв активен, неизвестный IP остаётся в общем окне даже
+            # при свободном слоте. Так один запрос не открывает второй бюджет.
+            if overflow is not None and (at_capacity or overflow):
+                dq = overflow
+            elif at_capacity:
+                oldest = next(iter(store.values()))[-1]
+                retry = max(1, math.ceil(oldest + _WINDOW_SEC - now))
+                return True, retry
+            else:
+                dq = store[key] = deque()
+
         while dq and dq[0] < edge:
             dq.popleft()
         if len(dq) >= limit:
             retry = max(1, math.ceil(dq[0] + _WINDOW_SEC - now))
             return True, retry
         dq.append(now)
+        if dq is not overflow:
+            store.move_to_end(key)
         return False, 0
 
     async def _over_redis(self, client, key: str, limit: int) -> tuple[bool, int]:
@@ -190,21 +230,20 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 if strict:
                     over, retry_after = await self._over_redis(client, f"rl:s:{ip}", settings.rate_limit_auth_per_min)
                 if not over and sos:
+                    # Свой бюджет вместо общего: чужой трафик с того же адреса не закрывает SOS.
                     over, retry_after = await self._over_redis(client, f"rl:sos:{ip}",
                                                                settings.rate_limit_sos_per_min)
-                    # Свой бюджет ВМЕСТО общего: чужой трафик с того же адреса не должен
-                    # закрывать красную кнопку (волна 179).
-                    return await self._ответ(over, retry_after, request, call_next)
-                if not over and estimate:
-                    over, retry_after = await self._over_redis(client, f"rl:e:{ip}",
-                                                               settings.rate_limit_estimate_per_min)
-                if not over and events:
-                    over, retry_after = await self._over_redis(client, f"rl:ev:{ip}",
-                                                               settings.rate_limit_events_per_min)
-                if not over:
-                    over, retry_after = await self._over_redis(client, f"rl:g:{ip}", settings.rate_limit_per_min)
-            except Exception as e:  # noqa: BLE001 — Redis недоступен → in-memory
-                log.warning(f"[RATELIMIT] redis error, fallback in-memory: {e}")
+                elif not over:
+                    if estimate:
+                        over, retry_after = await self._over_redis(client, f"rl:e:{ip}",
+                                                                   settings.rate_limit_estimate_per_min)
+                    if not over and events:
+                        over, retry_after = await self._over_redis(client, f"rl:ev:{ip}",
+                                                                   settings.rate_limit_events_per_min)
+                    if not over:
+                        over, retry_after = await self._over_redis(client, f"rl:g:{ip}", settings.rate_limit_per_min)
+            except Exception:  # noqa: BLE001 — Redis недоступен → in-memory
+                log.warning("[RATELIMIT] redis error, fallback in-memory")
                 failed_client = client
                 self._redis = None
                 self._redis_next_retry_at = time.monotonic() + _REDIS_RETRY_SEC
@@ -222,8 +261,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             if strict:
                 over, retry_after = self._over_mem(self._hits_strict, ip, settings.rate_limit_auth_per_min, now)
             if not over and sos:
-                over, retry_after = self._over_mem(self._hits_sos, ip,
-                                                   settings.rate_limit_sos_per_min, now)
+                over, retry_after = self._over_mem(
+                    self._hits_sos, ip, settings.rate_limit_sos_per_min, now, overflow=self._sos_overflow,
+                )
                 return await self._ответ(over, retry_after, request, call_next)
             if not over and estimate:
                 over, retry_after = self._over_mem(self._hits_estimate, ip,
@@ -260,7 +300,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
 # аккаунт спокойно качает нам счёт за платный Yandex API. Аккаунт сменить дороже — поэтому
 # у дорогих ручек есть и второй, персональный бюджет. Хранилище in-memory, как и у IP-лимитера
 # (на воркер): для MVP достаточно, точность здесь не нужна — нужен потолок.
-_user_hits: dict[str, deque] = defaultdict(deque)
+# Имена бюджетов задаются в коде маршрутов, у каждого своя ёмкость и длительность.
+_user_hits: dict[str, tuple[int, OrderedDict[int, deque[float]]]] = {}
+_user_hits_lock = Lock()
 
 
 def user_over_limit(bucket: str, user_id: int, limit: int, window_sec: int = _WINDOW_SEC) -> bool:
@@ -268,16 +310,31 @@ def user_over_limit(bucket: str, user_id: int, limit: int, window_sec: int = _WI
     (RATE_LIMIT_ENABLED=false) → всегда False: тесты и dev не должны упираться в потолок."""
     if not settings.rate_limit_enabled or limit <= 0:
         return False
-    key = f"{bucket}:{user_id}"
-    dq = _user_hits[key]
-    now = time.monotonic()
-    edge = now - window_sec
-    while dq and dq[0] < edge:
-        dq.popleft()
-    if len(dq) >= limit:
-        return True
-    dq.append(now)
-    return False
+    with _user_hits_lock:
+        if bucket not in _user_hits:
+            _user_hits[bucket] = (window_sec, OrderedDict())
+        bucket_window, store = _user_hits[bucket]
+        now = time.monotonic()
+        _expire_windows(store, now - bucket_window)
+        # Менять длительность можно только после истечения всех окон по старой.
+        if window_sec != bucket_window:
+            if store:
+                return True
+            _user_hits[bucket] = (window_sec, store)
+
+        edge = now - window_sec
+        dq = store.get(user_id)
+        if dq is None:
+            if len(store) >= _LOCAL_USER_KEYS_PER_BUCKET:
+                return True
+            dq = store[user_id] = deque()
+        while dq and dq[0] < edge:
+            dq.popleft()
+        if len(dq) >= limit:
+            return True
+        dq.append(now)
+        store.move_to_end(user_id)
+        return False
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -301,46 +358,41 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return resp
 
 
+def _request_log_route(request: Request) -> str:
+    # Шаблон задан приложением. Несопоставленный путь не передаём в журналы.
+    return getattr(request.scope.get("route"), "path_format", None) or "<unmatched>"
+
+
 class AccessLogMiddleware(BaseHTTPMiddleware):
-    """Лёгкий лог доступа: метод, путь, статус, длительность. Без тел и query
-    (чтобы не утекли токены/телефоны в логи, 152-ФЗ)."""
+    """Записывает метод, шаблон маршрута, статус и длительность запроса."""
 
     async def dispatch(self, request: Request, call_next):
         start = time.monotonic()
         resp = await call_next(request)
         ms = (time.monotonic() - start) * 1000.0
-        path = request.url.path
-        # Live-ссылка близкому (/t/{token}, B7c) — capability-URL: токен в пути = секрет,
-        # в лог не пишем (тот же принцип, что «без query», 152-ФЗ).
-        if path.startswith("/t/") or path.startswith("/api/v1/t/"):
-            path = path[: path.index("/t/") + 3] + "***"
-        log.info(f"[REQ] {request.method} {path} -> {resp.status_code} {ms:.0f}ms")
+        route = _request_log_route(request)
+        log.info("[REQ] %s %s -> %s %.0fms", request.method, route, resp.status_code, ms)
         # Явные серверные ошибки (500/503 и т.п.) считаем для алерта о всплеске.
         # /health* исключаем: 503 от readiness-пробы — ожидаемый сигнал (его отслеживает monitor.sh).
-        if resp.status_code >= 500 and not path.startswith("/health"):
+        if resp.status_code >= 500 and not request.url.path.startswith("/health"):
             from .services import record_server_error
-            record_server_error(path)
+            record_server_error(route)
         return resp
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Любая необработанная ошибка → 500 без утечки стека наружу (стек — в лог)."""
-    path = request.url.path
-    if path.startswith("/t/") or path.startswith("/api/v1/t/"):
-        path = path[: path.index("/t/") + 3] + "***"   # токен live-ссылки — секрет (B7c)
+    route = _request_log_route(request)
     # Текст ошибки и стек — через скруб: в `IntegrityError` SQLAlchemy кладёт параметры
     # запроса, то есть телефон и имя человека. `exc_info` не используем намеренно — он
     # печатает исходный текст мимо очистки (аудит 2026-08-08, волна 14).
     from .observability import scrub_exc
-    log.error("[ERR] %s %s: %s\n%s", request.method, path, type(exc).__name__, scrub_exc(exc))
+    log.error("[ERR] %s %s: %s\n%s", request.method, route, type(exc).__name__, scrub_exc(exc))
     # Обработчик bare Exception мог бы «съесть» авто-захват Sentry — шлём явно.
     from .observability import capture
     capture(exc)
     # Реальный краш (проброшенное исключение) до AccessLogMiddleware не доходит —
     # считаем его здесь, у источника 500.
-    # ВАЖНО: передаём уже замаскированный `path`, а не `request.url.path` — иначе
-    # секретный токен live-ссылки /t/{token} уезжает в Telegram админа (алерт о всплеске
-    # 5xx подставляет путь в текст). Маскировка выше была бы бессмысленной.
     from .services import record_server_error
-    record_server_error(path)
+    record_server_error(route)
     return JSONResponse({"detail": "Внутренняя ошибка сервера"}, status_code=500)
