@@ -518,7 +518,7 @@ def demand_zones(session: Session, city: Optional[str] = None,
         key = (round(lat, DEMAND_GRID_DIGITS), round(lng, DEMAND_GRID_DIGITS))
         buckets[key] = buckets.get(key, 0) + 1
     # Где сейчас сам водитель — чтобы подписать зоны расстоянием (см. ниже).
-    водитель_тут = driver_position(driver_id) if driver_id else None
+    водитель_тут = driver_position(driver_id, require_heartbeat=True) if driver_id else None
     zones = []
     if buckets:
         max_req = max(buckets.values())
