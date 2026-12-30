@@ -1308,7 +1308,7 @@ internal fun AdminReportsContent(
                                     Text(appText("⏸ Пауза такси 72ч", "⏸ Такси паузаһы 72сәғ"), color = CanonWarn, fontSize = 12.sp)
                                 }
                                 TextButton(onClick = { onUnpause(r.targetUserId) }, modifier = Modifier.weight(1f)) {
-                                    Text(appText("▶ Снять паузу", "▶ Паузаны алыу"), color = CanonGreen2, fontSize = 12.sp)
+                                    Text(appText("▶ Снять ручную паузу", "▶ Ҡулдан ҡуйылған паузаны алыу"), color = CanonGreen2, fontSize = 12.sp)
                                 }
                             }
                         }

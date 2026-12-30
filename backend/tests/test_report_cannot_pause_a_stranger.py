@@ -23,7 +23,7 @@ from sqlmodel import Session, select
 
 from app.db import engine
 from app.models import DriverProfile, InstantOrder, InstantOrderStatus as S, User, UserRole
-from app.quality import PAUSE_REASON_REVIEW
+from app.quality import PAUSE_REASON_REVIEW, taxi_pause_state
 
 
 def _profile(uid: int) -> DriverProfile | None:
@@ -49,8 +49,9 @@ def test_stranger_report_does_not_pause_the_driver(client, user_factory):
                           "reason": "просто так"})
     assert r.status_code == 200, r.text        # пожаловаться можно — админ увидит
 
-    prof = _profile(driver["id"])
-    assert prof.taxi_paused_until is None, (
+    with Session(engine) as session:
+        state = taxi_pause_state(session, driver["id"])
+    assert state == (None, None), (
         "такси водителя выключено жалобой человека, который с ним никогда не ехал"
     )
 
@@ -74,9 +75,10 @@ def test_report_tied_to_a_real_trip_still_pauses(client, user_factory):
                           "reason": "гнал по трассе"})
     assert r.status_code == 200, r.text
 
-    prof = _profile(driver["id"])
-    assert prof.taxi_paused_until is not None, "настоящая жалоба перестала ставить паузу"
-    assert prof.taxi_pause_reason == PAUSE_REASON_REVIEW
+    with Session(engine) as session:
+        reason, until = taxi_pause_state(session, driver["id"])
+    assert until is not None, "настоящая жалоба перестала ставить паузу"
+    assert reason == PAUSE_REASON_REVIEW
 
 
 def test_stranger_report_is_still_recorded(client, user_factory):

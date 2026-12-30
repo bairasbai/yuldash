@@ -6,7 +6,7 @@
 админом** и пишет в Telegram дежурному. Самое быстрое решение во всём приложении — именно
 потому, что речь про руль и чужую жизнь.
 
-Пауза живёт в `DriverProfile.taxi_paused_until`, сторожит её `guard_taxi_quality`, и зовут
+Пауза живёт в `TaxiQualityPause`, сторожит её `guard_taxi_quality`, и зовут
 её из одного места — водительского гейта такси. До курьерской двери она не доходит: у курьера
 своя пауза (`CourierProfile.paused_until`), и ставит её только его собственная лестница
 качества — по оценкам за доставки, которые он вёз. `app/quality.py` про `CourierProfile`
@@ -34,6 +34,7 @@ from datetime import timedelta
 from sqlmodel import Session, select
 
 from app import quality
+from app.taxi_quality_pause_models import TaxiQualityPause
 from app.config import settings
 from app.db import engine
 from app.models import UserRole
@@ -91,7 +92,7 @@ def _пожаловались_на_опасное_вождение(водите�
     with Session(engine) as s:
         prof = quality.pause_taxi(s, водитель_id, hours=None,
                                   reason=quality.PAUSE_REASON_REVIEW)
-        assert prof is not None and prof.taxi_paused_until > utcnow(), (
+        assert prof is not None and quality.under_severe_review(s, водитель_id), (
             "тест слеп: пауза такси не поставилась"
         )
 
@@ -239,7 +240,7 @@ def test_разбор_кончился_человек_снова_работае�
                        headers=курьер["auth"]).status_code == 403      # пока идёт — нельзя
 
     with Session(engine) as s:
-        quality.unpause_taxi(s, курьер["id"])
+        assert quality.maybe_release_review_pause(s, курьер["id"])
 
     взял = client.post(f"/parcels/{pid}/accept", headers=курьер["auth"])
 
@@ -252,7 +253,7 @@ def test_разбор_кончился_человек_снова_работае�
 def test_срок_паузы_вышел_сам_и_работа_открылась(client, user_factory):
     """Обратная сторона: пауза кончается по сроку, а не только по кнопке админа.
 
-    Предыдущий тест снимает паузу целиком (`unpause_taxi` обнуляет поле), и на нём мутация
+    Предыдущий тест снимает ограничение разбора (`maybe_release_review_pause`). На нём мутация
     «гейт не смотрит на срок» оставалась зелёной: поля-то нет. Здесь поле на месте, а срок
     прошёл — так бывает, когда до разбора не дошли руки и пауза истекла сама.
     """
@@ -266,8 +267,9 @@ def test_срок_паузы_вышел_сам_и_работа_открылас�
     with Session(engine) as s:
         prof = s.exec(select(DriverProfile).where(
             DriverProfile.user_id == курьер["id"])).first()
-        prof.taxi_paused_until = utcnow() - timedelta(hours=1)     # вчерашний срок, причина та же
-        s.add(prof)
+        pause = s.get(TaxiQualityPause, (prof.id, quality.PAUSE_REASON_REVIEW))
+        pause.until = utcnow() - timedelta(hours=1)
+        s.add(pause)
         s.commit()
 
     взял = client.post(f"/parcels/{pid}/accept", headers=курьер["auth"])

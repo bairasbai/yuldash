@@ -1066,9 +1066,12 @@ def admin_resolve_report(report_id: int, body: ResolveIn,
             f"Ялыу раҫланды. Такси тағы {h} сәғәт паузала. "
             "Юлдаш ғәҙәттәгесә эшләй 💚",
             ref_kind="debt", ref_id=target_id,
+            record_if=quality.taxi_pause_notice_if(
+                target_id, (quality.PAUSE_REASON_REVIEW, resolved_at + timedelta(hours=h)),
+            ),
         )
     elif applied and severe:
-        quality.tell_ladder_pause(session, target_id)
+        quality.tell_ladder_pause(session, target_id, resolved_at)
     elif released and quality.taxi_pause_until(session, target_id) is None:
         quality.tell_taxi_available(session, target_id)
     # 💸 «Пассажир не заплатил» подтверждена → снимаем с водителя комиссию за ЭТУ поездку.
@@ -1149,7 +1152,7 @@ def admin_resolve_report(report_id: int, body: ResolveIn,
         except Exception as e:  # noqa: BLE001 — разбор важнее побочки со списанием
             log.warning(f"[DEBT] списание комиссии по доставке {r.parcel_id}: {type(e).__name__}: {scrub_exc(e)}")
     if applied and not severe:
-        quality.tell_ladder_pause(session, target_id)
+        quality.tell_ladder_pause(session, target_id, resolved_at)
     quality.tell_report_decision(session, r, confirmed=True)   # автор узнаёт исход (волна 85)
     return _admin_report_out(session, r)
 
@@ -1210,19 +1213,20 @@ def admin_quality_pause(user_id: int, body: QualityPauseIn,
     if prof is None:
         raise herr(404, "Профиль водителя не найден", "Водитель профиле табылманы")
     admin_action(user.id, "quality.pause", target_user=user_id, hours=body.hours)
-    return {"ok": True, "taxi_paused_until": prof.taxi_paused_until.isoformat(),
-            "reason": prof.taxi_pause_reason}
+    reason, until = quality.taxi_pause_state(session, user_id)
+    return {"ok": True, "taxi_paused_until": until.isoformat() if until else None, "reason": reason}
 
 
 @router.post("/admin/quality/{user_id}/unpause")
 def admin_quality_unpause(user_id: int,
                           user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
-    """Админ снимает паузу такси (разбор закончен / поставлено ошибочно)."""
+    """Админ снимает вручную поставленную паузу такси."""
     prof = quality.unpause_taxi(session, user_id)
     if prof is None:
         raise herr(404, "Профиль водителя не найден", "Водитель профиле табылманы")
     admin_action(user.id, "quality.unpause", target_user=user_id)
-    return {"ok": True, "taxi_paused_until": None, "reason": None}
+    reason, until = quality.taxi_pause_state(session, user_id)
+    return {"ok": True, "taxi_paused_until": until.isoformat() if until else None, "reason": reason}
 
 
 @router.get("/me/restrictions")
