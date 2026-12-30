@@ -295,6 +295,7 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
                         loading = lostBusy,
                     )
                 }
+                CompletedRidePhoneAction(r.bookingId, r.role, expectedGeneration, canUse = ::current)
             }
         }
 

@@ -78,9 +78,50 @@ class TripReceiptContractTest {
         val request=server.takeRequest();assertEquals("GET",request.method);assertEquals("/trips/42/receipt",request.path)
         assertEquals("Bearer synthetic-receipt-contract-a",request.getHeader("Authorization"))
     }
-    @Test fun allFourEntriesRejectCapturedGenerationBeforeAnyHttp()=runBlocking<Unit> {
+    @Test fun completedPhoneIsRequestedExplicitlyAndExpiresAtTheMonotonicDeadline() = runBlocking<Unit> {
+        val generation = ApiClient.queueSessionGeneration()
+        val response = raw()
+            .put("phone", "+79000000004")
+            .put("can_send_message", true)
+            .put("completed_contact_remaining_ms", 3_000)
+        server.enqueue(MockResponse().setBody(response.toString()))
+        val metadata = ApiClient.getCompletedBookingContact(42, "passenger", generation).getOrThrow()
+        assertEquals("/bookings/42/completed-contact", server.takeRequest().path)
+        assertTrue(metadata.canSendMessage)
+        assertNull(metadata.currentPhone(nowElapsedMs = 0L))
+
+        server.enqueue(MockResponse().setBody(response.toString()))
+        val contact = ApiClient.getCompletedBookingContact(42, "passenger", generation, includePhone = true).getOrThrow()
+        val request = server.takeRequest()
+        assertEquals("/bookings/42/completed-contact?include_phone=true", request.path)
+        assertEquals("Bearer synthetic-receipt-contract-a", request.getHeader("Authorization"))
+        val deadline = requireNotNull(contact.deadlineElapsedMs)
+        assertEquals("+79000000004", contact.currentPhone(deadline - 1))
+        assertNull(contact.currentPhone(deadline))
+    }
+
+    @Test fun completedPhoneRejectsOtherBookingRolesAndIneligibleNumberFormats() = runBlocking<Unit> {
+        val generation = ApiClient.queueSessionGeneration()
+        val response = raw()
+            .put("phone", "released:+79000000004:42")
+            .put("can_send_message", true)
+            .put("completed_contact_remaining_ms", 3_000)
+        server.enqueue(MockResponse().setBody(response.toString()))
+        val legacy = ApiClient.getCompletedBookingContact(42, "passenger", generation, includePhone = true)
+        assertNull(legacy.getOrThrow().currentPhone(0L))
+
+        server.enqueue(MockResponse().setBody(response.put("role", "driver").toString()))
+        assertTrue(ApiClient.getCompletedBookingContact(42, "passenger", generation).isFailure)
+
+        val otherBooking = response.put("role", "passenger").put("booking_id", 43)
+        server.enqueue(MockResponse().setBody(otherBooking.toString()))
+        assertTrue(ApiClient.getCompletedBookingContact(42, "passenger", generation).isFailure)
+    }
+
+    @Test fun allReceiptActionsRejectCapturedGenerationBeforeAnyHttp()=runBlocking<Unit> {
         val old=ApiClient.queueSessionGeneration();ApiClient.saveToken("synthetic-receipt-contract-b")
         assertTrue(ApiClient.getTripReceipt(42,old).isFailure)
+        assertTrue(ApiClient.getCompletedBookingContact(42, "passenger", old, includePhone = true).isFailure)
         assertTrue(ApiClient.getBookingTipInfo(42,old).isFailure)
         assertTrue(ApiClient.bookingLostItem(42,old).isFailure)
         assertTrue(ApiClient.sayBookingThanks(42,old).isFailure)

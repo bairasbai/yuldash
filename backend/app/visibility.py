@@ -319,17 +319,19 @@ def booking_contacts_open(booking, ride, now=None) -> bool:
     if статус != "done":
         return True                     # едем прямо сейчас — связь нужна
     до = completed_booking_contacts_deadline(booking, ride)
-    return до is None or (now or utcnow()) <= до
+    return до is not None and (now or utcnow()) <= до
 
 
 def completed_booking_contacts_deadline(booking, ride):
     """Серверная граница окна связи после поездки, включая поиск забытой вещи."""
     from .config import settings
 
-    if ride is None or ride.depart_at is None:
+    if ride is None:
         return None
-    до = ride.depart_at + timedelta(hours=settings.chat_after_trip_hours)
     поиск = getattr(booking, "lost_item_until", None)
+    if ride.depart_at is None:
+        return поиск
+    до = ride.depart_at + timedelta(hours=settings.chat_after_trip_hours)
     return max(до, поиск) if поиск is not None else до
 
 

@@ -34,6 +34,7 @@ from ..services import (
     public_media_url, push_notification, send_push, user_bookings,
 )
 from ..timeutil import utcnow
+from ..visibility import completed_booking_contacts_deadline
 
 router = APIRouter(tags=["chat"])
 # REST fan-out can already occupy the shared worker pool. Use a bounded pool share
@@ -143,7 +144,10 @@ async def _reject(websocket: WebSocket, payload: dict, *, reason: str = "too_fas
 # по ней разбирают споры.
 def _booking_chat_closed(booking: Booking, ride: Ride) -> bool:
     status = booking.status.value if hasattr(booking.status, "value") else booking.status
-    if status not in ("done", "cancelled"):
+    if status == "done":
+        deadline = completed_booking_contacts_deadline(booking, ride)
+        return deadline is None or utcnow() > deadline
+    if status != "cancelled":
         return False        # поездка ещё живая — пишем свободно
     # «Забыл вещь» открывает переписку заново, как в такси. Без этого выхода закрытый чат
     # означал бы, что телефон с заднего сиденья не вернуть: номер второй стороны после

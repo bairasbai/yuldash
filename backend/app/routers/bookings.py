@@ -1436,6 +1436,46 @@ def _completed_contact_remaining_ms(booking: Booking, ride: Ride, now: datetime)
     return max(0, int((deadline - now).total_seconds() * 1000)) if deadline is not None else None
 
 
+def _completed_phone_value(peer: User | None) -> str | None:
+    return normalize_guardian_phone(peer.phone or "") if peer else None
+
+
+@router.get("/bookings/{booking_id}/completed-contact")
+def completed_contact(
+    booking_id: int,
+    response: Response,
+    include_phone: bool = False,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    """Read only the completed trip's contact window and the explicitly requested phone."""
+    response.headers["Cache-Control"] = "no-store"
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    if booking.status != BookingStatus.done:
+        raise herr(409, "Доступно после завершения поездки", "Сәфәр тамамланғандан һуң мөмкин")
+
+    is_driver = ride.driver_id == user.id
+    peer_id = booking.passenger_id if is_driver else ride.driver_id
+    now = timeutil.utcnow()
+    deadline = completed_booking_contacts_deadline(booking, ride)
+    unblocked = not is_blocked(session, user.id, peer_id)
+    window_open = deadline is not None and now <= deadline and unblocked
+    phone = None
+    if include_phone and window_open and booking_contacts_open(booking, ride, now):
+        if not (is_driver and booking.minor_passenger):
+            peer = session.get(User, peer_id)
+            phone = _completed_phone_value(peer)
+    return {
+        "booking_id": booking.id,
+        "role": "driver" if is_driver else "passenger",
+        "can_send_message": window_open,
+        "completed_contact_remaining_ms": (
+            max(0, int((deadline - now).total_seconds() * 1000)) if window_open else None
+        ),
+        "phone": phone,
+    }
+
+
 @router.get("/bookings/{booking_id}/replacement-rides", response_model=rideshare_replacement.ReplacementOut,
             response_model_exclude_unset=True)
 def booking_replacement_rides(booking_id: int, response: Response, user: User = Depends(current_user),
@@ -1532,6 +1572,14 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     my_rating = _my_rating_of(session, booking.id, user.id) if rateable else None
     show_crew = booking.status != BookingStatus.cancelled or transit_car_open
     crew_fields = private_crew_cards(session, [ride.id]).get(ride.id, {}) if show_crew else {}
+    phone_unlocked = unlocked
+    driver_phone = driver.phone if driver else ""
+    passenger_phone = passenger.phone if passenger else ""
+    if booking.status == BookingStatus.done:
+        peer_id = booking.passenger_id if is_driver else ride.driver_id
+        phone_unlocked = unlocked and not is_blocked(session, user.id, peer_id)
+        driver_phone = _completed_phone_value(driver) or ""
+        passenger_phone = _completed_phone_value(passenger) or ""
     return {
         "booking_id": booking.id,
         "codriver": crew_fields.get("codriver"),
@@ -1562,10 +1610,10 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         **_traveler_details(booking, ride, traveler_visible),
         # Подросток — нет: у водителя прямая связь со взрослым (minor_guardian_phone), а не с ребёнком
         # (правило Q14, decisions.md; ревью Opus 23.10, P1-2).
-        "passenger_phone": (passenger.phone if (unlocked and is_driver and passenger and not booking.minor_passenger) else ""),
+        "passenger_phone": passenger_phone if phone_unlocked and is_driver and not booking.minor_passenger else "",
         "declined": booking.cancel_reason == "driver_declined",
         "driver_verified": bool(driver.verified) if driver else False,
-        "driver_phone": (driver.phone if (unlocked and driver) else ""),
+        "driver_phone": driver_phone if phone_unlocked else "",
         "driver_car": driver_car,
         # Госномер — как в такси (instant_service), где это уже закрыто: «белая Гранта» у подъезда
         # ничего не доказывает. В попутке риск выше: у такси машину назначает сервер, а тут
@@ -1585,7 +1633,11 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         # забыли: пассажир отменял бронь через минуту, и номер мамы оставался у водителя.
         "minor_passenger": bool(booking.minor_passenger),
         "minor_guardian_name": (booking.minor_guardian_name if guardian_visible else ""),
-        "minor_guardian_phone": (booking.minor_guardian_phone if guardian_visible else ""),
+        "minor_guardian_phone": (
+            booking.minor_guardian_phone
+            if guardian_visible and (booking.status != BookingStatus.done or phone_unlocked)
+            else ""
+        ),
         "front_seat": bool(booking.front_seat),
         "cancelled_in_transit": in_transit,
         "overbooking_report_driver_id": ride.driver_id if can_report_overbooking else None,
