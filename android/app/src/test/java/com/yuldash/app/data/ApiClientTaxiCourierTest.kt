@@ -1,5 +1,8 @@
 package com.yuldash.app.data
 
+import com.yuldash.app.taxiPriceLockRemainingMs
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import okhttp3.mockwebserver.MockResponse
@@ -439,9 +442,10 @@ class ApiClientTaxiCourierTest {
 
     @Test
     fun unresolvedTaxiAttempt_survivesAccountChange_andClosedDoesNotSubmitAgain() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         server.enqueue(MockResponse().setResponseCode(503))
-        server.enqueue(MockResponse().setResponseCode(503))
-        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).isFailure)
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000,
+            quoteIsFresh = { true }).exceptionOrNull() is TaxiOrderAttempt.Unresolved)
         val key = JSONObject(server.takeRequest().body.readUtf8()).getString("request_key")
         assertEquals("/instant/orders/close-attempt/v1", server.takeRequest().path)
         ApiClient.saveToken("header.eyJzdWIiOiIyMiJ9.signature")
@@ -450,7 +454,10 @@ class ApiClientTaxiCourierTest {
         assertEquals("/instant/orders/mine", server.takeRequest().requestUrl!!.encodedPath)
         ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
         server.enqueue(json("""{"status":"closed","order_id":null}"""))
-        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000).isFailure)
+        var quoteChecked = false
+        assertTrue(ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000,
+            quoteIsFresh = { quoteChecked = true; false }).isFailure)
+        assertFalse(quoteChecked)
         val close = server.takeRequest()
         assertEquals("/instant/orders/close-attempt/v1", close.path)
         assertEquals(key, JSONObject(close.body.readUtf8()).getString("request_key"))
@@ -460,16 +467,107 @@ class ApiClientTaxiCourierTest {
     // ---------------------------- Такси: оценка цены ----------------------------
 
     @Test
+    fun expiredPriceBeforePostClearsLocalMarkerWithoutAnOfflineStateOrCloseAttempt() = runBlocking {
+        val startedAtMs = 1_000L
+        val now = AtomicLong(startedAtMs + 999L)
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("taxi_attempt_v1", android.content.Context.MODE_PRIVATE)
+        val quoteIsFresh = { taxiPriceLockRemainingMs(startedAtMs, 1, now.get()) > 0L }
+        var rejectedKey: String? = null
+        val wasUnreachable = ApiClient.serverUnreachable.value
+        ApiClient.serverUnreachable.value = false
+        ApiClient.testTrace = { event ->
+            if (event == "перед отправкой POST /instant/orders/attempt/v2") {
+                rejectedKey = prefs.all.values.singleOrNull() as? String
+                now.incrementAndGet()
+            }
+        }
+        try {
+            // A different response causes an immediate test failure if an expired POST leaks.
+            server.enqueue(json("""{"id":41,"role":"passenger","status":"searching"}"""))
+            assertTrue(quoteIsFresh())
+            val result = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000,
+                quoteIsFresh = quoteIsFresh)
+            assertFalse(quoteIsFresh())
+            assertTrue(result.exceptionOrNull() is TaxiQuoteExpiredException)
+            assertTrue(rejectedKey != null)
+            assertTrue(prefs.all.isEmpty())
+            assertFalse(ApiClient.serverUnreachable.value)
+            assertEquals(0, server.requestCount)
+        } finally {
+            ApiClient.testTrace = null
+            ApiClient.serverUnreachable.value = wasUnreachable
+        }
+
+        val delivery = ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4, maxPriceKop = 25000,
+            quoteIsFresh = { true }).getOrThrow()
+        val sent = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        val body = JSONObject(sent.body.readUtf8())
+        assertEquals("/instant/orders/attempt/v2", sent.path)
+        assertEquals(25000, body.getInt("max_price_kop"))
+        assertTrue(body.getString("request_key") != rejectedKey)
+        assertEquals(41, delivery.order.id)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun sessionChangeAtConnectedTransportStopsBothOrderPostsWithNoQuoteLock() = runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = context.getSharedPreferences("taxi_attempt_v1", android.content.Context.MODE_PRIVATE)
+        val wasUnreachable = ApiClient.serverUnreachable.value
+        ApiClient.serverUnreachable.value = false
+        try {
+            for (path in listOf("/instant/scheduled/v2", "/instant/orders/attempt/v2")) {
+                val generation = ApiClient.queueSessionGeneration()
+                var markersAtSend: Map<String, *>? = null
+                ApiClient.testTrace = { event ->
+                    if (event == "перед отправкой POST $path") {
+                        markersAtSend = prefs.all.toMap()
+                        ApiClient.saveToken("header.eyJzdWIiOiIyMiJ9.signature")
+                    }
+                }
+                // A leaked POST receives a reply instead of blocking the regression test.
+                server.enqueue(json("""{"id":41,"role":"passenger","status":"searching"}"""))
+                val result = if (path == "/instant/scheduled/v2") {
+                    ApiClient.scheduleInstantOrder(52.5, 58.3, 52.6, 58.4, "2030-01-01T12:00:00Z",
+                        maxPriceKop = 25000, expectedGeneration = generation)
+                } else {
+                    ApiClient.createInstantOrder(52.5, 58.3, 52.6, 58.4,
+                        maxPriceKop = 25000, expectedGeneration = generation)
+                }
+                assertTrue(result.exceptionOrNull() is TaxiOrderSessionChangedException)
+                assertEquals(if (path == "/instant/scheduled/v2") 0 else 1, markersAtSend?.size)
+                assertEquals(markersAtSend, prefs.all)
+                assertEquals(0, server.requestCount)
+                assertFalse(ApiClient.serverUnreachable.value)
+                ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
+            }
+        } finally {
+            ApiClient.testTrace = null
+            ApiClient.serverUnreachable.value = wasUnreachable
+        }
+    }
+
+    @Test
+    fun taxiPriceLockUsesItsOwnDurationIncludingTheExactBoundary() {
+        val startedAtMs = 10_000L
+        assertEquals(1L, taxiPriceLockRemainingMs(startedAtMs, 60, startedAtMs + 59_999L))
+        assertEquals(0L, taxiPriceLockRemainingMs(startedAtMs, 60, startedAtMs + 60_000L))
+        assertEquals(Long.MAX_VALUE, taxiPriceLockRemainingMs(startedAtMs, 0, startedAtMs + 60_000L))
+    }
+
+    @Test
     fun instantEstimate_parsesPriceDistanceAndSurge() = runBlocking {
         server.enqueue(
             json(
                 """{"price":320,"distance_km":12.4,"eta_min":18.0,"pickup_eta_min":4,
                    "zone":"Баймак","category":"standard","tariff_id":2,"surge_k":1.25,
-                   "surge_note":{"ru":"Много заказов","ba":"Заказ күп"},"base_price":260}"""
+                    "surge_note":{"ru":"Много заказов","ba":"Заказ күп"},"base_price":260,"price_locked_sec":60}"""
             )
         )
         val est = ApiClient.instantEstimate(52.5, 58.3, 52.6, 58.4).getOrThrow()
         assertEquals(320, est.price)
+        assertEquals(60, est.priceLockedSec)
         assertEquals(12.4, est.distanceKm, 0.001)
         assertEquals(4, est.pickupEtaMin)
         assertEquals(1.25, est.surgeK, 0.001)
@@ -495,6 +593,7 @@ class ApiClientTaxiCourierTest {
         )
         val est = ApiClient.instantEstimate(52.5, 58.3, 52.6, 58.4).getOrThrow()
         assertTrue(est.night)
+        assertEquals(0, est.priceLockedSec)
         assertEquals(1.2, est.nightK, 0.001)
         assertEquals("Ночной тариф: дороже на 20%", est.nightNoteRu)
         assertEquals("Төнгө тариф: 20%-ҡа ҡиммәт", est.nightNoteBa)

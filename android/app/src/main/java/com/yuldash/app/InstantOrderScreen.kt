@@ -2190,13 +2190,8 @@ private fun InstantDestinationPicker(
     var searchFailed by remember { mutableStateOf(false) }
     var searchTick by remember { mutableIntStateOf(0) }   // ручной «Повторить» после сбоя
 
-    var estimate by remember { mutableStateOf<InstantEstimateDto?>(null) }
-    var estimating by remember { mutableStateOf(false) }
-    // Ручной повтор оценки цены после сетевой ошибки: раньше ошибка была тупиком —
-    // красная строка без единой кнопки, и заказать было нельзя вообще.
-    var estimateTick by remember { mutableIntStateOf(0) }
+    val pricing = remember(generation) { TaxiOrderQuoteState() }
     var creating by remember { mutableStateOf(false) }
-    var errorText by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableStateOf(saved?.category ?: "standard") }   // standard | comfort | business | minivan
     // Класс, который человек хотел, но в его городе ещё не набралось водителей. Держим, чтобы
     // показать тёплое «записали» — и чтобы посчитать спрос до того, как искать машины.
@@ -2205,9 +2200,8 @@ private fun InstantDestinationPicker(
     // Храним CSV-строкой: Set в Bundle не кладётся, а строка переживает поворот экрана
     // и возврат с карты без единой строчки лишнего кода.
     var orderOptionsCsv by rememberSaveable { mutableStateOf(saved?.options.orEmpty()) }
-    val orderOptions = remember(orderOptionsCsv) {
-        orderOptionsCsv.split(",").filter { it.isNotBlank() }.toSet()
-    }
+    fun selectedOptions() = orderOptionsCsv.split(",").filter { it.isNotBlank() }.toSet()
+    val orderOptions = remember(orderOptionsCsv) { selectedOptions() }
     var pickOnMap by rememberSaveable { mutableStateOf(false) }   // оверлей выбора точки Б на карте
     var pickFromOnMap by rememberSaveable { mutableStateOf(false) }
 
@@ -2264,7 +2258,6 @@ private fun InstantDestinationPicker(
     }
 
     // Строки для колбэков (вне composition appText звать нельзя) — считаем заранее.
-    val estimateFailMsg = appText("Не удалось оценить цену", "Хаҡты баһалап булманы")
     val createFailMsg = appText("Не удалось создать заказ. Повтори.", "Заказ булманы. Ҡабатла.")
     val verifyMsg = appText("Статус заказа неизвестен. Нажми ещё раз для проверки.", "Заказдың хәле билдәһеҙ. Тикшереү өсөн тағы баҫ.")
     val myPosText = appText("Моя позиция", "Минең урын")
@@ -2305,56 +2298,30 @@ private fun InstantDestinationPicker(
         searchingAddr = false
     }
 
-    // Ответ разрешает заказ только для тех параметров, для которых он рассчитан.
-    // Сравнение в композиции закрывает и окно до старта LaunchedEffect/дебаунса.
-    val estimateInputs = listOf(
-        effFrom?.latitude, effFrom?.longitude, toPoint?.latitude, toPoint?.longitude,
-        category, estimateTick, roundTrip, returnWaitMin, stops, scheduledAtMs, orderOptions,
+    // Делегаты могут измениться до нового кадра. Читаем их и при вызове обработчика.
+    fun liveEstimateInputs() = TaxiQuoteInputs(
+        (fromPoint ?: myLocationFix?.point)?.let { TaxiQuotePoint(it.latitude, it.longitude) },
+        toPoint?.let { TaxiQuotePoint(it.latitude, it.longitude) },
+        category, pricing.revision, roundTrip, returnWaitMin, stops.toList(), scheduledAtMs, selectedOptions(),
     )
-    var acceptedEstimateInputs by remember { mutableStateOf<List<Any?>?>(null) }
-    val visibleKop = estimate?.takeIf { acceptedEstimateInputs == estimateInputs }?.visiblePriceKop(category)
-    val estimateCurrent = visibleKop != null
-    var priceChanged by remember(generation) { mutableStateOf(false) }
-    fun showCreationFailure(error: Throwable) {
-        if (!isCurrentAction()) return
-        if (error is ApiException && error.status == 409 && error.detailCode == "price_changed") {
-            acceptedEstimateInputs = null
-            priceChanged = true
-            estimateTick++
-        } else {
-            errorText = if (error is com.yuldash.app.data.TaxiOrderAttempt.Unresolved) verifyMsg
-                else (error as? ApiException)?.message ?: createFailMsg
-        }
-    }
+    val estimateInputs = liveEstimateInputs()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    // Отдельный возраст подсказки: истечение не трогает цену и не делает новый POST.
-    var quotePickupStarted by remember(generation, estimateInputs) { mutableStateOf<Long?>(null) }
-    val quotePickupRecent = pickupObservationIsRecent(quotePickupStarted, resumed)
-    val canUseUnfilteredPickup = scheduledAtMs == null && !womenOnly && orderOptions.isEmpty()
-    val showPickupMinutes = estimateCurrent && !estimating && canUseUnfilteredPickup && quotePickupRecent
-    // Оценка цены, когда есть обе точки (и при смене класса — тариф другой).
-    LaunchedEffect(estimateInputs, expiredTime) {
-        if (expiredTime) { estimate = null; estimating = false; return@LaunchedEffect }
-        val f = effFrom; val t = toPoint
-        if (f == null || t == null) { estimate = null; return@LaunchedEffect }
-        estimating = true; errorText = null
-        delay(350)   // дебаунс: позиция уточняется GPS-фиксами — не дёргаем /estimate на каждый
-        val pickupStarted = SystemClock.elapsedRealtime()
-        ApiClient.instantEstimate(f.latitude, f.longitude, t.latitude, t.longitude, fromText, toText, category,
-            roundTrip = roundTrip, returnWaitMin = returnWaitMin, stops = stops,
-            scheduledAtIso = scheduledAtMs?.let(::isoFromMillis), options = orderOptions.toList())
-            .onSuccess {
-                estimate = it
-                acceptedEstimateInputs = estimateInputs
-                if (isActive && ApiClient.isCurrentSession(generation)) quotePickupStarted = pickupStarted
-            }
-            .onFailure {
-                estimate = null   // сбрасываем устаревшую цену → кнопка «Вызвать» гаснет, не заказываем по старой оценке
-                errorText = (it as? ApiException)?.message ?: estimateFailMsg
-            }
-        estimating = false
+    TaxiOrderQuoteEffects(pricing, estimateInputs, generation, expiredTime, resumed,
+        readLabels = { fromText to toText },
+        isCurrent = { isCurrentAction() && liveEstimateInputs() == estimateInputs })
+    val currentQuote = pricing.current(estimateInputs)
+    val quoteExpired = currentQuote?.let(pricing::isExpired) == true
+    val estimate = currentQuote?.estimate?.takeUnless { quoteExpired }
+    val visibleKop = estimate?.visiblePriceKop(category)
+    val estimateCurrent = visibleKop != null
+    fun showCreationFailure(error: Throwable, requestedQuote: TaxiOrderQuote) {
+        if (isCurrentAction()) pricing.orderFailed(error, requestedQuote, verifyMsg, createFailMsg)
     }
+    // Отдельный возраст подсказки: истечение не трогает цену и не делает новый POST.
+    val quotePickupRecent = pickupObservationIsRecent(currentQuote?.startedAtMs, resumed)
+    val canUseUnfilteredPickup = scheduledAtMs == null && !womenOnly && orderOptions.isEmpty()
+    val showPickupMinutes = estimateCurrent && !pricing.estimating && canUseUnfilteredPickup && quotePickupRecent
 
     // Машины и ETA относятся только к текущей точке А. Ответ нужен и после выбора Б,
     // хотя маркеры на карте в этот момент скрыты и уступают место маршруту.
@@ -2562,7 +2529,7 @@ private fun InstantDestinationPicker(
                             // а видно его было только в раскрытых деталях заказа: человек знал
                             // цену и не знал, во сколько будет на месте.
                             tripMin = estimate?.etaMin?.toInt()?.takeIf { it > 0 },
-                            onEdit = { destinationLabel.invalidate(); toPoint = null; query = ""; estimate = null },
+                            onEdit = { destinationLabel.invalidate(); toPoint = null; query = ""; pricing.discard() },
                         )
 
                     } else {
@@ -2573,7 +2540,7 @@ private fun InstantDestinationPicker(
                             value = query,
                             onValueChange = { q ->
                                 query = q
-                                if (q.isBlank()) { destinationLabel.invalidate(); toPoint = null; estimate = null }
+                                if (q.isBlank()) { destinationLabel.invalidate(); toPoint = null; pricing.discard() }
                                 // Начал печатать — раскрываем: подсказки живут ниже, и в свёрнутом
                                 // виде человек писал бы вслепую.
                                 else if (sheetStop != TaxiSheetStop.Full) { sheetTouched = true; sheetStop = TaxiSheetStop.Full }
@@ -2724,13 +2691,13 @@ private fun InstantDestinationPicker(
                 // уже видна на плитке выбранного тарифа; повторять подробный расчёт там не нужно,
                 // иначе от карты остаётся лишь узкая полоска.
                 if (toPoint != null && sheetStop == TaxiSheetStop.Full) {
-                    Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonCardShape) {
+                    if (!quoteExpired) Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonCardShape) {
                         // Три состояния цены сменяются кросс-фейдом и в ОДНОЙ высоте: раньше карточка
                         // на каждом пересчёте схлопывалась и раздувалась, и кнопка «Вызвать» прыгала
                         // под пальцем. Скелетон вместо спиннера держит форму будущего числа.
                         val estPhase = when {
-                            estimating || (estimate != null && !estimateCurrent) -> "calc"
-                            errorText != null -> "err"
+                            pricing.estimating || (pricing.quote != null && !estimateCurrent) -> "calc"
+                            pricing.errorText != null -> "err"
                             estimate != null -> "ok"
                             else -> "none"
                         }
@@ -2753,7 +2720,7 @@ private fun InstantDestinationPicker(
                                     // кнопки — заказать нельзя, повторить нечем, выход только «назад».
                                     "err" -> {
                                         Text(
-                                            errorText ?: appText("Не удалось оценить цену", "Хаҡты баһалап булманы"),
+                                            pricing.errorText ?: appText("Не удалось оценить цену", "Хаҡты баһалап булманы"),
                                             color = CanonRed, fontSize = TxBody, lineHeight = LhBody,
                                         )
                                         Text(
@@ -2764,7 +2731,7 @@ private fun InstantDestinationPicker(
                                         Spacer(Modifier.height(4.dp))
                                         AppButton(
                                             text = appText("Повторить", "Ҡабатлау"),
-                                            onClick = { estimateTick++ },
+                                            onClick = pricing::retry,
                                             style = AppButtonStyle.Secondary,
                                             icon = Icons.Default.Search,
                                             height = 48.dp,
@@ -3007,26 +2974,38 @@ private fun InstantDestinationPicker(
             // шторки. Раньше кнопка жила в «полном» положении: в среднем её просто
             // не было, а это единственное, ради чего сюда пришли.
             if (toPoint != null) {
-                // The detailed estimate card is hidden in Half/Peek; keep failures visible beside the action.
-                if (sheetStop != TaxiSheetStop.Full && errorText != null) {
+                // Keep the order status visible when the detailed quote card is hidden.
+                if ((sheetStop != TaxiSheetStop.Full || quoteExpired) && pricing.errorText != null) {
                     Surface(color = CanonDangerBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            errorText.orEmpty(),
+                            pricing.errorText.orEmpty(),
                             color = CanonRed,
                             style = CanonCaption,
                             modifier = Modifier.padding(CanonSpace.sm),
                         )
                     }
                 }
-                if (priceChanged) {
+                if (pricing.priceChanged) {
                     Text(appText("Цена изменилась. Проверь сумму и нажми ещё раз.",
                         "Хаҡ үҙгәрҙе. Сумманы тикшер ҙә тағы баҫ."), style = CanonCaption, color = CanonText)
+                }
+                if (quoteExpired && !creating) {
+                    AppButton(
+                        text = appText("Повторить расчёт", "Ҡабат иҫәпләү"),
+                        onClick = {
+                            if (isCurrentAction() && !creating && pricing.quote === currentQuote && liveEstimateInputs() == estimateInputs) {
+                                pricing.discard()
+                                pricing.retry()
+                            }
+                        },
+                        style = AppButtonStyle.Secondary,
+                    )
                 }
                 if (visibleKop != null) {
                     val amount = formatTaxiKop(visibleKop)
                     Text(appText("К оплате $amount", "Түләүгә $amount"), style = CanonBody, color = CanonText)
                 }
-                val scheduled = scheduledAtMs != null
+                val displayedScheduledTime = scheduledAtMs
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
@@ -3064,32 +3043,49 @@ private fun InstantDestinationPicker(
                     }
                     Button(
                         onClick = {
-                            if (!isCurrentAction() || !estimateCurrent || creating || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
+                            if (!isCurrentAction() || creating) return@Button
                             val cap = visibleKop ?: return@Button
-                            if (acceptedEstimateInputs != estimateInputs || estimate?.visiblePriceKop(category) != cap) return@Button
-                            priceChanged = false
-                            val f = effFrom ?: return@Button
-                            val t = toPoint ?: return@Button
-                            creating = true; errorText = null
+                            val requestedQuote = currentQuote ?: return@Button
+                            val inputs = requestedQuote.inputs
+                            if (pricing.quote !== requestedQuote || liveEstimateInputs() != inputs) return@Button
+                            val scheduledTime = inputs.scheduledAtMs
+                            if (scheduledTime != null && scheduledTime <= System.currentTimeMillis()) return@Button
+                            if (requestedQuote.remainingMs() == 0L) {
+                                pricing.markExpired(requestedQuote)
+                                return@Button
+                            }
+                            val quoteIsFresh = requestedQuote.takeIf { it.estimate.priceLockedSec > 0 }
+                                ?.let { locked -> { locked.remainingMs() > 0L } }
+                            pricing.startOrder()
+                            val f = inputs.from ?: return@Button
+                            val t = inputs.to ?: return@Button
+                            creating = true
                             val fText = fromText.ifBlank { myPosText }
                             val tText = toText.ifBlank { mapPointText }
+                            val orderComment = comment
+                            val orderEntrance = entrance
+                            val recipientName = if (forOther) forName else ""
+                            val recipientPhone = if (forOther) forPhone else ""
+                            val orderWomenOnly = womenOnly
+                            val options = inputs.options.toList()
+                            val returnWait = if (inputs.roundTrip) inputs.returnWaitMin else 0
                             scope.launch {
                                 if (!isCurrentAction()) return@launch
-                                if (scheduled) {
-                                    val iso = isoFromMillis(scheduledAtMs!!)
+                                if (scheduledTime != null) {
+                                    val iso = isoWithOffset(scheduledTime)
                                     ApiClient.scheduleInstantOrder(
-                                        f.latitude, f.longitude, t.latitude, t.longitude, iso, fText, tText, category,
-                                        comment = comment, entrance = entrance,
-                                        forName = if (forOther) forName else "",
-                                        forPhone = if (forOther) forPhone else "",
-                                        womenOnly = womenOnly,
-                                        options = orderOptions.toList(),
-                                        roundTrip = roundTrip,
-                                        returnWaitMin = if (roundTrip) returnWaitMin else 0,
-                                        stops = stops,
+                                        f.latitude, f.longitude, t.latitude, t.longitude, iso, fText, tText, inputs.category,
+                                        comment = orderComment, entrance = orderEntrance,
+                                        forName = recipientName, forPhone = recipientPhone,
+                                        womenOnly = orderWomenOnly,
+                                        options = options,
+                                        roundTrip = inputs.roundTrip,
+                                        returnWaitMin = returnWait,
+                                        stops = inputs.stops,
                                         paymentMethod = payMethod,
                                         maxPriceKop = cap,
                                         expectedGeneration = generation,
+                                        quoteIsFresh = quoteIsFresh,
                                     )
                                         .onSuccess {
                                             ApiClient.runIfCurrentSession(generation) {
@@ -3100,22 +3096,22 @@ private fun InstantDestinationPicker(
                                                 }
                                             }
                                         }
-                                        .onFailure(::showCreationFailure)
+                                        .onFailure { showCreationFailure(it, requestedQuote) }
                                 } else {
                                     ApiClient.createInstantOrder(
-                                        f.latitude, f.longitude, t.latitude, t.longitude, fText, tText, category,
-                                        comment = comment, entrance = entrance,
-                                        forName = if (forOther) forName else "",
-                                        forPhone = if (forOther) forPhone else "",
-                                        womenOnly = womenOnly,
-                                        options = orderOptions.toList(),
-                                        roundTrip = roundTrip,
-                                        returnWaitMin = if (roundTrip) returnWaitMin else 0,
-                                        stops = stops,
+                                        f.latitude, f.longitude, t.latitude, t.longitude, fText, tText, inputs.category,
+                                        comment = orderComment, entrance = orderEntrance,
+                                        forName = recipientName, forPhone = recipientPhone,
+                                        womenOnly = orderWomenOnly,
+                                        options = options,
+                                        roundTrip = inputs.roundTrip,
+                                        returnWaitMin = returnWait,
+                                        stops = inputs.stops,
                                         // Чем рассчитаются — водитель увидит это вместе с оффером.
                                         paymentMethod = payMethod,
                                         maxPriceKop = cap,
                                         expectedGeneration = generation,
+                                        quoteIsFresh = quoteIsFresh,
                                     )
                                         .onSuccess {
                                             // Наполняем «Недавние» точкой Б (best-effort, на долгоживущем scope — не блокирует заказ).
@@ -3126,7 +3122,7 @@ private fun InstantDestinationPicker(
                                                 }
                                             }
                                         }
-                                        .onFailure(::showCreationFailure)
+                                        .onFailure { showCreationFailure(it, requestedQuote) }
                                 }
                                 if (isCurrentAction()) creating = false
                             }
@@ -3144,9 +3140,10 @@ private fun InstantDestinationPicker(
                         if (creating) {
                             CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = CanonOnFilled)
                         } else {
-                            val label = if (scheduled) {
+                            val label = if (displayedScheduledTime != null) {
                                 // Предзаказ «на время»: показываем время подачи.
-                                appText("Заказать на ${clockHm(scheduledAtMs!!)}", "${clockHm(scheduledAtMs!!)}-ға заказ итеү")
+                                val time = clockHm(displayedScheduledTime)
+                                appText("Заказать на $time", "$time-ға заказ итеү")
                             } else {
                                 // Цена уже есть в выбранном тарифе. Одна спокойная надпись без
                                 // иконки делает главное действие легче и визуально дороже.
@@ -3185,7 +3182,7 @@ private fun InstantDestinationPicker(
                 // нижним краем и вместе с кнопкой съедало карту. Подробности — в «полном»
                 // положении шторки, там для них есть место.
                 Text(
-                    if (scheduled) appText("Предзаказ ждёт своего времени", "Алдан заказ үҙ ваҡытын көтә")
+                    if (displayedScheduledTime != null) appText("Предзаказ ждёт своего времени", "Алдан заказ үҙ ваҡытын көтә")
                     else appText("Оплата водителю напрямую", "Түләү йөрөтөүсегә тура"),
                     color = CanonMuted, fontSize = TxCaption, lineHeight = LhCaption,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -3507,11 +3504,6 @@ private fun showDateTimePicker(ctx: Context, initialMs: Long?, onPicked: (Long) 
         datePicker.maxDate = maxMs
     }.show()
 }
-
-// epoch ms → ISO с локальным смещением (однозначно для сервера).
-// Одна функция на приложение: копия здесь и `isoWithOffset` в BookingActiveTripScreen делали
-// одно и то же, а две копии расходятся при первой же правке (урок «один шов»).
-private fun isoFromMillis(ms: Long): String = isoWithOffset(ms)
 
 // epoch ms → «ЧЧ:ММ» (для кнопки).
 private fun clockHm(ms: Long): String {
