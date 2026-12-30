@@ -823,7 +823,7 @@ def close_stale_parcels(now=None) -> int:
 # случай админ по-прежнему закрывает списанием: POST /admin/debts/{id}/forgive.
 def _close_stale_onboard(order_ids, cutoff, now):
     """Заезд и комиссия сохраняются вместе. Необработанный заказ подберёт следующий проход."""
-    from sqlalchemy import update
+    from sqlalchemy import or_, update
     from sqlmodel import Session, select
 
     from . import debt as debt_mod
@@ -837,6 +837,8 @@ def _close_stale_onboard(order_ids, cutoff, now):
                     InstantOrder.id == order_id,
                     InstantOrder.status == S.onboard,
                     InstantOrder.created_at < cutoff,
+                    InstantOrder.boarding_dispute_id.is_(None),
+                    or_(InstantOrder.boarding_revision == 0, InstantOrder.onboard_at < cutoff),
                 )
                 order = session.exec(select(InstantOrder).where(*active_stale).with_for_update()).first()
                 if order is None:
@@ -844,7 +846,9 @@ def _close_stale_onboard(order_ids, cutoff, now):
                 price = order.price_final
                 if price is None:
                     price = order.price_estimate + int(order.waiting_fee_kop or 0) // 100
-                claim = session.execute(update(InstantOrder).where(*active_stale).values(
+                claim = session.execute(update(InstantOrder).where(
+                    *active_stale, InstantOrder.boarding_revision == order.boarding_revision,
+                ).values(
                     status=S.done, done_at=order.done_at or now, price_final=price, stop_started_at=None,
                 ))
                 if claim.rowcount != 1:
@@ -866,6 +870,11 @@ def close_stale_orders(now=None) -> int:
     now = now or utcnow()
     cut = now - timedelta(hours=settings.taxi_stale_hours)
     closed = 0
+    stale_before_boarding = (
+        "WHERE status IN ('accepted', 'arriving') AND created_at < :cut "
+        "AND boarding_dispute_id IS NULL AND (boarding_revision = 0 "
+        "OR COALESCE(arriving_at, accepted_at, created_at) < :cut)"
+    )
     with engine.begin() as conn:
         # Водителю важнее всех: пока заказ висел, он не мог взять ни одного нового.
         # Списки разные, потому что и правда разная: несостоявшийся заказ и состоявшаяся
@@ -875,20 +884,18 @@ def close_stale_orders(now=None) -> int:
         # в шапке этой функции — «у пассажира в приложении оставалось "вы едете"» — чинилась
         # только со стороны водителя: он получал письмо, пассажир не получал ничего.
         cancel_victims = [(r[0], r[1]) for r in conn.execute(text(
-            "SELECT id, driver_id FROM instantorder "
-            "WHERE status IN ('accepted', 'arriving') AND created_at < :cut"
+            "SELECT id, driver_id FROM instantorder " + stale_before_boarding
         ), {"cut": cut}).all()]
         cancel_pax = [(r[0], r[1]) for r in conn.execute(text(
-            "SELECT id, passenger_id FROM instantorder "
-            "WHERE status IN ('accepted', 'arriving') AND created_at < :cut"
+            "SELECT id, passenger_id FROM instantorder " + stale_before_boarding
         ), {"cut": cut}).all()]
         stale_onboard_ids = conn.execute(text(
             "SELECT id FROM instantorder "
-            "WHERE status = 'onboard' AND created_at < :cut"
+            "WHERE status = 'onboard' AND created_at < :cut AND boarding_dispute_id IS NULL "
+            "AND (boarding_revision = 0 OR onboard_at < :cut)"
         ), {"cut": cut}).scalars().all()
         closed += conn.execute(text(
-            "UPDATE instantorder SET status = 'cancelled' "
-            "WHERE status IN ('accepted', 'arriving') AND created_at < :cut"
+            "UPDATE instantorder SET status = 'cancelled' " + stale_before_boarding
         ), {"cut": cut}).rowcount or 0
         stale_scheduled = [r[0] for r in conn.execute(text(
             "SELECT id FROM instantorder "

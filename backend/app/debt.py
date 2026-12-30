@@ -582,7 +582,8 @@ def accrue_for_order(session: Session, order: InstantOrder,
     Вызывать ПОСЛЕ перехода в done. На один order_id заводим не больше одной записи долга —
     повторный тап «done» (идемпотентный переход) не задваивает долг. Нулевая комиссия
     (бесплатный/грошовый заказ) долг не создаёт."""
-    if order.driver_id is None:
+    if (order.driver_id is None or order.boarding_dispute_id is not None
+            or (order.boarding_revision and order.status != InstantOrderStatus.done)):
         return None
     existing = session.exec(
         select(CommissionDebt).where(CommissionDebt.order_id == order.id)

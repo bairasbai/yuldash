@@ -13,8 +13,9 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy import func
 from sqlalchemy.orm import load_only
-from sqlmodel import Session, select
+from sqlmodel import Session, select, update
 from starlette.concurrency import run_in_threadpool
 
 from .. import livepos            # модулем: подмена в тестах цепляет вызов
@@ -741,6 +742,8 @@ async def instant_location(websocket: WebSocket, order_id: int):
             await websocket.close(code=1008, reason="Forbidden")
             return
         family_position = livepos.taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns)
+        tracked_boarding = order.onboard_at if order.status == InstantOrderStatus.onboard else None
+        boarding_revision = order.boarding_revision
 
     role = "passenger" if passenger else "driver"
     # Подписчик Redis ждёт int. Тег и точное представление назначения отделяют
@@ -754,6 +757,8 @@ async def instant_location(websocket: WebSocket, order_id: int):
         | ((Block.user_id == peer_id) & (Block.blocked_user_id == user_id)),
     ).exists()
     readable_order = select(InstantOrder).where(InstantOrder.id == order_id, ~blocked)
+    prev_point: tuple | None = None
+    pending_km = 0.0
 
     def can_receive() -> bool:
         with Session(engine) as session:
@@ -761,12 +766,16 @@ async def instant_location(websocket: WebSocket, order_id: int):
             return _taxi_track_assignment(current) == assignment
 
     def watch_assignment(session: Session) -> bool:
-        nonlocal reassigning
+        nonlocal reassigning, tracked_boarding, boarding_revision, prev_point, pending_km
         current = session.get(InstantOrder, order_id)
         reassigning = False
         if current is None:
             return False
         if _taxi_track_assignment(current) == assignment:
+            boarding = current.onboard_at if current.status == InstantOrderStatus.onboard else None
+            if (boarding_revision or current.boarding_revision) and boarding != tracked_boarding:
+                prev_point, pending_km = None, 0.0
+            tracked_boarding, boarding_revision = boarding, current.boarding_revision
             return _канал_мой(session, user_id, peer_id, живо=True)
         if current.status in INSTANT_LOC_ACTIVE:
             current_user_id = current.passenger_id if passenger else current.driver_id
@@ -786,8 +795,6 @@ async def instant_location(websocket: WebSocket, order_id: int):
     msgs = 0
     # След машины: копим локально, в базу сбрасываем редко. Кадры идут раз в ~12 секунд,
     # и писать в базу на каждый — тратить запись ради числа, нужного раз за поездку.
-    prev_point: tuple | None = None
-    pending_km = 0.0
 
     def _flush_driven() -> None:
         """Слить накопленное в заказ. Редко и обязательно при закрытии канала."""
@@ -796,12 +803,15 @@ async def instant_location(websocket: WebSocket, order_id: int):
             return
         try:
             with Session(engine) as s3:
-                o3 = s3.get(InstantOrder, order_id)
-                # Копим ТОЛЬКО с пассажиром на борту: путь до посадки оплачен подачей.
-                if o3 is not None and o3.status == InstantOrderStatus.onboard:
-                    o3.driven_km = float(o3.driven_km or 0.0) + pending_km
-                    s3.add(o3)
-                    s3.commit()
+                # После исправления старый сокет не может дописать след в новую посадку.
+                same_boarding = (InstantOrder.onboard_at == tracked_boarding if tracked_boarding is not None
+                                 else InstantOrder.boarding_revision == 0)
+                s3.execute(update(InstantOrder).where(
+                    InstantOrder.id == order_id, InstantOrder.status == InstantOrderStatus.onboard,
+                    InstantOrder.driver_id == user_id, InstantOrder.accepted_at == order.accepted_at,
+                    InstantOrder.reassigns == order.reassigns, same_boarding,
+                ).values(driven_km=func.coalesce(InstantOrder.driven_km, 0.0) + pending_km))
+                s3.commit()
         except Exception as e:   # noqa: BLE001 — след вторичен, канал координат важнее
             log.warning(f"[TRACK] след заказа {order_id} не записан: {type(e).__name__}")
         finally:
