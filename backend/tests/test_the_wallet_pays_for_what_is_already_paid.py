@@ -520,14 +520,16 @@ def test_такси_заявка_подана_между_чтением_и_за�
             # Долги уже прочитаны, запись ещё не сделана — самое узкое место.
             if isinstance(statement, Update) and not сработало["раз"]:
                 сработало["раз"] = True
-                with Session(engine) as чужая:
-                    debt_mod.declare_paid(чужая, водитель["id"])   # «Я оплатил» в это окно
+                # В PostgreSQL второй сеанс ждёт блокировку, которую держит зачёт.
+                # Меняем статус в этом же сеансе между выборкой и условным UPDATE.
+                assert debt_mod.declare_paid(s, водитель["id"]) == 5000
             return исходный(statement, *a, **kw)
 
         s.execute = execute_с_вклиниванием
-        debt_mod.settle_debt_from_wallet(s, водитель["id"])
+        зачтено = debt_mod.settle_debt_from_wallet(s, водитель["id"])
 
     assert сработало["раз"], "вклиниться не удалось — тест слеп"
+    assert зачтено == 0
     with Session(engine) as s:
         долг = s.exec(select(CommissionDebt).where(
             CommissionDebt.driver_id == водитель["id"])).first()
