@@ -164,6 +164,7 @@ async function mountedDetail(state,fetchRide=async()=>freshRide) {
     "react-router-dom":'export const useLocation=()=>globalThis.__guestBooking.location,useParams=()=>({id:"42"}),useNavigate=()=> (...a)=>globalThis.__guestBooking.routes.push(a);',
     "/api/client":client,
     "/api/rides":'export const fetchRide=(...a)=>globalThis.__guestBooking.fetchRide(...a);',
+    "/booking/OwnBookingsProvider":'export const useOwnBookingQuery=()=>({booking:null,status:"idle",retry:()=>{}});',
     "/auth/AuthProvider":'export const useAuth=()=>({status:"authed",isAuthed:true,user:{id:globalThis.__guestBooking.generation}});',
     "/i18n/lang":langMock("ru"),
   }});

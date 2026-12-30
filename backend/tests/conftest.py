@@ -118,7 +118,9 @@ def route_watch_pushes(monkeypatch):
 
     recipients = []
 
-    def capture(session, user_id, title, body, data=None, *, before_send=None):
+    def capture(session, user_id, title, body, data=None, *, before_send=None, refresh_payload=None):
+        if refresh_payload is not None and refresh_payload() is None:
+            return
         if before_send is None or before_send():
             recipients.append(user_id)
 
