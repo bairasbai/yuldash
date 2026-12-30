@@ -9,10 +9,12 @@
   • **Курьер** — длина по линейке вместо дорог, зона принималась и игнорировалась,
     тариф был зашит в код, а пол комиссии 25 ₽ отменял обещанную курьеру лесенку.
 """
+import fakeredis
 import pytest
 
 from app import instant_service as isv
-from app.config import settings
+from app import pricing
+from app.config import Settings, settings
 from app.routers import courier as cr
 
 UFA = (54.735, 55.958)
@@ -46,7 +48,8 @@ def test_taper_never_makes_a_kilometre_free(monkeypatch):
     """Скидку больше 90% не даём: на тысяче километров бензин всё равно жгут."""
     monkeypatch.setattr(settings, "intercity_taper_from_km", 50.0)
     monkeypatch.setattr(settings, "intercity_taper_percent", 300.0)
-    assert isv.billable_km(1000.0) > 50.0
+    # Из 950 км за порогом оплачивается ровно десятая часть.
+    assert isv.billable_km(1000.0) == pytest.approx(145.0)
 
 
 def test_longer_trip_never_costs_less(monkeypatch):
@@ -60,12 +63,33 @@ def test_longer_trip_never_costs_less(monkeypatch):
         prev = cur
 
 
-def test_trip_cap_matches_the_shift_limit():
-    """Потолок поездки не должен разрешать то, что запрещает лимит смены (8 часов)."""
-    assert settings.max_trip_km <= 500.0, (
-        "1 000 км — это сутки за рулём, а смена ограничена 8 часами: два наших правила "
-        "противоречили друг другу"
-    )
+def test_default_trip_cap_and_shift_limit():
+    assert Settings.model_fields["max_trip_km"].default == 500.0
+    assert Settings.model_fields["taxi_shift_limit_hours"].default == 8
+
+
+def test_taxi_estimate_accepts_the_distance_limit_but_rejects_the_next_100_metres(
+    client, user_factory, monkeypatch,
+):
+    passenger = user_factory("ГраницаДальнейПоездки")
+    limit_km = 500.0
+    distance_km = limit_km
+    monkeypatch.setattr(settings, "max_trip_km", limit_km)
+    monkeypatch.setattr(isv, "_redis_override", fakeredis.FakeStrictRedis(decode_responses=True))
+    monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(distance_km, 300.0))
+    monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
+    payload = {
+        "from_lat": 52.591, "from_lng": 58.317, "from_text": "Баймак",
+        "to_lat": 52.913, "to_lng": 58.669, "to_text": "Сибай",
+    }
+
+    accepted = client.post("/instant/estimate", headers=passenger["auth"], json=payload)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["distance_km"] == limit_km
+
+    distance_km = limit_km + 0.1
+    refused = client.post("/instant/estimate", headers=passenger["auth"], json=payload)
+    assert refused.status_code == 422, refused.text
 
 
 # ============================ 2. Цена курьера ============================

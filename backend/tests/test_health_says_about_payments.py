@@ -14,26 +14,22 @@ from __future__ import annotations
 from app.config import settings
 
 
-def test_при_заглушке_платежей_говорим_off(client):
-    """Провайдер `mock` — это не «работает потихоньку», это «не работает»."""
-    было = settings.payments_provider
-    settings.payments_provider = "mock"
-    try:
-        тело = client.get("/health").json()
-        assert тело["payments"] == "off", тело
-    finally:
-        settings.payments_provider = было
+def _провайдер_по_http(client):
+    ответ = client.get("/health")
+    assert ответ.status_code == 200, ответ.text
+    return ответ.json()["payments"]
 
 
-def test_включённый_провайдер_называет_себя(client):
-    """Когда эквайринг включат, приложение должно узнать об этом без новой версии."""
-    было = settings.payments_provider
-    settings.payments_provider = "yookassa"
-    try:
-        тело = client.get("/health").json()
-        assert тело["payments"] == "yookassa", тело
-    finally:
-        settings.payments_provider = было
+def test_при_заглушке_платежей_говорим_off(client, monkeypatch):
+    """Провайдер mock сообщает, что онлайн-оплата выключена."""
+    monkeypatch.setattr(settings, "payments_provider", "mock")
+    assert _провайдер_по_http(client) == "off"
+
+
+def test_включённый_провайдер_называет_себя(client, monkeypatch):
+    """Клиент получает имя настроенного провайдера без новой версии приложения."""
+    monkeypatch.setattr(settings, "payments_provider", "yookassa")
+    assert _провайдер_по_http(client) == "yookassa"
 
 
 def test_поле_не_требует_входа(client):

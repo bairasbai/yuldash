@@ -94,22 +94,34 @@ def test_withdraw_closes_without_strike(client, user_factory):
     assert client.get("/me/standing", headers=drv["auth"]).json()["strikes"] == 0
 
 
-def test_escalation_suspends_after_three_strikes_and_blocks_filing(client, user_factory):
-    drv = user_factory("EsDrv", role=UserRole.driver); admin = user_factory("EsAdmin", role=UserRole.admin)
+def test_three_strikes_suspend_actions_but_allow_filing_about_own_trip(client, user_factory):
+    drv = user_factory("EsDrv", role=UserRole.driver)
+    admin = user_factory("EsAdmin", role=UserRole.admin)
     for i in range(3):
         pax = user_factory(f"EsPax{i}")
         bid = _booking(pax["id"], drv["id"])
-        iid = _file(client, pax, drv["id"], booking_id=bid).json()["id"]
-        client.post(f"/admin/incidents/{iid}/resolve", headers=admin["auth"],
-                    json={"resolution": "strike", "fault": "respondent"})
-    st = client.get("/me/standing", headers=drv["auth"]).json()
-    assert st["strikes"] == 3 and st["standing"] == "suspended" and st["can_act"] is False
-    # Раньше приостановленный не мог подать НИКАКУЮ жалобу. С волны 63 правило точнее:
-    # про СВОЮ поездку — может (иначе он не сообщит об опасном водителе, пока сам под
-    # разбором), а «в воздух» на кого угодно — нет. Подробности: волна 63 в журнале аудита
-    # и tests/test_the_pause_does_not_take_away_defence.py.
-    pax2 = user_factory("EsPaxX"); bid2 = _booking(pax2["id"], drv["id"])
-    assert _file(client, drv, pax2["id"], booking_id=bid2).status_code == 200
+        filed = _file(client, pax, drv["id"], booking_id=bid)
+        assert filed.status_code == 200, filed.text
+        iid = filed.json()["id"]
+        resolved = client.post(f"/admin/incidents/{iid}/resolve", headers=admin["auth"],
+                               json={"resolution": "strike", "fault": "respondent"})
+        assert resolved.status_code == 200, resolved.text
+        assert resolved.json()["status"] == "resolved"
+
+    response = client.get("/me/standing", headers=drv["auth"])
+    assert response.status_code == 200, response.text
+    standing = response.json()
+    assert standing["strikes"] == 3
+    assert standing["standing"] == "suspended"
+    assert standing["can_act"] is False
+
+    # В своей поездке право обратиться за разбором сохраняется и на паузе.
+    passenger = user_factory("EsPaxX")
+    booking_id = _booking(passenger["id"], drv["id"])
+    complaint = _file(client, drv, passenger["id"], booking_id=booking_id)
+    assert complaint.status_code == 200, complaint.text
+    assert complaint.json()["booking_id"] == booking_id
+    assert complaint.json()["my_role"] == "reporter"
 
 
 def test_appeal_moves_to_appealed(client, user_factory):

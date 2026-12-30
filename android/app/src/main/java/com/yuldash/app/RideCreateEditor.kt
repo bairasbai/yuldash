@@ -154,7 +154,7 @@ internal fun CreateRideScreen(
         publicationConfirmed = expected != null
         scope.launch {
             val cleared = withRidePublicationDraft(session) { owner ->
-                if (expected == null) discard() else {
+                if (expected == null) discardEditor() else {
                     if (commandKey != null) clearAttempt(owner, commandKey)
                     clearEditor(owner, expected)
                 }
