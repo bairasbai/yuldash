@@ -2,8 +2,9 @@
 
 import Image from "next/image";
 import { useEffect, useState } from "react";
-import { useReducedMotion } from "framer-motion";
-import { useIsMobile } from "./useIsMobile";
+import { useIsMobile, useMediaQuery, usePrefersReducedMotion } from "./useIsMobile";
+
+const mobileVideoQuery = "(max-width: 767px), (pointer: coarse)";
 
 /**
  * Кинематографичный фон героя: тёплый постер дороги (LCP, ~160K) + поверх него
@@ -12,35 +13,33 @@ import { useIsMobile } from "./useIsMobile";
  * проявляется. При prefers-reduced-motion видео и движение выключены — только постер.
  */
 export function HeroBackdrop() {
-  const reduce = useReducedMotion();
+  const reduce = usePrefersReducedMotion();
   const isMobile = useIsMobile();
-  const [showVideo, setShowVideo] = useState(false);
-  const [videoReady, setVideoReady] = useState(false);
-  // На узком/портретном экране (телефон) landscape-видео пришлось бы сильно
-  // кропить по бокам — теряется дорога. Отдаём вертикальный дубль (Higgsfield,
-  // 720×1280, ~0.3 МБ). Определяем один раз на маунте.
-  const [portrait, setPortrait] = useState(false);
-  useEffect(() => {
-    const t = window.setTimeout(() => {
-      setPortrait(window.matchMedia("(max-aspect-ratio: 3/4)").matches);
-    }, 0);
-    return () => window.clearTimeout(t);
-  }, []);
+  const mobileVideo = useMediaQuery(mobileVideoQuery);
+  const allowVideo = !reduce && !mobileVideo;
+  const portrait = useMediaQuery("(max-aspect-ratio: 3/4)");
   const videoSrc = portrait ? "/hero-vertical.mp4" : "/hero.mp4";
+  const [video, setVideo] = useState<{ source: string; ready: boolean } | null>(null);
+  if (video && (!allowVideo || video.source !== videoSrc)) setVideo(null);
+  const showVideo = allowVideo && video?.source === videoSrc;
+  const videoReady = showVideo && video?.ready === true;
 
   // Кинофон-видео (~0.6 МБ) крутим ТОЛЬКО на десктопе. На телефоне зациклённый
   // декод видео жарит GPU (корпус греется) и жрёт трафик на LTE, а сам ролик —
   // фон за текстом. Мобиле отдаём статичный постер (он же LCP, ~160К) → холодно
   // и быстро. Также пропускаем при Save-Data / медленной сети (2g/3g).
   useEffect(() => {
-    if (reduce) return;
-    const isMobile = window.matchMedia("(max-width: 767px), (pointer: coarse)").matches;
-    if (isMobile) return; // телефон — только постер, без вечного декода видео
+    const motionBlocked = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+      window.matchMedia(mobileVideoQuery).matches;
+    if (!allowVideo || motionBlocked()) return;
     const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
     const slow = !!conn && (conn.saveData === true || /(^|-)([23])g$/.test(conn.effectiveType || ""));
     if (slow) return; // только постер на экономном/медленном соединении
 
-    const start = () => setShowVideo(true);
+    let cancelled = false;
+    const start = () => {
+      if (!cancelled && !motionBlocked()) setVideo({ source: videoSrc, ready: false });
+    };
     const w = window as Window & {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (id: number) => void;
@@ -50,10 +49,11 @@ export function HeroBackdrop() {
     if (w.requestIdleCallback) idleId = w.requestIdleCallback(start, { timeout: 2500 });
     else timeoutId = window.setTimeout(start, 1200);
     return () => {
+      cancelled = true;
       if (idleId && w.cancelIdleCallback) w.cancelIdleCallback(idleId);
       if (timeoutId) clearTimeout(timeoutId);
     };
-  }, [reduce]);
+  }, [allowVideo, videoSrc]);
 
   return (
     <div aria-hidden="true" className="absolute inset-0 z-0 overflow-hidden">
@@ -69,6 +69,7 @@ export function HeroBackdrop() {
         />
         {showVideo && (
           <video
+            key={videoSrc}
             className="absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-scene ease-out"
             style={{ opacity: videoReady ? 0.5 : 0 }}
             autoPlay
@@ -77,7 +78,7 @@ export function HeroBackdrop() {
             playsInline
             preload="auto"
             poster="/hero-poster.jpg"
-            onLoadedData={() => setVideoReady(true)}
+            onLoadedData={() => setVideo((current) => current?.source === videoSrc ? { ...current, ready: true } : current)}
           >
             <source src={videoSrc} type="video/mp4" />
           </video>

@@ -21,7 +21,7 @@ import { deleteAccount } from "../api/auth";
 import { ApiError, getSessionGeneration, getToken } from "../api/client";
 import {
   bookingCommandOwner, finishDeletedAccountCleanup, pendingDeletedAccountCleanup, type BookingCommandOwner,
-  purgeBookingCommands, rememberDeletedAccountCleanup, retryDeletedAccountCleanup,
+  rememberDeletedAccountCleanup, retryDeletedAccountCleanup,
 } from "../utils/bookingCommandStore";
 import { reportStorageFailure, storageFenced } from "../utils/storageHealth";
 import { SettingsGroup, SettingsNavRow, SettingSwitchRow } from "../components/cabinetUi";
@@ -204,8 +204,7 @@ export default function SettingsScreen() {
     let purgeFailed = false;
     try {
       if (owner) {
-        if (loggedOutGeneration === generation || storageFenced()) await purgeBookingCommands(owner);
-        else await finishDeletedAccountCleanup(owner);
+        await finishDeletedAccountCleanup(owner, { retainTask: loggedOutGeneration === generation || storageFenced() });
       }
     } catch {
       purgeFailed = true;
@@ -220,7 +219,7 @@ export default function SettingsScreen() {
         "Аккаунт удалён на сервере. Не удалось завершить очистку на этом устройстве. Попробуй выйти из аккаунта.",
         "Аккаунт серверҙа бөтөрөлдө. Был ҡоролмала таҙартыуҙы тамамлап булманы. Аккаунттан сығып ҡара.",
       ));
-      if (purgeFailed && !getToken()) reportStorageFailure();
+      if (purgeFailed) reportStorageFailure();
       return;
     }
     navigate("/splash", { replace: true });

@@ -1,15 +1,25 @@
 "use client";
 
-import { m, useMotionValue, useSpring, useTransform, useReducedMotion } from "framer-motion";
+import { useEffect } from "react";
+import { m, MotionConfig, useMotionValue, useSpring, useTransform } from "framer-motion";
 import { useLang } from "./lang";
+import { usePrefersReducedMotion } from "./useIsMobile";
 
 // Стилизованный мокап экрана приложения: живая карта (кварталы, парк, река,
 // дороги с обводкой), маршрут со свечением, едущая по нему машина, пульс старта
 // и выпадающий пин финиша. Чистый CSS/SVG в фирменном стиле (не реальный скрин).
 // Анимации маршрута/машины — в globals.css (.mockup-*), на offset-path (плавно, GPU).
 export function PhoneMockup() {
+  const reduce = usePrefersReducedMotion();
+  return (
+    <MotionConfig reducedMotion={reduce ? "always" : "never"}>
+      <PhoneMockupContent reduce={reduce} />
+    </MotionConfig>
+  );
+}
+
+function PhoneMockupContent({ reduce }: { reduce: boolean }) {
   const { lang } = useLang();
-  const reduce = useReducedMotion();
 
   // 3D-тилт телефона за курсором (элитная микро-интеракция)
   const mx = useMotionValue(0);
@@ -17,6 +27,13 @@ export function PhoneMockup() {
   const spring = { stiffness: 150, damping: 18 };
   const rotateX = useSpring(useTransform(my, [-0.5, 0.5], [8, -8]), spring);
   const rotateY = useSpring(useTransform(mx, [-0.5, 0.5], [-10, 10]), spring);
+  useEffect(() => {
+    if (reduce) {
+      mx.set(0);
+      my.set(0);
+    }
+  }, [reduce, mx, my]);
+
   const onMove = (e: React.MouseEvent) => {
     const r = e.currentTarget.getBoundingClientRect();
     mx.set((e.clientX - r.left) / r.width - 0.5);
@@ -41,20 +58,21 @@ export function PhoneMockup() {
 
   return (
     <m.div
-      initial={{ opacity: 0, y: 40 }}
+      initial={reduce ? false : { opacity: 0, y: 40 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 1, delay: 0.3, ease: [0.21, 0.47, 0.32, 0.98] }}
+      transition={reduce ? { duration: 0 } : { duration: 1, delay: 0.3, ease: [0.21, 0.47, 0.32, 0.98] }}
       style={{ perspective: 1200 }}
       onMouseMove={reduce ? undefined : onMove}
       onMouseLeave={reduce ? undefined : onLeave}
       className="relative"
     >
       <m.div
-        style={reduce ? undefined : { rotateX, rotateY, transformStyle: "preserve-3d" }}
+        style={reduce ? { rotateX: 0, rotateY: 0 } : { rotateX, rotateY, transformStyle: "preserve-3d" }}
       >
       <m.div
-        animate={{ y: [0, -14, 0] }}
-        transition={{ duration: 6, repeat: Infinity, ease: "easeInOut" }}
+        key={reduce ? "still" : "animated"}
+        animate={reduce ? { y: 0 } : { y: [0, -14, 0] }}
+        transition={reduce ? { duration: 0 } : { duration: 6, repeat: Infinity, ease: "easeInOut" }}
         className="relative mx-auto h-[600px] w-[296px] rounded-[44px] border-[10px] border-[#1c2722] bg-forest shadow-card"
       >
         {/* блик-свечение под телефоном */}
