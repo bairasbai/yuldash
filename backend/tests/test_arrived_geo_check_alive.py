@@ -207,10 +207,19 @@ def test_unconfirmed_arrival_does_not_charge_or_allow_no_show(client, accepted, 
 
 
 @pytest.mark.parametrize("new_status", [S.searching, S.arriving])
-def test_superseded_arrival_does_not_send_passenger_push(accepted, monkeypatch, new_status):
+def test_superseded_arrival_does_not_send_passenger_push(accepted, monkeypatch, request, new_status):
     order_id = accepted["id"]
     notifications = []
     monkeypatch.setattr(isv, "push_bilingual", lambda *args, **kwargs: notifications.append(args[2:6]))
+
+    def close_fixture_order():
+        with Session(engine) as session:
+            order = session.get(InstantOrder, order_id)
+            order.status = S.cancelled
+            session.add(order)
+            session.commit()
+
+    request.addfinalizer(close_fixture_order)
     with Session(engine) as request_session:
         original_get = request_session.get
 
