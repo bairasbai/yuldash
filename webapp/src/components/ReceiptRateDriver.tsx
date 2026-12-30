@@ -6,7 +6,7 @@
 //  Стало: пять звёзд прямо в квитанции; касание сразу отправляет оценку, как в квитанции такси.
 //  Экран показывает блок, пока сервер разрешает оценку (`can_rate`) и своей оценки ещё нет.
 // ================================================================
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
 import { rateBooking } from "../api/bookings";
@@ -28,23 +28,37 @@ export default function ReceiptRateDriver({
   const { appText } = useLang();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const submission = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    setBusy(false);
+    setError("");
+    return () => { submission.current = null; };
+  }, [bookingId]);
 
   async function rate(stars: number) {
-    if (busy || !canAct()) return;
+    if (submission.current || !canAct()) return;
+    const attempt = {};
+    submission.current = attempt;
     setBusy(true);
     setError("");
     try {
       await rateBooking(bookingId, stars);
-      if (canAct()) onRated(stars);
     } catch (e) {
-      if (canAct()) setError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Оценка не ушла. Проверь сеть и попробуй ещё раз.", "Баһа ебәрелмәне. Селтәрҙе тикшереп, тағы бер тапҡыр ҡара.")
-      );
-    } finally {
-      if (canAct()) setBusy(false);
+      if (submission.current !== attempt) return;
+      submission.current = null;
+      if (canAct()) {
+        setError(
+          e instanceof ApiError && e.message
+            ? e.message
+            : appText("Оценка не ушла. Проверь сеть и попробуй ещё раз.", "Баһа ебәрелмәне. Селтәрҙе тикшереп, тағы бер тапҡыр ҡара.")
+        );
+        setBusy(false);
+      }
+      return;
     }
+
+    // После успеха родитель заменяет форму оценкой. Старые обработчики остаются закрыты.
+    if (submission.current === attempt && canAct()) onRated(stars);
   }
 
   return (
