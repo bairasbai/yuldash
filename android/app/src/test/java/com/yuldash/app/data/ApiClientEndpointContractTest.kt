@@ -431,7 +431,11 @@ class ApiClientEndpointContractTest {
         Ep("getPaymentStatus", "GET", "/payments/1/status") { ApiClient.getPaymentStatus(paymentId = 1) },
         Ep("getDriverDebt", "GET", "/driver/debt") { ApiClient.getDriverDebt() },
         Ep("declareDebtPaid", "POST", "/driver/debt/paid") { ApiClient.declareDebtPaid() },
-        Ep("getAdminDebts", "GET", "/admin/debts") { ApiClient.getAdminDebts() },
+        Ep(
+            "getAdminDebts", "GET", "/admin/debts",
+            okBody = """{"items":[{"debt_id":17,"amount_kop":2300}]}""",
+            strictEmptyReason = "строка долга без суммы должна быть ошибкой чтения",
+        ) { ApiClient.getAdminDebts() },
         Ep("confirmDebt", "POST", "/admin/debts/1/confirm") { ApiClient.confirmDebt(debtId = 1, amountKop = 50_000) },
         Ep("rejectDebt", "POST", "/admin/debts/1/reject") { ApiClient.rejectDebt(debtId = 1, amountKop = 50_000) },
         Ep("getTaxiPulse", "GET", "/admin/taxi/pulse") { ApiClient.getTaxiPulse() },
@@ -631,6 +635,15 @@ class ApiClientEndpointContractTest {
             }
         }
         assertTrue("Ручки прячут ошибку сервера:\n" + bad.joinToString("\n"), bad.isEmpty())
+    }
+
+    @Test
+    fun adminDebtListAcceptsEmptyButRejectsIncompleteRow() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"items":[]}"""))
+        assertTrue(ApiClient.getAdminDebts().getOrThrow().isEmpty())
+
+        server.enqueue(MockResponse().setBody("""{"items":[{}]}"""))
+        assertTrue(ApiClient.getAdminDebts().isFailure)
     }
 
     @Test
