@@ -37,6 +37,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.ui.theme.YuldashTheme
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -46,6 +47,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 
 /** Живой рендер утверждённой связки C + A вместе с настоящей MapKit-картой. */
 @RunWith(AndroidJUnit4::class)
@@ -53,6 +56,10 @@ class TaxiTripAdaptiveInstrumentedTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+    private val previousTheme = ThemePrefs.darkOverride
+
+    @After
+    fun restoreTheme() { ThemePrefs.darkOverride = previousTheme }
 
     @Before
     fun skipOnNewApi() {
@@ -250,9 +257,13 @@ class TaxiTripAdaptiveInstrumentedTest {
     private fun arrivalWithoutGps(language: AppLanguage, dark: Boolean) {
         val ru = language == AppLanguage.Ru
         val driver = mutableStateOf(false)
+        ThemePrefs.darkOverride = dark
+        // Синтетическая точка под дневным солнцем оставляет активным выбранный режим темы.
+        val daylightLongitude = 15.0 * (12 - ZonedDateTime.now(ZoneOffset.UTC).hour)
         val order = previewOrder().copy(
             status = "arriving", arrivingAt = "2026-12-30T14:00:00Z", waitingStartedAt = null,
             driverPhone = "", passengerPhone = "", driverName = "Тест", passengerName = "Тест",
+            fromLat = 1.0, fromLng = daylightLongitude,
         )
         val reported = if (ru) "Водитель отметил прибытие" else "Йөрөтөүсе килеп етеүен билдәләне"
         val free = if (ru) "Ожидание пока бесплатно" else "Көтөү әлегә бушлай"
@@ -290,7 +301,7 @@ class TaxiTripAdaptiveInstrumentedTest {
                 }
             }
         }
-        composeRule.onNodeWithText(reported).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(reported).assertIsDisplayed()
         assertDriverLabelFits(reported, fullyVisible = true)
         composeRule.onNodeWithText(if (ru) "Машина на месте" else "Машина урынында").assertDoesNotExist()
         composeRule.onNodeWithText("≈ 3 мин").assertDoesNotExist()

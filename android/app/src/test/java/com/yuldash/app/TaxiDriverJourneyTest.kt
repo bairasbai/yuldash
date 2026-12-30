@@ -471,7 +471,9 @@ class TaxiDriverJourneyTest {
         arrivalReply = { json(JSONObject().put("detail", message).toString(), 409) }
         mount()
         waitForText(action)
-        compose.onNodeWithText(action).performScrollTo().assertIsEnabled().performClick()
+        val arrivalAction = compose.onNodeWithText(action)
+        if (initialStatus == "arriving") arrivalAction.performScrollTo()
+        arrivalAction.assertIsDisplayed().assertIsEnabled().performClick()
 
         waitForText(updatedPassenger)
         compose.onNodeWithText(message).performScrollTo().assertIsDisplayed()
