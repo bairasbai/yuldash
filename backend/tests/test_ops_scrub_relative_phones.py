@@ -117,6 +117,7 @@ def _no_phone_digits(text: str, phone: str) -> None:
     """В тексте нет ни самого номера, ни пяти его цифр подряд — в каком угодно написании."""
     assert phone not in text
     national = re.sub(r"\D", "", phone)[-10:]
+    assert len(national) >= 5, "синтетический номер должен давать хотя бы одно окно"
     # Номера заявок и даты — разрешённые цифры вывода; без них цепочки не склеиваются с ними
     # через « · » и проверка не зависит от того, какой номер достался заявке в общей базе.
     allowed = re.sub(r"#\d+|\d\d\.\d\d\.\d{4} \d\d:\d\d", " | ", text)
@@ -124,6 +125,13 @@ def _no_phone_digits(text: str, phone: str) -> None:
     for i in range(len(national) - 4):
         window = national[i:i + 5]
         assert not any(window in run for run in runs), f"в выводе цифры номера ({window}):\n{text}"
+
+
+@pytest.mark.parametrize("window", ["91734", "17345", "73456", "34567", "45678", "56789"])
+def test_phone_window_check_detects_each_five_digit_fragment(window):
+    fragment = "–".join(window)
+    with pytest.raises(AssertionError, match=f"цифры номера .*{window}"):
+        _no_phone_digits(fragment, "+7 (917) 345-67-89")
 
 
 def _no_personal_text(out: str) -> None:
@@ -229,14 +237,19 @@ def test_manual_rows_get_only_digit_chains_masked(before, after, count):
 def test_dry_run_changes_nothing_and_prints_no_personal_text(seed, capsys):
     old_ids = seed([c for c, *_ in OLD_ROWS[1:]])
     [no_name_id] = seed([OLD_ROWS[0][0]], relative=None, status="closed")
-    other_ids = seed(UNTOUCHED)
+    private_note = "Синтетическая заметка для контроля вывода"
+    untouched = [*UNTOUCHED, private_note]
+    other_ids = seed(untouched)
     manual_ids = seed(MANUAL_BEFORE)
 
     assert scrub.main([]) == 0
-    out = capsys.readouterr().out
+    result = capsys.readouterr()
+    assert result.err == ""
+    out = result.out
 
     assert _comments([no_name_id] + old_ids) == [c for c, *_ in OLD_ROWS], "примерка изменила базу"
-    assert _comments(other_ids) == UNTOUCHED and _comments(manual_ids) == MANUAL_BEFORE
+    assert _comments(other_ids) == untouched and _comments(manual_ids) == MANUAL_BEFORE
+    assert private_note not in out
     assert "Режим: ПРИМЕРКА" in out and "в базе ничего не изменено" in out
     assert f"Найдено заявок: {len(OLD_ROWS)}" in out
     assert f"Проверить руками: {len(MANUAL)}" in out
@@ -375,18 +388,24 @@ def test_unexpected_error_prints_only_its_type(seed, capsys, monkeypatch):
 
 
 def test_commit_failure_says_unknown(seed, capsys, monkeypatch):
-    ids = seed([OLD_ROWS[1][0]])
+    original_note = OLD_ROWS[1][0]
+    ids = seed([original_note])
+    private_detail = "Синтетическая деталь ошибки записи"
 
     class FailingCommit(scrub.Session):
         def commit(self):
-            raise ConnectionError("связь оборвалась")
+            raise ConnectionError(f"{private_detail}: {original_note}")
 
     monkeypatch.setattr(scrub, "Session", FailingCommit)
     assert scrub.main(["--apply"]) == 1
-    out = capsys.readouterr().out
+    result = capsys.readouterr()
+    assert result.err == ""
+    out = result.out
     assert "СТОП: ошибка ConnectionError в момент записи — неизвестно, записалось ли" in out
     assert "Запусти примерку" in out
-    assert _comments(ids) == [OLD_ROWS[1][0]]
+    assert "Traceback" not in out and private_detail not in out
+    _no_personal_text(out)
+    assert _comments(ids) == [original_note]
 
 
 def test_new_row_during_apply_asks_to_run_again(seed, capsys, monkeypatch):
