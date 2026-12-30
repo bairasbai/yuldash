@@ -13,9 +13,11 @@
 """
 from __future__ import annotations
 
+from unittest.mock import ANY, Mock
+
 import fakeredis
 import pytest
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app import instant_service as isv
 from app.db import engine
@@ -68,7 +70,7 @@ def test_карту_выбрать_нельзя_пока_не_включили(c
     assert order["payment_method"] == "negotiate", order
 
 
-def test_меняем_в_поездке_и_водитель_узнаёт(client, user_factory, fake_redis):
+def test_меняем_в_поездке_и_водитель_узнаёт(client, user_factory, fake_redis, monkeypatch):
     """Смена посреди поездки разрешена, но тихой она быть не может."""
     d = user_factory("PayDrv", role=UserRole.driver)
     assert client.post("/driver/online", headers=d["auth"], json={"online": True}).status_code == 200
@@ -80,10 +82,18 @@ def test_меняем_в_поездке_и_водитель_узнаёт(client,
         assert client.post(f"/instant/orders/{order['id']}/{шаг}",
                            headers=d["auth"]).status_code == 200
 
+    notify = Mock()
+    monkeypatch.setattr("app.services.push_bilingual", notify)
+
     r = client.post(f"/instant/orders/{order['id']}/payment",
                     headers=pax["auth"], json={"method": "sbp"})
     assert r.status_code == 200, r.text
     assert r.json() == {"payment_method": "sbp", "changed": True}
+    notify.assert_called_once_with(
+        ANY, d["id"], "Способ оплаты изменён", "Түләү ысулы үҙгәрҙе",
+        "Пассажир будет платить: переводом по сбп", "Пассажир түләй: сбп аша күсереү",
+        data={"type": "instant_payment", "order_id": str(order["id"]), "method": "sbp"},
+    )
 
     with Session(engine) as s:
         assert s.get(InstantOrder, order["id"]).payment_method == "sbp"

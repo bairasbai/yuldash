@@ -153,3 +153,31 @@ def test_выдача_говорит_про_непросмотренную_см�
     session.commit()
     тело = isv.order_payload(session, order, водитель)
     assert тело["payment_changed"] is False, "водитель увидел — подсветка гаснет"
+
+
+def test_повторная_смена_снова_требует_подтверждения(session, client, user_factory):
+    driver = user_factory("PaySeenDriver", role=UserRole.driver)
+    passenger = user_factory("PaySeenPassenger")
+    order = _order(session, driver_id=driver["id"], passenger_id=passenger["id"])
+    order_url = f"/instant/orders/{order.id}"
+
+    changed = client.post(f"{order_url}/payment", headers=passenger["auth"], json={"method": "sbp"})
+    assert changed.status_code == 200, changed.text
+    assert changed.json() == {"payment_method": "sbp", "changed": True}
+
+    ack = client.post(f"{order_url}/payment/ack", headers=driver["auth"])
+    assert ack.status_code == 200, ack.text
+    assert ack.json() == {"payment_method": "sbp", "acked": True}
+    session.refresh(order)
+    assert order.payment_ack_at is not None
+
+    changed_again = client.post(f"{order_url}/payment", headers=passenger["auth"], json={"method": "cash"})
+    assert changed_again.status_code == 200, changed_again.text
+    assert changed_again.json() == {"payment_method": "cash", "changed": True}
+    session.refresh(order)
+    assert order.payment_ack_at is None
+
+    details = client.get(order_url, headers=driver["auth"])
+    assert details.status_code == 200, details.text
+    assert details.json()["payment_method"] == "cash"
+    assert details.json()["payment_changed"] is True
