@@ -8,7 +8,7 @@
 from app.livepos import livepos_set
 
 from test_parcels import _create_parcel
-from test_instant import fake_redis  # noqa: F401 — fixture реэкспорт (даёт livepos-кэш fakeredis)
+from test_instant import fake_redis as fake_redis  # реэкспорт фикстуры для pytest
 
 
 def _track_link(client, sender, pid):
@@ -67,7 +67,7 @@ def test_state_phases_progress(client, user_factory, fake_redis):
     sender = user_factory(name="ФазаОтпр")
     courier = user_factory(name="ФазаКурьер")
     p = _create_parcel(client, sender, from_city="Сибай", to_city="Уфа").json()
-    pid, code = p["id"], p["confirm_code"]
+    pid = p["id"]
     token = _track_link(client, sender, pid)["token"]
 
     st = client.get(f"/t/{token}/state.json").json()
@@ -158,12 +158,17 @@ def test_no_phone_leak_in_state(client, user_factory, fake_redis):
     """Телефон получателя (и отправителя) не течёт в публичный state.json."""
     sender = user_factory(name="Утечка")
     courier = user_factory(name="УтечкаКур")
-    pid = _create_parcel(client, sender, receiver_phone="+79995558877").json()["id"]
+    created = _create_parcel(client, sender, receiver_phone="+79995558877")
+    assert created.status_code == 200, created.text
+    pid = created.json()["id"]
     token = _track_link(client, sender, pid)["token"]
     _accept(client, courier, pid)
-    raw = client.get(f"/t/{token}/state.json").text
-    assert "+79995558877" not in raw
-    assert "5558877" not in raw
+    state = client.get(f"/t/{token}/state.json")
+    assert state.status_code == 200, state.text
+    payload = state.json()
+    assert (payload["kind"], payload["status"]) == ("parcel", "accepted")
+    assert "+79995558877" not in state.text
+    assert "5558877" not in state.text
 
 
 def test_invalid_token_404(client):
