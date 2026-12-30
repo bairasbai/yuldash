@@ -49,16 +49,20 @@ def _ride_to_done(client, user_factory, fake_redis, dname="RcpDrv", pname="RcpPa
                   driver_coord=ORIG):
     d = _driver(client, user_factory, dname, driver_coord)
     pax = user_factory(pname)
-    order = client.post("/instant/orders", headers=pax["auth"], json=_order_body()).json()
-    oid = order["id"]
+    order = client.post("/instant/orders", headers=pax["auth"], json=_order_body())
+    assert order.status_code == 200, order.text
+    oid = order.json()["id"]
     for step in ("accept", "arrived", "onboard", "done"):
         assert client.post(f"/instant/orders/{oid}/{step}", headers=d["auth"]).status_code == 200
     return d, pax, oid
 
 
 # ============================ Строки чека ============================
-def test_receipt_shows_every_part_of_the_sum(client, user_factory, fake_redis):
-    """Поездка, дорога водителя, ожидание — каждая часть отдельно, и всё сходится с итогом."""
+@pytest.mark.parametrize("demand", [1.0, 1.2], ids=["normal", "high-demand"])
+def test_receipt_shows_every_part_of_the_sum(client, user_factory, fake_redis, monkeypatch, demand):
+    """Каждая часть суммы видна и сходится с итогом до копейки."""
+    monkeypatch.setattr(isv, "surge_k_for", lambda *_: demand)
+    monkeypatch.setattr(isv, "night_k_for", lambda *_: 1.0)
     _, pax, oid = _ride_to_done(client, user_factory, fake_redis,
                                 "PartsDrv", "PartsPax", driver_coord=(ORIG[0] + 0.08, ORIG[1]))
     receipt = client.get(f"/instant/orders/{oid}/receipt", headers=pax["auth"])
@@ -67,10 +71,20 @@ def test_receipt_shows_every_part_of_the_sum(client, user_factory, fake_redis):
 
     assert r["ride_price"] > 0
     assert r["pickup_fee_kop"] > 0, "подача за 9 км должна быть в чеке"
-    # Сумма строк == итог. Сторож: расхождение на рубль в чеке читается как обман.
-    parts = (r["ride_price"] + r["pickup_fee_kop"] // 100 + r["options_fee_kop"] // 100
-             + r["waiting_fee_kop"] // 100)
-    assert parts == r["price_kop"] // 100
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.status.value == "done" and order.surge_k == demand
+        assert r["price_kop"] == order.price_final * 100
+
+    parts_kop = r["ride_price"] * 100 + sum(
+        r[key] for key in ("pickup_fee_kop", "options_fee_kop", "waiting_fee_kop", "weather_fee_kop")
+    )
+    assert parts_kop == r["price_kop"] == r["amount_kop"]
+    if demand > 1.0:
+        assert 0 < r["ride_base_price"] < r["ride_price"]
+        assert r["surge_rub"] == r["ride_price"] - r["ride_base_price"]
+    else:
+        assert r["surge_rub"] == 0
 
 
 def test_passenger_never_sees_our_commission(client, user_factory, fake_redis):
@@ -100,9 +114,11 @@ def test_driver_sees_the_mirror_with_commission(client, user_factory, fake_redis
     assert r["commission_free_kop"] == r["pickup_fee_kop"] + r["options_fee_kop"]
 
 
-def test_surge_line_appears_only_when_there_was_surge(client, user_factory, fake_redis):
+def test_surge_line_appears_only_when_there_was_surge(client, user_factory, fake_redis, monkeypatch):
     """Наценки не было — строки нет. Ноль в чеке хуже пустоты: он выглядит как «мы почти
     накрутили»."""
+    # Спрос не должен зависеть от поисков, оставленных соседними тестами.
+    monkeypatch.setattr(isv, "_surge_demand", lambda *_: 0)
     _, pax, oid = _ride_to_done(client, user_factory, fake_redis, "NoSurgeDrv", "NoSurgePax")
     r = client.get(f"/instant/orders/{oid}/receipt", headers=pax["auth"]).json()
 
