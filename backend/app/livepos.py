@@ -37,6 +37,17 @@ def taxi_family_position_kind(
     return f"family_order:{driver_id}:{accepted_at.isoformat(timespec='microseconds')}:{reassigns}"
 
 
+def taxi_boarding_position_kind(
+    driver_id: int | None, accepted_at: datetime | None, reassigns: int | None,
+    onboard_at: datetime | None,
+) -> str | None:
+    """Ключ пути с пассажиром для конкретного назначения и посадки."""
+    assignment = taxi_family_position_kind(driver_id, accepted_at, reassigns)
+    if assignment is None or onboard_at is None:
+        return None
+    return f"boarding:{assignment}:{onboard_at.isoformat(timespec='microseconds')}"
+
+
 # Точка водителя по РЕЙСУ (приёмка PR186, A1). Водитель открыл поездку брони, чьё окно ещё закрыто
 # (пассажирка в Бурибае: окно за 2 минуты до выезда), — её канал точку не пересылает и в кэш брони
 # не пишет. Без этого ключа «Подъезжаю» для Ургазы и для начала маршрута не видело машину вовсе и

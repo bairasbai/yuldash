@@ -3,10 +3,11 @@ from datetime import timedelta, timezone
 import pytest
 from sqlmodel import Session, select
 
-from app import cleanup, debt, instant_service, ledger, taxi_boarding_dispute
+from app import cleanup, debt, instant_service, ledger, livepos, taxi_boarding_dispute
 from app.db import engine
 from app.models import CommissionDebt, Incident, InstantOrder, InstantOrderStatus as S, LedgerEntry, UserRole
 from app.timeutil import utcnow
+from test_instant import fake_redis  # noqa: F401 — фикстура
 
 
 @pytest.fixture
@@ -139,3 +140,97 @@ def test_support_can_close_a_moving_car_without_passenger_and_without_billing(cl
         assert session.exec(select(LedgerEntry).where(LedgerEntry.order_id == oid)).first() is None
         record = session.get(Incident, case["boarding_dispute_id"])
         assert record.taxi_boarding_snapshot["waiting_fee_kop"] == confirmed_wait
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.usefixtures("fake_redis")
+@pytest.mark.parametrize("first_onboard_frame", [None, 15])
+def test_open_socket_does_not_bill_the_pickup_approach(client, boarding_trip, first_onboard_frame):
+    oid, passenger, driver, admin, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        order.status, order.onboard_at = S.arriving, None
+        session.commit()
+
+    ws_url = f"/ws/instant/{oid}/location"
+    with client.websocket_connect(ws_url) as passenger_ws:
+        passenger_ws.send_json({"type": "auth", "token": passenger["Authorization"].split()[1]})
+        with client.websocket_connect(ws_url) as driver_ws:
+            driver_ws.send_json({"type": "auth", "token": driver["Authorization"].split()[1]})
+
+            def send_point(index):
+                driver_ws.send_json({"type": "loc", "lat": 52.591 + index * 0.00001, "lng": 58.317, "ts": index})
+                assert passenger_ws.receive_json()["ts"] == index
+
+            for frame in range(1, 15):
+                send_point(frame)
+            assert client.post(trip + "/onboard", headers=driver).status_code == 200
+            if first_onboard_frame is not None:
+                send_point(first_onboard_frame)
+
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.driven_km == 0
+        assert instant_service._boarding_position(order) is None
+    case = client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 0}, headers=passenger).json()
+    resolved = client.post(f"/admin/incidents/{case['boarding_dispute_id']}/resolve", json={
+        "expected_boarding_revision": 1, "resolution": taxi_boarding_dispute.RESTORE,
+        "note": "Машина оставалась у места подачи после отметки",
+    }, headers=admin)
+    assert resolved.status_code == 200, resolved.text
+
+
+@pytest.mark.timeout(30)
+@pytest.mark.usefixtures("fake_redis")
+def test_motion_during_review_is_seen_before_the_socket_closes(client, boarding_trip):
+    oid, passenger, driver, admin, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    pending = client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 0}, headers=passenger).json()
+    ws_url = f"/ws/instant/{oid}/location"
+    with client.websocket_connect(ws_url) as passenger_ws:
+        passenger_ws.send_json({"type": "auth", "token": passenger["Authorization"].split()[1]})
+        with client.websocket_connect(ws_url) as driver_ws:
+            driver_ws.send_json({"type": "auth", "token": driver["Authorization"].split()[1]})
+            for index, lat in enumerate((52.591, 52.59101, 52.59099, 52.5911)):
+                driver_ws.send_json({"type": "loc", "lat": lat, "lng": 58.317, "ts": index})
+                assert passenger_ws.receive_json()["lat"] == lat
+                with Session(engine) as session:
+                    moved = taxi_boarding_dispute.motion_detected(session.get(InstantOrder, oid))
+                    assert moved == (index == 3)
+            response = client.post(f"/admin/incidents/{pending['boarding_dispute_id']}/resolve", json={
+                "expected_boarding_revision": 1, "resolution": taxi_boarding_dispute.RESTORE,
+                "note": "Попытка восстановления при наличии движения",
+            }, headers=admin)
+            assert response.status_code == 409 and response.json()["detail"]["code"] == "boarding_motion_detected"
+
+
+@pytest.mark.usefixtures("fake_redis")
+def test_repeat_boarding_does_not_read_the_previous_boarding_position(client, boarding_trip):
+    oid, passenger, driver, admin, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        previous_kind = livepos.taxi_boarding_position_kind(
+            order.driver_id, order.accepted_at, order.reassigns, order.onboard_at,
+        )
+        old_point = (order.to_lat, order.to_lng)
+        livepos.livepos_set("order", oid, *old_point)
+        livepos.livepos_set(previous_kind, oid, *old_point)
+        assert instant_service.can_change_destination(order) == "almost_there"
+    case = client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 0}, headers=passenger).json()
+    assert client.post(f"/admin/incidents/{case['boarding_dispute_id']}/resolve", json={
+        "expected_boarding_revision": 1, "resolution": taxi_boarding_dispute.RESTORE,
+        "note": "Машина оставалась у места подачи после отметки",
+    }, headers=admin).status_code == 200
+    assert client.post(trip + "/onboard?boarding_revision=2", headers=driver).status_code == 200
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert instant_service.can_change_destination(order) is None
+        assert instant_service._boarding_position(order) is None
+        assert instant_service._driven_km_so_far(order, None) == 0.0
+        current_kind = livepos.taxi_boarding_position_kind(
+            order.driver_id, order.accepted_at, order.reassigns, order.onboard_at,
+        )
+        livepos.livepos_set(current_kind, oid, order.from_lat + 0.001, order.from_lng)
+        assert 0.0 < instant_service._driven_km_so_far(order, instant_service._boarding_position(order)) < 0.3

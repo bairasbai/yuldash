@@ -14,6 +14,8 @@ INCIDENT_TYPE = "taxi_boarding_dispute"
 RESTORE = "taxi_boarding_restore"
 KEEP = "taxi_boarding_keep"
 VOID = "taxi_boarding_no_trip"
+# Как у Android-трека: смещение меньше 10 м на стоянке считаем шумом GPS.
+MIN_BOARDING_MOVEMENT_KM = 0.01
 
 
 def _changed():
@@ -35,7 +37,8 @@ def guard_order(order: InstantOrder, expected_revision: int | None = None, *, re
 
 def motion_detected(order: InstantOrder) -> bool:
     """След или остановка в пути исключают откат. Пустой след не доказывает отсутствие движения."""
-    return order.driven_km != 0 or order.stop_started_at is not None or order.stop_revision != 0
+    return (float(order.driven_km or 0) >= MIN_BOARDING_MOVEMENT_KM
+            or order.stop_started_at is not None or order.stop_revision != 0)
 
 
 def _lock_order(session: Session, order_id: int, *, moderator_id: int | None = None) -> InstantOrder:
@@ -187,6 +190,11 @@ def resolve_dispute(session: Session, incident_id: int, moderator: User, expecte
                        cancel_reason="boarding_dispute_no_trip", onboard_at=None,
                        waiting_started_at=None, stop_started_at=None, boarding_wait_elapsed_s=0,
                        waiting_fee_kop=0, cancel_fee_kop=0, no_show=False)
+    elif order.stop_started_at is not None:
+        # Остановка продолжается, но часы спора не входят в платное ожидание.
+        overlap_start = max(order.stop_started_at, case.created_at)
+        if now > overlap_start:
+            changes["stop_started_at"] = order.stop_started_at + (now - overlap_start)
     _advance(session, order, None, **changes)
     case.taxi_boarding_snapshot = {
         **case.taxi_boarding_snapshot, "motion_at_decision": motion_detected(order),

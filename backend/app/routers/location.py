@@ -29,6 +29,7 @@ from ..security import authenticate_ws
 from ..ws_guard import watch_ws_access
 from ..logs import log
 from ..services import MAP_FEED_KEY, haversine_km, manager
+from ..taxi_boarding_dispute import MIN_BOARDING_MOVEMENT_KM
 from ..visibility import LIVE_GEO_LEAD_HOURS, pre_boarding_until, trip_is_live
 
 router = APIRouter(tags=["location"])
@@ -743,7 +744,6 @@ async def instant_location(websocket: WebSocket, order_id: int):
             return
         family_position = livepos.taxi_family_position_kind(order.driver_id, order.accepted_at, order.reassigns)
         tracked_boarding = order.onboard_at if order.status == InstantOrderStatus.onboard else None
-        boarding_revision = order.boarding_revision
 
     role = "passenger" if passenger else "driver"
     # Подписчик Redis ждёт int. Тег и точное представление назначения отделяют
@@ -759,6 +759,7 @@ async def instant_location(websocket: WebSocket, order_id: int):
     readable_order = select(InstantOrder).where(InstantOrder.id == order_id, ~blocked)
     prev_point: tuple | None = None
     pending_km = 0.0
+    first_motion_recorded = False
 
     def can_receive() -> bool:
         with Session(engine) as session:
@@ -766,16 +767,12 @@ async def instant_location(websocket: WebSocket, order_id: int):
             return _taxi_track_assignment(current) == assignment
 
     def watch_assignment(session: Session) -> bool:
-        nonlocal reassigning, tracked_boarding, boarding_revision, prev_point, pending_km
+        nonlocal reassigning
         current = session.get(InstantOrder, order_id)
         reassigning = False
         if current is None:
             return False
         if _taxi_track_assignment(current) == assignment:
-            boarding = current.onboard_at if current.status == InstantOrderStatus.onboard else None
-            if (boarding_revision or current.boarding_revision) and boarding != tracked_boarding:
-                prev_point, pending_km = None, 0.0
-            tracked_boarding, boarding_revision = boarding, current.boarding_revision
             return _канал_мой(session, user_id, peer_id, живо=True)
         if current.status in INSTANT_LOC_ACTIVE:
             current_user_id = current.passenger_id if passenger else current.driver_id
@@ -796,22 +793,48 @@ async def instant_location(websocket: WebSocket, order_id: int):
     # След машины: копим локально, в базу сбрасываем редко. Кадры идут раз в ~12 секунд,
     # и писать в базу на каждый — тратить запись ради числа, нужного раз за поездку.
 
+    def record_boarding_frame(lat: float, lng: float, bearing) -> None:
+        nonlocal tracked_boarding, prev_point, pending_km, first_motion_recorded
+        with Session(engine) as session:
+            current = session.exec(readable_order).first()
+        if _taxi_track_assignment(current) != assignment:
+            return
+        live_boarding = current.onboard_at if current.status == InstantOrderStatus.onboard else None
+        if live_boarding != tracked_boarding:
+            tracked_boarding = live_boarding
+            prev_point, pending_km, first_motion_recorded = None, 0.0, False
+            # При смене посадки этот кадр мог прийти с задержкой из предыдущего состояния.
+            return
+        if live_boarding is None:
+            return
+        kind = livepos.taxi_boarding_position_kind(order.driver_id, order.accepted_at, order.reassigns, live_boarding)
+        if kind is not None:
+            livepos_set(kind, order_id, lat, lng, bearing)
+        if prev_point is not None:
+            segment_km = haversine_km(*prev_point, lat, lng)
+            if segment_km < MIN_BOARDING_MOVEMENT_KM:
+                return
+            pending_km += segment_km
+        prev_point = (lat, lng)
+        # Первое движение важно сразу: поддержка может принять решение до закрытия сокета.
+        if not first_motion_recorded or msgs % 15 == 0:
+            _flush_driven()
+
     def _flush_driven() -> None:
         """Слить накопленное в заказ. Редко и обязательно при закрытии канала."""
-        nonlocal pending_km
-        if pending_km <= 0:
+        nonlocal first_motion_recorded, pending_km
+        if pending_km <= 0 or tracked_boarding is None:
             return
         try:
             with Session(engine) as s3:
                 # После исправления старый сокет не может дописать след в новую посадку.
-                same_boarding = (InstantOrder.onboard_at == tracked_boarding if tracked_boarding is not None
-                                 else InstantOrder.boarding_revision == 0)
-                s3.execute(update(InstantOrder).where(
+                result = s3.execute(update(InstantOrder).where(
                     InstantOrder.id == order_id, InstantOrder.status == InstantOrderStatus.onboard,
                     InstantOrder.driver_id == user_id, InstantOrder.accepted_at == order.accepted_at,
-                    InstantOrder.reassigns == order.reassigns, same_boarding,
+                    InstantOrder.reassigns == order.reassigns, InstantOrder.onboard_at == tracked_boarding,
                 ).values(driven_km=func.coalesce(InstantOrder.driven_km, 0.0) + pending_km))
                 s3.commit()
+                first_motion_recorded = result.rowcount == 1
         except Exception as e:   # noqa: BLE001 — след вторичен, канал координат важнее
             log.warning(f"[TRACK] след заказа {order_id} не записан: {type(e).__name__}")
         finally:
@@ -852,14 +875,7 @@ async def instant_location(websocket: WebSocket, order_id: int):
                     # Поздний кадр остаётся в семейном кэше своего назначения.
                     if family_position is not None:
                         livepos_set(family_position, order_id, lat, lng, payload.get("bearing"))
-                    # След: длина отрезка от прошлой точки. Анти-телепорт выше уже отсеял
-                    # фейковые скачки — сюда приходит только правдоподобное движение.
-                    if prev_point is not None:
-                        pending_km += haversine_km(prev_point[0], prev_point[1],
-                                                   float(lat), float(lng))
-                    prev_point = (float(lat), float(lng))
-                    if msgs % 15 == 0:
-                        _flush_driven()
+                    await run_in_threadpool(record_boarding_frame, float(lat), float(lng), payload.get("bearing"))
                 await manager.broadcast(send_key, {   # в inbox ДРУГОГО участника (не себе)
                     "type": "loc",
                     "role": role,

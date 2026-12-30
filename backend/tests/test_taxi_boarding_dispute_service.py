@@ -158,6 +158,23 @@ def test_confirmed_empty_car_closes_without_trip_or_charges(trip):
             assert not session.exec(select(table.id).where(table.order_id == oid)).all()
 
 
+def test_confirmed_ride_excludes_review_time_from_an_open_stop(trip, monkeypatch):
+    oid, passenger, _, admin = trip
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        order.stop_started_at = utcnow() - timedelta(minutes=3)
+        session.commit()
+        cid = boarding.open_dispute(session, oid, passenger, 0).boarding_dispute_id
+        case = session.get(Incident, cid)
+        confirmed_before = case.created_at - order.stop_started_at
+        decided = case.created_at + timedelta(minutes=25)
+        monkeypatch.setattr(boarding, "utcnow", lambda: decided)
+        for _ in range(2):
+            _resolve(session, cid, admin, resolution=boarding.KEEP, note="Поездка и остановка подтверждены")
+            assert decided - order.stop_started_at == confirmed_before
+        assert order.waiting_fee_kop == 3500 and order.status == S.onboard
+
+
 def test_void_cannot_rewrite_payment_recorded_during_review(trip):
     oid, passenger, _, admin = trip
     with Session(engine) as session:

@@ -32,7 +32,7 @@ from . import car_class as cc
 from . import compensation as comp_mod
 from . import class_rollout
 from . import pricing
-from .livepos import livepos_get
+from .livepos import livepos_get, taxi_boarding_position_kind
 from . import promo_ride, taxi_boarding_dispute, taxi_consent
 from .models import (
     Booking, BookingStatus, DriverCancel, DriverProfile, InstantOrder,
@@ -1772,7 +1772,12 @@ DESTINATION_LOCK_KM = 0.7
 DESTINATION_MIN_GAP_SEC = 15
 
 
-def _driven_km_so_far(order: InstantOrder) -> float:
+def _boarding_position(order: InstantOrder) -> dict | None:
+    kind = taxi_boarding_position_kind(order.driver_id, order.accepted_at, order.reassigns, order.onboard_at)
+    return livepos_get(kind, order.id) if kind and order.id else None
+
+
+def _driven_km_so_far(order: InstantOrder, pos: dict | None) -> float:
     """Сколько машина реально прошла с пассажиром, км.
 
     Основа — накопленный след (`driven_km`). Но связь в дороге рвётся, и след бывает дырявым:
@@ -1780,7 +1785,6 @@ def _driven_km_so_far(order: InstantOrder) -> float:
     водителю из-за нашей же потерянной сети нельзя — он эти километры проехал.
     """
     tracked = float(order.driven_km or 0.0)
-    pos = livepos_get("order", order.id) if order.id else None
     straight = 0.0
     if pos and order.from_lat and order.from_lng:
         straight = haversine_km(order.from_lat, order.from_lng,
@@ -1869,9 +1873,9 @@ def destination_quote(session: Session, order: InstantOrder, new_to: tuple,
     now = now or utcnow()
     on_board = order.status == S.onboard
     if on_board:
-        pos = livepos_get("order", order.id) if order.id else None
+        pos = _boarding_position(order)
         start = (float(pos["lat"]), float(pos["lng"])) if pos else (order.from_lat, order.from_lng)
-        driven_km = _driven_km_so_far(order)
+        driven_km = _driven_km_so_far(order, pos)
         driven_min = _minutes_on_board(order, now)
     else:
         start = (order.from_lat, order.from_lng)
@@ -2168,7 +2172,7 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
         raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
 
     # Цена по факту: сколько реально проехали и сколько это заняло.
-    driven_km = max(_driven_km_so_far(order), 0.5)
+    driven_km = max(_driven_km_so_far(order, _boarding_position(order)), 0.5)
     driven_min = max(_minutes_on_board(order, now), 0.1)
     t = session.get(Tariff, order.tariff_id) if order.tariff_id else None
     if t is None:
@@ -2256,7 +2260,7 @@ def can_change_destination(order: InstantOrder, now: Optional[datetime] = None) 
             return "too_often"
     # Почти доехали: менять поздно, это уже другая поездка.
     if order.status == S.onboard and order.id:
-        pos = livepos_get("order", order.id)
+        pos = _boarding_position(order)
         if pos and order.to_lat and order.to_lng:
             left = haversine_km(float(pos["lat"]), float(pos["lng"]), order.to_lat, order.to_lng)
             if left <= DESTINATION_LOCK_KM:
