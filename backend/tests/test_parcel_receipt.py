@@ -10,6 +10,7 @@
   • до завершения доставки чека нет: итоговых сумм ещё не существует;
   • телефонов и адресов в чеке нет — чеком делятся, а адрес получателя это его дом.
 """
+import pytest
 from sqlmodel import Session
 
 from app.db import engine
@@ -55,37 +56,51 @@ def test_courier_sees_the_same_receipt(client, user_factory):
     assert r.json()["role"] == "courier"
 
 
-def test_stranger_gets_nothing(client, user_factory):
+@pytest.mark.parametrize("status", ["in_transit", "delivered", "returned"])
+def test_stranger_gets_nothing(client, user_factory, status):
     sender = user_factory("ParcelRcpSender3")
     courier = user_factory("ParcelRcpCourier3")
     stranger = user_factory("ParcelRcpStranger")
-    p = _parcel(sender["id"], courier["id"])
+    p = _parcel(sender["id"], courier["id"], status=status)
 
     r = client.get(f"/parcels/{p.id}/receipt", headers=stranger["auth"])
     assert r.status_code == 403, f"чужой чек отдали постороннему: {r.text}"
 
 
-def test_no_receipt_while_still_carrying(client, user_factory):
+@pytest.mark.parametrize("role", ["sender", "courier"])
+def test_no_receipt_while_still_carrying(client, user_factory, role):
     """Итоговых сумм ещё нет: товар может стоить не столько, сколько заявляли."""
     sender = user_factory("ParcelRcpSender4")
     courier = user_factory("ParcelRcpCourier4")
     p = _parcel(sender["id"], courier["id"], status="in_transit")
+    participant = {"sender": sender, "courier": courier}[role]
 
-    r = client.get(f"/parcels/{p.id}/receipt", headers=sender["auth"])
+    r = client.get(f"/parcels/{p.id}/receipt", headers=participant["auth"])
     assert r.status_code == 409, f"чек выдали до завершения: {r.text}"
 
 
-def test_receipt_never_leaks_phone_or_address(client, user_factory):
-    """Чеком делятся. Телефон получателя и его адрес в нём появиться не должны."""
+@pytest.mark.parametrize("status", ["delivered", "returned"])
+@pytest.mark.parametrize("role", ["sender", "courier"])
+def test_receipt_never_leaks_phone_or_address(client, user_factory, status, role):
+    """Проверяем содержимое итоговой квитанции у обеих сторон."""
     sender = user_factory("ParcelRcpSender5")
     courier = user_factory("ParcelRcpCourier5")
-    p = _parcel(sender["id"], courier["id"], to_address="Ленина 12, кв 5")
+    p = _parcel(sender["id"], courier["id"], status=status,
+                from_address="Тестовая 4, кв 2", to_address="Ленина 12, кв 5")
+    assert (p.from_address, p.to_address, p.receiver_phone) == (
+        "Тестовая 4, кв 2", "Ленина 12, кв 5", "+79170009999",
+    )
+    participant = {"sender": sender, "courier": courier}[role]
 
-    r = client.get(f"/parcels/{p.id}/receipt", headers=courier["auth"])
+    r = client.get(f"/parcels/{p.id}/receipt", headers=participant["auth"])
     assert r.status_code == 200, r.text
-    body = r.text
-    assert "+79170009999" not in body, "телефон получателя утёк в чек"
-    assert "Ленина 12" not in body, "адрес получателя утёк в чек"
+    receipt = r.json()
+    assert (receipt["parcel_id"], receipt["role"], receipt["status"]) == (p.id, role, status)
+    assert {"receiver_phone", "from_address", "to_address", "confirm_code"}.isdisjoint(receipt)
+    for value in receipt.values():
+        visible = str(value)
+        assert "9170009999" not in "".join(char for char in visible if char.isdigit())
+        assert "Тестовая 4" not in visible and "Ленина 12" not in visible
 
 
 def test_buy_and_bring_shows_what_courier_actually_spent(client, user_factory):
