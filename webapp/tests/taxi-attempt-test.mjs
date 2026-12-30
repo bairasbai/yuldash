@@ -17,6 +17,10 @@ const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAtte
     export const getAccountSession = () => h.owner;
     export const isAccountSession = o => o === h.owner;
     export async function apiPost(path, body, opts) {
+      if (opts?.beforePost) {
+        await h.beforeWire?.();
+        opts.beforePost();
+      }
       h.calls.push([path, body, opts]);
       return path.endsWith("/attempt/v2") ? h.create() : h.close();
     }
@@ -27,6 +31,22 @@ const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAtte
 const payload = { max_price_kop: 30000, comment: "private" };
 const created = { role: "passenger", id: 8, status: "expired", wait_until:null };
 const lost = () => { throw Error("offline"); };
+
+const transport = Promise.withResolvers();
+const expired = new Error("Quote expired before transport");
+let quoteCurrent = true;
+h.beforeWire = () => transport.promise;
+const pending = createInstantOrder(payload, () => { if (!quoteCurrent) throw expired; });
+await new Promise(setImmediate);
+assert.equal(store.size, 1, "The attempt reserved its own key before the transport wait");
+quoteCurrent = false;
+transport.resolve();
+await assert.rejects(pending, error => error === expired);
+assert.equal(store.size, 0, "An unsent attempt releases its reservation");
+assert.deepEqual(calls, [], "An expired quote sends neither a create nor a recovery request");
+delete h.beforeWire;
+console.log("✓ Просрочка до отправки снимает маркер без сетевого запроса");
+
 h.create = () => {
   const [key] = store.values();
   assert.match(key, /^[0-9a-f-]{14}4[0-9a-f-]{21}$/);
@@ -138,7 +158,11 @@ for (const rows of [[{}], null, {}, [ride, null], ...[{id:0}, {role:"driver"}, {
   await assert.rejects(() => commands.fetchMyOrders(5, undefined, true));
   assert.equal(await commands.fetchMyOrders(5), rows);
 }
-const scheduled = commands.createScheduledOrder({ ...payload, scheduled_at: "2030-01-01T11:00:00Z" });
+const beforeScheduledPost = () => {};
+const scheduled = commands.createScheduledOrder(
+  { ...payload, scheduled_at: "2030-01-01T11:00:00Z" }, beforeScheduledPost,
+);
+assert.equal(scheduled.opts.beforePost, beforeScheduledPost);
 assert.equal(scheduled.path, "/instant/scheduled/v2");
 assert.equal(scheduled.body.max_price_kop, 30000);
 for (const command of [scheduled, commands.activateScheduled(7), commands.acceptOrder(7)]) {
