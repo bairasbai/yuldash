@@ -76,6 +76,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -1355,8 +1356,22 @@ internal fun SettingSwitchRow(
     checked: Boolean,
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
+) = SettingSwitchRow(icon, title, subtitle, checked, enabled, toggleFromRow = false, onCheckedChange = onCheckedChange)
+
+@Composable
+private fun SettingSwitchRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    toggleFromRow: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    val action = if (toggleFromRow) {
+        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+    } else Modifier
+    Row(action.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Surface(color = CanonMint, shape = RoundedCornerShape(14.dp)) {
             Icon(icon, contentDescription = null, tint = CanonGreen2, modifier = Modifier.padding(12.dp))
         }
@@ -1365,7 +1380,7 @@ internal fun SettingSwitchRow(
             Text(title, color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(subtitle, color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp)
         }
-        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = if (toggleFromRow) null else onCheckedChange)
     }
 }
 
@@ -3187,6 +3202,8 @@ internal fun MinorPassengerBlock(
                 appText("Едет пассажир младше 18", "18-ҙән кесе юлсы бара"),
                 appText("Водитель увидит это до подтверждения", "Йөрөтөүсе быны раҫлауға тиклем күрер"),
                 checked,
+                enabled = editable,
+                toggleFromRow = true,
             ) { onChecked(it) }
             if (checked) {
                 if (showContacts) ManualBookingToggle(
