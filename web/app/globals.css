@@ -493,6 +493,9 @@ p {
   background: rgba(255, 255, 255, 0.12);
   outline: none;
 }
+.slider:focus-visible {
+  @apply outline outline-2 outline-offset-4 outline-green-glow;
+}
 .slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;

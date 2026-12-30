@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { LEGAL } from "@/components/config";
 import { LegalView } from "@/components/LegalView";
 import { PRIVACY } from "@/components/legal-content";
 
@@ -9,5 +10,5 @@ export const metadata: Metadata = {
 };
 
 export default function Page() {
-  return <LegalView doc={PRIVACY} />;
+  return <LegalView doc={PRIVACY} path={LEGAL.privacy} />;
 }

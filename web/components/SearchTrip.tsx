@@ -4,7 +4,6 @@ import { useState } from "react";
 import { m } from "framer-motion";
 import { useLang } from "./lang";
 import { Reveal } from "./Reveal";
-import { useDownload } from "./DownloadProvider";
 
 const CITIES: [string, string][] = [
   ["Уфа", "Өфө"],
@@ -23,9 +22,11 @@ const CITIES: [string, string][] = [
 
 export function SearchTrip() {
   const { tr, lang } = useLang();
-  const { request } = useDownload();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const feedUrl = new URL("https://app.yulbash.ru/rides/feed");
+  if (from) feedUrl.searchParams.set("from", from);
+  if (to) feedUrl.searchParams.set("to", to);
 
   const selectCls =
     "w-full appearance-none rounded-canon bg-white/5 px-4 py-3.5 pr-9 text-sm font-medium text-white outline-none ring-1 ring-white/10 transition focus:ring-green-bright";
@@ -63,15 +64,14 @@ export function SearchTrip() {
               </div>
             </Field>
 
-            <m.button
-              type="button"
-              onClick={request}
+            <m.a
+              href={feedUrl.href}
               whileTap={{ scale: 0.97 }}
               className="flex items-center justify-center gap-2 rounded-canon bg-green-bright px-7 py-3.5 font-bold text-night shadow-glow transition-transform hover:scale-[1.03]"
             >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" /></svg>
               {tr("search_btn")}
-            </m.button>
+            </m.a>
           </div>
           <p className="mt-3 text-center text-xs text-white/40 sm:text-left">{tr("search_hint")}</p>
         </div>
