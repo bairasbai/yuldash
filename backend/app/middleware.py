@@ -301,46 +301,41 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return resp
 
 
+def _request_log_route(request: Request) -> str:
+    # Шаблон задан приложением. Несопоставленный путь не передаём в журналы.
+    return getattr(request.scope.get("route"), "path_format", None) or "<unmatched>"
+
+
 class AccessLogMiddleware(BaseHTTPMiddleware):
-    """Лёгкий лог доступа: метод, путь, статус, длительность. Без тел и query
-    (чтобы не утекли токены/телефоны в логи, 152-ФЗ)."""
+    """Записывает метод, шаблон маршрута, статус и длительность запроса."""
 
     async def dispatch(self, request: Request, call_next):
         start = time.monotonic()
         resp = await call_next(request)
         ms = (time.monotonic() - start) * 1000.0
-        path = request.url.path
-        # Live-ссылка близкому (/t/{token}, B7c) — capability-URL: токен в пути = секрет,
-        # в лог не пишем (тот же принцип, что «без query», 152-ФЗ).
-        if path.startswith("/t/") or path.startswith("/api/v1/t/"):
-            path = path[: path.index("/t/") + 3] + "***"
-        log.info(f"[REQ] {request.method} {path} -> {resp.status_code} {ms:.0f}ms")
+        route = _request_log_route(request)
+        log.info("[REQ] %s %s -> %s %.0fms", request.method, route, resp.status_code, ms)
         # Явные серверные ошибки (500/503 и т.п.) считаем для алерта о всплеске.
         # /health* исключаем: 503 от readiness-пробы — ожидаемый сигнал (его отслеживает monitor.sh).
-        if resp.status_code >= 500 and not path.startswith("/health"):
+        if resp.status_code >= 500 and not request.url.path.startswith("/health"):
             from .services import record_server_error
-            record_server_error(path)
+            record_server_error(route)
         return resp
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Любая необработанная ошибка → 500 без утечки стека наружу (стек — в лог)."""
-    path = request.url.path
-    if path.startswith("/t/") or path.startswith("/api/v1/t/"):
-        path = path[: path.index("/t/") + 3] + "***"   # токен live-ссылки — секрет (B7c)
+    route = _request_log_route(request)
     # Текст ошибки и стек — через скруб: в `IntegrityError` SQLAlchemy кладёт параметры
     # запроса, то есть телефон и имя человека. `exc_info` не используем намеренно — он
     # печатает исходный текст мимо очистки (аудит 2026-08-08, волна 14).
     from .observability import scrub_exc
-    log.error("[ERR] %s %s: %s\n%s", request.method, path, type(exc).__name__, scrub_exc(exc))
+    log.error("[ERR] %s %s: %s\n%s", request.method, route, type(exc).__name__, scrub_exc(exc))
     # Обработчик bare Exception мог бы «съесть» авто-захват Sentry — шлём явно.
     from .observability import capture
     capture(exc)
     # Реальный краш (проброшенное исключение) до AccessLogMiddleware не доходит —
     # считаем его здесь, у источника 500.
-    # ВАЖНО: передаём уже замаскированный `path`, а не `request.url.path` — иначе
-    # секретный токен live-ссылки /t/{token} уезжает в Telegram админа (алерт о всплеске
-    # 5xx подставляет путь в текст). Маскировка выше была бы бессмысленной.
     from .services import record_server_error
-    record_server_error(path)
+    record_server_error(route)
     return JSONResponse({"detail": "Внутренняя ошибка сервера"}, status_code=500)
