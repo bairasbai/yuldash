@@ -5,10 +5,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -43,6 +45,44 @@ class TaxiOfferStopCountTest {
     @Test fun emptyOrLegacyStopsDoNotAddAnOfferLabel() =
         verify(AppLanguage.Ru, false, 0, null, "Принять")
 
+    @Test fun expiredOfferClosesLocallyWhenPendingAcceptanceFinishes() {
+        val offer = previewOffer(0).copy(offerExpiresAt = Instant.EPOCH.toString())
+        val accepting = mutableStateOf(true)
+        val visible = mutableStateOf(true)
+        var expired = 0
+        var declined = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                YuldashTheme {
+                    if (visible.value) {
+                        InstantOfferOverlay(
+                            order = offer,
+                            accepting = accepting.value,
+                            mapContent = { Box(it) },
+                            onAccept = { error("Просроченное предложение нельзя принять") },
+                            onExpire = {
+                                expired++
+                                visible.value = false
+                            },
+                            onSkipTap = { declined++ },
+                        )
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Время вышло").assertIsDisplayed()
+        compose.onNodeWithText("Пропустить").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals(0, expired)
+            accepting.value = false
+        }
+        compose.onNodeWithText("Входящий заказ").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(1, expired)
+            assertEquals(0, declined)
+        }
+    }
+
     private fun verify(language: AppLanguage, dark: Boolean, count: Int, label: String?, acceptLabel: String) {
         val offer = previewOffer(count)
         var accepted = 0
@@ -57,7 +97,7 @@ class TaxiOfferStopCountTest {
                             order = offer,
                             mapContent = { Box(it) },
                             onAccept = { accepted++ },
-                            onDecline = {},
+                            onExpire = {},
                             onSkipTap = {},
                         )
                     }
