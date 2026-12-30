@@ -656,6 +656,8 @@ private fun IncidentRow(inc: IncidentDto, onClick: () -> Unit) {
 
 // ─────────────────────────── Карточка спора ───────────────────────────
 
+private data class IncidentActionError(val text: String, val fromPeaceRequest: Boolean = false)
+
 @Composable
 internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
     val ctx = LocalContext.current
@@ -674,9 +676,14 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
     var photos by remember(incidentId, session) { mutableStateOf<List<String>>(emptyList()) }
     var uploading by remember(incidentId, session) { mutableStateOf(false) }
     var busy by remember(incidentId, session) { mutableStateOf(false) }
-    var errText by remember(incidentId, session) { mutableStateOf<String?>(null) }
+    var actionError by remember(incidentId, session) { mutableStateOf<IncidentActionError?>(null) }
     var confirmPeace by remember(incidentId, session) { mutableStateOf(false) }
     var appealOpen by remember(incidentId, session) { mutableStateOf(false) }
+
+    fun dismissPeace() {
+        confirmPeace = false
+        if (actionError?.fromPeaceRequest == true) actionError = null
+    }
 
     val ownerResponse = remember(incidentId, session) { DetourOwnerResponseState() }
     fun answerTarget(incident: IncidentDto) = incident.detourOwnerAnswerTarget?.takeIf {
@@ -707,15 +714,15 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
         if (uri == null || (owner != null && (owner.first != incidentId || !ApiClient.isCurrentSession(owner.second)))) {
             return@rememberLauncherForActivityResult
         }
-        uploading = true; errText = null
+        uploading = true; actionError = null
         scope.launch {
             val bytes = withContext(Dispatchers.IO) { decodeToJpeg(ctx, uri) }
-            if (bytes == null) { uploading = false; errText = uploadFail; return@launch }
+            if (bytes == null) { uploading = false; actionError = IncidentActionError(uploadFail); return@launch }
             val result = ApiClient.uploadEvidence(bytes, expectedGeneration = owner?.second)
             if (owner != null && (!isActive || !ApiClient.isCurrentSession(owner.second))) return@launch
             result
                 .onSuccess { url -> if (url.isNotBlank()) photos = photos + url }
-                .onFailure { errText = uploadFail }
+                .onFailure { actionError = IncidentActionError(uploadFail) }
             uploading = false
         }
     }
@@ -735,10 +742,10 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
         loading = false
     }
 
-    fun act(block: suspend () -> Result<IncidentDto>) {
+    fun act(fromPeaceRequest: Boolean = false, block: suspend () -> Result<IncidentDto>) {
         val generation = session
         if (busy || !ApiClient.isCurrentSession(generation)) return
-        busy = true; errText = null
+        busy = true; actionError = null
         scope.launch {
             if (!ApiClient.isCurrentSession(generation)) return@launch
             val result = block()
@@ -755,7 +762,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                 if (inc?.type == CHILD_RESTRAINT_INCIDENT_TYPE && apiFailure?.status == 409) {
                     childResponseRevision = null
                 }
-                errText = apiFailure?.message ?: errFallback
+                actionError = IncidentActionError(apiFailure?.message ?: errFallback, fromPeaceRequest)
             }
             busy = false
         }
@@ -1052,11 +1059,11 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     // и «фантомный» отступ скрытого блока прячется в нижнем контент-паддинге.
                     item(key = "act-error") {
                         AnimatedVisibility(
-                            visible = errText != null,
+                            visible = actionError != null,
                             enter = fadeIn(tween(CanonMotion.QUICK)),
                             exit = fadeOut(tween(CanonMotion.QUICK)),
                         ) {
-                            FairNotice(errText.orEmpty(), CanonDangerBg, CanonRed)
+                            FairNotice(actionError?.text.orEmpty(), CanonDangerBg, CanonRed)
                         }
                     }
                 }
@@ -1068,7 +1075,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
     if (confirmPeace) {
         val i = inc
         AlertDialog(
-            onDismissRequest = { confirmPeace = false },
+            onDismissRequest = { dismissPeace() },
             containerColor = CanonSurface,
             shape = CanonCardShape,
             title = {
@@ -1100,7 +1107,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     modifier = Modifier.heightIn(min = FairTouch),
                     onClick = {
                         confirmPeace = false
-                        if (i != null) act { ApiClient.withdrawIncident(i.id) }
+                        if (i != null) act(fromPeaceRequest = true) { ApiClient.withdrawIncident(i.id) }
                     },
                 ) {
                     Text(
@@ -1112,7 +1119,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmPeace = false }, modifier = Modifier.heightIn(min = FairTouch)) {
+                TextButton(onClick = { dismissPeace() }, modifier = Modifier.heightIn(min = FairTouch)) {
                     Text(appText("Отмена", "Кире алыу"), color = CanonMuted, fontSize = FairBody)
                 }
             },
