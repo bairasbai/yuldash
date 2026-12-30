@@ -1165,9 +1165,7 @@ def resolve_incident(incident_id: int, body: ResolveIn,
     # В PostgreSQL блокируем спор до проверки статуса. Повторный запрос увидит
     # принятое решение и не начислит второй страйк. Блокировка профиля обвинённого
     # внутри apply_incident_resolution защищает только сам профиль.
-    inc = session.exec(
-        select(Incident).where(Incident.id == incident_id).with_for_update()
-    ).first()
+    inc = session.exec(select(Incident).where(Incident.id == incident_id).with_for_update()).first()
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if inc.type == rideshare_disruption.INCIDENT_TYPE:
