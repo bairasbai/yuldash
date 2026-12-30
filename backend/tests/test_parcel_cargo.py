@@ -60,12 +60,24 @@ def test_unknown_cargo_type_becomes_other(client, user_factory):
     assert r.json()["cargo_type"] == "other"
 
 
-def test_absurd_weight_is_rejected(client, user_factory):
-    """Сто кг — граница «посылки между своими». Выше это грузоперевозка: другой транспорт,
-    другая ответственность, и курьер на легковой туда ехать не должен."""
-    sender = user_factory(name="ГрузТяжёлый")
-    assert _create(client, sender, weight_kg=250, receiver_phone="+79990009904").status_code == 422
-    assert _create(client, sender, weight_kg=-1, receiver_phone="+79990009905").status_code == 422
+@pytest.mark.parametrize("weight_kg", [0.0, 0.01, 99.99, 100.0])
+def test_boundary_weight_is_saved(client, user_factory, weight_kg):
+    sender = user_factory(name="ГрузГраница")
+    response = _create(client, sender, weight_kg=weight_kg)
+    assert response.status_code == 200, response.text
+    assert response.json()["weight_kg"] == weight_kg
+    with Session(engine) as session:
+        parcel = session.get(ParcelDelivery, response.json()["id"])
+        assert parcel is not None and parcel.weight_kg == weight_kg
+
+
+@pytest.mark.parametrize("weight_kg", [-1.0, -0.01, 100.01, 250.0])
+def test_weight_outside_bounds_is_rejected(client, user_factory, weight_kg):
+    sender = user_factory(name="ГрузНедопустимый")
+    response = _create(client, sender, weight_kg=weight_kg)
+    assert response.status_code == 422, response.text
+    detail = response.json()["detail"]
+    assert "weight_kg" in detail["ru"] and "weight_kg" in detail["ba"]
 
 
 def test_courier_sees_weight_before_taking_the_order(client, user_factory):

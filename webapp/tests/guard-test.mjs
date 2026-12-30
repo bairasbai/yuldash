@@ -140,8 +140,11 @@ for (const f of files) {
     const after = [...rescue.matchAll(/\bset([A-Z]\w+)\(/g)].map((x) => x[1]);
     // …или перечитать правду с сервера — это тоже полноценный откат.
     const reloads = /\b(load|reload|refresh|refetch)\s*\(/.test(rescue);
-    if (reloads || pre.some((n) => after.includes(n))) continue;
-    noRollback.push(`${f.name}:${lineOf(f.code, m.index)} ${m[1]}() меняет ${pre[0]}`);
+    if (reloads) continue;
+    const missing = [...new Set(pre)].filter((n) => !after.includes(n));
+    if (missing.length) {
+      noRollback.push(`${f.name}:${lineOf(f.code, m.index)} ${m[1]}() не возвращает ${missing.join(", ")}`);
+    }
   }
 }
 check(

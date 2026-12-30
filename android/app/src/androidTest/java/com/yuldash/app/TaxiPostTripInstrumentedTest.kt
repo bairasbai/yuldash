@@ -1,9 +1,15 @@
 package com.yuldash.app
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -12,10 +18,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.InstantReceiptDto
 import com.yuldash.app.ui.theme.YuldashTheme
+import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -96,6 +105,66 @@ class TaxiPostTripInstrumentedTest {
             composeRule.onNodeWithText(if (ru) "Готово" else "Әҙер").performScrollTo().assertIsDisplayed().performClick()
         }
         composeRule.runOnIdle { assertEquals(4, exits) }
+    }
+
+    @Test
+    fun receiptPreviewKeepsLongTextAndActionsAccessibleInBothLanguagesAndThemes() {
+        ApiClient.init(composeRule.activity.applicationContext)
+        check(!ApiClient.isLoggedIn())
+        ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.synthetic-receipt")
+        try {
+            val appearance = mutableStateOf(AppLanguage.Ru to false)
+            val receipt = previewReceipt().copy(fromText = List(6) { "Тестовый адрес ${it + 1}" }.joinToString(", "))
+            composeRule.setContent {
+                val (language, dark) = appearance.value
+                CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                    YuldashTheme(darkTheme = dark) {
+                        TaxiReceiptScreen(orderId = receipt.orderId, onBack = {}, initialReceipt = receipt, loadRemote = false)
+                    }
+                }
+            }
+            for (language in AppLanguage.entries) for (dark in listOf(false, true)) {
+                composeRule.runOnIdle { appearance.value = language to dark }
+                val ru = language == AppLanguage.Ru
+                val shareLabel = if (ru) "Поделиться чеком" else "Чек менән бүлешеү"
+                val segment = if (dark) "dark" else "light"
+                val openPreview = if (dark) {
+                    composeRule.onNode(hasText(shareLabel) and hasClickAction()).performScrollTo()
+                } else {
+                    composeRule.onNode(hasContentDescription(shareLabel) and !hasText(shareLabel) and hasClickAction())
+                }
+                openPreview.assertIsDisplayed()
+                captureReceiptPreview("${language.name}-$segment-before")
+                openPreview.performClick()
+                fun dialogText(label: String, substring: Boolean = false) =
+                    composeRule.onNode(hasText(label, substring = substring) and hasAnyAncestor(isDialog()))
+
+                dialogText(if (ru) "Юлдаш · Чек за поездку" else "Юлдаш · Сәфәр чегы", substring = true)
+                    .assertIsDisplayed()
+                dialogText(if (ru) "Отправить" else "Ебәреү").assertIsDisplayed()
+                captureReceiptPreview("${language.name}-$segment-preview")
+                dialogText(if (ru) "Копировать" else "Күсереү").performScrollTo().assertIsDisplayed()
+                dialogText(if (ru) "Закрыть" else "Ябыу").assertIsDisplayed().performClick()
+                composeRule.onNode(isDialog()).assertDoesNotExist()
+            }
+        } finally {
+            composeRule.runOnIdle { ApiClient.logout() }
+        }
+    }
+
+    private fun captureReceiptPreview(name: String) {
+        composeRule.waitForIdle()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val directory = File(instrumentation.targetContext.getExternalFilesDir(null), "neon044-receipt")
+        directory.mkdirs()
+        val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
+        try {
+            File(directory, "$name.png").outputStream().use {
+                assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun holdIfRequested() {

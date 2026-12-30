@@ -11,13 +11,29 @@
 """
 from datetime import timedelta
 
-from sqlmodel import Session
+import pytest
+from sqlmodel import Session, SQLModel, create_engine
 
 from app.db import engine
 from app.models import Booking, BookingStatus, Ride, RideStatus, User, UserRole
+from app.routers import discovery
 from app.timeutil import utcnow
 
 from test_flows import _publish
+
+
+@pytest.fixture
+def discovery_session(monkeypatch):
+    monkeypatch.setattr(discovery, "cache_get_json", lambda _key: None)
+    monkeypatch.setattr(discovery, "cache_set_json", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(discovery, "active_policy", lambda: None)
+    isolated_engine = create_engine("sqlite://")
+    try:
+        SQLModel.metadata.create_all(isolated_engine)
+        with Session(isolated_engine) as session:
+            yield session
+    finally:
+        isolated_engine.dispose()
 
 
 def _feed(client, monkeypatch):
@@ -40,7 +56,7 @@ def _ride_departed_hour_ago(client, driver, frm, to):
 
 def _add_bookings(ride_id, passengers, statuses):
     with Session(engine) as s:
-        for pax, status in zip(passengers, statuses):
+        for pax, status in zip(passengers, statuses, strict=True):
             s.add(Booking(ride_id=ride_id, passenger_id=pax["id"], seats=1, price=300, status=status))
         s.commit()
 
@@ -71,23 +87,31 @@ def test_feed_counts_only_boarded_and_done_trips(client, user_factory, monkeypat
     assert after["drivers"] - before["drivers"] == 1
 
 
-def test_top_route_ignores_cancelled_rides(client, user_factory, monkeypatch):
-    # Пятьдесят отменённых поездок по одному маршруту — это не «хит недели».
-    driver = user_factory("ЛентаСпамер", role=UserRole.driver)
-    template_id = _publish(client, driver, frm="ЛентаОтмена", to="ЛентаНикуда")["id"]
-    with Session(engine) as s:
-        template = s.get(Ride, template_id)
-        template.status = RideStatus.cancelled
-        s.add(template)
-        for _ in range(50):
-            clone = Ride.model_validate(template.model_dump(exclude={"id"}))
-            clone.status = RideStatus.cancelled
-            s.add(clone)
-        s.commit()
+def test_top_route_ignores_cancelled_rides(discovery_session):
+    session = discovery_session
+    session.add(User(id=1, phone="+79000000001", role=UserRole.driver))
+    session.add(User(id=2, phone="+79000000002"))
+    session.commit()
 
-    top = _feed(client, monkeypatch)["top_route"]
+    when = utcnow() - timedelta(hours=1)
+    trips = [
+        (Ride(driver_id=1, from_city="ЛентаГородА", to_city="ЛентаГородБ",
+              depart_at=when, status=RideStatus.active), BookingStatus.done),
+        *[
+            (Ride(driver_id=1, from_city="ЛентаОтмена", to_city="ЛентаНикуда",
+                  depart_at=when, status=RideStatus.cancelled), BookingStatus.cancelled)
+            for _ in range(2)
+        ],
+    ]
+    for ride, status in trips:
+        session.add(ride)
+        session.flush()
+        session.add(Booking(ride_id=ride.id, passenger_id=2, seats=1, price=300, status=status))
+    session.commit()
 
-    assert top is None or (top["from_city"], top["to_city"]) != ("ЛентаОтмена", "ЛентаНикуда")
+    assert discovery.feed(session=session)["top_route"] == {
+        "from_city": "ЛентаГородА", "to_city": "ЛентаГородБ", "count": 1,
+    }
 
 
 def test_popular_routes_ignore_cancelled_rides(client, user_factory, monkeypatch):
@@ -106,37 +130,31 @@ def test_popular_routes_ignore_cancelled_rides(client, user_factory, monkeypatch
     monkeypatch.setattr("app.routers.discovery.cache_get_json", lambda _key: None)
     monkeypatch.setattr("app.routers.discovery.cache_set_json", lambda *_a, **_k: None)
 
-    routes = client.get("/popular-routes").json()
+    response = client.get("/popular-routes")
+    assert response.status_code == 200, response.text
+    routes = response.json()
 
     assert ("ПопулярОтмена", "ПопулярНикуда") not in [(r["from_city"], r["to_city"]) for r in routes]
 
 
-def test_popular_routes_count_distinct_drivers(monkeypatch):
+def test_popular_routes_count_distinct_drivers(discovery_session):
     """Один водитель с десятками активных поездок не делает свой маршрут «популярным» (приёмка PR210):
     маршрут, где ездят трое разных водителей, выше маршрута одного водителя с 60 поездками.
 
     Своя чистая база: в общей тестовой топ-6 занят маршрутами сотен тестовых водителей."""
-    from sqlmodel import SQLModel, create_engine
-
-    from app.routers.discovery import popular_routes
-
-    monkeypatch.setattr("app.routers.discovery.cache_get_json", lambda _key: None)
-    monkeypatch.setattr("app.routers.discovery.cache_set_json", lambda *_a, **_k: None)
-    own = create_engine("sqlite://")
-    SQLModel.metadata.create_all(own)
+    s = discovery_session
     when = utcnow() + timedelta(days=1)
-    with Session(own) as s:
-        for driver_id in range(1, 6):
-            s.add(User(id=driver_id, phone=f"+7900000000{driver_id}", role=UserRole.driver))
-        s.commit()
-        for _ in range(60):
-            s.add(Ride(driver_id=1, from_city="Накрутка", to_city="Себе", depart_at=when))
-        for driver_id in (2, 3, 4):
-            s.add(Ride(driver_id=driver_id, from_city="Честный", to_city="Маршрут", depart_at=when))
-        s.add(Ride(driver_id=5, from_city="Снятый", to_city="Маршрут", depart_at=when, status=RideStatus.cancelled))
-        s.commit()
+    for driver_id in range(1, 6):
+        s.add(User(id=driver_id, phone=f"+7900000000{driver_id}", role=UserRole.driver))
+    s.commit()
+    for _ in range(60):
+        s.add(Ride(driver_id=1, from_city="Накрутка", to_city="Себе", depart_at=when))
+    for driver_id in (2, 3, 4):
+        s.add(Ride(driver_id=driver_id, from_city="Честный", to_city="Маршрут", depart_at=when))
+    s.add(Ride(driver_id=5, from_city="Снятый", to_city="Маршрут", depart_at=when, status=RideStatus.cancelled))
+    s.commit()
 
-        routes = [(r["from_city"], r["to_city"], r["count"]) for r in popular_routes(session=s)]
+    routes = [(r["from_city"], r["to_city"], r["count"]) for r in discovery.popular_routes(session=s)]
 
     assert routes == [("Честный", "Маршрут", 3), ("Накрутка", "Себе", 1)]
 
@@ -146,7 +164,9 @@ def test_landing_counts_happened_trips_and_drivers_who_drove(client, user_factor
     def stats():
         monkeypatch.setattr("app.routers.discovery.cache_get_json", lambda _key: None)
         monkeypatch.setattr("app.routers.discovery.cache_set_json", lambda *_a, **_k: None)
-        rows = client.get("/landing-stats").json()
+        response = client.get("/landing-stats")
+        assert response.status_code == 200, response.text
+        rows = response.json()
         return {r["ru"]: int(r["value"].rstrip("+")) for r in rows if r["value"].rstrip("+").isdigit()}
 
     # Порог «пре-запуска» — 15 опубликованных поездок; в общей тестовой базе их заведомо больше.

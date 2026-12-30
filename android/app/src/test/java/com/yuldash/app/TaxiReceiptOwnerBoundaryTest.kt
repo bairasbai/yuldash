@@ -1,6 +1,9 @@
 package com.yuldash.app
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Looper
 import android.view.ViewGroup
@@ -9,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
@@ -43,6 +47,10 @@ class TaxiReceiptOwnerBoundaryTest {
     private val mounted = mutableStateOf(true)
     private val slot = mutableStateOf(0)
     private val target = mutableStateOf(91)
+    private val arrival = mutableStateOf("Пункт Б")
+    private val appearance = mutableStateOf(AppLanguage.Ru to false)
+    private val previewText = hasText("Юлдаш · Чек за поездку", substring = true) or
+        hasText("Юлдаш · Сәфәр чегы", substring = true)
     private val chats = CopyOnWriteArrayList<Int>()
     private val records = CopyOnWriteArrayList<List<String?>>()
     private var backs = 0
@@ -63,7 +71,7 @@ class TaxiReceiptOwnerBoundaryTest {
     private val app: Application get() = ApplicationProvider.getApplicationContext()
     private fun json(body: String, status: Int = 200) = MockResponse().setResponseCode(status).setHeader("Content-Type", "application/json").setBody(body)
     private fun receipt(id: Int) = InstantReceiptDto(orderId = id, role = if (driver) "driver" else "passenger",
-        fromText = "Пункт А $id", toText = "Пункт Б $id", doneAt = "2026-10-10T10:00:00Z", distanceKm = 4.0,
+        fromText = "Пункт А $id", toText = "${arrival.value} $id", doneAt = "2026-10-10T10:00:00Z", distanceKm = 4.0,
         amount = 250, amountKop = 25000, waitingFeeKop = 0, paymentMethod = "cash", paid = paid,
         driverName = "Водитель $id", driverVerified = true, counterpartyId = 22, counterpartyName = "Участник $id")
     @Before fun setup() {
@@ -98,11 +106,19 @@ class TaxiReceiptOwnerBoundaryTest {
     private fun await(check: () -> Boolean) = compose.waitUntil(15000) { Snapshot.sendApplyNotifications(); compose.mainClock.advanceTimeBy(100); Shadows.shadowOf(Looper.getMainLooper()).idle(); check() }
     private fun mount(remote: Boolean = false, initialId: Int? = 91) {
         compose.mainClock.autoAdvance = false
-        compose.setContent { if (mounted.value) key(slot.value) { YuldashTheme {
-            TaxiReceiptScreen(target.value, onBack = { backs++ }, onOpenChat = { chats += it },
-                initialReceipt = initialId?.let { receipt(if (it == 91) target.value else it) }, loadRemote = remote,
-                isCurrentParent = { parentCurrent.value })
-        } } }; pump()
+        compose.setContent {
+            if (mounted.value) key(slot.value) {
+                val (language, dark) = appearance.value
+                CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                    YuldashTheme(darkTheme = dark) {
+                        TaxiReceiptScreen(target.value, onBack = { backs++ }, onOpenChat = { chats += it },
+                            initialReceipt = initialId?.let { receipt(if (it == 91) target.value else it) }, loadRemote = remote,
+                            isCurrentParent = { parentCurrent.value })
+                    }
+                }
+            }
+        }
+        pump()
     }
     private fun retain(matcher: SemanticsMatcher): () -> Boolean {
         await { compose.onAllNodes(matcher and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
@@ -143,20 +159,128 @@ class TaxiReceiptOwnerBoundaryTest {
         OnlinePayGate.asked = false; OnlinePayGate.unavailable = false; OnlinePayGate.enabled = false
         ApiClient.resetForTest(); ApiClient.testTimeoutMs = null; server.shutdown()
     }
-    @Test fun currentRemoteReceiptSharesMatchingDocument() {
-        mount(remote = true, initialId = null); await { compose.onAllNodesWithText("Водитель 91").fetchSemanticsNodes().isNotEmpty() }
-        val a = share(); compose.runOnIdle { dispatch(a) }
-        val chooser = Shadows.shadowOf(app).nextStartedActivity; assertEquals(Intent.ACTION_CHOOSER, chooser.action)
-        val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
-        assertEquals(Intent.ACTION_SEND, send.action); assertEquals("text/plain", send.type)
-        val body = send.getStringExtra(Intent.EXTRA_TEXT)!!
-        assertTrue(body.contains("Заказ № 91")); assertTrue(body.contains("250 ₽")); assertFalse(body.contains("+700"))
+    private val clipboard: ClipboardManager get() = checkNotNull(app.getSystemService(ClipboardManager::class.java))
+    private fun seedClipboard() = compose.runOnIdle {
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "До нажатия"))
+    }
+    private fun assertNoReceiptExport() {
+        assertNull(Shadows.shadowOf(app).nextStartedActivity)
+        assertEquals("До нажатия", clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+    private fun openSharePreview(action: () -> Boolean = share()): String {
+        compose.runOnIdle { dispatch(action) }
+        await { compose.onAllNodes(previewText).fetchSemanticsNodes().size == 1 }
+        return compose.onNode(previewText).fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+    }
+
+    @Test fun currentRemoteReceiptSharesMatchingDocumentOnlyAfterConfirmation() {
+        mount(remote = true, initialId = null)
+        await { compose.onAllNodesWithText("Водитель 91").fetchSemanticsNodes().isNotEmpty() }
+        seedClipboard()
+        val displayed = openSharePreview()
+        assertNoReceiptExport()
+        assertTrue(displayed.contains("Пункт А 91 → Пункт Б 91"))
+        assertTrue(displayed.contains("Заказ № 91"))
+        assertTrue(displayed.contains("250 ₽"))
+        assertTrue(displayed.contains("Водитель: Водитель 91"))
+        val sendPreview = text("Отправить")
+        compose.runOnIdle { dispatch(sendPreview); dispatch(sendPreview) }
+        val chooser = Shadows.shadowOf(app).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        val send = requireNotNull(chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+        assertEquals(Intent.ACTION_SEND, send.action)
+        assertEquals("text/plain", send.type)
+        assertEquals(displayed, send.getStringExtra(Intent.EXTRA_TEXT))
+        assertNoReceiptExport()
         assertEquals("Bearer $tokenA", records.single { it[1]!!.endsWith("/receipt") }[2])
     }
+
+    @Test fun bottomActionPreviewsBeforeCopyingExactSensitiveText() {
+        mount()
+        seedClipboard()
+        val displayed = openSharePreview(text("Поделиться чеком"))
+        assertNoReceiptExport()
+        click("Копировать")
+        val clip = clipboard.primaryClip!!
+        assertEquals(displayed, clip.getItemAt(0).text.toString())
+        assertTrue(clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+        assertNull(Shadows.shadowOf(app).nextStartedActivity)
+    }
+
+    @Test fun dismissedButtonsCannotActAfterReopeningIdenticalReceipt() {
+        mount()
+        seedClipboard()
+        val shown = openSharePreview()
+        val oldSend = text("Отправить")
+        val oldCopy = text("Копировать")
+        click("Закрыть")
+        pump()
+        compose.onNode(previewText).assertDoesNotExist()
+        assertNoReceiptExport()
+        assertEquals(shown, openSharePreview())
+        compose.runOnIdle { dispatch(oldSend); dispatch(oldCopy) }
+        assertNoReceiptExport()
+        compose.onNode(previewText).assertExists()
+    }
+
+    @Test fun openPreviewCannotExportUnderNextAccountBeforeFrame() {
+        mount()
+        seedClipboard()
+        openSharePreview()
+        val send = text("Отправить")
+        val copy = text("Копировать")
+        compose.runOnIdle { ApiClient.saveToken(tokenB); dispatch(send); dispatch(copy) }
+        pump()
+        assertNoReceiptExport()
+        compose.onNode(previewText).assertDoesNotExist()
+    }
+
+    @Test fun openPreviewCannotExportWhenParentRetiresBeforeFrame() {
+        mount()
+        seedClipboard()
+        openSharePreview()
+        val send = text("Отправить")
+        val copy = text("Копировать")
+        compose.runOnIdle { parentCurrent.value = false; dispatch(send); dispatch(copy) }
+        pump()
+        assertNoReceiptExport()
+        compose.onNode(previewText).assertDoesNotExist()
+    }
+
+    @Test fun previewRetiresWhenDocumentChangesWithoutOrderChange() {
+        mount()
+        seedClipboard()
+        openSharePreview()
+        val send = text("Отправить")
+        val copy = text("Копировать")
+        compose.runOnIdle { arrival.value = "Новый пункт" }
+        pump()
+        compose.onNode(previewText).assertDoesNotExist()
+        compose.runOnIdle { dispatch(send); dispatch(copy) }
+        assertNoReceiptExport()
+        assertTrue(openSharePreview().contains("Новый пункт 91"))
+    }
+
+    @Test fun receiptPreviewShowsActionsInBothLanguagesAndThemes() {
+        mount()
+        for (language in AppLanguage.entries) for (dark in listOf(false, true)) {
+            compose.runOnIdle { appearance.value = language to dark }
+            pump()
+            val russian = language == AppLanguage.Ru
+            val open = retain(hasContentDescription(if (russian) "Поделиться чеком" else "Чек менән бүлешеү"))
+            assertTrue(openSharePreview(open).contains("Пункт А 91 → Пункт Б 91"))
+            compose.onNodeWithText(if (russian) "Отправить" else "Ебәреү").assertExists()
+            compose.onNodeWithText(if (russian) "Копировать" else "Күсереү").assertExists()
+            click(if (russian) "Закрыть" else "Ябыу")
+            pump()
+            compose.onNode(previewText).assertDoesNotExist()
+        }
+    }
+
     @Test fun mismatchingRemoteReceiptCannotExposeOtherOrder() { wrongReceipt = true; mount(remote = true, initialId = null); await { count("/receipt") == 1 }; pump(1500); compose.onAllNodesWithText("Водитель 999").assertCountEquals(0); compose.onAllNodesWithText("Забыл вещь?").assertCountEquals(0) }
     @Test fun mismatchingInitialReceiptCannotExposeOtherOrder() { mount(initialId = 999); compose.onAllNodesWithText("Водитель 999").assertCountEquals(0); compose.onAllNodesWithText("Забыл вещь?").assertCountEquals(0) }
     @Test fun nextAccountRetiresPrivateDocument() { mount(); compose.runOnIdle { ApiClient.saveToken(tokenB) }; pump(); compose.onAllNodesWithText("Водитель 91").assertCountEquals(0) }
-    @Test fun oldShareCannotRouteForNextOwnerBeforeFrame() { mount(); nextOwner(share()); assertNull(Shadows.shadowOf(app).nextStartedActivity) }
+    @Test fun oldShareCannotRouteForNextOwnerBeforeFrame() { mount(); nextOwner(share()); assertNull(Shadows.shadowOf(app).nextStartedActivity); compose.onNode(previewText).assertDoesNotExist() }
     @Test fun oldBackCannotNavigateNextOwner() { mount(); nextOwner(back()); assertEquals(0, backs) }
     // Ревью 12.10 (P3): уход с чека гасил экран раньше, чем тот уезжал анимацией, — мелькал пустой
     // фон. Чек остаётся нарисованным до снятия родителем; его действия при этом уже отсечены.
@@ -167,7 +291,7 @@ class TaxiReceiptOwnerBoundaryTest {
     @Test fun oldStarCannotUseNextAccount() { mount(); nextOwner(star()); assertEquals(0, count("/rate")) }
     @Test fun oldStarCannotUseGuest() { mount(); nextOwner(star(), true); assertEquals(0, count("/rate")) }
     @Test fun replacedTargetRetiresRating() { mount(); val a = star(); compose.runOnIdle { target.value = 92 }; pump(); compose.runOnIdle { dispatch(a) }; pump(); assertEquals(0, count("/rate")) }
-    @Test fun replacedTargetRetiresShareText() { mount(); val a = share(); compose.runOnIdle { target.value = 92 }; pump(); compose.runOnIdle { dispatch(a) }; pump(); assertNull(Shadows.shadowOf(app).nextStartedActivity) }
+    @Test fun replacedTargetRetiresShareText() { mount(); val a = share(); compose.runOnIdle { target.value = 92 }; pump(); compose.runOnIdle { dispatch(a) }; pump(); assertNull(Shadows.shadowOf(app).nextStartedActivity); compose.onNode(previewText).assertDoesNotExist() }
     @Test fun disposedReceiptRetiresLostAction() { mount(); val a = text("Забыл вещь?"); compose.runOnIdle { slot.value++ }; pump(); compose.runOnIdle { dispatch(a) }; pump(); assertEquals(0, count("/lost-item")) }
     @Test fun currentRatingHasPayloadAndSavedState() { mount(); val a = star(); compose.runOnIdle { dispatch(a) }; await { compose.onAllNodesWithText("Твоя оценка сохранена").fetchSemanticsNodes().isNotEmpty() }; val q = records.single { it[1]!!.endsWith("/rate") }; assertEquals("Bearer $tokenA", q[2]); assertEquals(5, JSONObject(q[3]!!).getInt("stars")) }
     @Test fun duplicateHeldRatingSendsOnce() { hold = "/instant/orders/91/rate"; mount(); val a = star(); compose.runOnIdle { dispatch(a); dispatch(a) }; await { started.count == 0L }; pump(); assertEquals(1, count("/rate")); heldDone() }
@@ -216,6 +340,7 @@ class TaxiReceiptOwnerBoundaryTest {
         mount(); val a = star(); val s = share()
         compose.runOnIdle { parentCurrent.value = false; dispatch(a); dispatch(s) }; pump(1000)
         assertEquals(0, count("/rate")); assertNull(Shadows.shadowOf(app).nextStartedActivity)
+        compose.onNode(previewText).assertDoesNotExist()
     }
     @Test fun receiptBackRetiresNestedOnlinePaymentBeforeFrame() {
         online = true; OnlinePayGate.asked = false; OnlinePayGate.unavailable = false; OnlinePayGate.enabled = false
@@ -239,6 +364,7 @@ class TaxiReceiptOwnerBoundaryTest {
         mountRoot(); val a = star(); val s = share()
         compose.runOnIdle { vm.screen.value = Screen.Support; dispatch(a); dispatch(s) }; pump(1000)
         assertEquals(0, count("/rate")); assertNull(Shadows.shadowOf(app).nextStartedActivity)
+        compose.onNode(previewText).assertDoesNotExist()
     }
     @Test fun actualRootReplacementSignalRetiresOldReceiptActions() {
         mountRoot(); val a = star(); val s = share()
@@ -246,6 +372,7 @@ class TaxiReceiptOwnerBoundaryTest {
         await { compose.onAllNodesWithText("Водитель 92").fetchSemanticsNodes().isNotEmpty() }
         compose.runOnIdle { dispatch(a); dispatch(s) }; pump(1000)
         assertEquals(0, count("/rate")); assertNull(Shadows.shadowOf(app).nextStartedActivity)
+        compose.onNode(previewText).assertDoesNotExist()
     }
     @Test fun staleExpectedGenerationRejectsAllNinePrivateApiEntries() = runBlocking {
         val generation = ApiClient.queueSessionGeneration(); ApiClient.saveToken(tokenB)
