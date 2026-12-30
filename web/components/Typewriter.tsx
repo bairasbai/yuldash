@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { useReducedMotion } from "framer-motion";
+import { useEffect, useState } from "react";
+import { usePrefersReducedMotion } from "./useIsMobile";
 
 /**
  * Печатающаяся строка: набирает фразу, держит паузу, стирает, берёт следующую.
@@ -25,58 +25,59 @@ export function Typewriter({
   startDelayMs?: number;
   once?: boolean;
 }) {
-  const reduce = useReducedMotion();
-  const [text, setText] = useState(reduce ? phrases[0] ?? "" : "");
-  const idx = useRef(0);
-  const phase = useRef<"type" | "hold" | "delete">("type");
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reduce = usePrefersReducedMotion();
+  const [text, setText] = useState("");
+  if ((reduce || phrases.length === 0) && text !== "") setText("");
 
   useEffect(() => {
     if (reduce || phrases.length === 0) return;
+    let index = 0;
+    let phase: "type" | "hold" | "delete" = "type";
+    let timer: ReturnType<typeof setTimeout>;
     let pos = 0;
     let cancelled = false;
 
     const tick = () => {
       if (cancelled) return;
-      const full = phrases[idx.current % phrases.length] ?? "";
+      const full = phrases[index % phrases.length] ?? "";
 
-      if (phase.current === "type") {
+      if (phase === "type") {
         pos++;
         setText(full.slice(0, pos));
         if (pos >= full.length) {
           if (once) return; // одноразовый набор — останавливаемся на полной фразе
-          phase.current = "hold";
-          timer.current = setTimeout(tick, holdMs);
+          phase = "hold";
+          timer = setTimeout(tick, holdMs);
         } else {
-          timer.current = setTimeout(tick, typeMs);
+          timer = setTimeout(tick, typeMs);
         }
-      } else if (phase.current === "hold") {
-        phase.current = "delete";
-        timer.current = setTimeout(tick, deleteMs);
+      } else if (phase === "hold") {
+        phase = "delete";
+        timer = setTimeout(tick, deleteMs);
       } else {
         pos--;
         setText(full.slice(0, Math.max(pos, 0)));
         if (pos <= 0) {
-          phase.current = "type";
-          idx.current++;
-          timer.current = setTimeout(tick, 320);
+          phase = "type";
+          index++;
+          timer = setTimeout(tick, 320);
         } else {
-          timer.current = setTimeout(tick, deleteMs);
+          timer = setTimeout(tick, deleteMs);
         }
       }
     };
 
-    timer.current = setTimeout(tick, startDelayMs);
+    timer = setTimeout(tick, startDelayMs);
     return () => {
       cancelled = true;
-      if (timer.current) clearTimeout(timer.current);
+      clearTimeout(timer);
     };
     // фразы фиксированы по языку; смена языка пересоздаёт компонент через key
   }, [reduce, phrases, typeMs, deleteMs, holdMs, startDelayMs, once]);
 
   return (
     <span className={className} aria-live="polite">
-      {text}
+      {reduce ? phrases[0] ?? "" : text}
       {!reduce && <span className="tw-caret" aria-hidden="true" />}
     </span>
   );
