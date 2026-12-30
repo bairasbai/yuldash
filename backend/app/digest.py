@@ -2,19 +2,18 @@
 
 Без внешнего cron — прагматично: первый HTTP-запрос ПОСЛЕ daily_digest_hour местного
 времени (Уфа, UTC+local_tz_offset_hours) запускает отправку в фоновом потоке.
-«Сегодня уже отправлено» держим в двух слоях:
-  1) память процесса (_memo_sent_day) — не дёргать БД на каждом запросе;
-  2) строка-замок DailyDigestLog с UNIQUE(day) — гонку воркеров gunicorn решает БД
-     (у второго воркера insert падает → сводку он не шлёт).
+UNIQUE(day) допускает одну попытку в работе на все воркеры. Подтверждённую
+отправку запоминаем в процессе, остальные проверки ограничиваем по частоте.
 
 Выключается конфигом: DAILY_DIGEST_ENABLED=false. Час — DAILY_DIGEST_HOUR (местный).
 Приватность: в сводке только агрегаты-счётчики, ни телефонов, ни имён, ни координат.
 """
 import threading
 from datetime import date, datetime, time as time_type, timedelta
+from time import monotonic
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
@@ -25,10 +24,20 @@ from .models import (
     Booking, CommissionDebt, DailyDigestLog, InstantOrder, InstantOrderStatus,
     Report, Ride, TaxiWorkDay, User,
 )
-from .services import notify_admin_telegram
+from .services import (
+    AdminTelegramDelivery, AdminTelegramRetry, notify_admin_telegram, notify_admin_telegram_result,
+)
 from .timeutil import utcnow
 
-_memo_sent_day: Optional[date] = None   # per-process: сегодня уже отправлено/проверено
+_memo_sent_day: Optional[date] = None
+# Пока исход попытки неизвестен, строка резервирует день. Обычные даты
+# (включая строки, созданные прежним кодом) по-прежнему означают «пропустить».
+_PENDING_SENT_AT = datetime.min
+_CHECK_INTERVAL_SECONDS = 60
+_check_lock = threading.Lock()
+_check_in_progress = False
+_last_check_day: Optional[date] = None
+_next_check_at = 0.0
 
 
 def _local_now(now: Optional[datetime] = None) -> datetime:
@@ -76,14 +85,14 @@ def build_digest(session: Session, day: date) -> str:
         f"такси-заказов {orders} (done {orders_done}, отмен {orders_cancelled}),\n"
         f"новых пользователей {new_users},\n"
         f"водителей на линии {drivers_online},\n"
-        f"выручка-комиссия ~{fee_kop // 100} ₽,\n"
+        f"комиссия начислена / комиссия иҫәпләнде ~{fee_kop // 100} ₽,\n"
         f"жалоб новых {reports},\n"
         f"{waiting}"
     )
 
 
 def daily_digest(session: Session, day: Optional[date] = None) -> str:
-    """Собрать сводку за день и отправить админу в Telegram. Возвращает текст (для тестов)."""
+    """Собрать сводку за день, вызвать отправку и вернуть текст."""
     day = day or _local_now().date()
     text = build_digest(session, day)
     notify_admin_telegram(text)
@@ -91,29 +100,71 @@ def daily_digest(session: Session, day: Optional[date] = None) -> str:
 
 
 def maybe_send_daily_digest(session: Session, now: Optional[datetime] = None) -> bool:
-    """Гейт «раз в день после N часов»: True = сводка отправлена этим вызовом.
-    Идемпотентно и безопасно к гонкам (UNIQUE(day) в БД — арбитр между воркерами)."""
+    """После местного порога вернуть True при подтверждении отправки."""
     global _memo_sent_day
     if not settings.daily_digest_enabled:
         return False
-    local = _local_now(now)
+    checked_at = now or utcnow()
+    local = _local_now(checked_at)
     if local.hour < settings.daily_digest_hour:
         return False
     day = local.date()
     if _memo_sent_day == day:
         return False
-    if session.exec(select(DailyDigestLog).where(DailyDigestLog.day == day)).first():
-        _memo_sent_day = day          # другой воркер уже отправил — запоминаем и молчим
-        return False
+    existing = session.exec(select(DailyDigestLog).where(DailyDigestLog.day == day)).first()
+    retry_at = existing.retry_at if existing is not None else None
+    if existing is not None:
+        if existing.sent_at != _PENDING_SENT_AT:
+            _memo_sent_day = day
+            return False
+        if retry_at is None or retry_at > checked_at:
+            return False
+    text = build_digest(session, day)
+    claim = existing if existing is not None else DailyDigestLog(day=day, sent_at=_PENDING_SENT_AT)
     try:
-        session.add(DailyDigestLog(day=day))
+        if existing is None:
+            session.add(claim)
+        else:
+            changed = session.exec(
+                update(DailyDigestLog)
+                .where(
+                    DailyDigestLog.id == existing.id,
+                    DailyDigestLog.day == day,
+                    DailyDigestLog.sent_at == _PENDING_SENT_AT,
+                    DailyDigestLog.retry_at == retry_at,
+                    DailyDigestLog.retry_at <= checked_at,
+                )
+                .values(retry_at=None)
+            )
+            if changed.rowcount != 1:
+                session.rollback()
+                return False
         session.commit()
-    except IntegrityError:            # параллельный воркер выиграл гонку insert'а
+    except IntegrityError:  # другой воркер первым зарезервировал день
         session.rollback()
-        _memo_sent_day = day
         return False
+    if _local_now(now).date() != day:
+        return False
+    # Telegram вызывается после коммита. При неизвестном исходе резерв
+    # сохраняется: таймаут возможен и после принятия сообщения.
+    delivery = notify_admin_telegram_result(text)
+    if isinstance(delivery, AdminTelegramRetry):
+        received_at = now or utcnow()
+        _, end = _day_window_utc(day)
+        if delivery.after_seconds < (end - received_at).total_seconds():
+            claim.retry_at = received_at + timedelta(seconds=delivery.after_seconds)
+            session.commit()
+        return False
+    if delivery is AdminTelegramDelivery.NOT_SENT:
+        session.delete(claim)
+        session.commit()
+        return False
+    if delivery is not AdminTelegramDelivery.ACCEPTED:
+        log.warning("[DIGEST] unknown Telegram outcome for %s; daily claim retained", day)
+        return False
+    claim.sent_at = utcnow()
+    session.commit()
     _memo_sent_day = day
-    daily_digest(session, day)
     return True
 
 
@@ -128,10 +179,36 @@ def _run_check() -> None:
         capture(e)   # H2: фоновый поток иначе тихо глох бы без алерта
 
 
+def _run_scheduled_check() -> None:
+    global _check_in_progress
+    try:
+        _run_check()
+    finally:
+        with _check_lock:
+            _check_in_progress = False
+
+
+def _schedule_check(day: date) -> None:
+    global _check_in_progress, _last_check_day, _next_check_at
+    with _check_lock:
+        now = monotonic()
+        if _check_in_progress or _memo_sent_day == day:
+            return
+        if _last_check_day == day and now < _next_check_at:
+            return
+        _check_in_progress = True
+        _last_check_day = day
+        _next_check_at = now + _CHECK_INTERVAL_SECONDS
+    try:
+        threading.Thread(target=_run_scheduled_check, daemon=True).start()
+    except RuntimeError as e:
+        with _check_lock:
+            _check_in_progress = False
+        log.warning("[DIGEST] cannot start worker: %s", type(e).__name__)
+
+
 class DailyDigestMiddleware:
-    """Чистый ASGI-слой: на КАЖДЫЙ http-запрос — только дешёвая проверка часа и памяти
-    процесса (без БД). Порог пройден и сегодня ещё не слали → отправка в daemon-потоке,
-    сам запрос не ждёт ни БД, ни Telegram."""
+    """Проверка часа в HTTP-пути, работа с БД и Telegram в daemon-потоке."""
 
     def __init__(self, app):
         self.app = app
@@ -140,5 +217,5 @@ class DailyDigestMiddleware:
         if scope["type"] == "http" and settings.daily_digest_enabled:
             local = _local_now()
             if local.hour >= settings.daily_digest_hour and _memo_sent_day != local.date():
-                threading.Thread(target=_run_check, daemon=True).start()
+                _schedule_check(local.date())
         await self.app(scope, receive, send)
