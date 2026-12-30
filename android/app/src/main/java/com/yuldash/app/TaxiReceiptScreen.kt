@@ -118,6 +118,8 @@ internal fun TaxiReceiptScreen(
     }
 }
 
+private class TaxiReceiptSharePreview(val receipt: InstantReceiptDto, val text: String)
+
 @Composable
 private fun TaxiReceiptContent(
     orderId: Int,
@@ -141,10 +143,16 @@ private fun TaxiReceiptContent(
     var loading by remember(matchingInitial) { mutableStateOf(matchingInitial == null && loadRemote && orderId > 0) }
     var errorStatus by remember { mutableStateOf<Int?>(if (orderId > 0) null else -1) }
     var reload by remember { mutableIntStateOf(0) }
+    var sharePreview by remember { mutableStateOf<TaxiReceiptSharePreview?>(null) }
+    var shareError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(reload, loadRemote) {
         if (!loadRemote || orderId <= 0 || !isCurrent()) return@LaunchedEffect
-        commit { loading = true; errorStatus = null }
+        commit {
+            sharePreview = null
+            loading = true
+            errorStatus = null
+        }
         ApiClient.getInstantReceipt(orderId, expectedGeneration = generation)
             .onSuccess { value -> commit {
                 if (value.orderId == orderId) { receipt = value; errorStatus = null }
@@ -178,18 +186,51 @@ private fun TaxiReceiptContent(
         }
     }
     val shownReceipt = receipt
+    val latestReceipt by rememberUpdatedState(shownReceipt)
+    val latestShareText by rememberUpdatedState(shareText)
+    fun canShare(shown: InstantReceiptDto, text: String) =
+        isCurrentReceipt(shown) && latestReceipt == shown && latestShareText == text
+
+    val shareAvailable = shownReceipt != null && shareText != null && canShare(shownReceipt, shareText)
     val onShare = {
         commit {
-            if (shownReceipt != null && isCurrentReceipt(shownReceipt))
-                shareText?.let { shareRide(context, it, shareChooser) }
+            if (sharePreview == null && shownReceipt != null && shareText != null && canShare(shownReceipt, shareText)) {
+                shareError = null
+                sharePreview = TaxiReceiptSharePreview(shownReceipt, shareText)
+            }
         }
-        Unit
     }
-    val onBackOwned = { commit { closed = true; onBack() } }
+    fun closeShare(preview: TaxiReceiptSharePreview) {
+        if (sharePreview === preview) sharePreview = null
+    }
+    fun confirmShare(preview: TaxiReceiptSharePreview, failure: String, action: (String) -> Unit) {
+        commit {
+            if (sharePreview !== preview || !canShare(preview.receipt, preview.text)) return@commit
+            try {
+                action(preview.text)
+                closeShare(preview)
+            } catch (_: RuntimeException) {
+                shareError = failure
+            }
+        }
+    }
+
+    val preview = sharePreview
+    val showPreview = preview != null && canShare(preview.receipt, preview.text)
+    LaunchedEffect(preview, showPreview) {
+        if (preview != null && !showPreview) closeShare(preview)
+    }
+    val onBackOwned = {
+        commit {
+            sharePreview = null
+            closed = true
+            onBack()
+        }
+    }
 
     Scaffold(
         containerColor = CanonBg,
-        topBar = { TaxiReceiptTopBar(onBack = onBackOwned, onShare = onShare.takeIf { shareText != null }) },
+        topBar = { TaxiReceiptTopBar(onBack = onBackOwned, onShare = onShare.takeIf { shareAvailable }) },
     ) { padding ->
         Column(
             Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
@@ -216,11 +257,53 @@ private fun TaxiReceiptContent(
                         paymentOwner = generation,
                         isCurrentParent = { isCurrentReceipt(r) },
                         onOpenChat = { id -> commit { if (isCurrentReceipt(r) && id == orderId) onOpenChat(id) } },
-                        onPaidLocally = { commit { if (isCurrentReceipt(r)) { loading = loadRemote; reload++ } } },
+                        onPaidLocally = {
+                            commit {
+                                if (isCurrentReceipt(r)) {
+                                    sharePreview = null
+                                    loading = loadRemote
+                                    reload++
+                                }
+                            }
+                        },
                         onShare = onShare,
                     )
                 }
             }
+        }
+    }
+    if (preview != null && showPreview) {
+        val sendError = appText("Не удалось открыть меню отправки.", "Ебәреү менюһын асып булманы.")
+        val copyError = appText("Не удалось скопировать чек.", "Чекте күсереп булманы.")
+        key(preview) {
+            AlertDialog(
+                onDismissRequest = { closeShare(preview) },
+                containerColor = CanonSurface,
+                shape = CanonCardShape,
+                title = { Text(shareChooser, style = CanonHeading, color = CanonText) },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+                    ) {
+                        Text(preview.text, style = CanonBody, color = CanonText)
+                        TextButton(onClick = { confirmShare(preview, copyError) { copySensitive(context, it) } }) {
+                            Text(appText("Копировать", "Күсереү"), style = CanonBodyStrong, color = CanonGreen2)
+                        }
+                        shareError?.let { Text(it, style = CanonBody, color = CanonText) }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { closeShare(preview) }) {
+                        Text(appText("Закрыть", "Ябыу"), style = CanonBody, color = CanonMuted)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { confirmShare(preview, sendError) { shareRide(context, it, shareChooser) } }) {
+                        Text(appText("Отправить", "Ебәреү"), style = CanonBodyStrong, color = CanonGreen2)
+                    }
+                },
+            )
         }
     }
 }
