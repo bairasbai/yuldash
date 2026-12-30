@@ -28,12 +28,13 @@ from sqlalchemy import event, text
 from sqlmodel import Session, select
 
 from app import instant_service as isv
-from app import quality
+from app import quality, services
 from app.config import settings
 from app.db import engine
 from app.models import (
-    DriverProfile, InstantOrder, InstantOrderStatus as S, Rating, Report, UserRole,
+    DriverProfile, InstantOrder, InstantOrderStatus as S, Notification, Rating, Report, UserRole,
 )
+from app.taxi_quality_pause_models import TaxiQualityPause
 from app.timeutil import utcnow
 
 ORIG = (52.591, 58.317)    # Баймак — точка А
@@ -113,6 +114,18 @@ def _done_order(driver_id: int, passenger_id: int, price: int = 200) -> int:
         s.commit()
         s.refresh(o)
         return o.id
+
+
+def _pause(user_id, now=None):
+    with Session(engine) as session:
+        return quality.taxi_pause_state(session, user_id, now)
+
+
+def _deadline(user_id, reason):
+    with Session(engine) as session:
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == user_id)).one()
+        saved = session.get(TaxiQualityPause, (profile.id, reason))
+        return saved.until if saved is not None else None
 
 
 def _profile(user_id: int) -> DriverProfile | None:
@@ -378,8 +391,9 @@ def test_three_resolved_reports_auto_pause_gates_taxi_not_pooling(
         rid = _report(client, pax, category="rude", order_id=oid).json()["id"]
         assert _resolve(client, admin, rid).status_code == 200
     prof = _profile(d["id"])
-    assert prof.taxi_paused_until is not None and prof.taxi_pause_reason == "reports"
-    left_h = (prof.taxi_paused_until - utcnow()).total_seconds() / 3600
+    reason, until = _pause(prof.user_id)
+    assert reason == quality.PAUSE_REASON_REPORTS and until is not None
+    left_h = (until - utcnow()).total_seconds() / 3600
     assert settings.quality_pause_hours - 1 < left_h <= settings.quality_pause_hours
     assert any(uid == d["id"] and t == "Такси на паузе" for uid, t in pushes)
     # Гейт: presence/offer/accept.
@@ -413,8 +427,8 @@ def test_three_resolved_reports_auto_pause_gates_taxi_not_pooling(
 
 
 @pytest.mark.parametrize(("reason", "extra_hours", "applied"), [
-    (quality.PAUSE_REASON_ADMIN, 0, False),
-    (quality.PAUSE_REASON_REVIEW, 1, False),
+    (quality.PAUSE_REASON_ADMIN, 0, True),
+    (quality.PAUSE_REASON_REVIEW, 1, True),
     (quality.PAUSE_REASON_REPORTS, 0, False),
     (quality.PAUSE_REASON_REPORTS, -1, True),
 ])
@@ -430,13 +444,14 @@ def test_ladder_only_notifies_when_it_extends_the_pause(
     with Session(engine) as session:
         previous = quality.pause_taxi(session, driver["id"], hours + extra_hours, reason, now)
         assert previous is not None
-        assert previous.taxi_paused_until == now + timedelta(hours=hours + extra_hours)
+        assert quality.taxi_pause_until(session, driver["id"], now) == now + timedelta(hours=hours + extra_hours)
         pushes.clear()
         assert quality.apply_ladder_after_resolve(session, driver["id"], now) is applied
 
-    profile = _profile(driver["id"])
-    assert profile.taxi_paused_until == now + timedelta(hours=hours + max(extra_hours, 0))
-    assert profile.taxi_pause_reason == (quality.PAUSE_REASON_REPORTS if applied else reason)
+    assert _pause(driver["id"], now) == (reason, now + timedelta(hours=hours + max(extra_hours, 0)))
+    assert _deadline(driver["id"], quality.PAUSE_REASON_REPORTS) == now + timedelta(hours=hours)
+    if reason != quality.PAUSE_REASON_REPORTS:
+        assert _deadline(driver["id"], reason) == now + timedelta(hours=hours + extra_hours)
     assert pushes == ([(driver["id"], "Такси на паузе")] if applied else [])
 
 
@@ -454,8 +469,7 @@ def test_ladder_cannot_overwrite_pause_committed_after_its_profile_read(
     sent = []
 
     def capture_push(session, user_id, ntype, title_ru, *args, **kwargs):
-        committed = _profile(user_id)
-        sent.append((user_id, title_ru, committed.taxi_paused_until, committed.taxi_pause_reason))
+        sent.append((user_id, title_ru, *_pause(user_id, now)))
 
     monkeypatch.setattr(quality, "push_notification", capture_push)
     with Session(engine) as ladder, Session(engine) as admin:
@@ -463,12 +477,12 @@ def test_ladder_cannot_overwrite_pause_committed_after_its_profile_read(
         assert stale.taxi_paused_until is None
         quality.pause_taxi(admin, driver_id, hours + extra_hours, quality.PAUSE_REASON_ADMIN, now)
         assert stale.taxi_paused_until is None
-        assert quality.apply_ladder_after_resolve(ladder, driver_id, now) is False
+        assert quality.apply_ladder_after_resolve(ladder, driver_id, now) is True
 
-    profile = _profile(driver_id)
-    assert profile.taxi_paused_until == winning_until
-    assert profile.taxi_pause_reason == quality.PAUSE_REASON_ADMIN
-    assert sent == [(driver_id, "Такси на паузе", winning_until, quality.PAUSE_REASON_ADMIN)]
+    assert _pause(driver_id, now) == (quality.PAUSE_REASON_ADMIN, winning_until)
+    assert _deadline(driver_id, quality.PAUSE_REASON_REPORTS) == now + timedelta(hours=hours)
+    expected = (driver_id, "Такси на паузе", quality.PAUSE_REASON_ADMIN, winning_until)
+    assert sent == [expected, expected]
 
 
 def test_two_sessions_send_one_notice_for_the_same_pause(user_factory, monkeypatch):
@@ -480,15 +494,18 @@ def test_two_sessions_send_one_notice_for_the_same_pause(user_factory, monkeypat
     arriving = Barrier(2)
 
     def before_update(conn, cursor, statement, parameters, context, executemany):
-        if statement.lower().startswith("update driverprofile set taxi_paused_until"):
+        sql = statement.lower()
+        if sql.startswith("update driverprofile set taxi_paused_until") or (
+                "from driverprofile" in sql and sql.rstrip().endswith("for update")):
             arriving.wait(timeout=5)
 
     def capture_notice(_session, user_id, *_args, **_kwargs):
-        sent.append((user_id, _profile(user_id).taxi_paused_until))
+        sent.append((user_id, _pause(user_id, now)[1]))
 
     def pause():
         with Session(engine) as session:
-            return quality.pause_taxi(session, driver_id, hours=24, now=now).taxi_paused_until
+            quality.pause_taxi(session, driver_id, hours=24, now=now)
+            return quality.taxi_pause_until(session, driver_id, now)
 
     monkeypatch.setattr(quality, "push_notification", capture_notice)
     event.listen(engine, "before_cursor_execute", before_update)
@@ -501,7 +518,7 @@ def test_two_sessions_send_one_notice_for_the_same_pause(user_factory, monkeypat
     assert sent == [(driver_id, until)]
 
 
-def test_ladder_extends_review_without_opening_courier_work(user_factory, pushes, monkeypatch):
+def test_ladder_and_review_end_at_their_own_deadlines(user_factory, pushes, monkeypatch):
     driver = user_factory("Synthetic Review Driver", role=UserRole.driver)
     _ensure_profile(driver["id"])
     now = utcnow().replace(microsecond=0)
@@ -517,11 +534,13 @@ def test_ladder_extends_review_without_opening_courier_work(user_factory, pushes
 
         monkeypatch.setattr(quality, "push_notification", capture)
         assert quality.apply_ladder_after_resolve(session, driver["id"], now) is True
-        assert quality.under_severe_review(session, driver["id"], now) is True
+        review_end = now + timedelta(hours=hours - 1)
+        assert quality.under_severe_review(session, driver["id"], now)
+        assert not quality.under_severe_review(session, driver["id"], review_end)
+        assert quality.taxi_pause_until(session, driver["id"], review_end) == now + timedelta(hours=hours)
 
-    profile = _profile(driver["id"])
-    assert profile.taxi_paused_until == now + timedelta(hours=hours)
-    assert profile.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
+    assert _deadline(driver["id"], quality.PAUSE_REASON_REVIEW) == review_end
+    assert _pause(driver["id"], review_end) == (quality.PAUSE_REASON_REPORTS, now + timedelta(hours=hours))
     assert messages == [(
         driver["id"], "Такси на паузе",
         f"За месяц накопилось несколько подтверждённых жалоб — такси на паузе {hours} ч. "
@@ -558,11 +577,12 @@ def test_severe_report_explains_preexisting_pause(client, user_factory, pushes, 
     result = _report(client, passenger, category="dangerous_driving", order_id=oid)
 
     assert result.status_code == 200
-    assert len(admin_tg) == 1 and "Действует прежняя пауза такси" in admin_tg[0]
-    assert (driver["id"], "Такси на паузе") not in pushes
-    profile = _profile(driver["id"])
-    assert profile.taxi_paused_until == now + timedelta(hours=hours)
-    assert profile.taxi_pause_reason == quality.PAUSE_REASON_ADMIN
+    assert len(admin_tg) == 1 and "до разбора" in admin_tg[0]
+    assert (driver["id"], "Такси на паузе") in pushes
+    assert _deadline(driver["id"], quality.PAUSE_REASON_REVIEW) == now + timedelta(days=quality.REVIEW_PAUSE_DAYS)
+    assert _pause(driver["id"], now) == (quality.PAUSE_REASON_ADMIN, now + timedelta(hours=hours))
+    item = client.get("/me/restrictions", headers=driver["auth"]).json()["items"][0]
+    assert item["reason"] == quality.PAUSE_REASON_REVIEW and item["until"] is None
 
 
 @pytest.mark.parametrize("keep_pause", [True, False])
@@ -595,13 +615,12 @@ def test_resolve_and_ladder_publish_the_final_pause(client, user_factory, pushes
 
     def observe(session, target_id, now=None, **kwargs):
         if target_id == driver["id"]:
-            seen_before_ladder.append(_profile(target_id).taxi_pause_reason)
+            seen_before_ladder.append(_pause(target_id, decision)[0])
         return old_ladder(session, target_id, now, **kwargs)
 
     def observe_resolution(admin_id, action, **fields):
         if action == "report.resolve" and fields.get("target_user") == driver["id"]:
-            saved = _profile(driver["id"])
-            recorded.append((saved.taxi_paused_until, saved.taxi_pause_reason))
+            recorded.append(_pause(driver["id"], decision))
         return old_audit(admin_id, action, **fields)
 
     monkeypatch.setattr(quality, "apply_ladder_after_resolve", observe)
@@ -609,12 +628,12 @@ def test_resolve_and_ladder_publish_the_final_pause(client, user_factory, pushes
     resolved = _resolve(client, admin, report.json()["id"], keep_pause=keep_pause)
 
     assert resolved.status_code == 200
-    profile = _profile(driver["id"])
-    assert profile.taxi_paused_until == decision + timedelta(hours=settings.quality_pause_hours)
-    assert profile.taxi_pause_reason == (quality.PAUSE_REASON_REVIEW if keep_pause else quality.PAUSE_REASON_REPORTS)
+    reason, until = _pause(driver["id"], decision)
+    assert until == decision + timedelta(hours=settings.quality_pause_hours)
+    assert reason == (quality.PAUSE_REASON_REVIEW if keep_pause else quality.PAUSE_REASON_REPORTS)
     assert [title for uid, title in pushes if uid == driver["id"]] == ["Такси на паузе"]
     assert seen_before_ladder == [quality.PAUSE_REASON_REVIEW]
-    assert recorded == [(profile.taxi_paused_until, profile.taxi_pause_reason)]
+    assert recorded == [(reason, until)]
 
 
 def test_severe_report_immediate_pause_and_telegram_resolve_keep_or_release(
@@ -626,16 +645,15 @@ def test_severe_report_immediate_pause_and_telegram_resolve_keep_or_release(
     oid = _done_order(d["id"], pax["id"])
     rid = _report(client, pax, category="dangerous_driving", order_id=oid).json()["id"]
     assert any("Тяжёлая жалоба" in t for t in admin_tg)   # админу — сразу
-    prof = _profile(d["id"])
-    assert prof.taxi_pause_reason == "review" and prof.taxi_paused_until is not None
+    reason, until = _pause(d["id"])
+    assert reason == quality.PAUSE_REASON_REVIEW and until is not None
     # «До разбора» в /me/restrictions без даты-через-10-лет.
     item = client.get("/me/restrictions", headers=d["auth"]).json()["items"][0]
     assert item["reason"] == "review" and item["until"] is None
     # Разбор: жалоба подтверждена, решение освобождает такси ниже порога лестницы.
     pushes.clear()
     assert _resolve(client, admin, rid, keep_pause=False).status_code == 200
-    prof = _profile(d["id"])
-    assert prof.taxi_paused_until is None and prof.taxi_pause_reason is None
+    assert _pause(d["id"]) == (None, None)
     assert [title for uid, title in pushes if uid == d["id"]] == ["Такси снова доступно"]
 
 
@@ -647,15 +665,14 @@ def test_severe_resolve_keep_pause_converts_to_timed(client, user_factory, pushe
     oid = _done_order(d["id"], pax["id"])
     rid = _report(client, pax, category="safety_threat", order_id=oid).json()["id"]
     assert _resolve(client, admin, rid, keep_pause=True).status_code == 200
-    prof = _profile(d["id"])
-    assert prof.taxi_paused_until is not None
-    left_h = (prof.taxi_paused_until - utcnow()).total_seconds() / 3600
-    assert left_h <= settings.quality_pause_hours       # не «вечная», а честная таймерная
-    assert prof.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
+    reason, until = _pause(d["id"])
+    assert until is not None
+    assert (until - utcnow()).total_seconds() / 3600 <= settings.quality_pause_hours
+    assert reason == quality.PAUSE_REASON_REVIEW
     restrictions = client.get("/me/restrictions", headers=d["auth"])
     assert restrictions.status_code == 200
     pause = next(item for item in restrictions.json()["items"] if item["kind"] == "taxi_pause")
-    assert pause["until"] == prof.taxi_paused_until.isoformat()
+    assert pause["until"] == until.isoformat()
     assert "с серьёзной жалобой" in pause["note_ru"]
     assert "етди ялыу менән бәйле" in pause["note_ba"]
     with Session(engine) as session:
@@ -686,7 +703,7 @@ def test_open_second_severe_report_keeps_pause_under_review(
     second = _report(client, other_passenger, category="safety_threat",
                      order_id=_done_order(driver["id"], other_passenger["id"]))
     assert first.status_code == second.status_code == 200
-    pending_until = _profile(driver["id"]).taxi_paused_until
+    pending_until = _deadline(driver["id"], quality.PAUSE_REASON_REVIEW)
     pushes.clear()
     received = []
     old_push = quality.push_notification
@@ -701,7 +718,7 @@ def test_open_second_severe_report_keeps_pause_under_review(
                            headers=admin["auth"], json={"keep_pause": keep_pause})
 
     assert response.status_code == 200
-    assert _profile(driver["id"]).taxi_paused_until == pending_until
+    assert _deadline(driver["id"], quality.PAUSE_REASON_REVIEW) == pending_until
     restrictions = client.get("/me/restrictions", headers=driver["auth"])
     assert restrictions.status_code == 200
     pause = next(item for item in restrictions.json()["items"] if item["kind"] == "taxi_pause")
@@ -757,7 +774,8 @@ def test_keep_severe_pause_does_not_overwrite_concurrent_admin_pause(
     profile = _profile(driver["id"])
     assert profile.taxi_pause_reason == quality.PAUSE_REASON_ADMIN
     assert profile.taxi_paused_until == admin_until
-    assert not [title for uid, title in pushes if uid == driver["id"]]
+    assert _deadline(driver["id"], quality.PAUSE_REASON_REVIEW) < admin_until
+    assert [title for uid, title in pushes if uid == driver["id"]] == ["Такси на паузе"]
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires a verified PostgreSQL row wait")
@@ -805,8 +823,9 @@ def test_report_decision_preserves_severe_pause_committed_while_waiting(
                         sleep(0.02)
                     else:
                         pytest.fail("Resolution did not wait for the driver profile lock")
-                profile.taxi_paused_until = new_until
-                writer.add(profile)
+                pause = writer.get(TaxiQualityPause, (profile.id, quality.PAUSE_REASON_REVIEW))
+                pause.until = new_until
+                writer.add(pause)
                 writer.add(Report(reporter_id=new_passenger["id"], target_user_id=driver["id"],
                                   category="safety_threat", status="new", order_id=new_order_id))
                 writer.commit()
@@ -814,9 +833,7 @@ def test_report_decision_preserves_severe_pause_committed_while_waiting(
                 event.remove(engine, "before_cursor_execute", observe_waiting)
         assert action.result(timeout=8).status_code == 200
 
-    profile = _profile(driver["id"])
-    assert profile.taxi_pause_reason == quality.PAUSE_REASON_REVIEW
-    assert profile.taxi_paused_until == new_until
+    assert _pause(driver["id"]) == (quality.PAUSE_REASON_REVIEW, new_until)
     expected = ["Жалоба не подтвердилась"] if decision == "reject" else []
     assert [title for uid, title in pushes if uid == driver["id"]] == expected
 
@@ -844,13 +861,13 @@ def test_ordinary_decision_can_retry_after_ladder_failure(client, user_factory, 
 
     with Session(engine) as session:
         assert session.get(Report, report_id).status == "new"
-    assert _profile(driver["id"]).taxi_paused_until is None
+    assert _pause(driver["id"]) == (None, None)
     assert pushes == []
 
     assert _resolve(client, admin, report_id).status_code == 200
     with Session(engine) as session:
         assert session.get(Report, report_id).status == "resolved"
-    assert _profile(driver["id"]).taxi_pause_reason == quality.PAUSE_REASON_REPORTS
+    assert _pause(driver["id"])[0] == quality.PAUSE_REASON_REPORTS
     assert pushes.count((driver["id"], "Такси на паузе")) == 1
 
 
@@ -886,7 +903,7 @@ def test_unpaid_decision_runs_commission_step_before_pause_notice(client, user_f
         _resolve(client, admin, report_id)
 
     assert processed_orders == [order_id]
-    assert _profile(target["id"]).taxi_pause_reason == quality.PAUSE_REASON_REPORTS
+    assert _pause(target["id"])[0] == quality.PAUSE_REASON_REPORTS
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires concurrent PostgreSQL transactions")
@@ -955,9 +972,9 @@ def test_mixed_report_decisions_preserve_the_ladder_threshold(
         assert severe.result(timeout=8).status_code == 200
         assert ordinary.result(timeout=8).status_code == 200
 
-    profile = _profile(driver_id)
-    assert profile.taxi_pause_reason == quality.PAUSE_REASON_REPORTS
-    assert profile.taxi_paused_until > now
+    reason, until = _pause(driver_id, now)
+    assert reason == quality.PAUSE_REASON_REPORTS
+    assert until > now
     assert waited
     assert pushes.count((driver_id, "Такси на паузе")) == 1
 
@@ -968,10 +985,9 @@ def test_severe_reject_releases_review_pause(client, user_factory, pushes, admin
     admin = user_factory("SevRejAdmin", role=UserRole.admin)
     oid = _done_order(d["id"], pax["id"])
     rid = _report(client, pax, category="kicked_out", order_id=oid).json()["id"]
-    assert _profile(d["id"]).taxi_pause_reason == "review"
+    assert _pause(d["id"])[0] == quality.PAUSE_REASON_REVIEW
     assert client.post(f"/admin/reports/{rid}/reject", headers=admin["auth"], json={}).status_code == 200
-    prof = _profile(d["id"])
-    assert prof.taxi_paused_until is None               # отклонили → не наказываем
+    assert _pause(d["id"]) == (None, None)  # Отклонили → не наказываем.
     with Session(engine) as s:
         assert s.get(Report, rid).status == "rejected"
 
@@ -991,14 +1007,156 @@ def test_admin_quality_pause_unpause_and_rights(client, user_factory):
     # Админ: пауза → продление → снятие. На пассажира (без профиля водителя) — 404.
     r = client.post(f"/admin/quality/{d['id']}/pause", headers=admin["auth"], json={"hours": 48})
     assert r.status_code == 200 and r.json()["reason"] == "admin"
-    assert _profile(d["id"]).taxi_paused_until is not None
+    assert _pause(d["id"])[0] == quality.PAUSE_REASON_ADMIN
     assert client.post(f"/admin/quality/{d['id']}/unpause", headers=admin["auth"]).status_code == 200
-    assert _profile(d["id"]).taxi_paused_until is None
+    assert _pause(d["id"]) == (None, None)
     assert client.post(f"/admin/quality/{mortal['id']}/pause", headers=admin["auth"],
                        json={"hours": 5}).status_code == 404
     # Разбор несуществующей жалобы — 404.
     assert client.post("/admin/reports/9999999/resolve", headers=admin["auth"],
                        json={"resolution": "x"}).status_code == 404
+
+
+@pytest.mark.parametrize("legacy_reason", [None, "unclassified"])
+def test_unknown_legacy_pause_keeps_its_saved_deadline(client, user_factory, legacy_reason, pushes):
+    driver = user_factory("Legacy Paused Driver", role=UserRole.driver)
+    admin = user_factory("Pause Operator", role=UserRole.admin)
+    _ensure_profile(driver["id"])
+    end = utcnow().replace(microsecond=0) + timedelta(hours=12)
+    with Session(engine) as session:
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver["id"])).one()
+        profile.taxi_paused_until = end
+        profile.taxi_pause_reason = legacy_reason
+        session.commit()
+    assert client.post(f"/admin/quality/{driver['id']}/pause", headers=admin["auth"], json={"hours": 24}).status_code == 200
+    pushes.clear()
+    result = client.post(f"/admin/quality/{driver['id']}/unpause", headers=admin["auth"])
+    assert result.status_code == 200
+    assert result.json() == {"ok": True, "taxi_paused_until": end.isoformat(), "reason": quality.PAUSE_REASON_LEGACY}
+    assert _pause(driver["id"], end) == (None, None)
+    assert not pushes
+
+
+def test_admin_removes_only_manual_pause_and_never_announces_false_availability(client, user_factory, pushes):
+    driver = user_factory("Mixed Pauses Driver", role=UserRole.driver)
+    admin = user_factory("Pause Operator", role=UserRole.admin)
+    _ensure_profile(driver["id"])
+    now = utcnow().replace(microsecond=0)
+    review_end = now + timedelta(hours=18)
+    with Session(engine) as session:
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver["id"])).one()
+        profile.taxi_paused_until = now + timedelta(hours=36)
+        profile.taxi_pause_reason = quality.PAUSE_REASON_ADMIN
+        session.commit()
+        quality.pause_taxi(session, driver["id"], 18, quality.PAUSE_REASON_REVIEW, now)
+    pushes.clear()
+
+    for _ in range(2):
+        result = client.post(f"/admin/quality/{driver['id']}/unpause", headers=admin["auth"])
+        assert result.status_code == 200
+        assert result.json() == {"ok": True, "taxi_paused_until": review_end.isoformat(),
+                                 "reason": quality.PAUSE_REASON_REVIEW}
+    assert _profile(driver["id"]).taxi_paused_until is None
+    assert _deadline(driver["id"], quality.PAUSE_REASON_REVIEW) == review_end
+    with Session(engine) as session:
+        assert quality.under_severe_review(session, driver["id"], now)
+    assert not pushes
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row-lock observation")
+def test_unpause_waits_for_independent_severe_review(client, user_factory, pushes):
+    driver = user_factory("Driver with a concurrent review", role=UserRole.driver)
+    admin = user_factory("Pause Operator", role=UserRole.admin)
+    _ensure_profile(driver["id"])
+    now = utcnow().replace(microsecond=0)
+    review_end = now + timedelta(hours=18)
+    with Session(engine) as seed:
+        quality.pause_taxi(seed, driver["id"], 36, quality.PAUSE_REASON_ADMIN, now)
+    pushes.clear()
+    waiting = Queue()
+
+    def observe_wait(conn, _cursor, statement, *_args):
+        sql = statement.lower()
+        if "from driverprofile" in sql and sql.rstrip().endswith("for update") and waiting.empty():
+            waiting.put(conn.exec_driver_sql("SELECT pg_backend_pid()").scalar_one())
+
+    def remove_manual():
+        return client.post(f"/admin/quality/{driver['id']}/unpause", headers=admin["auth"])
+
+    with ThreadPoolExecutor(max_workers=1) as pool, Session(engine) as writer:
+        writer_pid = writer.execute(text("SELECT pg_backend_pid()")).scalar_one()
+        _, applied = quality._extend_taxi_pause(
+            writer, driver["id"], 18, quality.PAUSE_REASON_REVIEW, now, defer_commit=True,
+        )
+        assert applied == quality.PAUSE_REASON_REVIEW
+        event.listen(engine, "before_cursor_execute", observe_wait)
+        try:
+            action = pool.submit(remove_manual)
+            waiter_pid = waiting.get(timeout=5)
+            deadline = monotonic() + 5
+            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as observer:
+                while monotonic() < deadline:
+                    blockers = observer.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": waiter_pid}).scalar_one()
+                    if writer_pid in blockers:
+                        break
+                    sleep(0.02)
+                else:
+                    pytest.fail("Manual unpause did not wait for the driver profile lock")
+        finally:
+            writer.commit()
+            event.remove(engine, "before_cursor_execute", observe_wait)
+        result = action.result(timeout=8)
+    assert result.status_code == 200
+    assert result.json() == {"ok": True, "taxi_paused_until": review_end.isoformat(),
+                             "reason": quality.PAUSE_REASON_REVIEW}
+    assert _deadline(driver["id"], quality.PAUSE_REASON_ADMIN) is None
+    assert _deadline(driver["id"], quality.PAUSE_REASON_REVIEW) == review_end
+    assert not pushes
+
+
+@pytest.mark.parametrize("interleaving", ["assign_review", "clear_admin", "extend_admin"])
+def test_taxi_pause_notification_discards_transition_superseded_before_record(
+        user_factory, monkeypatch, interleaving):
+    driver_id = user_factory("Synthetic out-of-order pause notification", role=UserRole.driver)["id"]
+    _ensure_profile(driver_id)
+    now = utcnow().replace(microsecond=0)
+    original_publish = quality.push_notification
+    verdicts = []
+    delivered = []
+
+    def before_record(session, user_id, *args, **kwargs):
+        record_if = kwargs.pop("record_if")
+        with Session(engine) as intervening:
+            if interleaving == "assign_review":
+                quality._extend_taxi_pause(intervening, user_id, 12, quality.PAUSE_REASON_REVIEW, now)
+            elif interleaving == "extend_admin":
+                quality._extend_taxi_pause(intervening, user_id, 48, quality.PAUSE_REASON_ADMIN, now)
+            else:
+                quality._lock_review_profile(intervening, user_id)
+                profile = quality._profile(intervening, user_id)
+                quality._remove_taxi_pause(intervening, profile, quality.PAUSE_REASON_ADMIN, now)
+                intervening.commit()
+
+        def record_if_current(recording):
+            valid = record_if(recording)
+            verdicts.append(valid)
+            return valid
+
+        original_publish(session, user_id, *args, record_if=record_if_current, **kwargs)
+
+    monkeypatch.setattr(quality, "push_notification", before_record)
+    monkeypatch.setattr(services, "_send_notification_push", lambda *args, **kwargs: delivered.append(args))
+    with Session(engine) as action:
+        if interleaving == "assign_review":
+            quality._extend_taxi_pause(action, driver_id, 24, quality.PAUSE_REASON_ADMIN, now)
+            quality.unpause_taxi(action, driver_id)
+        else:
+            quality.pause_taxi(action, driver_id, hours=24, now=now)
+
+    with Session(engine) as s:
+        assert s.exec(select(Notification).where(Notification.user_id == driver_id)).all() == []
+    assert verdicts == [False]
+    assert delivered == []
 
 
 # ============================ 5. Пассажирские страйки за жалобы ============================

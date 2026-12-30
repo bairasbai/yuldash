@@ -222,12 +222,12 @@ export function rejectReport(reportId: number, resolution?: string): Promise<Adm
 export function qualityPause(
   userId: number,
   hours: number
-): Promise<{ ok: boolean; taxi_paused_until: string; reason: string }> {
+): Promise<{ ok: boolean; taxi_paused_until: string | null; reason: string | null }> {
   return apiPost(`/admin/quality/${userId}/pause`, { hours });
 }
 
 /** POST /admin/quality/{id}/unpause — снять паузу такси. */
-export function qualityUnpause(userId: number): Promise<{ ok: boolean }> {
+export function qualityUnpause(userId: number): Promise<{ ok: boolean; taxi_paused_until: string | null }> {
   return apiPost(`/admin/quality/${userId}/unpause`);
 }
 

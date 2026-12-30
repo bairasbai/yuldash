@@ -10,7 +10,7 @@ from sqlalchemy import engine_from_config, pool, inspect
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlmodel import SQLModel  # noqa: E402
-from app import models  # noqa: E402,F401  — импорт ради регистрации всех таблиц в metadata
+from app import models, taxi_quality_pause_models  # noqa: E402,F401  — импорт ради регистрации всех таблиц в metadata
 from app.config import settings  # noqa: E402
 
 config = context.config

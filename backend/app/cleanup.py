@@ -75,6 +75,7 @@ FAMILY_SMS_DAYS = 30
 # Строки снимка живут вместе с рейсом и соответствующей бронью. Действия FK
 # применяются и при ночной чистке, и при удалении аккаунта.
 CLEANED_BY_CASCADE = {
+    "taxiqualitypause": {"profile_id": "driverprofile.id"},
     "routewatchoneshot": {"watch_id": "routewatch.id"},
     "ridecodriverinvitation": {"ride_id": "ride.id"},  # приглашение живёт до очистки рейса
     "detourcapreceipt": {"booking_id": "booking.id"},
