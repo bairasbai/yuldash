@@ -30,6 +30,7 @@ from sqlmodel import Session, select
 from app.db import engine
 from app.models import (Booking, BookingStatus, DriverProfile, InstantOrder, InstantOrderStatus,
                         SafetyProfile, UserRole)
+from app.quality import taxi_pause_until
 from app.safety_logic import trip_really_happened
 from app.timeutil import utcnow
 
@@ -48,8 +49,7 @@ def _водитель_с_профилем(user_factory, имя: str):
 
 def _пауза_такси(uid: int):
     with Session(engine) as s:
-        p = s.exec(select(DriverProfile).where(DriverProfile.user_id == uid)).first()
-        return p.taxi_paused_until if p else None
+        return taxi_pause_until(s, uid)
 
 
 def test_посторонний_не_снимет_водителя_с_линии(client, user_factory):

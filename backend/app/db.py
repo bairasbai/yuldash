@@ -110,7 +110,7 @@ def _migrate_sqlite_add_columns() -> None:
 
 def init_db() -> None:
     # импорт моделей регистрирует таблицы в metadata
-    from . import models  # noqa: F401
+    from . import models, taxi_quality_pause_models  # noqa: F401
     # checkfirst НЕ потокобезопасен: при нескольких воркерах gunicorn два процесса
     # одновременно видят «таблицы нет» и делают CREATE → второй падает DuplicateTable.
     # Глотаем эту гонку (таблицу создал другой воркер) — идемпотентно.

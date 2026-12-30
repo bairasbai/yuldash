@@ -75,6 +75,7 @@ FAMILY_SMS_DAYS = 30
 # Строки снимка живут вместе с рейсом и соответствующей бронью. Действия FK
 # применяются и при ночной чистке, и при удалении аккаунта.
 CLEANED_BY_CASCADE = {
+    "taxiqualitypause": {"profile_id": "driverprofile.id"},
     "routewatchoneshot": {"watch_id": "routewatch.id"},
     "ridecodriverinvitation": {"ride_id": "ride.id"},  # приглашение живёт до очистки рейса
     "detourcapreceipt": {"booking_id": "booking.id"},
@@ -861,54 +862,80 @@ def _close_stale_onboard(order_ids, cutoff, now):
     return finished
 
 
+def _close_stale_without_trip(cutoff):
+    """Закрыть несостоявшийся заказ и вернуть скидку в одной транзакции."""
+    from sqlalchemy import update
+    from sqlmodel import Session, select
+
+    from . import promo_ride
+    from .models import InstantOrder, InstantOrderStatus as S
+
+    missed_pickup = InstantOrder.status.in_((S.accepted, S.arriving)) & (InstantOrder.created_at < cutoff)
+    missed_schedule = (InstantOrder.status == S.scheduled) & (InstantOrder.scheduled_at < cutoff)
+    with Session(engine) as session:
+        candidates = session.exec(
+            select(InstantOrder.id, InstantOrder.passenger_id, InstantOrder.status)
+            .where(missed_pickup | missed_schedule)
+            .order_by(InstantOrder.id)
+        ).all()
+
+    closed = 0
+    cancelled = []
+    for order_id, passenger_id, original_status in candidates:
+        scheduled = original_status == S.scheduled
+        eligible = (
+            InstantOrder.id == order_id,
+            InstantOrder.passenger_id == passenger_id,
+            InstantOrder.status == original_status,
+            missed_schedule if scheduled else missed_pickup,
+        )
+        try:
+            with Session(engine) as session:
+                # Тот же порядок блокировок, что у воркера и ручной отмены.
+                redemption = promo_ride.lock_for_order_change(session, passenger_id)
+                order = session.exec(select(InstantOrder).where(*eligible).with_for_update()).first()
+                if order is None:
+                    continue
+                updated = session.execute(update(InstantOrder).where(*eligible).values(
+                    status=S.expired if scheduled else S.cancelled,
+                ))
+                if updated.rowcount != 1:
+                    continue
+
+                # Сохранённое ожидание ещё может вернуть истёкший предзаказ в поиск.
+                can_return_discount = not scheduled or order.wait_until is None
+                has_discount = (order.promo_discount_kop or 0) > 0 or (
+                    redemption is not None and redemption.used_order_id == order_id
+                )
+                if can_return_discount and has_discount and not promo_ride.release_locked(session, order):
+                    raise RuntimeError("Возврат скидки не подтверждён")
+                recipients = (order_id, order.driver_id, passenger_id)
+                session.commit()
+            closed += 1
+            if not scheduled:
+                cancelled.append(recipients)
+        except Exception as exc:  # noqa: BLE001 — остальные заказы обрабатываем своим проходом
+            print(f"  автозакрытие заказа {order_id}: {type(exc).__name__}, повторим в следующий проход")
+    return closed, cancelled
+
+
 def close_stale_orders(now=None) -> int:
     """Закрыть такси-заказы, зависшие в активном состоянии. Возвращает, сколько закрыто."""
     now = now or utcnow()
     cut = now - timedelta(hours=settings.taxi_stale_hours)
-    closed = 0
-    with engine.begin() as conn:
-        # Водителю важнее всех: пока заказ висел, он не мог взять ни одного нового.
-        # Списки разные, потому что и правда разная: несостоявшийся заказ и состоявшаяся
-        # поездка с комиссией — это два разных письма человеку.
-        #
-        # Пассажира тоже уведомляем (аудит 2026-08-08, волна 19). Ровно та беда, что описана
-        # в шапке этой функции — «у пассажира в приложении оставалось "вы едете"» — чинилась
-        # только со стороны водителя: он получал письмо, пассажир не получал ничего.
-        cancel_victims = [(r[0], r[1]) for r in conn.execute(text(
-            "SELECT id, driver_id FROM instantorder "
-            "WHERE status IN ('accepted', 'arriving') AND created_at < :cut"
-        ), {"cut": cut}).all()]
-        cancel_pax = [(r[0], r[1]) for r in conn.execute(text(
-            "SELECT id, passenger_id FROM instantorder "
-            "WHERE status IN ('accepted', 'arriving') AND created_at < :cut"
-        ), {"cut": cut}).all()]
+    with engine.connect() as conn:
         stale_onboard_ids = conn.execute(text(
             "SELECT id FROM instantorder "
             "WHERE status = 'onboard' AND created_at < :cut"
         ), {"cut": cut}).scalars().all()
-        closed += conn.execute(text(
-            "UPDATE instantorder SET status = 'cancelled' "
-            "WHERE status IN ('accepted', 'arriving') AND created_at < :cut"
-        ), {"cut": cut}).rowcount or 0
-        stale_scheduled = [r[0] for r in conn.execute(text(
-            "SELECT id FROM instantorder "
-            "WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at < :cut"
-        ), {"cut": cut}).all()]
-        closed += conn.execute(text(
-            "UPDATE instantorder SET status = 'expired' "
-            "WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at < :cut"
-        ), {"cut": cut}).rowcount or 0
+
+    closed, cancelled = _close_stale_without_trip(cut)
     finished = _close_stale_onboard(stale_onboard_ids, cut, now)
-    closed += len(finished)
-    # Поездки не было → промокод возвращаем человеку (обещание в шапке `promo_ride`).
-    # Закрытые как «done» сюда НЕ попадают: там поездка состоялась и скидка отработала.
-    from . import promo_ride
-    promo_ride.release_ids([oid for oid, _ in cancel_victims] + stale_scheduled)
-    _notify_closed("order", cancel_victims)
+    _notify_closed("order", [(order_id, driver_id) for order_id, driver_id, _ in cancelled])
     _notify_closed("order_done", [(order_id, driver_id) for order_id, driver_id, _ in finished])
-    _notify_closed("order_pax", cancel_pax)
+    _notify_closed("order_pax", [(order_id, passenger_id) for order_id, _, passenger_id in cancelled])
     _notify_closed("order_done_pax", [(order_id, passenger_id) for order_id, _, passenger_id in finished])
-    return closed
+    return closed + len(finished)
 
 
 # ------------------------------ протухшее «Я оплатил» ------------------------------

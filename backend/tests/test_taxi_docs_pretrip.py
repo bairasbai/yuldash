@@ -11,6 +11,7 @@
 from datetime import date, timedelta
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import Session, select
 
 from app import doc_check, pretrip
@@ -234,6 +235,63 @@ def test_remind_missing_only_for_drivers_without_any_date(client, user_factory):
         touched = doc_check.remind_missing(s)
     assert _app_of(empty["id"]).id in touched
     assert _app_of(filled["id"]).id not in touched
+
+
+def test_remind_missing_dry_run_only_loads_eligible_ids(user_factory, monkeypatch):
+    now = utcnow()
+    cutoff = now - timedelta(days=settings.docs_remind_missing_days)
+    monkeypatch.setattr(doc_check, "utcnow", lambda: now)
+    boundary = user_factory("Ровно в срок", role=UserRole.driver)
+    recent = user_factory("Ещё рано", role=UserRole.driver)
+    _set_dates(boundary["id"], docs_warned_at=cutoff)
+    _set_dates(recent["id"], docs_warned_at=cutoff + timedelta(seconds=1))
+
+    excluded = {_app_of(recent["id"]).id}
+    for field in ("osago_until", "permit_until", "inspection_until", "osgop_until"):
+        driver = user_factory(field, role=UserRole.driver)
+        _set_dates(driver["id"], **{field: _today() + timedelta(days=200)})
+        excluded.add(_app_of(driver["id"]).id)
+    loaded = []
+    with Session(engine) as session:
+        def record_load(app, context):
+            if context.session is session:
+                loaded.append(app.id)
+
+        event.listen(TaxiApplication, "load", record_load)
+        try:
+            touched = doc_check.remind_missing(session, dry_run=True)
+        finally:
+            event.remove(TaxiApplication, "load", record_load)
+
+    assert _app_of(boundary["id"]).id in touched
+    assert not excluded.intersection(touched)
+    assert loaded == []
+    assert _app_of(boundary["id"]).docs_warned_at == cutoff
+
+
+def test_remind_missing_rechecks_dates_and_commits_before_push(user_factory, monkeypatch):
+    now = utcnow()
+    monkeypatch.setattr(doc_check, "utcnow", lambda: now)
+    first = user_factory("Таксист А", role=UserRole.driver)["id"]
+    second = user_factory("Таксист Б", role=UserRole.driver)["id"]
+    other_driver = {first: second, second: first}
+    app_ids = {_app_of(first).id, _app_of(second).id}
+    sent = []
+
+    def push(_session, user_id, *_text):
+        if user_id in other_driver:
+            assert _app_of(user_id).docs_warned_at == now
+            sent.append(user_id)
+            _set_dates(other_driver[user_id], osgop_until=_today() + timedelta(days=200))
+
+    monkeypatch.setattr(doc_check, "_push", push)
+    with Session(engine) as session:
+        touched = doc_check.remind_missing(session)
+        assert not app_ids.intersection(doc_check.remind_missing(session))
+
+    assert len(sent) == 1
+    assert app_ids.intersection(touched) == {_app_of(sent[0]).id}
+    assert _app_of(other_driver[sent[0]]).docs_warned_at is None
 
 
 def test_missing_dates_never_suspend_access(client, user_factory):

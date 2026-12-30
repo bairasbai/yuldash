@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from ..antifraud import moderate_open_text
+from ..chat_receipts import lock_receipt_pair
 from ..config import settings as app_settings
 from ..db import get_session
 from ..errors import herr
@@ -23,6 +24,7 @@ from ..models import (DriverProfile, InstantOrder, InstantOrderStatus as S, Offe
                       Rating, Settlement, TaxiApplication, User)
 from ..safety_logic import account_paused, ensure_active
 from ..security import current_user, require_telegram_admin
+from ..services import is_blocked
 from ..timeutil import utcnow
 from .referral import reward_driver_referral
 from .. import car_class
@@ -525,6 +527,8 @@ def _create_now(body: OrderIn, user: User, session: Session, key: str | None = N
             return isv.order_payload(session, prior, user)
         attempt = taxi_attempts.read(session, user.id, key)
     if isinstance(body, PricedAttemptIn):
+        # Keep the promo lock before any update of the previous waiting order.
+        promo_ride.lock_for_order_change(session, user.id)
         taxi_consent.check_estimate(session, user.id, est, body.max_price_kop)
     # «Заказать заново» из очереди «подожду машину». Заказ в очереди лежит в статусе `expired`
     # с живым `wait_until` — воркер по нему продолжает искать, но в список активных ниже он
@@ -765,6 +769,7 @@ def approve_fare(order_id: int, body: FareConsentIn, user: User = Depends(curren
         InstantOrder.id == order_id, InstantOrder.passenger_id == user.id, InstantOrder.status == S.scheduled,
     )).first() is not None:
         isv.lock_search_passenger(session, user.id)
+    promo_ride.lock_for_order_change(session, user.id)
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
@@ -826,6 +831,8 @@ def driver_assignment(response: Response, user: User = Depends(current_user),
 
 
 def _offer_matches(session: Session, order: InstantOrder, user: User, *, lock: bool = False) -> bool:
+    if is_blocked(session, order.passenger_id, user.id):
+        return False
     stmt = select(DriverProfile).where(DriverProfile.user_id == user.id)
     if lock:
         stmt = stmt.with_for_update()
@@ -928,8 +935,17 @@ def add_alternative(order_id: int, body: AlternativeIn, user: User = Depends(cur
 @router.post("/instant/orders/{order_id}/accept")
 def accept(order_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Водитель принимает оффер. Гонка двух accept → второму 409 (row-lock + условный UPDATE)."""
-    # Пока ждали заказ, допуск мог быть отозван. Сначала заказ, затем
-    # водитель, затем проверка — все блокировки живут до записи назначения.
+    driver_id = user.id
+    # Блокировка пары должна упорядочиваться с принятием. На SQLite замок открывает
+    # транзакцию записи, поэтому проверяем заново тот заказ, который реально принимаем.
+    offer_passenger_id = session.exec(select(InstantOrder.passenger_id).where(
+        InstantOrder.id == order_id,
+        InstantOrder.status == S.offered,
+        InstantOrder.current_offer_driver_id == driver_id,
+    )).first()
+    if offer_passenger_id is not None:
+        lock_receipt_pair(session, offer_passenger_id, driver_id)
+    # После замка пары сохраняем порядок: заказ, водитель, заявка, профиль.
     existing = session.exec(select(InstantOrder).where(InstantOrder.id == order_id)
                             .with_for_update().execution_options(populate_existing=True)).first()
     if not existing:
@@ -941,15 +957,15 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
     # Лочим ВОДИТЕЛЯ: блокировки разных заказов друг другу не мешают. NO KEY UPDATE
     # сериализует принятия, не мешая внешним ключам ссылаться на пользователя.
     # transition сохраняет назначение до отправки уведомлений и освобождает этот lock.
-    driver = session.exec(select(User).where(User.id == user.id).with_for_update(key_share=True)
+    driver = session.exec(select(User).where(User.id == driver_id).with_for_update(key_share=True)
                           .execution_options(populate_existing=True)).one()
-    session.exec(select(TaxiApplication).where(TaxiApplication.user_id == user.id)
+    session.exec(select(TaxiApplication).where(TaxiApplication.user_id == driver_id)
                  .with_for_update().execution_options(populate_existing=True)).first()
     # Пересчёт истёкшей паузы делает commit. Внутри назначения достаточно прочитать её срок.
-    _guard_taxi_driver(session, user.id, existing.from_lat, existing.from_lng, refresh_standing=False)
+    _guard_taxi_driver(session, driver_id, existing.from_lat, existing.from_lng, refresh_standing=False)
     other_active = session.exec(
         select(InstantOrder.id).where(
-            InstantOrder.driver_id == user.id,
+            InstantOrder.driver_id == driver_id,
             InstantOrder.status.in_([S.accepted, S.arriving, S.onboard]),
             InstantOrder.id != order_id,
         )
@@ -958,13 +974,16 @@ def accept(order_id: int, user: User = Depends(current_user), session: Session =
         raise herr(409, "У тебя уже есть активная поездка — заверши её сначала", "Һинең актив сәфәрең бар — башта уны тамамла")
     # Пауза за брошенные заказы (разбор №2): офферы такому водителю не шлём, но заказ может
     # прийти и другим путём (ссылка, повторный тап по старому уведомлению) — закрываем и здесь.
-    if isv.driver_pause_until(session, user.id) is not None:
+    if isv.driver_pause_until(session, driver_id) is not None:
         raise herr(403, *isv.driver_pause_message())
-    if (existing.status == S.offered and existing.current_offer_driver_id == user.id
-            and not _offer_matches(session, existing, driver, lock=True)):
+    if existing.status != S.offered:
+        raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
+    if existing.current_offer_driver_id != driver_id:
+        raise herr(403, "Заказ предложен другому водителю", "Заказ башҡа водителгә тәҡдим ителгән")
+    if existing.passenger_id != offer_passenger_id or not _offer_matches(session, existing, driver, lock=True):
         raise herr(409, "Условия заказа больше не подходят. Дождись следующего предложения.",
                    "Заказ шарттары башҡа тура килмәй. Киләһе тәҡдимде көт.")
-    order = isv.transition(session, order_id, isv.Actor.driver, S.accepted, user.id, idempotent=False)
+    order = isv.transition(session, order_id, isv.Actor.driver, S.accepted, driver_id, idempotent=False)
     return isv.order_payload(session, order, user)
 
 
