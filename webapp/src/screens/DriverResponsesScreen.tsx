@@ -27,7 +27,7 @@ import {
 import { LoadingList } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconBolt, IconCheck, IconRequest, IconTrash } from "../components/Icons";
-import { priceLabel } from "../utils/format";
+import { parseWholeRubles, priceLabel } from "../utils/format";
 import BargainTrail from "../components/BargainTrail";
 import { ResponseRestraintPromise } from "../components/RequestChildRestraint";
 import ResponseRouteNote from "../components/ResponseRouteNote";
@@ -52,6 +52,8 @@ export default function DriverResponsesScreen() {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [counterFor, setCounterFor] = useState<number | null>(null);
   const [price, setPrice] = useState("");
+  const proposedPrice = parseWholeRubles(price, 100_000);
+  const invalidPrice = proposedPrice === null || proposedPrice === 0;
   const [err, setErr] = useState<ActionError | null>(null);
   const [travelerOffer, setTravelerOffer] = useState<{ responseId: number; version: string; price: number } | null>(null);
 
@@ -148,14 +150,13 @@ export default function DriverResponsesScreen() {
   }
 
   async function sendCounter(r: ResponseItem) {
-    const value = Number(price);
-    if (!Number.isFinite(value) || value <= 0 || !current() || inFlight.current) return;
+    if (invalidPrice || !current() || inFlight.current) return;
     inFlight.current = true;
     const ac = new AbortController(); acting.current = ac;
     setBusyId(r.id);
     setErr(null);
     try {
-      await counterOffer(r.id, Math.round(value), "", ac.signal);
+      await counterOffer(r.id, proposedPrice, "", ac.signal);
       if (!current() || ac.signal.aborted) return;
       setCounterFor(null);
       setPrice("");
@@ -348,9 +349,9 @@ export default function DriverResponsesScreen() {
                         <span className="field__label">{appText("Твоя цена, ₽", "Һинең хаҡ, һ")}</span>
                         <input
                           className="field__input"
-                          type="number"
+                          type="text"
                           inputMode="numeric"
-                          min={0}
+                          aria-invalid={price !== "" && invalidPrice}
                           value={price}
                           onChange={(e) => setPrice(e.target.value)}
                           placeholder={String(onTable)}
@@ -361,7 +362,7 @@ export default function DriverResponsesScreen() {
                           type="button"
                           className="btn-primary"
                           onClick={() => sendCounter(r)}
-                          disabled={busyId !== null || !price}
+                          disabled={busyId !== null || invalidPrice}
                         >
                           {busyId === r.id
                             ? appText("Отправляем…", "Ебәрәбеҙ…")

@@ -416,7 +416,7 @@ for (const lang of ["ru", "ba"]) {
     export const isResponseBookingId=v=>Number.isInteger(v)&&v>0&&v<=2147483647; export const fetchRequestResponses=()=>{const h=globalThis.__requestRoute;h.responseLoads=(h.responseLoads??0)+1;return h.responseRead?.()??Promise.resolve(h.responses)};
     export const fetchMatchRides=()=>Promise.resolve({items:[],partial:false}),parseBargainHistory=raw=>globalThis.__requestRoute.parseHistory(raw);
     export const acceptResponse=()=>{globalThis.__requestRoute.responseActions.push('accept');return globalThis.__requestRoute.acceptResult?.()??Promise.resolve({booking_id:88})};
-    export const counterOffer=()=>{globalThis.__requestRoute.responseActions.push('counter');return globalThis.__requestRoute.counter()};
+    export const counterOffer=(id,price)=>{globalThis.__requestRoute.responseActions.push('counter');return globalThis.__requestRoute.counter(id,price)};
     export const declineResponse=()=>{const h=globalThis.__requestRoute;h.responseActions.push('decline');return h.decline ? h.decline() : Promise.resolve({ok:true})};`;
   const Responses = await bundleComponent("src/screens/RequestResponsesScreen.tsx", { mocks: { ...mocks(lang), "/api/requests": responsesApi } });
   h.parseHistory = await bundleComponent("src/api/requests.ts", { exportName: "parseBargainHistory",
@@ -602,6 +602,34 @@ for (const lang of ["ru", "ba"]) {
       assertNoResponseActions(s.tree);
       assert.deepEqual(h.responseActions, ["counter"]);
     } finally { s.unmount(); h.counter = undefined; }
+  });
+
+  await t.test(lang + ": пассажир отправляет целую встречную цену без округления", async () => {
+    h.generation = "a"; h.responseActions = []; h.responses = [offer];
+    const submitted = [];
+    h.counter = (id, price) => { submitted.push([id, price]); return Promise.resolve({ok: true}); };
+    const page = mount(Responses);
+    try {
+      await page.settle();
+      const propose = () => button(page.tree, lang === "ru" ? "Предложить" : "Тәҡдим итеү");
+      const input = () => all(page.tree).find(node => node.type === "input");
+      button(page.tree, lang === "ru" ? "Своя цена" : "Үҙ хаҡым").props.onClick();
+      await page.settle();
+      for (const value of ["120.5", "", "0", "120,5", "-120", "1e2", "100001"]) {
+        input().props.onChange({target: {value}});
+        await page.settle();
+        assert.equal(input().props.value, value);
+        assert.equal(propose().props.disabled, true, value);
+        await propose().props.onClick();
+      }
+      assert.deepEqual(submitted, []);
+      input().props.onChange({target: {value: "1"}});
+      await page.settle();
+      assert.equal(propose().props.disabled, false);
+      await propose().props.onClick();
+      await page.settle();
+      assert.deepEqual(submitted, [[offer.id, 1]]);
+    } finally { page.unmount(); h.counter = undefined; }
   });
 }
 

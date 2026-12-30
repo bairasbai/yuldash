@@ -1,5 +1,7 @@
 package com.yuldash.app
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -41,6 +43,16 @@ class RequestResponsesGuardTest {
         assertTrue(screen.contains("appText(\"Отказаться\", \"Баш тартыу\")"))
         assertTrue(screen.contains("appText(\"Своя цена\", \"Үҙ хаҡым\")"))
         assertTrue(screen.contains("appText(\"Поехать с ним\", \"Уның менән барырға\")"))
+    }
+
+    @Test
+    fun counterPriceNeverChangesTypedAmount() {
+        for (invalid in listOf("", "120.5", "120,5", "-120", "+120", "1e2", "1 20", "100001", "1000000")) {
+            assertNull(invalid, parseBargainPrice(invalid))
+        }
+        assertEquals(0, parseBargainPrice("0"))
+        assertEquals(120, parseBargainPrice("120"))
+        assertEquals(100_000, parseBargainPrice("100000"))
     }
 
     @Test

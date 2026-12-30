@@ -29,7 +29,7 @@ import ResponseRouteNote from "../components/ResponseRouteNote";
 import { LoadingList, ErrorState } from "../components/States";
 import { SubHeader } from "./ConsentsScreen";
 import { IconStar, IconCheck, IconClock, IconPencil, IconBolt } from "../components/Icons";
-import { priceLabel } from "../utils/format";
+import { parseWholeRubles, priceLabel } from "../utils/format";
 import { track } from "../analytics";
 import PartialFeedNotice from "../components/PartialFeedNotice";
 import RequestTravelerForm from "../components/RequestTravelerForm";
@@ -63,6 +63,8 @@ export default function RequestResponsesScreen() {
   // Торг: у какого отклика открыт ввод своей цены и что набрано.
   const [counterFor, setCounterFor] = useState<number | null>(null);
   const [counterPrice, setCounterPrice] = useState("");
+  const proposedPrice = parseWholeRubles(counterPrice, 100_000);
+  const invalidPrice = proposedPrice === null || proposedPrice === 0;
   const [bargaining, setBargaining] = useState(false);
   const [declining, setDeclining] = useState(false);
   const busy = accepting !== null || bargaining || declining;
@@ -165,15 +167,14 @@ export default function RequestResponsesScreen() {
 
   /** Встречная цена пассажира: «а за 400 поедешь?». Ходят по очереди — сервер решает, чей ход. */
   async function sendCounter(r: ResponseItem) {
-    const value = Number(counterPrice);
-    if (!Number.isFinite(value) || value <= 0 || !current() || actionBusy.current) return;
+    if (invalidPrice || !current() || actionBusy.current) return;
     actionBusy.current = true;
     unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
     setBargaining(true);
     setError(null);
     try {
-      await counterOffer(r.id, Math.round(value), "", ac.signal);
+      await counterOffer(r.id, proposedPrice, "", ac.signal);
       if (!current() || ac.signal.aborted) return;
       setCounterFor(null);
       setCounterPrice("");
@@ -320,9 +321,9 @@ export default function RequestResponsesScreen() {
                         <span className="field__label">{appText("Твоя цена, ₽", "Һинең хаҡ, һ")}</span>
                         <input
                           className="field__input"
-                          type="number"
+                          type="text"
                           inputMode="numeric"
-                          min={0}
+                          aria-invalid={counterPrice !== "" && invalidPrice}
                           value={counterPrice}
                           onChange={(e) => setCounterPrice(e.target.value)}
                           placeholder={String(r.current_price || r.price)}
@@ -333,7 +334,7 @@ export default function RequestResponsesScreen() {
                           type="button"
                           className="btn-primary"
                           onClick={() => sendCounter(r)}
-                          disabled={busy || !counterPrice}
+                          disabled={busy || invalidPrice}
                         >
                           {bargaining
                             ? appText("Отправляем…", "Ебәрәбеҙ…")

@@ -79,6 +79,12 @@ import com.yuldash.app.data.ResponseDto
 /** Потолок цены — тот же, что на сервере: торг не обходит общий лимит. */
 private const val BARGAIN_PRICE_CAP = 100_000
 
+internal fun parseBargainPrice(input: String): Int? {
+    val digits = input.trim()
+    if (digits.any { it !in '0'..'9' }) return null
+    return digits.toIntOrNull()?.takeIf { it in 0..BARGAIN_PRICE_CAP }
+}
+
 // ─────────────────────────── Типографика торга ───────────────────────────
 // Торг видят обе стороны — пассажир в «Откликах водителей», водитель в «Моих откликах».
 // Значит и читаться он обязан одинаково. Четыре размера, у каждого ОДНА роль:
@@ -300,8 +306,7 @@ internal fun CounterPriceDialog(
     onSend: (Int) -> Unit,
 ) {
     var value by remember { mutableStateOf("") }
-    val price = value.filter(Char::isDigit).toIntOrNull()
-    val ok = price != null && price in 0..BARGAIN_PRICE_CAP
+    val price = parseBargainPrice(value)
     val lastMove = roundsLeft <= 1
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -360,7 +365,7 @@ internal fun CounterPriceDialog(
                         // Насколько ты отходишь от цены на столе — считается на лету и меняется плавно,
                         // чтобы «минус полтинник» было видно до нажатия, а не после ответа сервера.
                         AnimatedVisibility(
-                            visible = ok && price != current,
+                            visible = price != null && price != current,
                             enter = fadeIn(tween(CanonMotion.QUICK)),
                             exit = fadeOut(tween(CanonMotion.QUICK)),
                         ) {
@@ -383,7 +388,8 @@ internal fun CounterPriceDialog(
                 }
                 OutlinedTextField(
                     value = value,
-                    onValueChange = { value = it.filter(Char::isDigit).take(6) },
+                    onValueChange = { value = it },
+                    isError = value.isNotEmpty() && price == null,
                     label = { Text(appText("Цена, ₽", "Хаҡ, ₽"), fontSize = BargainBody) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -424,8 +430,8 @@ internal fun CounterPriceDialog(
         },
         confirmButton = {
             TextButton(
-                onClick = { if (ok && !busy) onSend(price!!) },
-                enabled = ok && !busy,
+                onClick = { if (price != null && !busy) onSend(price) },
+                enabled = price != null && !busy,
                 modifier = Modifier.heightIn(min = BargainTouch),
             ) {
                 // Отправка не должна выглядеть как «ничего не произошло»: подпись сменяется спиннером.
@@ -443,7 +449,7 @@ internal fun CounterPriceDialog(
                     } else {
                         Text(
                             appText("Предложить", "Тәҡдим итеү"),
-                            color = if (ok) CanonGreen2 else CanonMuted,
+                            color = if (price != null) CanonGreen2 else CanonMuted,
                             fontWeight = FontWeight.Bold,
                             fontSize = BargainBody,
                             lineHeight = BargainBodyLine,
