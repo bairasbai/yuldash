@@ -877,6 +877,8 @@ export interface AdminIncident {
   booking_route: string | null;
   disruption_revision?: number | null;
   control_call_review_revision?: number | null;
+  taxi_boarding_revision?: number | null;
+  taxi_boarding_motion_detected?: boolean | null;
   child_restraint_revision?: number | null;
   disruption_at?: string | null;
   disruption_pickup_at?: string | null;
@@ -912,11 +914,13 @@ export function resolveIncident(
     shield?: boolean;
     expected_disruption_revision?: number;
     expected_control_call_review_revision?: number;
+    expected_boarding_revision?: number;
     expected_child_restraint_revision?: number;
     expected_detour_revision?: number;
   }
 ): Promise<AdminIncident> {
-  return apiPost<AdminIncident>(`/admin/incidents/${id}/resolve`, body);
+  return apiPost<AdminIncident>(`/admin/incidents/${id}/resolve`, body,
+    body.expected_boarding_revision != null ? { oneShot: true } : undefined);
 }
 
 // ----------------------------- 21. «Щит рейтинга» -----------------------------

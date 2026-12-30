@@ -18,7 +18,7 @@ import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
-import { taxiCancellation } from "../utils/taxiCancellation";
+import { BOARDING_NO_TRIP_REASON, BOARDING_NO_TRIP_TITLE, taxiCancellation } from "../utils/taxiCancellation";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
@@ -56,6 +56,7 @@ import { SubHeader } from "./ConsentsScreen";
 import WeatherWarningCard, { useRouteWeather } from "../components/WeatherWarningCard";
 import ShareTripCard from "../components/ShareTripCard";
 import TaxiTripActions, { isQueueSnapshot, WaitForCarCard } from "../components/TaxiTripActions";
+import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
 import PriceComplaint from "../components/PriceComplaint";
 import PriceFactors from "../components/PriceFactors";
 import TaxiPriceConsent from "../components/TaxiPriceConsent";
@@ -345,6 +346,7 @@ export default function InstantOrderScreen() {
       if (!current || current.id !== next.id || !canRefreshOrder(current)) return current;
       if ((current.status === "expired" || current.wait_until) && !isQueueSnapshot(next, current.id)) return current;
       if ((next.reassigns ?? 0) < (current.reassigns ?? 0)) return current;
+      if (isOlderBoardingSnapshot(next, current)) return current;
       return next;
     });
   }, [ownerGeneration]);
@@ -398,6 +400,7 @@ export default function InstantOrderScreen() {
         if (ownerGeneration !== getSessionGeneration() || sequence <= applied.current ||
             o?.id !== order.id || o.role !== "passenger" || !validTaxiPoints(o) ||
             (o.reassigns ?? 0) < (order.reassigns ?? 0) ||
+            isOlderBoardingSnapshot(o, order) ||
             (queue && !isQueueSnapshot(o, order.id))) return false;
         applyRefresh(o, sequence);
         return true;
@@ -456,6 +459,7 @@ export default function InstantOrderScreen() {
   if (view === "tracking" && order) {
     return (
       <TrackingView
+        key={order.id}
         order={order}
         onSafety={() => {
           const current = getSessionGeneration();
@@ -1504,12 +1508,13 @@ export function TrackingView({
   const ru = lang !== "ba";
   const navigate = useNavigate();
   const [generation] = useState(getSessionGeneration);
+  const boarding = useTaxiBoardingDispute(order, generation, onClosed);
   // «В твоём классе никого нет» — что предложить взамен. null = предлагать нечего.
   const [alts, setAlts] = useState<FallbackOption[] | null>(null);
   const [altBusy, setAltBusy] = useState(false);
 
   const s = order.status;
-  const hasRecordedWait = s === "onboard" && order.waiting_fee_kop > 0;
+  const hasRecordedWait = !boarding.blocked && s === "onboard" && order.waiting_fee_kop > 0;
   const discountedRideOnly = order.promo_discount_kop > 0
     && Number.isSafeInteger(order.passenger_price_kop);
   const searching = s === "searching" || s === "offered" || s === "created";
@@ -1572,7 +1577,7 @@ export function TrackingView({
    * Платная отмена объясняется прямо тут — счёт постфактум люди не прощают.
    */
   const cancellation = usePassengerCancellation({
-    order, generation, enabled: order.role === "passenger" && (searching || enRoute),
+    order, generation, enabled: order.role === "passenger" && !boarding.blocked && (searching || enRoute),
     appText, onClosed, onCancelled, onRefresh,
   });
   const cancelSheet = cancellation.sheet && <CancelSheet {...cancellation.sheet} />;
@@ -1735,7 +1740,8 @@ export function TrackingView({
   // --- Отменён: InstantFinalCard (красный круг, честный текст про плату/страйки, «Новый заказ») ---
   if (s === "cancelled") {
     const { passengerNote, details } = taxiCancellation(order, appText);
-    const cancelledTitle = appText("Заказ отменён", "Заказ кире алынды");
+    const boardingNoTrip = order.cancel_reason === BOARDING_NO_TRIP_REASON;
+    const cancelledTitle = boardingNoTrip ? appText(...BOARDING_NO_TRIP_TITLE) : appText("Заказ отменён", "Заказ кире алынды");
     return (
       <>
         <SubHeader title={cancelledTitle} onBack={() => navigate(-1)} />
@@ -1747,7 +1753,7 @@ export function TrackingView({
           <p className="appear" style={{ "--i": 3 } as React.CSSProperties}>{passengerNote}</p>
           {details && <p className="ifinal__soft">{details}</p>}
           {/* Телефон/чат уже открывались → мягко напоминаем завершать поездку в приложении. */}
-          {order.contact_then_cancel && (
+          {order.contact_then_cancel && !boardingNoTrip && (
             <p className="ifinal__soft appear" style={{ "--i": 4 } as React.CSSProperties}>
               {appText(
                 "Договорились ехать? Заверши поездку в приложении — так работает защита и SOS 💚",
@@ -1902,14 +1908,15 @@ export function TrackingView({
       {unlocked && <ShareTripCard orderId={order.id} />}
 
       {/* Сервер хранит время начала и после посадки, когда ожидание уже закончено. */}
-      {s === "arriving" && <WaitCounter order={order} />}
+      {s === "arriving" && !boarding.blocked && <WaitCounter order={order} />}
 
       {/* Всё, что человек может сделать в пути: «уже выхожу», новый адрес, остановки,
           способ расчёта, помощь на трассе. Что именно показать — решает сам блок
           по статусу заказа. */}
-      <TaxiTripActions order={order} onChanged={onRefresh} />
+      {boarding.card}
+      <TaxiTripActions order={order} onChanged={onRefresh} boardingBlocked={boarding.blocked} />
 
-      {enRoute && (
+      {enRoute && !boarding.blocked && (
         <button
           type="button"
           className="btn-ghost"

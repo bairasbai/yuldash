@@ -37,6 +37,9 @@ delete mocks['../utils/privacy'];
 delete mocks['../utils/taxiRequest'];
 delete mocks['../utils/taxiPoints'];
 delete mocks['../utils/serverTime'];
+delete mocks['../utils/taxiCancellation'];
+delete mocks['../components/TaxiBoardingDispute'];
+mocks['../api/instant']+="\nexport const openBoardingDispute=(...args)=>globalThis.__taxiBoot.openBoarding(...args);";
 mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked=()=>null;',
   "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
 mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
@@ -479,6 +482,41 @@ await check('incomplete coordinates cannot replace a known passenger trip',async
   screen(h,'TrackingView').props.onRefresh();
   h.pending.resolve({...trip,status:'onboard',from_lng:null});await settle(h);
   assert.deepEqual(screen(h,'TrackingView').props.order,trip);
+});
+
+await check('passenger rejects an older onboard snapshot after restoration to pickup',async h=>{
+  const trip={id:91,role:'passenger',status:'arriving',boarding_revision:3,from_lat:54,from_lng:55};
+  h.orders=async()=>[trip];await start(h);
+  h.pending=deferred();
+  const refresh=screen(h,'TrackingView').props.onRefresh();
+  h.pending.resolve({...trip,status:'onboard',boarding_revision:2,boarding_dispute_id:45});
+  assert.equal(await refresh,false);
+  await settle(h);
+  assert.deepEqual(screen(h,'TrackingView').props.order,trip);
+});
+
+await check('driver rejects an older GET even when it was requested after restoration to pickup',async h=>{
+  const trip=await enterDriver(h);
+  const restored={...driverOrder,status:'arriving',boarding_revision:3};
+  h.detail=()=>restored;
+  h.poll();
+  await settle(h,Driver);
+  h.detail=()=>({...restored,status:'onboard',boarding_revision:2,boarding_dispute_id:45});
+  h.poll();
+  await settle(h,Driver);
+  assert.deepEqual(trip().order,restored);
+});
+
+await check('passenger sees the no-trip outcome without a payment instruction or receipt',async h=>{
+  const trip={id:91,role:'passenger',status:'onboard',boarding_revision:1,from_lat:54,from_lng:55};
+  h.orders=async()=>[trip];await start(h);
+  screen(h,'TrackingView').props.onClosed({...trip,status:'cancelled',boarding_revision:2,
+    cancel_by:'system',cancel_reason:'boarding_dispute_no_trip',cancel_fee_kop:0,contact_then_cancel:true});
+  await settle(h);
+  const tracking=screen(h,'TrackingView');
+  const final=tracking.type(tracking.props);
+  assert.match(text(final),/Поездка не состоялась\. За отмену не начислено\./);
+  assert.doesNotMatch(text(final),/Договорились ехать|Переведи|Чек/);
 });
 
 await check('late refresh cannot replace the paid cancellation receipt', async h=>{

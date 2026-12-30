@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {transform} from 'esbuild';
-import {load} from './fake-react.mjs';
+import {JSX, LANG, load, REACT} from './fake-react.mjs';
 const actions=readFileSync(new URL('../src/components/TaxiTripActions.tsx',import.meta.url),'utf8');
 const screen=readFileSync(new URL('../src/screens/InstantOrderScreen.tsx',import.meta.url),'utf8');
 const card=actions.slice(actions.indexOf('export function isQueueSnapshot('),actions.indexOf('// ----------------------------- Зимняя проверка: когда спрашивать'));
@@ -10,8 +10,10 @@ Object.assign(h,await load(`
   export { waitForDriver, cancelPassengerOrder, isPassengerOrderSnapshot } from "./src/api/instant";
   export { taxiRequest } from "./src/utils/taxiRequest";
   export { validTaxiPoints } from "./src/utils/taxiPoints";
-`,[[/\/client$/, `
+  export { isOlderBoardingSnapshot } from "./src/components/TaxiBoardingDispute";
+`,[[/^react$/,REACT], [/^react\/jsx-runtime$/,JSX], [/\/i18n\/lang$/,LANG], [/\/client$/, `
   export const apiPost = (path,body,opts) => ({path,body,opts});
+  export const getSessionGeneration = () => globalThis.__waitCard.generation;
   export const apiGet = () => null, getAccountSession = () => null, isAccountSession = () => false, apiCommand = () => null;
 `]]));
 const signal=new AbortController().signal;
@@ -70,7 +72,7 @@ h.wait=async()=>({ok:true,wait_until:queued.wait_until,wait_minutes:20});
 // Exercise the parent's POST handler while the follow-up GET remains in flight.
 const refreshSource = screen.match(/const refreshOrder = useCallback\([\s\S]*?\}, \[order, applyRefresh, ownerGeneration\]\);/)[0];
 const refreshCode = await transform(`
-const {taxiRequest,validTaxiPoints,isQueueSnapshot}=globalThis.__waitCard;
+const {taxiRequest,validTaxiPoints,isQueueSnapshot,isOlderBoardingSnapshot}=globalThis.__waitCard;
 ${screen.match(/function canRefreshOrder\([\s\S]*?\n}/)[0]}
 export function parent(initial,fetchInstantOrder) {
   let order=initial;

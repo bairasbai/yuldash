@@ -80,6 +80,7 @@ import { formatWhen, kopExactLabel, pluralRu } from "../utils/format";
 import DebtCard from "../components/DebtCard";
 import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
+import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
 import { serverMs } from "../utils/serverTime";
 import { arrivalFix, pickupPosition } from "../utils/taxiArrival";
 import { taxiRequest as assignmentRequest } from "../utils/taxiRequest";
@@ -335,9 +336,11 @@ export default function InstantDriverTripScreen() {
   }, [active?.id]);
   const setCurrentActive = useCallback((order: InstantOrder | null, sequence?: number) => {
     const previous = latestTrip.current;
-    if (previous && order?.id === previous.id && (order.reassigns ?? 0) < (previous.reassigns ?? 0)) return;
+    if (previous && order?.id === previous.id &&
+        ((order.reassigns ?? 0) < (previous.reassigns ?? 0) || isOlderBoardingSnapshot(order, previous))) return;
     if (previous && (previous.id !== order?.id || previous.status !== order.status ||
         (previous.reassigns ?? 0) !== (order.reassigns ?? 0) ||
+        (previous.boarding_revision ?? 0) !== (order.boarding_revision ?? 0) ||
         (!previous.waiting_started_at && order.waiting_started_at))) {
       // Опрос уже подтвердил смену этапа или назначения. Старый замер больше не нужен.
       arrivalRequest.current?.abort();
@@ -349,6 +352,10 @@ export default function InstantDriverTripScreen() {
     activeIdRef.current = order?.id ?? null;
     setActive(order);
   }, []);
+  const boarding = useTaxiBoardingDispute(active, generation, fresh => {
+    if (account && currentDriver() && activeIdRef.current === fresh.id &&
+        driverOrderState(fresh, fresh.id, account.userId) !== "unknown") setCurrentActive(fresh);
+  });
 
   // Восстановление принятой поездки не зависит от допуска к новым заказам.
   useEffect(() => {
@@ -614,6 +621,7 @@ export default function InstantDriverTripScreen() {
       fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
           if (!alive || getSessionGeneration() !== generation || !currentOrder() ||
+              (latestTrip.current && isOlderBoardingSnapshot(o, latestTrip.current)) ||
               driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
@@ -861,6 +869,7 @@ export default function InstantDriverTripScreen() {
   async function markArrival(order: InstantOrder, driverId: number) {
     const explicit = order.status === "arriving";
     const reassigns = order.reassigns ?? 0;
+    const boardingRevision = order.boarding_revision ?? 0;
     if (arrivalRequest.current || (order.status !== "accepted" && !explicit) ||
         driverOrderState(order, order.id, driverId) !== "active" ||
         !Number.isSafeInteger(reassigns) || reassigns < 0 || Number.isFinite(serverMs(order.waiting_started_at))) return;
@@ -868,7 +877,8 @@ export default function InstantDriverTripScreen() {
     arrivalRequest.current = controller;
     const current = () => !controller.signal.aborted && currentDriver() &&
       latestTrip.current?.id === order.id && latestTrip.current.status === order.status &&
-      (latestTrip.current.reassigns ?? 0) === reassigns && !cancelRequest.current;
+      (latestTrip.current.reassigns ?? 0) === reassigns &&
+      (latestTrip.current.boarding_revision ?? 0) === boardingRevision && !cancelRequest.current && boarding.canChange();
     const matches = (fresh: InstantOrder) => driverOrderState(fresh, order.id, driverId) !== "unknown" &&
       (fresh.reassigns ?? 0) === reassigns;
     setTripNote("");
@@ -883,7 +893,7 @@ export default function InstantDriverTripScreen() {
       let fresh: InstantOrder;
       let failure: unknown;
       try {
-        fresh = await assignmentRequest(s => arrivedOrder(order.id, reassigns, arrivalFix(position), generation, s), controller.signal);
+        fresh = await assignmentRequest(s => arrivedOrder(order.id, reassigns, arrivalFix(position), generation, s, boardingRevision), controller.signal);
         if (!matches(fresh) || fresh.status !== "arriving") throw new Error("Invalid arrival");
       } catch (e) {
         if (!current()) return;
@@ -910,16 +920,18 @@ export default function InstantDriverTripScreen() {
   }
 
   async function advance(next: "arrived" | "onboard" | "done") {
-    if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id) return;
+    if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id || !boarding.canChange() ||
+        (active.boarding_revision ?? 0) !== (latestTrip.current?.boarding_revision ?? 0)) return;
     if (unverifiedCancel.current === active.id) return void cancelActive();
     if (next === "arrived") return markArrival(active, account.userId);
     arrivalRequest.current?.abort();
     setTripBusy(true);
     try {
       const fn = next === "onboard" ? onboardOrder : doneOrder;
-      const o = await fn(active.id);
+      const o = await fn(active.id, active.boarding_revision ?? 0, generation);
       if (!currentDriver() || activeIdRef.current !== active.id) return;
       if (driverOrderState(o, active.id, account.userId) === "unknown") throw new Error("Invalid trip update");
+      if (latestTrip.current && isOlderBoardingSnapshot(o, latestTrip.current)) return;
       setCurrentActive(o);
       setTripNote("");
       // «Готово» — экран финала (доход, оценка пассажира); чек — кнопкой с него.
@@ -943,8 +955,11 @@ export default function InstantDriverTripScreen() {
   // Без причины — только сверка после потери ответа, в том числе из опроса.
   async function cancelActive(reason?: "driver_cancel" | "no_show") {
     if (!active || !account || !currentDriver() || activeIdRef.current !== active.id || cancelRequest.current ||
-        (reason && tripBusy) || driverOrderState(active, active.id, account.userId) !== "active") return;
+        (reason && (tripBusy || !boarding.canChange() ||
+          (active.boarding_revision ?? 0) !== (latestTrip.current?.boarding_revision ?? 0))) ||
+        driverOrderState(active, active.id, account.userId) !== "active") return;
     const id = active.id;
+    const boardingRevision = active.boarding_revision ?? 0;
     if (!reason && unverifiedCancel.current !== id) return;
     arrivalRequest.current?.abort();
     const controller = new AbortController();
@@ -963,13 +978,14 @@ export default function InstantDriverTripScreen() {
       let failure = appText("Не получилось отменить. Проверь сеть и повтори.", "Кире алып булманы. Селтәрҙе тикшереп ҡабатла.");
       if (reason && unverifiedCancel.current !== id) {
         unverifiedCancel.current = id;
-        const result = await assignmentRequest(s => cancelInstantOrder(id, reason, generation, s), controller.signal)
+        const result = await assignmentRequest(s => cancelInstantOrder(id, reason, generation, s, boardingRevision), controller.signal)
           .catch(error => {
             if (error instanceof ApiError && error.message) failure = error.message;
             return null;
           });
         if (!current()) return;
-        if (result?.id === id && result.role === "driver" && result.status === "cancelled") {
+        if (result?.id === id && result.role === "driver" && result.status === "cancelled" &&
+            (latestTrip.current?.boarding_revision ?? 0) === boardingRevision) {
           if ("driver_released" in result) {
             if (result.driver_released === true && result.from_text === "" && result.to_text === "") {
               track("instant_order_cancel");
@@ -996,6 +1012,7 @@ export default function InstantDriverTripScreen() {
       });
       if (!current()) return;
       if (fresh === released) return close(null);
+      if (latestTrip.current && isOlderBoardingSnapshot(fresh, latestTrip.current)) return;
       const state = driverOrderState(fresh, id, account.userId);
       if (state === "released") return close(fresh.status === "expired" ? null : fresh);
       if (state === "active" && assigned === id) {
@@ -1113,6 +1130,8 @@ export default function InstantDriverTripScreen() {
         pos={pos}
         note={tripNote}
         busy={tripBusy}
+        boardingBlocked={boarding.blocked}
+        boardingCard={boarding.card}
         locating={locating}
         onAdvance={advance}
         onCancel={() => void cancelActive("driver_cancel")}
@@ -1844,6 +1863,8 @@ function DriverTrip({
   pos,
   note,
   busy,
+  boardingBlocked,
+  boardingCard,
   locating,
   onAdvance,
   onCancel,
@@ -1860,6 +1881,8 @@ function DriverTrip({
   /** Действие не прошло — показываем прямо у кнопок, а не где-то в стороне. */
   note: string;
   busy: boolean;
+  boardingBlocked?: boolean;
+  boardingCard?: ReturnType<typeof useTaxiBoardingDispute>["card"];
   locating: boolean;
   onAdvance: (n: "arrived" | "onboard" | "done") => void;
   onCancel: () => void;
@@ -1897,13 +1920,14 @@ function DriverTrip({
         order={order}
         pos={pos}
         busy={busy}
+        finishBlocked={boardingBlocked}
         actionError={note}
         onBack={() => navigate("/driver")}
         onChat={onChat}
         onSafety={onSafety}
         onOpenExternalNavigator={() => openNavigator(order.to_lat, order.to_lng)}
         onFinish={() => onAdvance("done")}
-        tripControls={<TaxiDriverTripActions order={order} onChanged={onRefresh} />}
+        tripControls={<>{boardingCard}<TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} /></>}
       />
     );
   }
@@ -1917,7 +1941,7 @@ function DriverTrip({
         ? { label: appText("Пассажир сел", "Пассажир ултырҙы"), next: "onboard" as const }
         : { label: appText("Обновить", "Яңыртыу"), next: null };
   const payToDriver = kopExactLabel(passengerPayKop(order));
-  const waiting = s === "arriving" && Number.isFinite(serverMs(order.waiting_started_at));
+  const waiting = !boardingBlocked && s === "arriving" && Number.isFinite(serverMs(order.waiting_started_at));
   const waitKop = waiting ? order.waiting_fee_kop : 0;
   const noShowAt = serverMs(order.no_show_at);
   const noShowReady = waiting && !Number.isNaN(noShowAt) && now >= noShowAt;
@@ -1935,7 +1959,8 @@ function DriverTrip({
           <div className="ttrip__scroll">
             <TaxiTripProgress status={s} />
             {/* Смена адреса, способ расчёта, заезды — блок сам решает, что показать. */}
-            <TaxiDriverTripActions order={order} onChanged={onRefresh} />
+            {boardingCard}
+            <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} />
 
             {/* Пассажир + телефон (после accept) */}
             <div className="ttrip-who">
@@ -2013,10 +2038,10 @@ function DriverTrip({
             </button>
 
             {waiting && <WaitingRow order={order} now={now} />}
-            {s === "arriving" && !waiting && (
+            {s === "arriving" && !waiting && !boardingBlocked && (
               <div className="ttrip-wait">
                 <span>{appText("Проверь местоположение, чтобы начать ожидание.", "Көтөү башланһын өсөн, урыныңды тикшер.")}</span>
-                <button type="button" className="ttrip-navi" disabled={busy || locating} aria-busy={locating}
+                <button type="button" className="ttrip-navi" disabled={busy || locating || boardingBlocked} aria-busy={locating}
                   onClick={() => onAdvance("arrived")}>
                   {appText("Проверить местоположение", "Урынды тикшерергә")}
                 </button>
@@ -2041,7 +2066,7 @@ function DriverTrip({
               <IconWarn size={18} /> {appText("SOS", "SOS")}
             </button>
 
-            <button type="button" className="ttrip-cancel" onClick={() => !busy && setConfirmCancel(true)} disabled={busy}>
+            <button type="button" className="ttrip-cancel" onClick={() => !busy && setConfirmCancel(true)} disabled={busy || boardingBlocked}>
               {appText("Отменить заказ", "Заказды кире алыу")}
             </button>
           </div>
@@ -2055,7 +2080,7 @@ function DriverTrip({
                 if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
               }}
               onClick={event => {
-                if (!primary.next || busy) return;
+                if (!primary.next || busy || boardingBlocked) return;
                 const reassigns = order.reassigns ?? 0;
                 const first = arrivalTap.current;
                 // После быстрого ответа та же кнопка уже означает посадку. Двойной тап
@@ -2065,7 +2090,7 @@ function DriverTrip({
                 if (primary.next === "arrived") arrivalTap.current = { id: order.id, reassigns, at: event.timeStamp };
                 onAdvance(primary.next);
               }}
-              disabled={busy || !primary.next}
+              disabled={busy || boardingBlocked || !primary.next}
             >
               {busy ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : primary.label}
             </button>
@@ -2073,7 +2098,7 @@ function DriverTrip({
         </div>
       </div>
 
-      {confirmCancel && (
+      {confirmCancel && !boardingBlocked && (
         <AlertDialog
           title={appText("Отменить поездку?", "Сәфәрҙе кире алаһыңмы?")}
           text={appText(

@@ -21,7 +21,7 @@ for (const lang of ["ru", "ba"]) {
         return { ...pending, status: "resolved", resolution: body.resolution, resolution_note: "Ответ сервера" };
       },
     };
-    const Screen = await bundleComponent("src/screens/AdminIncidentsScreen.tsx", { mocks: {
+    const Screen = await bundleComponent("src/screens/AdminIncidentsScreen.tsx", { real: ["/utils/taxiBoardingIncident"], mocks: {
       "react-router-dom": "export const useNavigate = () => () => {};",
       "/auth/AuthProvider": "export const useAuth = () => ({ user: { id: 7 } });",
       "/api/client": `export class ApiError extends Error { constructor(status) { super("Reload review"); this.status = status; } }

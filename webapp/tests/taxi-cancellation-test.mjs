@@ -26,6 +26,13 @@ for (const lang of ["ru", "ba"]) {
   }
   assert.match(freeNote("passenger"), text(/Ты отменил/, /Һин заказды кире алдың/));
   assert.match(freeNote("driver"), text(/Водитель отменил/, /Йөрөтөүсе баш тартты/));
+  const noTrip = summary({ cancel_by: "system", cancel_reason: "boarding_dispute_no_trip", cancel_fee_kop: 0 });
+  const noTripNote = text("Поездка не состоялась. За отмену не начислено.",
+    "Сәфәр булманы. Кире алған өсөн түләү иҫәпләнмәне.");
+  assert.equal(noTrip.passengerNote, noTripNote);
+  assert.equal(noTrip.driverNote, noTripNote);
+  assert.equal(noTrip.details, "");
+  console.log("✓", lang, "Решение поддержки закрывает поездку без начисления");
   for (const no_show of [false, true]) {
     const paid = summary({ no_show, cancel_by: no_show ? "driver" : "passenger" });
     assert.equal(paid.label, text("Плата за отмену", "Кире алыу өсөн түләү"));
