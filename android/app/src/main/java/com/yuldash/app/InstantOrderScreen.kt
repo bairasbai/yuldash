@@ -6436,7 +6436,9 @@ internal fun InstantDriverTripScreen(
     var confirmNoShow by remember(orderId, order?.reassigns, order?.status, order?.noShowAt, order?.waitingStartedAt) {
         mutableStateOf(false)
     }
-    var arrivalError by remember(orderId, order?.reassigns) { mutableStateOf<String?>(null) }
+    var arrivalError by remember(orderId, order?.reassigns, order?.status, order?.awaitingPickupCheck) {
+        mutableStateOf<String?>(null)
+    }
     var locationNotConfirmed by remember(orderId, order?.reassigns, order?.awaitingPickupCheck) { mutableStateOf(false) }
     var confirmCancel by remember(orderId) { mutableStateOf(false) }
     var actionError by remember(orderId) { mutableStateOf<String?>(null) }
@@ -6489,7 +6491,6 @@ internal fun InstantDriverTripScreen(
                     result.onSuccess { detail ->
                         order = detail.takeIf(::ownsTrip)
                         loadError = order == null
-                        if (order != null) arrivalError = null
                     }.onFailure { e ->
                         if (order?.isActive == true && e is ApiException && e.status in setOf(403, 404)) {
                             confirmCancel = false
@@ -6632,6 +6633,7 @@ internal fun InstantDriverTripScreen(
             }
         }
         val markArrival = shown.status == "accepted" || checkLocation
+        if (markArrival) arrivalError = null
         val revision = ++orderReadRevision
         busy = true
         scope.launch {

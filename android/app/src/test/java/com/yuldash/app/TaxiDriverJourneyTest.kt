@@ -450,6 +450,35 @@ class TaxiDriverJourneyTest {
         assertEquals(listOf("arrived", "arrived", "onboard"), writes.toList())
     }
 
+    @Test fun rejectedArrivalRemainsVisibleAfterReadingTheSameAcceptedOrder() {
+        assertArrivalRejectionSurvivesRead("accepted", "Я на месте")
+    }
+
+    @Test fun rejectedPickupCheckRemainsVisibleAfterReadingTheSameUnconfirmedArrival() {
+        assertArrivalRejectionSurvivesRead("arriving", "Проверить местоположение")
+    }
+
+    private fun assertArrivalRejectionSurvivesRead(initialStatus: String, action: String) {
+        val message = "Ты ещё не на месте подачи — ожидание начнётся, когда подъедешь"
+        val updatedPassenger = "Пассажир из повторной сверки"
+        status = initialStatus
+        openedOrder.value = 71
+        detailReply = {
+            val detail = JSONObject(order())
+            if ("arrived" in writes) detail.put("passenger_name", updatedPassenger)
+            json(detail.toString())
+        }
+        arrivalReply = { json(JSONObject().put("detail", message).toString(), 409) }
+        mount()
+        waitForText(action)
+        compose.onNodeWithText(action).performScrollTo().assertIsEnabled().performClick()
+
+        waitForText(updatedPassenger)
+        compose.onNodeWithText(message).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(action).assertIsEnabled()
+        assertEquals(listOf("arrived"), writes.toList())
+    }
+
     @Test fun lostArrivalReplyIsReconciledByReadingTheOrderWithoutASecondPost() {
         status = "accepted"
         openedOrder.value = 71

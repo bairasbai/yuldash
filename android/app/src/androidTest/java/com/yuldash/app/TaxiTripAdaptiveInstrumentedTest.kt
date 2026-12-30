@@ -282,7 +282,10 @@ class TaxiTripAdaptiveInstrumentedTest {
                             onBack = {}, onFinished = {}, mapContent = { Box(it) },
                         )
                     } else {
-                        InstantDriverEnRouteCard(order, onCancel = {}, enableLiveTracking = false, mapContent = { Box(it) })
+                        TaxiTripScreen(
+                            order = order, onCancel = {}, enableLiveTracking = false,
+                            mapContent = { Box(it) }, readShares = { _, _ -> Result.success(emptyList()) },
+                        )
                     }
                 }
             }
