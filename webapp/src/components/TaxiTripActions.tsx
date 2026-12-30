@@ -34,7 +34,8 @@ import {
   type InstantOrder,
   type PaymentMethod,
 } from "../api/instant";
-import { roadsideHelpOrder, winterCheckOrder, winterCheckOrderOk } from "../api/safety";
+import { winterCheckOrder, winterCheckOrderOk } from "../api/safety";
+import RoadsideHelp from "./RoadsideHelp";
 import { geocode } from "../api/discovery";
 import { serverMs } from "../utils/serverTime";
 import { taxiRequest } from "../utils/taxiRequest";
@@ -646,70 +647,7 @@ function PayMethod({ order, onDone }: { order: InstantOrder; onDone: () => void 
  * Счётчик в ответе сообщает, сколько сообщений подготовлено. Доставку он не подтверждает.
  */
 export function RoadsideButton({ orderId }: { orderId: number }) {
-  const { appText } = useLang();
-  const [busy, setBusy] = useBusy();
-  const [note, setNote] = useState("");
-
-  async function call() {
-    if (busy) return;
-    setBusy(true);
-    setNote("");
-    const send = (lat?: number, lng?: number) =>
-      roadsideHelpOrder(orderId, { lat, lng })
-        .then((result) => {
-          const parts = [appText("Сигнал сохранён в Юлдаш.", "Сигнал Юлдашта һаҡланды.")];
-          if (!result.delivery_unconfirmed && result.contacts_total === 0) {
-            parts.push(appText("В приложении нет номеров близких.", "Юлдашта яҡындарыңдың телефон номерҙары юҡ."));
-          } else {
-            const prepared = result.contacts_notified;
-            if (!result.delivery_unconfirmed && typeof prepared === "number" && Number.isSafeInteger(prepared) && prepared > 0) {
-              parts.push(appText(
-                `Сообщений близким подготовлено: ${prepared}.`,
-                `Яҡындарға әҙерләнгән хәбәрҙәр: ${prepared}.`,
-              ));
-            }
-            parts.push(appText("Доставка сообщений не подтверждена.", "Хәбәрҙәрҙең барып етеүе раҫланманы."));
-          }
-          setNote(parts.join(" "));
-          try {
-            track("roadside_help");
-          } catch {
-            // Ошибка локальной аналитики не меняет подтверждённый результат.
-          }
-        })
-        .catch(() =>
-          setNote(
-            appText(
-              "Не удалось подтвердить, что Юлдаш сохранил сигнал. Позвони близким или 112.",
-              "Юлдашта сигналдың һаҡланыуын раҫлап булманы. Ҡәҙерлеләреңә йәки 112-гә шылтырат."
-            )
-          )
-        )
-        .finally(() => setBusy(false));
-
-    if (!navigator.geolocation) {
-      void send();
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (p) => void send(p.coords.latitude, p.coords.longitude),
-      () => void send(),
-      { timeout: 8000 }
-    );
-  }
-
-  return (
-    <>
-      <button type="button" className="btn-soft trip-btn trip-btn--warn" onClick={() => void call()} disabled={busy}>
-        <IconWarn size={18} /> {appText("Застряли на трассе", "Юлда ҡалдыҡ")}
-      </button>
-      {note && (
-        <div className="notice" role="status">
-          {note}
-        </div>
-      )}
-    </>
-  );
+  return <RoadsideHelp target={{ kind: "order", id: orderId }} />;
 }
 
 // ----------------------------- «Уже выхожу» -----------------------------
