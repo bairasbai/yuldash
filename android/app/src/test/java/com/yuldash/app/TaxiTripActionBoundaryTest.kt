@@ -94,6 +94,7 @@ class TaxiTripActionBoundaryTest {
             else TaxiTripScreen(order=shown.value,onCancel={cancels++},onMinimize={minimized++},onOpenPayments={payments++},onOrderUpdated={updates+=it},enableLiveTracking=false,mapContent={Box(it)})
         }}}
         pump()
+        await { compose.onAllNodesWithTag("taxiSheetDragArea").fetchSemanticsNodes().size == 1 }
         compose.onNodeWithTag("taxiSheetDragArea").performTouchInput {
             swipe(center, center.copy(y = center.y - 160f), 300)
         }

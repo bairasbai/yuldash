@@ -381,6 +381,24 @@ for (const lang of ["ru", "ba"]) {
       s.unmount();
     }
   });
+  await t.test(`${lang}: the receipt caption does not prescribe a payment method`, async () => {
+    reset();
+    const { fixture } = checkoutFixture("start");
+    const s = open(Screen);
+    try {
+      const idleOffer = await checkoutUntil(s, read => read.offer?.action === "start");
+      assert.equal(idleOffer.holdsDirect, false);
+      assert.ok(findLeaf(s, "PayTripCard"));
+      const caption = all(s.tree).find(node => node.props?.className === "receipt__foot");
+      assert.equal(text(caption), lang === "ru"
+        ? "Это запись о поездке, как вы договорились."
+        : "Был — килешеү буйынса сәфәр яҙмаһы.");
+      assert.deepEqual(fixture.posts, []);
+      assert.deepEqual(h.pays, []);
+    } finally {
+      s.unmount();
+    }
+  });
   await t.test(`${lang}: a lost card confirmation survives reopening and no automatic POST is sent`, async () => {
     reset();
     const { fixture, nextId } = checkoutFixture("start");

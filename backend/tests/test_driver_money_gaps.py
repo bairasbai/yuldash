@@ -6,8 +6,15 @@
 - водителя кинули на 300 ₽ наличными, а он ещё оставался должен нам комиссию с этой поездки;
 - водитель не мог проверить, откуда взялась сумма заработка, — расшифровки не существовало.
 """
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Queue
+from threading import Event
+from time import monotonic, sleep
 
+import pytest
+from sqlalchemy import event, text
+from sqlalchemy.sql.dml import Update
 from sqlmodel import Session, select
 
 from app import debt as debt_mod
@@ -109,6 +116,274 @@ def test_admin_can_forgive_debt(client, user_factory):
         assert d.status == DebtStatus.paid and "пассажир не заплатил" in d.note
     # Идемпотентно: повтор не ломается и не «прощает» дважды.
     assert client.post(f"/admin/debts/{did}/forgive", headers=admin["auth"]).json()["already"] is True
+
+
+def _group_confirmation(snapshot):
+    return {
+        "debt_ids": [debt["debt_id"] for debt in snapshot["debts"]],
+        "amount_kop": snapshot["amount_kop"],
+        "reason": "Решение по проверенным поездкам",
+    }
+
+
+def test_admin_forgives_only_the_confirmed_group_once(client, user_factory, monkeypatch):
+    driver = user_factory("ForgiveGroupDriver", role=UserRole.driver)
+    admin = user_factory("ForgiveGroupAdmin", role=UserRole.admin)
+    denied = user_factory("ForgiveGroupDenied")
+    now = utcnow()
+    older = _debt(driver["id"], amount=3300, status=DebtStatus.pending, paid_declared_at=now - timedelta(days=1))
+    latest = _debt(driver["id"], amount=5700, status=DebtStatus.pending, paid_declared_at=now)
+    unpaid = _debt(driver["id"], amount=4400)
+    notified = []
+    audited = []
+    monkeypatch.setattr("app.routers.debt.push_notification", lambda _, user_id, *a, **k: notified.append(user_id))
+    monkeypatch.setattr("app.routers.debt.admin_action", lambda _, action, **k: audited.append((action, k)))
+    url = f"/admin/debts/{latest}/forgive-group"
+
+    assert client.get(url, headers=denied["auth"]).status_code == 403
+    assert client.post(url, headers=denied["auth"], json={
+        "debt_ids": [older, latest], "amount_kop": 9000, "reason": "Без доступа",
+    }).status_code == 403
+    outdated = client.get(f"/admin/debts/{older}/forgive-group", headers=admin["auth"])
+    assert outdated.status_code == 409
+    preview = client.get(url, headers=admin["auth"])
+    assert preview.status_code == 200, preview.text
+    assert preview.headers["cache-control"] == "no-store"
+    assert preview.json() == {
+        "debt_id": latest,
+        "amount_kop": 9000,
+        "debts": [
+            {"debt_id": older, "amount_kop": 3300, "week": "2026-W30"},
+            {"debt_id": latest, "amount_kop": 5700, "week": "2026-W30"},
+        ],
+    }
+    body = _group_confirmation(preview.json())
+    result = client.post(url, headers=admin["auth"], json=body)
+    assert result.status_code == 200, result.text
+    assert result.json() == {"ok": True, "status": "paid", "debt_ids": [older, latest], "forgiven_kop": 9000}
+    assert client.post(url, headers=admin["auth"], json=body).status_code == 409
+    assert notified == [driver["id"]]
+    assert [(action, info["debt_ids"], info["amount_kop"]) for action, info in audited] == [
+        ("debt.forgive_group", [older, latest], 9000),
+    ]
+    with Session(engine) as session:
+        for debt_id in (older, latest):
+            record = session.get(M.CommissionDebt, debt_id)
+            assert record.status == DebtStatus.paid
+            assert record.note.startswith("Списан админом: ")
+        assert session.get(M.CommissionDebt, unpaid).status == DebtStatus.unpaid
+
+
+@pytest.mark.parametrize("omitted", [0, 1], ids=["earlier-row", "latest-row"])
+def test_admin_forgive_group_rolls_back_a_partial_update(client, user_factory, monkeypatch, omitted):
+    driver = user_factory("GroupPartialDriver", role=UserRole.driver)
+    admin = user_factory("GroupPartialAdmin", role=UserRole.admin)
+    first = _debt(driver["id"], amount=3300, status=DebtStatus.pending, note="Первая заявка")
+    latest = _debt(driver["id"], amount=5700, status=DebtStatus.pending, note="Последняя заявка")
+    unpaid = _debt(driver["id"], amount=4400)
+    url = f"/admin/debts/{latest}/forgive-group"
+    group_ids = (first, latest)
+    omitted_id = group_ids[omitted]
+    written_id = group_ids[1 - omitted]
+    debts = M.CommissionDebt
+    real_execute = Session.execute
+    notified = []
+    audited = []
+    observed = []
+
+    def stored(session):
+        rows = session.exec(select(
+            debts.id, debts.status, debts.amount_kop, debts.paid_declared_at, debts.confirmed_at, debts.note,
+        ).where(debts.id.in_((*group_ids, unpaid))))
+        return {debt_id: (status, amount, declared, confirmed, note)
+                for debt_id, status, amount, declared, confirmed, note in rows}
+
+    def partial_update(session, statement, *args, **kwargs):
+        if isinstance(statement, Update) and statement.table.name == debts.__tablename__:
+            # Execute the real UPDATE with RETURNING, but let it affect only one debt.
+            result = real_execute(session, statement.where(debts.id != omitted_id), *args, **kwargs)
+            state = stored(session)
+            observed.append({debt_id: state[debt_id][0] for debt_id in group_ids})
+            return result
+        return real_execute(session, statement, *args, **kwargs)
+
+    monkeypatch.setattr("app.routers.debt.push_notification", lambda _, uid, *a, **k: notified.append(uid))
+    monkeypatch.setattr("app.routers.debt.admin_action", lambda _, action, **info: audited.append((action, info)))
+    with Session(engine) as session:
+        initial = stored(session)
+    preview = client.get(url, headers=admin["auth"])
+    assert preview.status_code == 200, preview.text
+    body = _group_confirmation(preview.json())
+    assert body["debt_ids"] == list(group_ids)
+    assert body["amount_kop"] == 9000
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Session, "execute", partial_update)
+        reply = client.post(url, headers=admin["auth"], json=body)
+
+    assert observed == [{omitted_id: DebtStatus.pending, written_id: DebtStatus.paid}]
+    assert reply.status_code == 409, reply.text
+    assert reply.json()["detail"]["code"] == "debt_group_changed"
+    assert notified == audited == []
+    with Session(engine) as session:
+        assert stored(session) == initial
+    refreshed = client.get(url, headers=admin["auth"])
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json() == preview.json()
+
+    confirmed = client.post(url, headers=admin["auth"], json=body)
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == {"ok": True, "status": "paid", "debt_ids": list(group_ids), "forgiven_kop": 9000}
+    assert client.post(url, headers=admin["auth"], json=body).status_code == 409
+    assert notified == [driver["id"]]
+    assert [(action, info["debt_ids"], info["amount_kop"]) for action, info in audited] == [
+        ("debt.forgive_group", list(group_ids), 9000),
+    ]
+    with Session(engine) as session:
+        final = stored(session)
+        assert [final[debt_id][0] for debt_id in group_ids] == [DebtStatus.paid, DebtStatus.paid]
+        assert final[unpaid] == initial[unpaid]
+
+
+def test_admin_forgive_group_rejects_replaced_member_at_the_same_total(client, user_factory, monkeypatch):
+    driver = user_factory("GroupSameTotalDriver", role=UserRole.driver)
+    admin = user_factory("GroupSameTotalAdmin", role=UserRole.admin)
+    replacement = _debt(driver["id"], amount=2000)
+    original = _debt(driver["id"], amount=2000, status=DebtStatus.pending)
+    representative = _debt(driver["id"], amount=4000, status=DebtStatus.pending)
+    url = f"/admin/debts/{representative}/forgive-group"
+    notified = []
+    monkeypatch.setattr("app.routers.debt.push_notification", lambda *_a, **_k: notified.append(True))
+
+    preview = client.get(url, headers=admin["auth"])
+    assert preview.status_code == 200, preview.text
+    body = _group_confirmation(preview.json())
+    with Session(engine) as session:
+        payment = session.get(M.CommissionDebt, original)
+        payment.status = DebtStatus.paid
+        payment.note = "Оплата картой"
+        session.add(payment)
+        session.commit()
+        assert debt_mod.declare_paid(session, driver["id"]) == 2000
+
+    result = client.post(url, headers=admin["auth"], json=body)
+    assert result.status_code == 409, result.text
+    assert result.json()["detail"]["code"] == "debt_group_changed"
+    with Session(engine) as session:
+        assert session.get(M.CommissionDebt, original).note == "Оплата картой"
+        assert session.get(M.CommissionDebt, replacement).status == DebtStatus.pending
+        assert session.get(M.CommissionDebt, representative).status == DebtStatus.pending
+    assert notified == []
+
+
+@pytest.mark.parametrize("field,coerce", [
+    ("debt_ids", str),
+    ("debt_ids", float),
+    ("debt_ids", lambda _value: True),
+    ("amount_kop", str),
+    ("amount_kop", float),
+    ("amount_kop", lambda _value: True),
+])
+def test_admin_forgive_group_rejects_non_integer_json(client, user_factory, field, coerce):
+    driver = user_factory("StrictGroupDriver", role=UserRole.driver)
+    admin = user_factory("StrictGroupAdmin", role=UserRole.admin)
+    first = _debt(driver["id"], amount=2000, status=DebtStatus.pending)
+    latest = _debt(driver["id"], amount=4000, status=DebtStatus.pending)
+    url = f"/admin/debts/{latest}/forgive-group"
+    body = {"debt_ids": [first, latest], "amount_kop": 6000, "reason": "Проверено"}
+    if field == "debt_ids":
+        body[field][0] = coerce(first)
+    else:
+        body[field] = coerce(body[field])
+
+    result = client.post(url, headers=admin["auth"], json=body)
+    assert result.status_code == 422, result.text
+    with Session(engine) as session:
+        assert session.get(M.CommissionDebt, first).status == DebtStatus.pending
+        assert session.get(M.CommissionDebt, latest).status == DebtStatus.pending
+
+
+@pytest.mark.parametrize("change", ["amount", "duplicate", "foreign"])
+def test_admin_forgive_group_rechecks_the_submission(client, user_factory, change):
+    driver = user_factory("GroupInvalidDriver", role=UserRole.driver)
+    other = user_factory("GroupInvalidOther", role=UserRole.driver)
+    admin = user_factory("GroupInvalidAdmin", role=UserRole.admin)
+    first = _debt(driver["id"], amount=2000, status=DebtStatus.pending)
+    latest = _debt(driver["id"], amount=4000, status=DebtStatus.pending)
+    foreign = _debt(other["id"], amount=2000, status=DebtStatus.pending)
+    url = f"/admin/debts/{latest}/forgive-group"
+    body = {"debt_ids": [first, latest], "amount_kop": 6000, "reason": "Проверено"}
+    if change == "amount":
+        body["amount_kop"] = 5999
+    elif change == "duplicate":
+        body["debt_ids"] = [first, first, latest]
+    else:
+        body["debt_ids"] = [foreign, latest]
+
+    response = client.post(url, headers=admin["auth"], json=body)
+    assert response.status_code == 409, response.text
+    with Session(engine) as session:
+        assert all(session.get(M.CommissionDebt, debt_id).status == DebtStatus.pending
+                   for debt_id in (first, latest, foreign))
+
+
+def test_pg_group_forgiveness_waits_for_new_declaration(client, user_factory, monkeypatch):
+    if engine.dialect.name != "postgresql":
+        pytest.skip("requires PostgreSQL transaction locks")
+
+    driver = user_factory("DeclareBeforeGroupForgiveness", role=UserRole.driver)
+    admin = user_factory("DeclareBeforeGroupAdmin", role=UserRole.admin)
+    pending = _debt(driver["id"], amount=3000, status=DebtStatus.pending)
+    new = _debt(driver["id"], amount=2000)
+    url = f"/admin/debts/{pending}/forgive-group"
+    preview = client.get(url, headers=admin["auth"])
+    assert preview.status_code == 200, preview.text
+    posted = _group_confirmation(preview.json())
+    holding_declaration = Event()
+    allow_commit = Event()
+    declaration_pid = Queue()
+    forgiveness_pid = Queue()
+    original_forgive = debt_mod.admin_forgive_group
+
+    def wait_before_commit(_session):
+        holding_declaration.set()
+        assert allow_commit.wait(timeout=20)
+
+    def declare():
+        with Session(engine) as session:
+            declaration_pid.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+            event.listen(session, "before_commit", wait_before_commit, once=True)
+            return debt_mod.declare_paid(session, driver["id"])
+
+    def observe_forgiveness(session, *args, **kwargs):
+        session.execute(text("SET LOCAL lock_timeout = '12s'"))
+        forgiveness_pid.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
+        return original_forgive(session, *args, **kwargs)
+
+    monkeypatch.setattr(debt_mod, "admin_forgive_group", observe_forgiveness)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        declaration = executor.submit(declare)
+        try:
+            assert holding_declaration.wait(timeout=10)
+            blocker = declaration_pid.get(timeout=5)
+            forgiveness = executor.submit(client.post, url, headers=admin["auth"], json=posted)
+            blocked = forgiveness_pid.get(timeout=5)
+            with Session(engine) as observer:
+                deadline = monotonic() + 6
+                while blocker not in observer.execute(
+                    text("SELECT pg_blocking_pids(:pid)"), {"pid": blocked},
+                ).scalar_one():
+                    assert not forgiveness.done() and monotonic() < deadline
+                    sleep(0.02)
+        finally:
+            allow_commit.set()
+        assert declaration.result(timeout=12) == 2000
+        response = forgiveness.result(timeout=12)
+
+    assert response.status_code == 409, response.text
+    with Session(engine) as session:
+        assert session.get(M.CommissionDebt, pending).status == DebtStatus.pending
+        assert session.get(M.CommissionDebt, new).status == DebtStatus.pending
 
 
 # ============== 3. Водитель видит, откуда сумма ==============
