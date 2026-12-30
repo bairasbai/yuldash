@@ -84,7 +84,14 @@ class ReachableApiGuardTest {
             .filter { it.extension == "kt" && it.absolutePath != api.absolutePath }
             .joinToString("\n") { it.readText() }
 
+        // Предрейсовая форма вызывает доменную одноразовую команду. Старый метод
+        // в ApiClient остаётся, пока этот общий файл меняется в других пакетах.
+        val pretripScreen = File(dir, "TaxiDocsScreens.kt").readText()
+        val pretripConfirmationConnected = Regex(
+            """(?m)^[ \t]*sendConfirmation\s*=\s*\{\s*PretripApi\.confirm\s*\(""",
+        ).containsMatchIn(pretripScreen)
         val unreachable = methods.keys.filter { name ->
+            if (name == "confirmPretrip" && pretripConfirmationConnected) return@filter false
             val call = Regex("""\b${Regex.escape(name)}\s*\(""")
             // Вызов с экрана, либо метод-помощник, которым пользуется сам ApiClient.
             !call.containsMatchIn(screens) && call.findAll(apiSource).count() <= 1
