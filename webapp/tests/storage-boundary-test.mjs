@@ -299,5 +299,431 @@ await test('S33 an unmounted retry cannot publish UI or language while a new bou
     newBoundary?.componentWillUnmount();
   }
 });
+
+const cleanupDatabase = 'yuldash-booking-commands-v1';
+const cleanupStore = 'accounts';
+const cleanupBackupPrefix = 'yuldash.deletedAccountCleanup.v1.';
+const syntheticProfile = { id: 7, created_at: '2026-10-01T00:00:00Z' };
+const otherProfile = { id: 8, created_at: '2026-10-02T00:00:00Z' };
+const otherToken = 'test.' + Buffer.from(JSON.stringify({sub: '8'})).toString('base64url') + '.test';
+
+function blockBookingDatabase() {
+  const open = indexedDB.open.bind(indexedDB);
+  indexedDB.open = (name, ...args) => {
+    if (name === cleanupDatabase) throw Error('Fixture blocked booking DB');
+    return open(name, ...args);
+  };
+  return open;
+}
+
+function accessBookingStore(open, mode, requestFor) {
+  return new Promise((resolve, reject) => {
+    const request = open(cleanupDatabase);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const database = request.result;
+      const transaction = database.transaction(cleanupStore, mode);
+      const access = requestFor(transaction.objectStore(cleanupStore));
+      transaction.oncomplete = () => { database.close(); resolve(access.result); };
+      transaction.onabort = () => { database.close(); reject(transaction.error); };
+    };
+  });
+}
+
+const storedSlots = (open, owner) =>
+  accessBookingStore(open, 'readonly', store => store.get(owner.namespace));
+
+async function seedCleanupOwner(m, withOther = false) {
+  let other;
+  if (withOther) {
+    await m.setSession(otherToken, 'synthetic-other-refresh');
+    other = m.bookingCommandOwner(otherProfile, m.getSessionGeneration());
+    await m.reserveBookingCommand(other, 17, 'separate owner', false);
+    await m.setSession(tokenA, 'synthetic-owner-refresh');
+  }
+  const deleted = m.bookingCommandOwner(syntheticProfile, m.getSessionGeneration());
+  await m.reserveBookingCommand(deleted, 42, 'confirmed cleanup fixture', false);
+  return { deleted, other };
+}
+
+function newCleanupBoundary(m) {
+  const boundary = new m.Boundary({ children: null });
+  boundary.setState = update => {
+    const patch = typeof update === 'function' ? update(boundary.state) : update;
+    boundary.state = { ...boundary.state, ...patch };
+  };
+  return boundary;
+}
+
+await test('S34 booking DB write failure survives a cold restart using the independent backup', async (h, m) => {
+  const { deleted, other } = await seedCleanupOwner(m, true);
+  const open = blockBookingDatabase();
+  try {
+    const otherSlots = await storedSlots(open, other);
+    await m.rememberDeletedAccountCleanup(deleted);
+    await m.setSession(null, null);
+    await assert.rejects(m.finishDeletedAccountCleanup(deleted), /Fixture blocked booking DB/);
+    indexedDB.open = open;
+    h.session.clear();
+    const fresh = await load();
+    await fresh.initializeSessionStorage();
+    assert.equal(fresh.getToken(), null);
+    assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), [deleted]);
+    await fresh.retryDeletedAccountCleanup();
+    assert.equal(await storedSlots(open, deleted), undefined);
+    assert.deepEqual(await storedSlots(open, other), otherSlots);
+    assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), []);
+    assert.equal([...h.local.keys()].some(key => key.startsWith(cleanupBackupPrefix)), false);
+  } finally {
+    indexedDB.open = open;
+  }
+});
+
+await test('S35 backup survives a successful primary write and fences old credentials on a cold primary read failure', async (_h, m) => {
+  const { deleted } = await seedCleanupOwner(m);
+  await m.rememberDeletedAccountCleanup(deleted);
+  const open = blockBookingDatabase();
+  const fresh = await load();
+  const boundary = newCleanupBoundary(fresh);
+  boundary.componentDidMount();
+  try {
+    await waitForFixture(() => boundary.state.initialized || fresh.storageFenced());
+    assert.equal(boundary.state.initialized, false);
+    assert.equal(fresh.storageFenced(), true);
+    assert.equal(fresh.getToken(), null);
+    indexedDB.open = open;
+    await boundary.retry();
+    assert.equal(fresh.getToken(), null);
+    assert.equal(await storedSlots(open, deleted), undefined);
+    assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), []);
+  } finally {
+    indexedDB.open = open;
+    boundary.componentWillUnmount();
+  }
+});
+
+await test('S36 focus before session initialization does not finish the confirmed active account', async (_h, m) => {
+  const { deleted } = await seedCleanupOwner(m);
+  await m.rememberDeletedAccountCleanup(deleted);
+  const fresh = await load();
+  const open = indexedDB.open.bind(indexedDB);
+  const hold = deferred();
+  let authPending = false;
+  indexedDB.open = (name, ...args) => {
+    const request = open(name, ...args);
+    if (name !== 'yuldash-trip-passes-v1' || authPending) return request;
+    return new Proxy(request, {
+      get(target, key) { return Reflect.get(target, key, target); },
+      set(target, key, handler) {
+        if (key === 'onsuccess') {
+          target[key] = async event => {
+            authPending = true;
+            await hold.promise;
+            handler.call(target, event);
+          };
+        } else target[key] = handler;
+        return true;
+      },
+    });
+  };
+  const boundary = newCleanupBoundary(fresh);
+  boundary.componentDidMount();
+  try {
+    await waitForFixture(() => authPending);
+    window.dispatchEvent(new Event('focus'));
+    await fresh.retryDeletedAccountCleanup();
+    assert.notEqual(await storedSlots(open, deleted), undefined);
+    assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), [deleted]);
+    hold.resolve();
+    await waitForFixture(() => boundary.state.initialized || fresh.storageFenced());
+    assert.equal(boundary.state.initialized, false);
+    assert.equal(fresh.getToken(), null);
+    await boundary.retry();
+    assert.equal(await storedSlots(open, deleted), undefined);
+  } finally {
+    hold.resolve();
+    indexedDB.open = open;
+    boundary.componentWillUnmount();
+  }
+});
+
+await test('S37 stale tab checks the saved session before deleting the current owner scope', async (_h, m) => {
+  await m.setSession(otherToken, 'synthetic-other-refresh');
+  const stale = await load();
+  await stale.initializeSessionStorage();
+  assert.equal(stale.getToken(), otherToken);
+  await m.setSession(tokenA, 'synthetic-owner-refresh');
+  const { deleted } = await seedCleanupOwner(m);
+  await m.rememberDeletedAccountCleanup(deleted);
+  await stale.retryDeletedAccountCleanup();
+  const open = indexedDB.open.bind(indexedDB);
+  assert.notEqual(await storedSlots(open, deleted), undefined);
+  assert.deepEqual(await stale.pendingDeletedAccountCleanup(), [deleted]);
+  await m.setSession(null, null);
+  await m.retryDeletedAccountCleanup();
+  assert.equal(await storedSlots(open, deleted), undefined);
+});
+
+await test('S38 general storage recovery preserves a deferred backup for the confirmed owner', async (h, m) => {
+  const { deleted } = await seedCleanupOwner(m);
+  const open = blockBookingDatabase();
+  try {
+    await m.rememberDeletedAccountCleanup(deleted);
+    await m.setSession(null, null);
+    m.reportStorageFailure();
+    await m.recoverStorage();
+    assert.equal(m.getToken(), null);
+    assert.equal([...h.local.keys()].filter(key => key.startsWith(cleanupBackupPrefix)).length, 1);
+    const fresh = await load();
+    await fresh.initializeSessionStorage();
+    assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), [deleted]);
+    indexedDB.open = open;
+    await fresh.retryDeletedAccountCleanup();
+    assert.equal(await storedSlots(open, deleted), undefined);
+    assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), []);
+  } finally {
+    indexedDB.open = open;
+  }
+});
+
+await test('S39 primary cleanup remains durable when only the local backup write fails', async (_h, m) => {
+  const { deleted } = await seedCleanupOwner(m);
+  const write = localStorage.setItem.bind(localStorage);
+  localStorage.setItem = (key, value) => {
+    if (key.startsWith(cleanupBackupPrefix)) throw Error('Fixture denied backup write');
+    write(key, value);
+  };
+  try {
+    await m.rememberDeletedAccountCleanup(deleted);
+    assert.equal(m.storageFenced(), false);
+  } finally {
+    localStorage.setItem = write;
+  }
+  await m.setSession(null, null);
+  const fresh = await load();
+  await fresh.initializeSessionStorage();
+  assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), [deleted]);
+  await fresh.retryDeletedAccountCleanup();
+  assert.equal(await storedSlots(indexedDB.open.bind(indexedDB), deleted), undefined);
+});
+
+await test('S40 corrupt main record cannot displace a valid backup or trigger cleanup in another API scope', async (h, m) => {
+  const { deleted } = await seedCleanupOwner(m);
+  const open = blockBookingDatabase();
+  try { await m.rememberDeletedAccountCleanup(deleted); }
+  finally { indexedDB.open = open; }
+  const foreign = { ...deleted, namespace: JSON.stringify(['https://foreign.invalid', deleted.userId, syntheticProfile.created_at]) };
+  const mainKey = JSON.stringify(['deleted-account-cleanup', m.API_BASE]);
+  await accessBookingStore(open, 'readwrite', store => store.put([null, foreign], mainKey));
+  const localKey = cleanupBackupPrefix + encodeURIComponent(m.API_BASE) + ':' + encodeURIComponent(JSON.stringify([deleted.generation, deleted.namespace]));
+  h.local.set(localKey, JSON.stringify(deleted));
+  h.local.set(localKey + '-broken', '{');
+  h.local.set(localKey + '-mismatched', JSON.stringify({ ...deleted, generation: deleted.generation }));
+  const fresh = await load();
+  await fresh.initializeSessionStorage();
+  assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), [deleted]);
+  await m.setSession(null, null);
+  await fresh.reconcileSession();
+  await fresh.retryDeletedAccountCleanup();
+  assert.equal(await storedSlots(open, deleted), undefined);
+  assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), []);
+});
+
+
+await test('S41 conflicting owners of one generation never erase either owner and retain both durable records', async (h, m) => {
+  const { deleted, other } = await seedCleanupOwner(m, true);
+  const open = indexedDB.open.bind(indexedDB);
+  const deletedSlots = await storedSlots(open, deleted);
+  const otherSlots = await storedSlots(open, other);
+  await m.rememberDeletedAccountCleanup(deleted);
+  await m.setSession(null, null);
+  const mainKey = JSON.stringify(['deleted-account-cleanup', m.API_BASE]);
+  const conflicting = { ...other, generation: deleted.generation };
+  await accessBookingStore(open, 'readwrite', store => store.put([conflicting], mainKey));
+  const backup = [...h.local.entries()].find(([key]) => key.startsWith(cleanupBackupPrefix));
+  assert.ok(backup);
+  const fresh = await load();
+  await fresh.initializeSessionStorage();
+  await fresh.retryDeletedAccountCleanup();
+  assert.deepEqual(await storedSlots(open, other), otherSlots, 'conflicting second account must survive');
+  assert.deepEqual(await storedSlots(open, deleted), deletedSlots);
+  await assert.rejects(fresh.finishDeletedAccountCleanup(deleted), /Conflicting deleted account cleanup owners/);
+  await assert.rejects(fresh.finishDeletedAccountCleanup(deleted, { retainTask: true }), /Conflicting deleted account cleanup owners/);
+  assert.deepEqual(await accessBookingStore(open, 'readonly', store => store.get(mainKey)), [conflicting]);
+  assert.equal(h.local.get(backup[0]), backup[1]);
+  const namespaces = (await fresh.pendingDeletedAccountCleanup()).map(row => row.namespace).sort();
+  assert.deepEqual(namespaces, [deleted.namespace, other.namespace].sort());
+});
+
+
+
+await test('S42 unreadable backup defers all destructive cleanup until the journal can be read', async (h, m) => {
+  const { deleted, other } = await seedCleanupOwner(m, true);
+  const open = indexedDB.open.bind(indexedDB);
+  const ownerSlots = await storedSlots(open, deleted);
+  const otherSlots = await storedSlots(open, other);
+  await m.rememberDeletedAccountCleanup(deleted);
+  await m.setSession(null, null);
+  const mainKey = JSON.stringify(['deleted-account-cleanup', m.API_BASE]);
+  const conflicting = { ...other, generation: deleted.generation };
+  await accessBookingStore(open, 'readwrite', store => store.put([conflicting], mainKey));
+  const backup = [...h.local.entries()].find(([key]) => key.startsWith(cleanupBackupPrefix));
+  assert.ok(backup);
+  const read = localStorage.getItem.bind(localStorage);
+  localStorage.getItem = key => {
+    if (key === backup[0]) throw Error('Fixture denied backup read');
+    return read(key);
+  };
+  let fresh;
+  try {
+    fresh = await load();
+    await fresh.initializeSessionStorage();
+    await fresh.retryDeletedAccountCleanup();
+    assert.deepEqual(await storedSlots(open, other), otherSlots);
+    assert.deepEqual(await storedSlots(open, deleted), ownerSlots);
+    await assert.rejects(fresh.finishDeletedAccountCleanup(deleted), /Deleted account cleanup backup unavailable/);
+    await assert.rejects(fresh.finishDeletedAccountCleanup(deleted, { retainTask: true }), /Deleted account cleanup backup unavailable/);
+    assert.deepEqual(await accessBookingStore(open, 'readonly', store => store.get(mainKey)), [conflicting]);
+    assert.equal(h.local.get(backup[0]), backup[1]);
+  } finally {
+    localStorage.getItem = read;
+  }
+  await fresh.retryDeletedAccountCleanup();
+  assert.deepEqual(await storedSlots(open, other), otherSlots);
+  assert.deepEqual(await storedSlots(open, deleted), ownerSlots);
+  assert.deepEqual((await fresh.pendingDeletedAccountCleanup()).map(row => row.namespace).sort(),
+    [deleted.namespace, other.namespace].sort());
+});
+
+
+async function coldStartWithUnreadableCleanup(h, m, unreadable) {
+  const { deleted, other } = await seedCleanupOwner(m, true);
+  const open = indexedDB.open.bind(indexedDB);
+  const read = localStorage.getItem.bind(localStorage);
+  const write = localStorage.setItem.bind(localStorage);
+  const retained = await storedSlots(open, deleted);
+  const otherSlots = await storedSlots(open, other);
+  const mainKey = JSON.stringify(['deleted-account-cleanup', m.API_BASE]);
+
+  if (unreadable === 'backup') blockBookingDatabase();
+  else localStorage.setItem = (key, value) => {
+    if (key.startsWith(cleanupBackupPrefix)) throw Error('Fixture denied backup write');
+    write(key, value);
+  };
+  try { await m.rememberDeletedAccountCleanup(deleted); }
+  finally { indexedDB.open = open; localStorage.setItem = write; }
+
+  const backup = [...h.local.keys()].find(key => key.startsWith(cleanupBackupPrefix));
+  if (unreadable === 'backup') {
+    assert.ok(backup);
+    assert.equal(await accessBookingStore(open, 'readonly', store => store.get(mainKey)), undefined);
+    localStorage.getItem = key => {
+      if (key === backup) throw Error('Fixture denied backup read');
+      return read(key);
+    };
+  } else {
+    assert.equal(backup, undefined);
+    assert.deepEqual(await accessBookingStore(open, 'readonly', store => store.get(mainKey)), [deleted]);
+    blockBookingDatabase();
+  }
+
+  const fresh = await load();
+  const boundary = newCleanupBoundary(fresh);
+  boundary.componentDidMount();
+  try {
+    await waitForFixture(() => boundary.state.initialized || boundary.state.blocked || fresh.storageFenced());
+    assert.equal(boundary.state.initialized, false);
+    assert.equal(fresh.storageFenced(), true);
+    assert.equal(fresh.getToken(), null);
+    await assert.rejects(boundary.retry(), /cleanup backup unavailable|Fixture blocked booking DB/);
+    assert.equal(fresh.storageFenced(), true);
+    assert.deepEqual(await storedSlots(open, deleted), retained);
+    assert.deepEqual(await storedSlots(open, other), otherSlots);
+    indexedDB.open = open;
+    localStorage.getItem = read;
+    await boundary.retry();
+    assert.equal(boundary.state.initialized, true);
+    assert.equal(fresh.getToken(), null);
+    assert.equal(await storedSlots(open, deleted), undefined);
+    assert.deepEqual(await storedSlots(open, other), otherSlots);
+  } finally {
+    indexedDB.open = open;
+    localStorage.getItem = read;
+    boundary.componentWillUnmount();
+  }
+}
+
+await test('S43 cold start keeps old credentials fenced when the only backup cannot be read',
+  (h, m) => coldStartWithUnreadableCleanup(h, m, 'backup'));
+
+await test('S44 cold start keeps old credentials fenced when only IndexedDB holds the task and cannot be read',
+  (h, m) => coldStartWithUnreadableCleanup(h, m, 'primary'));
+
+await test('S45 recovering a readable journal retains a newer unrelated session', async (h, m) => {
+  const { deleted } = await seedCleanupOwner(m);
+  await m.rememberDeletedAccountCleanup(deleted);
+  await m.setSession(otherToken, 'synthetic-other-refresh');
+  const newerGeneration = m.getSessionGeneration();
+  const backup = [...h.local.keys()].find(key => key.startsWith(cleanupBackupPrefix));
+  assert.ok(backup);
+  const read = localStorage.getItem.bind(localStorage);
+  localStorage.getItem = key => {
+    if (key === backup) throw Error('Fixture denied backup read');
+    return read(key);
+  };
+  const fresh = await load();
+  const boundary = newCleanupBoundary(fresh);
+  boundary.componentDidMount();
+  try {
+    await waitForFixture(() => boundary.state.initialized || boundary.state.blocked || fresh.storageFenced());
+    assert.equal(fresh.storageFenced(), true);
+    assert.equal(fresh.getToken(), null);
+    localStorage.getItem = read;
+    await boundary.retry();
+    assert.equal(fresh.getToken(), otherToken);
+    assert.equal(fresh.getSessionGeneration(), newerGeneration);
+    await fresh.retryDeletedAccountCleanup();
+    assert.equal(await storedSlots(indexedDB.open.bind(indexedDB), deleted), undefined);
+  } finally {
+    localStorage.getItem = read;
+    boundary.componentWillUnmount();
+  }
+});
+
+await test('S46 confirmed cleanup before logout retains both journals for a new document', async (h, m) => {
+  const { deleted, other } = await seedCleanupOwner(m, true);
+  const open = indexedDB.open.bind(indexedDB);
+  const foreign = await storedSlots(open, other);
+  const mainKey = JSON.stringify(['deleted-account-cleanup', m.API_BASE]);
+  await m.rememberDeletedAccountCleanup(deleted);
+  const backup = [...h.local.entries()].find(([key]) => key.startsWith(cleanupBackupPrefix));
+  assert.ok(backup);
+  await m.finishDeletedAccountCleanup(deleted, { retainTask: true });
+  assert.equal(await storedSlots(open, deleted), undefined);
+  assert.deepEqual(await storedSlots(open, other), foreign);
+  assert.deepEqual(await accessBookingStore(open, 'readonly', store => store.get(mainKey)), [deleted]);
+  assert.equal(h.local.get(backup[0]), backup[1]);
+  assert.equal(m.getToken(), tokenA);
+
+  await m.setSession(null, null);
+  const fresh = await load();
+  await fresh.initializeSessionStorage();
+  await fresh.retryDeletedAccountCleanup();
+  assert.deepEqual(await fresh.pendingDeletedAccountCleanup(), []);
+  assert.equal(h.local.has(backup[0]), false);
+  assert.deepEqual(await storedSlots(open, other), foreign);
+});
+
+await test('S47 full cleanup waits for an in-flight purge that retains the task, then removes it', async (h, m) => {
+  const { deleted } = await seedCleanupOwner(m);
+  await m.rememberDeletedAccountCleanup(deleted);
+  await m.setSession(null, null);
+  const part = m.finishDeletedAccountCleanup(deleted, { retainTask: true });
+  const final = m.finishDeletedAccountCleanup(deleted);
+  await Promise.all([part, final]);
+  assert.deepEqual(await m.pendingDeletedAccountCleanup(), []);
+  assert.equal([...h.local.keys()].some(key => key.startsWith(cleanupBackupPrefix)), false);
+});
+
 }
 console.log(`Storage boundary: ${passed} passed, ${failed} failed`);if(failed)process.exitCode=1;
