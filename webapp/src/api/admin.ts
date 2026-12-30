@@ -222,13 +222,18 @@ export function rejectReport(reportId: number, resolution?: string): Promise<Adm
 export function qualityPause(
   userId: number,
   hours: number
-): Promise<{ ok: boolean; taxi_paused_until: string; reason: string }> {
+): Promise<{ ok: boolean; taxi_paused_until: string | null; reason: string | null }> {
   return apiPost(`/admin/quality/${userId}/pause`, { hours });
 }
 
-/** POST /admin/quality/{id}/unpause — снять паузу такси. */
-export function qualityUnpause(userId: number): Promise<{ ok: boolean }> {
-  return apiPost(`/admin/quality/${userId}/unpause`);
+/** POST /admin/quality/{id}/unpause — снять ручную паузу и получить остаток ограничений. */
+export async function qualityUnpause(userId: number): Promise<{ ok: true; taxi_paused_until: string | null }> {
+  const result = await apiPost<{ ok?: unknown; taxi_paused_until?: unknown } | null>(`/admin/quality/${userId}/unpause`);
+  const deadline = result?.taxi_paused_until;
+  if (result?.ok !== true || (deadline !== null && (typeof deadline !== "string" || !deadline.trim()))) {
+    throw new TypeError("Invalid manual taxi pause release");
+  }
+  return { ok: true, taxi_paused_until: deadline };
 }
 
 // ----------------------------- 6. Заявки на оплату (СБП «на доверии») -----------------------------
@@ -249,14 +254,19 @@ export function fetchPendingPayments(signal?: AbortSignal): Promise<PendingPayme
   return apiGet<PendingPayment[]>("/admin/payments/pending", { signal });
 }
 
+export type AdminQueueWriteOptions = {
+  signal: AbortSignal;
+  beforePost: () => void;
+};
+
 /** POST /admin/payments/{id}/confirm — деньги пришли → активировать. */
-export function confirmPayment(paymentId: number): Promise<{ payment_id: number; status: string }> {
-  return apiPost(`/admin/payments/${paymentId}/confirm`);
+export function confirmPayment(paymentId: number, options: AdminQueueWriteOptions): Promise<{ payment_id: number; status: string }> {
+  return apiPost(`/admin/payments/${paymentId}/confirm`, undefined, { ...options, oneShot: true });
 }
 
 /** POST /admin/payments/{id}/reject — деньги не пришли → отменить. */
-export function rejectPayment(paymentId: number): Promise<{ payment_id: number; status: string }> {
-  return apiPost(`/admin/payments/${paymentId}/reject`);
+export function rejectPayment(paymentId: number, options: AdminQueueWriteOptions): Promise<{ payment_id: number; status: string }> {
+  return apiPost(`/admin/payments/${paymentId}/reject`, undefined, { ...options, oneShot: true });
 }
 
 export interface PaymentsSummary {
@@ -956,24 +966,27 @@ export interface DebtActionResult {
   ok: boolean;
   status: string;
   already?: boolean;
+  paid_kop?: number;
+  unpaid_kop?: number;
+  forgiven_kop?: number;
 }
 
 /** Деньги пришли — долг закрыт. */
-export function confirmDebt(debtId: number): Promise<DebtActionResult> {
-  return apiPost(`/admin/debts/${debtId}/confirm`);
+export function confirmDebt(debtId: number, amountKop: number, options: AdminQueueWriteOptions): Promise<DebtActionResult> {
+  return apiPost(`/admin/debts/${debtId}/confirm`, { amount_kop: amountKop }, { ...options, oneShot: true });
 }
 
 /** Денег нет — возвращаем долг в «не оплачен». */
-export function rejectDebt(debtId: number): Promise<DebtActionResult> {
-  return apiPost(`/admin/debts/${debtId}/reject`);
+export function rejectDebt(debtId: number, amountKop: number, options: AdminQueueWriteOptions): Promise<DebtActionResult> {
+  return apiPost(`/admin/debts/${debtId}/reject`, { amount_kop: amountKop }, { ...options, oneShot: true });
 }
 
 /**
  * Списать долг по-человечески: пассажир не заплатил, поездка сорвалась, спорная ситуация.
  * Раньше выбора не было — водитель оставался должен комиссию за поездку, где ему не заплатили.
  */
-export function forgiveDebt(debtId: number, reason: string): Promise<DebtActionResult> {
-  return apiPost(`/admin/debts/${debtId}/forgive`, { reason });
+export function forgiveDebt(debtId: number, reason: string, options: AdminQueueWriteOptions): Promise<DebtActionResult> {
+  return apiPost(`/admin/debts/${debtId}/forgive`, { reason }, { ...options, oneShot: true });
 }
 
 // ----------------------------- 23. Снять курьера с доставки -----------------------------

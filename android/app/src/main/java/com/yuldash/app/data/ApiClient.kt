@@ -1603,9 +1603,9 @@ object ApiClient {
     suspend fun adminQualityPause(userId: Int, hours: Int): Result<Unit> =
         call("POST", "/admin/quality/$userId/pause", JSONObject().put("hours", hours), auth = true).map { }
 
-    /** Админ: снять паузу такси (разбор закончен / поставлено ошибочно). */
-    suspend fun adminQualityUnpause(userId: Int): Result<Unit> =
-        call("POST", "/admin/quality/$userId/unpause", JSONObject(), auth = true).map { }
+    /** Снять ручную паузу. Ответ сообщает, остались ли активные ограничения такси. */
+    suspend fun adminQualityUnpause(userId: Int): Result<Boolean> =
+        call("POST", "/admin/quality/$userId/unpause", JSONObject(), auth = true).mapCatching(::manualTaxiPauseRemains)
 
     /** Админ создаёт заявку ЗА пользователя по телефону (после звонка «перезвоните мне»). */
     suspend fun adminRequestForPhone(phone: String, name: String, fromCity: String, toCity: String, seats: Int, comment: String): Result<Unit> =
@@ -2573,7 +2573,7 @@ object ApiClient {
 
     /** Админ: долги на подтверждении (сгруппированы по водителю). */
     suspend fun getAdminDebts(): Result<List<AdminDebtDto>> =
-        call("GET", "/admin/debts", null, auth = true).map { obj ->
+        call("GET", "/admin/debts", null, auth = true).mapCatching { obj ->
             val arr = obj.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
@@ -2584,7 +2584,8 @@ object ApiClient {
                     amount = o.optInt("amount"),
                     // Точная сумма долга: админ сверяет её с переводом от водителя, а тот
                     // переводит копейки. Округлённое `amount` давало расхождение при сверке.
-                    amountKop = o.optInt("amount_kop", o.optInt("amount") * 100),
+                    amountKop = if (o.has("amount_kop")) o.adminDebtKop("amount_kop")
+                    else Math.multiplyExact(o.adminDebtKop("amount"), 100L),
                     weeks = (0 until wk.length()).map { j -> wk.optString(j) },
                 )
             }
@@ -6980,7 +6981,7 @@ data class DriverDebtDto(
 data class AdminDebtDto(
     val debtId: Int, val driverId: Int, val driverName: String, val driverPhone: String,
     /** amount — рубли (совместимость), amountKop — точная сумма, её и показываем админу. */
-    val amount: Int, val amountKop: Int, val weeks: List<String>,
+    val amount: Int, val amountKop: Long, val weeks: List<String>,
 )
 /** Баланс кошелька водителя (GET /wallet/balance). rub = kop // 100 (считает сервер). */
 data class WalletBalanceDto(val balanceKop: Int, val balanceRub: Int)

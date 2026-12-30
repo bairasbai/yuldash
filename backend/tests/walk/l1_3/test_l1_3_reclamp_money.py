@@ -86,6 +86,27 @@ def test_reclamp_noop_without_discount(user_factory):
         assert order.promo_discount_kop == 0
 
 
+def test_stale_reclamp_cannot_restore_discount_after_cancel(user_factory, monkeypatch):
+    pax_id = user_factory("ПересчётПослеОтмены")["id"]
+    monkeypatch.setattr(isv, "_cleanup_tried", lambda *_: None)
+    monkeypatch.setattr(isv, "_notify_cancel", lambda *_: None)
+    with Session(engine, expire_on_commit=False) as activation:
+        order = _order_with_discount(activation, pax_id, price_estimate=150, discount_kop=30000, status=S.scheduled)
+        order_id = order.id
+        activation.commit()
+
+        with Session(engine) as cancellation:
+            current = isv.cancel_order(cancellation, order_id, isv.Actor.passenger, pax_id)
+            assert (current.status, current.promo_discount_kop) == (S.cancelled, 0)
+
+        assert order.promo_discount_kop == 30000
+        assert promo_ride.reclamp(activation, order) == 0
+
+    with Session(engine) as check:
+        saved = check.get(InstantOrder, order_id)
+        assert (saved.status, saved.promo_discount_kop) == (S.cancelled, 0)
+
+
 # ============================ R15: каждый путь пересчёта зовёт reclamp ============================
 def test_apply_destination_shrinks_discount_on_cheaper_address(user_factory):
     pax = user_factory("АдресДешевле")

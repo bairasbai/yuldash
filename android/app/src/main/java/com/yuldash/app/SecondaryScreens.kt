@@ -1176,55 +1176,6 @@ internal inline fun screenTrace(what: () -> String) {
     ApiClient.testTrace?.invoke(what())
 }
 
-/**
- * Админ: жалобы пользователей — умная обёртка. Держит стейт, грузит список, ходит в ApiClient.
- * Весь рендер вынесен в чистый [AdminReportsContent] → его покрывают Robolectric-тесты на JVM.
- */
-@Composable
-internal fun AdminReportsScreen(onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
-    var list by remember { mutableStateOf<List<com.yuldash.app.data.AdminReportDto>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val loadErr = appText("Не удалось загрузить. Проверь интернет.", "Йөкләп булманы. Интернетты тикшер.")
-    val doneMsg = appText("Готово", "Әҙер")
-    val actionErr = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
-    // error отделяет «сеть упала» от «жалоб нет» — иначе сбой выглядит как «всё хорошо».
-    fun reload() {
-        loading = true; error = null
-        screenTrace { "экран Жалобы: reload() позвали (поток ${Thread.currentThread().name})" }
-        scope.launch {
-            screenTrace { "экран Жалобы: корутина стартовала (поток ${Thread.currentThread().name})" }
-            val r = ApiClient.getAdminReports()
-            screenTrace { "экран Жалобы: результат вернулся, успех=${r.isSuccess} (поток ${Thread.currentThread().name})" }
-            r.onSuccess { list = it }.onFailure { error = loadErr }
-            loading = false
-            screenTrace { "экран Жалобы: стейт записан, loading=false (поток ${Thread.currentThread().name})" }
-        }
-    }
-    fun act(block: suspend () -> Result<Unit>) {
-        scope.launch {
-            block().onSuccess { Toast.makeText(ctx, doneMsg, Toast.LENGTH_SHORT).show(); reload() }
-                .onFailure { Toast.makeText(ctx, serverSaid(it, actionErr), Toast.LENGTH_LONG).show() }
-        }
-    }
-    LaunchedEffect(Unit) { reload() }
-    Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Жалобы", "Ялыуҙар"), onBack) }) { padding ->
-        AdminReportsContent(
-            loading = loading,
-            error = error,
-            reports = list,
-            onRetry = { reload() },
-            modifier = Modifier.padding(padding),
-            onResolve = { r, keepPause -> act { ApiClient.adminResolveReport(r.id, resolution = "", keepPause = keepPause) } },
-            onReject = { r -> act { ApiClient.adminRejectReport(r.id) } },
-            onPause = { userId -> act { ApiClient.adminQualityPause(userId, hours = 72) } },
-            onUnpause = { userId -> act { ApiClient.adminQualityUnpause(userId) } },
-        )
-    }
-}
-
 /** Двуязычное название категории жалобы по id (для админки и карточек). */
 @Composable
 internal fun reportCategoryLabel(id: String): String {
@@ -1308,7 +1259,7 @@ internal fun AdminReportsContent(
                                     Text(appText("⏸ Пауза такси 72ч", "⏸ Такси паузаһы 72сәғ"), color = CanonWarn, fontSize = 12.sp)
                                 }
                                 TextButton(onClick = { onUnpause(r.targetUserId) }, modifier = Modifier.weight(1f)) {
-                                    Text(appText("▶ Снять паузу", "▶ Паузаны алыу"), color = CanonGreen2, fontSize = 12.sp)
+                                    Text(appText("▶ Снять ручную паузу", "▶ Ҡулдан ҡуйылған паузаны алыу"), color = CanonGreen2, fontSize = 12.sp)
                                 }
                             }
                         }
