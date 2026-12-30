@@ -3,6 +3,7 @@ package com.yuldash.app
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import android.view.ViewGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -31,6 +32,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -214,9 +216,26 @@ class TaxiBoardingDisputeTest {
     private fun adminDialog(motion: Boolean?) {
         val inc = JSONObject().put("id", 92).put("type", "taxi_boarding_dispute").put("status", "under_review")
             .put("taxi_boarding_revision", 1).put("taxi_boarding_motion_detected", motion).toIncidentDto()
+        val open = mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
         compose.setContent {
-            if (mounted.value) ResolveIncidentDialog(inc, ApiClient.queueSessionGeneration(), {}, { mounted.value = false })
+            if (open.value && mounted.value) {
+                ResolveIncidentDialog(inc, ApiClient.queueSessionGeneration(), {}, { mounted.value = false })
+            }
         }
+        val previous = ShadowDialog.getLatestDialog()
+        compose.runOnIdle { open.value = true }
+        repeat(10) {
+            val dialog = ShadowDialog.getLatestDialog()
+            if (dialog != null && dialog !== previous && dialog.isShowing) {
+                // Robolectric can endlessly remeasure a platform-width dialog with a text field.
+                checkNotNull(dialog.window).setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                compose.mainClock.autoAdvance = true
+                return
+            }
+            compose.mainClock.advanceTimeByFrame()
+        }
+        error("Диалог разбора посадки не открылся")
     }
 
     @Test fun supportMustExplainRestoreAndSendsNoSanctions() =
