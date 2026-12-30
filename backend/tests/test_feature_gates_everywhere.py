@@ -40,6 +40,11 @@ def taxi_off(monkeypatch):
 
 
 @pytest.fixture
+def taxi_on(monkeypatch):
+    monkeypatch.setattr(settings, "taxi_enabled", True)
+
+
+@pytest.fixture
 def courier_off(monkeypatch):
     monkeypatch.setattr(settings, "courier_enabled", False, raising=False)
     yield
@@ -78,12 +83,16 @@ def _schedule(client, user):
     })
 
 
-def test_контроль_с_включённым_такси_заказ_создаётся(client, user_factory, fake_redis):
+def test_контроль_с_включённым_такси_заказ_создаётся(client, user_factory, fake_redis, taxi_on):
     """Без этого контроля все проверки ниже могли бы проходить потому, что такси не работает
     вообще никогда."""
     pax = user_factory("GateOnPax")
     r = _order(client, pax)
     assert r.status_code == 200, f"при включённом такси заказ не создался: {r.text[:200]}"
+    order_id = r.json()["id"]
+    saved = client.get(f"/instant/orders/{order_id}", headers=pax["auth"])
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["id"] == order_id
 
 
 @pytest.mark.parametrize("what", ["estimate", "order", "schedule"])
@@ -111,7 +120,9 @@ def test_при_выключенном_такси_водитель_не_выхо
     )
 
 
-def test_при_выключенном_такси_нельзя_принять_заказ(client, user_factory, fake_redis, monkeypatch):
+def test_при_выключенном_такси_нельзя_принять_заказ(
+    client, user_factory, fake_redis, taxi_on, monkeypatch,
+):
     """Заказ создан, пока такси работало, а флаг выключили. Принять его уже нельзя."""
     pax = user_factory("GateMidPax")
     driver = user_factory("GateMidDrv", role=UserRole.driver)

@@ -3278,10 +3278,15 @@ def try_offer_next(session: Session, order: InstantOrder, notify: bool = True,
     search_round, searching_at = order.search_round, order.searching_at
     cands = []
     if r is not None and search_round < settings.instant_max_offers:
-        tried = _tried_set(r, order.id)
+        excluded = _tried_set(r, order.id)
         if withdrawn_driver is not None:
-            tried.add(withdrawn_driver)
-        cands = candidates(r, session, order, exclude=tried)
+            excluded.add(withdrawn_driver)
+        if order.reassigns:
+            # Новый круг сбрасывает Redis, но отменившие принятый заказ остаются исключены.
+            excluded.update(session.exec(
+                select(DriverCancel.driver_id).where(DriverCancel.order_id == order.id)
+            ).all())
+        cands = candidates(r, session, order, exclude=excluded)
     if not cands:
         return _expire_no_drivers(session, order, notify, search_round=search_round,
                                   searching_at=searching_at)

@@ -25,13 +25,14 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 import app.services as svc
 from app.db import engine
-from app.models import Booking, Ride, UserRole
+from app.models import Booking, BookingStatus, Ride, SosEvent, UserRole
 from app.timeutil import utcnow
 
+from boarding_helpers import board
 from test_api import _ride
 
 
@@ -46,26 +47,35 @@ def смс(monkeypatch):
 
 
 @pytest.fixture
-def зухра_в_пути(client, user_factory):
+def зухра_в_пути(client, user_factory, смс):
     """Пассажирка выехала и расшарила поездку маме. Спросили «доехала?» — ответа нет."""
     водитель = user_factory("ЗимаВодитель", role=UserRole.driver)
     зухра = user_factory("ЗимаЗухра")
-    мама = client.post("/trusted-contacts", headers=зухра["auth"],
-                       json={"name": "Мама", "phone": "+79990000114"}).json()
-    ride_id = _ride(client, водитель, comment="ночная трасса")
-    bid = client.post("/bookings", headers=зухра["auth"],
-                      json={"ride_id": ride_id, "seats": 1}).json()["id"]
-    assert client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"]).status_code == 200
-    client.post(f"/bookings/{bid}/board", headers=водитель["auth"], json={"code": ""})
-    assert client.post(f"/bookings/{bid}/share", headers=зухра["auth"],
-                       json={"contact_id": мама["id"]}).status_code == 200
+    контакт = client.post("/trusted-contacts", headers=зухра["auth"],
+                          json={"name": "Мама", "phone": "+79990000114"})
+    assert контакт.status_code == 200, контакт.text
+    выезд = (utcnow() + timedelta(minutes=10)).replace(microsecond=0)
+    ride_id = _ride(client, водитель, comment="ночная трасса",
+                    depart_at=выезд.isoformat() + "+00:00")
+    бронь = client.post("/bookings", headers=зухра["auth"],
+                        json={"ride_id": ride_id, "seats": 1})
+    assert бронь.status_code == 200, бронь.text
+    bid = бронь.json()["id"]
+    подтверждение = client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    assert подтверждение.status_code == 200, подтверждение.text
+    board(client, водитель, bid, settled=False)
+    ссылка = client.post(f"/bookings/{bid}/share", headers=зухра["auth"],
+                         json={"contact_id": контакт.json()["id"]})
+    assert ссылка.status_code == 200, ссылка.text
     with Session(engine) as s:            # поездка уже выехала
+        assert s.get(Booking, bid).status == BookingStatus.onboard
         r = s.get(Ride, ride_id)
         r.depart_at = utcnow() - timedelta(hours=3)
         s.add(r)
         s.commit()
-    ответ = client.post(f"/bookings/{bid}/winter-check", headers=зухра["auth"]).json()
-    assert ответ["state"] == "check_sent", ответ
+    ответ = client.post(f"/bookings/{bid}/winter-check", headers=зухра["auth"])
+    assert ответ.status_code == 200, ответ.text
+    assert ответ.json()["state"] == "check_sent", ответ.text
     return зухра, bid
 
 
@@ -77,64 +87,86 @@ def _прошло_минут(booking_id: int, минут: int) -> None:
         s.commit()
 
 
-def _ночной_робот() -> int:
+def _ночной_робот(monkeypatch, ожидается: int) -> None:
     from app import taxi_worker
-    with Session(engine) as s:
-        return taxi_worker.run_once(s).get("winter_escalated", 0)
+
+    настоящая_эскалация = taxi_worker.winter_escalate.escalate_silent
+    результаты: list[int] = []
+
+    def наблюдать(session):
+        результат = настоящая_эскалация(session)
+        результаты.append(результат)
+        return результат
+
+    with monkeypatch.context() as patch, Session(engine) as session:
+        patch.setattr(taxi_worker.winter_escalate, "escalate_silent", наблюдать)
+        сводка = taxi_worker.run_once(session)
+
+    assert результаты == [ожидается], "задача воркера должна завершиться ровно один раз"
+    assert сводка["winter_escalated"] == ожидается
 
 
-def test_молчащий_телефон_поднимает_тревогу_сам(client, зухра_в_пути, смс):
-    """Главное: человек больше ничего не нажимает — и именно поэтому зовём близких."""
-    _, bid = зухра_в_пути
+def _события(пассажир, booking_id):
+    with Session(engine) as session:
+        return session.exec(select(SosEvent.id).where(
+            SosEvent.booking_id == booking_id, SosEvent.user_id == пассажир["id"],
+        )).all()
+
+
+def test_молчащий_телефон_поднимает_тревогу_сам(зухра_в_пути, смс, monkeypatch):
+    """Человек больше ничего не нажимает, а воркер вызывает помощь."""
+    зухра, bid = зухра_в_пути
     смс.clear()
-
+    assert not _события(зухра, bid)
     _прошло_минут(bid, 45)
-    _ночной_робот()
 
-    assert смс, (
-        "прошло 45 минут молчания, а маме не ушло ничего. Если телефон сел или машина "
-        "в кювете, приложение больше никогда не спросит сервер — и помощи не будет"
-    )
-    телефон, текст = смс[-1]
+    _ночной_робот(monkeypatch, ожидается=1)
+
+    assert len(смс) == 1, смс
+    телефон, текст = смс[0]
     assert телефон == "+79990000114"
     assert "не отметил" in текст, текст
+    assert len(_события(зухра, bid)) == 1
 
 
-def test_кто_ответил_доехал_никого_не_тревожит(client, зухра_в_пути, смс):
-    """Обратная сторона: нажала «Доехала» — маму не дёргаем ни сейчас, ни ночью."""
-    _, bid = зухра_в_пути
-    assert client.post(f"/bookings/{bid}/winter-check/ok",
-                       headers=зухра_в_пути[0]["auth"]).status_code == 200
+def test_кто_ответил_доехал_никого_не_тревожит(client, зухра_в_пути, смс, monkeypatch):
+    """Ответ о прибытии гасит эскалацию."""
+    зухра, bid = зухра_в_пути
+    ответ = client.post(f"/bookings/{bid}/winter-check/ok", headers=зухра["auth"])
+    assert ответ.status_code == 200, ответ.text
     смс.clear()
-
     _прошло_минут(bid, 45)
-    _ночной_робот()
 
-    assert not смс, f"человек отметился, что доехал, а маме всё равно позвонили: {смс}"
+    _ночной_робот(monkeypatch, ожидается=0)
+
+    assert not смс, f"человек отметился, что доехал, а близким ушло SMS: {смс}"
+    assert not _события(зухра, bid)
 
 
-def test_до_срока_никого_не_будим(client, зухра_в_пути, смс):
-    """Полчаса — это полчаса: спросили десять минут назад, тревожить рано."""
-    _, bid = зухра_в_пути
+def test_до_срока_никого_не_будим(зухра_в_пути, смс, monkeypatch):
+    зухра, bid = зухра_в_пути
     смс.clear()
-
     _прошло_минут(bid, 10)
-    _ночной_робот()
+
+    _ночной_робот(monkeypatch, ожидается=0)
 
     assert not смс, f"тревога ушла раньше срока: {смс}"
+    assert not _события(зухра, bid)
 
 
-def test_близких_зовут_один_раз(client, зухра_в_пути, смс):
-    """Робот крутится часто — маме не должно прийти двадцать одинаковых SMS."""
-    _, bid = зухра_в_пути
+def test_близких_зовут_один_раз(зухра_в_пути, смс, monkeypatch):
+    """Повторный прогон не создаёт ещё одну тревогу или SMS."""
+    зухра, bid = зухра_в_пути
     смс.clear()
-
     _прошло_минут(bid, 45)
-    _ночной_робот()
-    _ночной_робот()
-    _ночной_робот()
+    _ночной_робот(monkeypatch, ожидается=1)
+    событие, = _события(зухра, bid)
+
+    _ночной_робот(monkeypatch, ожидается=0)
+    _ночной_робот(monkeypatch, ожидается=0)
 
     assert len(смс) == 1, f"вместо одного зова ушло {len(смс)}: {смс}"
+    assert _события(зухра, bid) == [событие]
 
 
 def test_приложение_и_робот_зовут_одним_кодом():

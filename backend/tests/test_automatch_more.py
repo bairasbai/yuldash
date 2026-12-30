@@ -67,20 +67,31 @@ def test_сухой_прогон_показывает_но_не_меняет(cli
 
 def test_сбой_на_одной_заявке_не_останавливает_проход(client, user_factory, matching_on, monkeypatch):
     from app.models import UserRole
-    passenger = user_factory(role=UserRole.passenger)
+    from app.routers import requests as req_router
+
+    passengers = [user_factory(role=UserRole.passenger) for _ in range(2)]
     driver = user_factory(role=UserRole.driver)
     with Session(engine) as s:
-        _ripe_request(s, passenger["id"], driver["id"])
+        expected = {_ripe_request(s, passenger["id"], driver["id"]) for passenger in passengers}
+    attempted = []
 
-        # Приём падает на каждой заявке — проход обязан дойти до конца и вернуть пустой список,
-        # а не выбросить исключение наружу и оставить таймер в ошибке.
-        import app.routers.requests as req_router
-        monkeypatch.setattr(
-            req_router, "accept_request_response",
-            lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("заявку уже закрыли")),
-            raising=False,
-        )
-        assert automatch.automatch_once(s) == []
+    def accept_or_fail(_session, response):
+        pair = (response.request_id, response.id)
+        if pair not in expected:
+            return
+        attempted.append(pair)
+        # Очерёдность не задана. Задаём сбой первой из двух заявок этого теста.
+        if len(attempted) == 1:
+            raise RuntimeError("заявку уже закрыли")
+
+    monkeypatch.setattr(req_router, "accept_request_response", accept_or_fail)
+    monkeypatch.setattr(automatch, "notify_admin_telegram", lambda _message: None)
+
+    with Session(engine) as s:
+        matched = [pair for pair in automatch.automatch_once(s) if pair in expected]
+
+    assert sorted(attempted) == sorted(expected)
+    assert matched == attempted[1:]
 
 
 def test_automatch_waits_for_named_request_owner_without_creating_booking(client, user_factory, matching_on, monkeypatch):

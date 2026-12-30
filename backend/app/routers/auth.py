@@ -354,15 +354,18 @@ def _complete_login(session: Session, user: User, device_id: str, *,
 
 
 # ----------------------------- Телефон + OTP -----------------------------
+_PHONE_INPUT_MAX = 64
+
 class PhoneIn(BaseModel):
-    phone: str
+    phone: str = Field(max_length=_PHONE_INPUT_MAX)
     lang: Literal["ru", "ba"] = "ru"
     channel: Literal["sms"] = "sms"
 
 
 class VerifyIn(BaseModel):
-    phone: str
-    code: str
+    phone: str = Field(max_length=_PHONE_INPUT_MAX)
+    # Код магазинного ревью приходит из конфигурации, OTP — из генератора.
+    code: str = Field(max_length=1024)
     name: str = Field("", max_length=120)
 
 
@@ -872,8 +875,8 @@ def _handle_admin_callback(callback: dict):
 
 
 class TgVerifyIn(BaseModel):
-    request_id: str
-    code: str
+    request_id: str = Field(max_length=64)
+    code: str = Field(max_length=64)
 
 
 @router.post("/auth/tg/verify")
@@ -994,7 +997,7 @@ def _verify_telegram_login(body: TgVerifyIn, session: Session, x_device_id: str)
 
 
 class RefreshIn(BaseModel):
-    refresh_token: str
+    refresh_token: str = Field(max_length=256)
     rotation_id: str | None = Field(default=None, strict=True, pattern=r'^[0-9a-f]{64}$')
 
 
@@ -1422,7 +1425,7 @@ def logout(cred: HTTPAuthorizationCredentials = Depends(bearer), session: Sessio
 
 
 class PushTokenIn(BaseModel):
-    token: str
+    token: str = Field(max_length=2048)
 
 
 def _guard_push_token_owner(existing: DeviceToken, user_id: int, device_id: str) -> None:

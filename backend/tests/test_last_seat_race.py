@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import threading
 
+from httpx import Response
 from sqlmodel import Session, select
 
 from app.db import engine
@@ -61,10 +62,10 @@ def _live_bookings(ride_id: int) -> int:
         ).all())
 
 
-def _book_together(client, ride_id: int, riders: list[dict], seats: int = 1) -> list[int]:
+def _book_together(client, ride_id: int, riders: list[dict], seats: int = 1) -> list[Response]:
     """Все пассажиры жмут «Забронировать» в один момент. Барьер держит потоки до последнего,
     иначе они разъезжаются по времени и гонки не получается."""
-    codes: list[int] = []
+    responses: list[Response] = []
     lock = threading.Lock()
     barrier = threading.Barrier(len(riders))
 
@@ -72,7 +73,7 @@ def _book_together(client, ride_id: int, riders: list[dict], seats: int = 1) -> 
         barrier.wait(timeout=10)
         r = client.post("/bookings", headers=rider["auth"], json={"ride_id": ride_id, "seats": seats})
         with lock:
-            codes.append(r.status_code)
+            responses.append(r)
 
     threads = [threading.Thread(target=book, args=(r,)) for r in riders]
     for t in threads:
@@ -80,8 +81,24 @@ def _book_together(client, ride_id: int, riders: list[dict], seats: int = 1) -> 
     for t in threads:
         t.join(timeout=20)
         assert not t.is_alive(), "booking worker did not finish"
-    assert len(codes) == len(riders), "booking worker failed without a response"
-    return codes
+    assert len(responses) == len(riders), "booking worker failed without a response"
+    return responses
+
+
+def _assert_capacity_outcomes(responses: list[Response], accepted: int, free_seats: int) -> None:
+    statuses = [response.status_code for response in responses]
+    assert statuses.count(200) == accepted, statuses
+    for response in responses:
+        if response.status_code == 200:
+            continue
+        assert response.status_code in (400, 409), response.text
+        detail = response.json()["detail"]
+        if response.status_code == 400:
+            assert detail["code"] == "seats_not_enough", detail
+            assert detail["free"] == free_seats, detail
+        else:
+            assert detail["ru"] == "Места только что разобрали", detail
+        assert detail["ru"].strip() and detail["ba"].strip(), detail
 
 
 def test_multiseat_competitors_cannot_split_the_last_capacity(client, user_factory):
@@ -89,8 +106,8 @@ def test_multiseat_competitors_cannot_split_the_last_capacity(client, user_facto
     drv = user_factory("MultiCapacityDriver", role=UserRole.driver)
     ride_id = _ride(client, drv, seats=5)
     riders = [user_factory(f"MultiCapacityPassenger{i}") for i in range(3)]
-    codes = _book_together(client, ride_id, riders, seats=2)
-    assert codes.count(200) == 2 and len([c for c in codes if c in (400, 409)]) == 1, codes
+    responses = _book_together(client, ride_id, riders, seats=2)
+    _assert_capacity_outcomes(responses, accepted=2, free_seats=1)
     assert _live_bookings(ride_id) == 2 and _seats_left(ride_id) == 1
     with Session(engine) as session:
         bookings = session.exec(select(Booking).where(Booking.ride_id == ride_id)).all()
@@ -103,12 +120,9 @@ def test_последнее_место_не_уходит_двоим(client, user
     ride_id = _ride(client, drv, seats=1)
     riders = [user_factory("Айгуль"), user_factory("Рустам")]
 
-    codes = _book_together(client, ride_id, riders)
-
-    assert 200 in codes, f"ни одна бронь не прошла: {codes}"
-    assert _live_bookings(ride_id) == 1, (
-        "одно место продано дважды — водитель приедет, а пассажиров двое (ответы: %s)" % codes
-    )
+    responses = _book_together(client, ride_id, riders)
+    _assert_capacity_outcomes(responses, accepted=1, free_seats=0)
+    assert _live_bookings(ride_id) == 1
     assert _seats_left(ride_id) == 0, "число мест разъехалось с числом броней"
 
 
@@ -119,9 +133,9 @@ def test_мест_не_бывает_меньше_нуля(client, user_factory):
     ride_id = _ride(client, drv, seats=1)
     riders = [user_factory(f"Пассажир{i}") for i in range(3)]
 
-    _book_together(client, ride_id, riders)
-
-    assert _seats_left(ride_id) >= 0, "счётчик мест ушёл в минус"
+    responses = _book_together(client, ride_id, riders)
+    _assert_capacity_outcomes(responses, accepted=1, free_seats=0)
+    assert _seats_left(ride_id) == 0, "после единственной брони мест не осталось"
     assert _live_bookings(ride_id) == 1, "мест продано больше, чем было"
 
 
