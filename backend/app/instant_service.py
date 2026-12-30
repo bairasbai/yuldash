@@ -2807,7 +2807,8 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     if target == S.accepted:
         _cleanup_tried(order_id)
     fresh = session.get(InstantOrder, order_id)
-    if not repeated:
+    arrival_still_current = fresh is not None and fresh.status == S.arriving and fresh.arriving_at == now
+    if not repeated and (target != S.arriving or arrival_still_current):
         _notify_transition(session, fresh, target)
     if pickup_notice is not None:
         from .services import send_recorded_notification

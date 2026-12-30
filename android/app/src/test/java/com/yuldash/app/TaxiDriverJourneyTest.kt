@@ -385,6 +385,44 @@ class TaxiDriverJourneyTest {
         assertEquals(listOf("driver_cancel"), writes.toList())
     }
 
+    @Test fun fastVerifiedArrivalDoesNotTurnTheSecondTapIntoBoarding() = checkArrivalDoubleTap(verified = true)
+
+    @Test fun fastUnverifiedArrivalKeepsLocationCheckSeparateFromTheSecondTap() = checkArrivalDoubleTap(verified = false)
+
+    private fun checkArrivalDoubleTap(verified: Boolean) {
+        status = "accepted"
+        openedOrder.value = 71
+        arrivalReply = {
+            status = "arriving"
+            val snapshot = JSONObject(order())
+            if (verified) snapshot.put("waiting_started_at", Instant.now().toString())
+            json(snapshot.toString())
+        }
+        mount()
+        waitForText("Я на месте")
+        val board = compose.onNodeWithText("Пассажир сел")
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText("Я на месте").performClick()
+            compose.waitUntil(15_000) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                compose.mainClock.advanceTimeBy(2, ignoreFrameDuration = true)
+                compose.onAllNodesWithText("Пассажир сел").fetchSemanticsNodes().isNotEmpty()
+            }
+            board.assertIsDisplayed().assertIsNotEnabled()
+            if (!verified) compose.onNodeWithText("Проверить местоположение").assertIsEnabled()
+            board.performTouchInput { click() }
+            compose.mainClock.advanceTimeBy(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 32L)
+            board.assertIsDisplayed().assertIsEnabled()
+            assertEquals(listOf("arrived"), writes.toList())
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        board.performClick()
+        waitForText("Завершить поездку")
+        assertEquals(listOf("arrived", "onboard"), writes.toList())
+    }
+
     @Test fun arrivalWithoutGpsAllowsBoardingAndAnIndependentLocationCheck() {
         status = "accepted"
         openedOrder.value = 71
@@ -397,7 +435,7 @@ class TaxiDriverJourneyTest {
         waitForText("Я на месте")
         compose.onNodeWithText("Я на месте").performClick()
         waitForText("Пассажир сел")
-        compose.onNodeWithText("Пассажир сел").assertIsEnabled()
+        waitForBoarding()
         compose.onNodeWithText("Проверь местоположение, чтобы начать ожидание.").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Пассажир не вышел").assertDoesNotExist()
         compose.onNodeWithText("Проверить местоположение").performScrollTo().assertIsEnabled().performClick()
@@ -1008,12 +1046,17 @@ class TaxiDriverJourneyTest {
         }
     }
 
+    private fun waitForBoarding() {
+        advanceUntil { compose.onAllNodes(hasText("Пассажир сел") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Пассажир сел").assertIsEnabled()
+    }
+
     private fun finishTrip() {
         waitForText("Я на месте")
         compose.runOnIdle { assertEquals(71, openedOrder.value) }
         assertTrue(reads.contains("/instant/orders/71"))
         compose.onNodeWithText("Я на месте").performClick()
-        waitForText("Пассажир сел")
+        waitForBoarding()
         compose.onNodeWithText("Пассажир сел").performClick()
         waitForText("Завершить поездку")
         compose.onNodeWithText("Завершить поездку").performClick()

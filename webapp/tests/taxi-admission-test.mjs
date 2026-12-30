@@ -524,6 +524,36 @@ async function arrivalCase(label, run) {
   });
 }
 
+for (const input of ["mouse", "touch", "keyboard"]) {
+  await arrivalCase("Fast arrival does not turn a repeated " + input + " activation into boarding", async ({ f, order, posts }) => {
+    Object.assign(order, { passenger_name: "Test", driver_gross_kop: 100 });
+    f.onboardOrder = async id => {
+      posts.push({ path: "/instant/orders/" + id + "/onboard" });
+      return { ...order, status: "onboard" };
+    };
+    // Выполняем и родительские команды, и настоящую смену обработчика одной кнопки.
+    const withTrip = () => {
+      const tree = TaxiDrive();
+      const child = find(tree, node => node.type?.name === "DriverTrip");
+      return child ? child.type(child.props) : tree;
+    };
+    await settle(withTrip);
+    const detail = input === "keyboard" ? 0 : 1;
+    await button("Я на месте").props.onClick({ detail, timeStamp: 1000 });
+    await settle(withTrip);
+    const board = button("Пассажир сел").props;
+    assert.equal(board.disabled, false);
+    let prevented = false;
+    if (input === "keyboard") board.onKeyDown?.({ key: "Enter", repeat: true, preventDefault: () => { prevented = true; } });
+    if (!prevented) await board.onClick({ detail: input === "mouse" ? 2 : detail, timeStamp: input === "keyboard" ? 1800 : 1100 });
+    await settle(withTrip);
+    assert.deepEqual(posts.map(p => p.path), ["/instant/orders/91/arrived"]);
+    await button("Пассажир сел").props.onClick({ detail, timeStamp: 2300 });
+    await settle(withTrip);
+    assert.deepEqual(posts.map(p => p.path), ["/instant/orders/91/arrived", "/instant/orders/91/onboard"]);
+  });
+}
+
 for (const age of [0, 60000, 60001, -1, NaN, "denied", "prompt"]) {
   await arrivalCase("Arrival sends only fresh trip measurements: " + age, async ({ geo, posts, trip, now }) => {
     const timestamp = now - age;

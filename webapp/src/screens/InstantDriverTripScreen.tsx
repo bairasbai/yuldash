@@ -1874,6 +1874,7 @@ function DriverTrip({
   const navigate = useNavigate();
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmNoShow, setConfirmNoShow] = useState(false);
+  const arrivalTap = useRef<{ id: number; reassigns: number; at: number } | null>(null);
   const s = order.status;
   const now = useNowMs(s === "arriving");
 
@@ -2050,7 +2051,20 @@ function DriverTrip({
             <button
               type="button"
               className="btn-primary ttrip__primary"
-              onClick={() => primary.next && !busy && onAdvance(primary.next)}
+              onKeyDown={event => {
+                if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+              }}
+              onClick={event => {
+                if (!primary.next || busy) return;
+                const reassigns = order.reassigns ?? 0;
+                const first = arrivalTap.current;
+                // После быстрого ответа та же кнопка уже означает посадку. Двойной тап
+                // может прийти как два одиночных клика, поэтому отсчитываем от первого.
+                if (primary.next === "onboard" && first?.id === order.id && first.reassigns === reassigns &&
+                    (event.detail > 1 || event.timeStamp - first.at < 500)) return;
+                if (primary.next === "arrived") arrivalTap.current = { id: order.id, reassigns, at: event.timeStamp };
+                onAdvance(primary.next);
+              }}
               disabled={busy || !primary.next}
             >
               {busy ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : primary.label}

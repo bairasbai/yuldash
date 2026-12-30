@@ -6432,6 +6432,7 @@ internal fun InstantDriverTripScreen(
     var orderReadRevision by remember(orderId) { mutableIntStateOf(0) }
     var loading by remember(orderId, initialOrder) { mutableStateOf(initialOrder == null) }
     var busy by remember(orderId) { mutableStateOf(false) }
+    var boardingGuard by remember(orderId, driverSession, order?.reassigns) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var confirmNoShow by remember(orderId, order?.reassigns, order?.status, order?.noShowAt, order?.waitingStartedAt) {
         mutableStateOf(false)
     }
@@ -6621,6 +6622,15 @@ internal fun InstantDriverTripScreen(
     fun advanceTrip(shown: InstantOrderDto, checkLocation: Boolean = false) {
         fun current() = currentTripAction(shown) && (!checkLocation || order?.awaitingPickupCheck == true)
         if (busy || decidingRoute || changingStop || !current()) return
+        if (shown.status == "arriving" && !checkLocation && boardingGuard != null) return
+        // После быстрого ответа второй тап по той же кнопке всё ещё относится к прибытию.
+        if (shown.status == "accepted") {
+            boardingGuard?.cancel()
+            boardingGuard = scope.launch {
+                delay(android.view.ViewConfiguration.getDoubleTapTimeout().toLong())
+                boardingGuard = null
+            }
+        }
         val markArrival = shown.status == "accepted" || checkLocation
         val revision = ++orderReadRevision
         busy = true
@@ -6920,7 +6930,8 @@ internal fun InstantDriverTripScreen(
                         ) {
                             Button(
                                 onClick = { advanceTrip(current) },
-                                enabled = !busy && !checkingCancel && !decidingRoute && !changingStop && nextStatus.isNotBlank(),
+                                enabled = !busy && !checkingCancel && !decidingRoute && !changingStop && nextStatus.isNotBlank() &&
+                                    (current.status != "arriving" || boardingGuard == null),
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
                                 shape = InstantControlShape,
                                 colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2),

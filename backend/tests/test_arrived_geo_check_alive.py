@@ -206,6 +206,34 @@ def test_unconfirmed_arrival_does_not_charge_or_allow_no_show(client, accepted, 
     assert final.json()["no_show"] is False
 
 
+@pytest.mark.parametrize("new_status", [S.searching, S.arriving])
+def test_superseded_arrival_does_not_send_passenger_push(accepted, monkeypatch, new_status):
+    order_id = accepted["id"]
+    notifications = []
+    monkeypatch.setattr(isv, "push_bilingual", lambda *args, **kwargs: notifications.append(args[2:6]))
+    with Session(engine) as request_session:
+        original_get = request_session.get
+
+        def read_after_other_transition(model, identity):
+            with Session(engine) as concurrent:
+                current = concurrent.get(model, identity)
+                assert current.status == S.arriving
+                original_arrival = current.arriving_at
+                current.reassigns += 1
+                current.status = new_status
+                current.arriving_at = original_arrival + timedelta(seconds=1) if new_status == S.arriving else None
+                concurrent.add(current)
+                concurrent.commit()
+            return original_get(model, identity, populate_existing=True)
+
+        monkeypatch.setattr(request_session, "get", read_after_other_transition)
+        final = isv.transition(request_session, order_id, isv.Actor.driver, S.arriving, accepted["drv"]["id"])
+
+    assert final.status == new_status
+    assert final.reassigns == 1
+    assert notifications == []
+
+
 @pytest.mark.skipif(not os.environ.get("DATABASE_URL", "").startswith("postgres"), reason="нужен row lock PostgreSQL")
 def test_two_confirmations_share_one_start_time(client, accepted):
     url = f"/instant/orders/{accepted['id']}/arrived"

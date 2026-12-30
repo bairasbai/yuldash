@@ -101,9 +101,11 @@ async function run(browser, role, lang, theme) {
     const phase = arrivalWords[lang];
     const button = name => page.getByRole("button", { name, exact: true });
     if (driver) {
-      await button(phase.arrive).press("Enter");
+      if (theme === "light") await button(phase.arrive).dblclick();
+      else await button(phase.arrive).press("Enter");
       await button(phase.verify).waitFor();
       assert.deepEqual(arrivals, [{ reassigns: 2 }]);
+      assert.deepEqual(writes, [], "Повторное нажатие не должно отправлять посадку");
       assert.equal(await button(phase.absent).count(), 0);
       assert.equal(await button(phase.board).isEnabled(), true);
     } else {
