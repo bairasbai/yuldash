@@ -1,12 +1,12 @@
 package com.yuldash.app.data
 
 internal suspend fun ApiClient.getBookingChatMessagePage(
-    bookingId: Int, beforeId: Int?, generation: Long,
+    bookingId: Int, beforeId: Int?, generation: Long, freshRead: Boolean = false,
 ): Result<BookingChatMessagePage> {
     val cursor = beforeId?.let { "&before_id=$it" }.orEmpty()
     val result = authorized("GET", "/bookings/$bookingId/message-page?limit=100$cursor", null,
-        owner = generation)
-    if (beforeId == null && (result.exceptionOrNull() as? ApiException)?.status == 404) {
+        owner = generation, freshRead = freshRead, retryOnNetwork = !freshRead)
+    if (!freshRead && beforeId == null && (result.exceptionOrNull() as? ApiException)?.status == 404) {
         return readBookingMessages(bookingId, generation).map { BookingChatMessagePage(it, null, false) }
     }
     return result.mapCatching(::parseBookingChatMessagePage)

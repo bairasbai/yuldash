@@ -1305,10 +1305,10 @@ object ApiClient {
      */
     internal suspend fun authorized(method: String, path: String, body: JSONObject?, owner: Long, oneShot: Boolean = false,
         idempotencyKey: String? = null, arrayResponse: Boolean = false, freshRead: Boolean = false,
-        retryOnNetwork: Boolean = true, withoutAuthReplay: Boolean = false): Result<JSONObject> =
+        retryOnNetwork: Boolean = true, withoutAuthReplay: Boolean = false, admitWire: (() -> Boolean)? = null): Result<JSONObject> =
         call(method, path, body, auth = true, expectedGeneration = owner, idempotencyKey = idempotencyKey,
             singleAttemptMutation = oneShot, arrayResponse = arrayResponse, freshRead = freshRead,
-            retryOnNetwork = retryOnNetwork, withoutAuthReplay = withoutAuthReplay)
+            retryOnNetwork = retryOnNetwork, withoutAuthReplay = withoutAuthReplay, admitWire = admitWire)
 
     /** Ключ повтора SOS/«застрял» ([SafetyApi]) — только во входе [owner]; null — вход сменился или его нет. */
     internal fun prepareSafetyIntent(owner: Long, body: JSONObject, scope: String): String? =
@@ -1835,7 +1835,7 @@ object ApiClient {
         call("POST", "/bookings/$bookingId/messages", JSONObject().put("voice_url", voiceUrl), auth = true,
             idempotencyKey = requestKey, singleAttemptMutation = true).mapCatching { parseBookingSendReceipt(it, requestKey) }
 
-    private fun parseBookingSendReceipt(body: JSONObject, key: String?): MessageDto {
+    internal fun parseBookingSendReceipt(body: JSONObject, key: String?): MessageDto {
         val message = parseMessageDto(body)
         if (body.has("hidden_for_me")) check(body.opt("hidden_for_me") == true &&
             body.opt("id") is Number && body.optDouble("id") == message.id.toDouble() && message.id > 0 &&

@@ -79,7 +79,11 @@ import com.yuldash.app.data.TripReceiptDto
 private data class ReceiptOwner(val generation: Long, val bookingId: Int)
 
 @Composable
-internal fun TripReceiptScreen(bookingId: Int, onBack: () -> Unit) {
+internal fun TripReceiptScreen(
+    bookingId: Int,
+    onBack: () -> Unit,
+    onOpenCompletedChat: ((Int) -> Unit)? = null,
+) {
     val generation by ApiClient.sessionChanges.collectAsState()
     val authorityRevision by com.yuldash.app.data.OfflineTripSnapshots.version.collectAsState()
     val owner = remember(generation, bookingId) { ReceiptOwner(generation, bookingId) }
@@ -118,7 +122,9 @@ internal fun TripReceiptScreen(bookingId: Int, onBack: () -> Unit) {
                 else -> {
                     val value = requireNotNull(receipt)
                     TripAuthorityContent({ current() && com.yuldash.app.data.OfflineTripSnapshots.allowsHistory(value) }) {
-                        ReceiptCard(value, owner.generation) { current() && com.yuldash.app.data.OfflineTripSnapshots.allowsHistory(value) }
+                        ReceiptCard(value, owner.generation, onOpenCompletedChat) {
+                            current() && com.yuldash.app.data.OfflineTripSnapshots.allowsHistory(value)
+                        }
                     }
                 }
             }
@@ -129,7 +135,12 @@ internal fun TripReceiptScreen(bookingId: Int, onBack: () -> Unit) {
 // ─────────────────── Карточка квитанции ───────────────────
 
 @Composable
-private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () -> Boolean) {
+private fun ReceiptCard(
+    r: TripReceiptDto,
+    expectedGeneration: Long,
+    onOpenCompletedChat: ((Int) -> Unit)?,
+    canAct: () -> Boolean,
+) {
     val mounted = remember(r, expectedGeneration) { AtomicBoolean(true) }
     DisposableEffect(mounted) { onDispose { mounted.set(false) } }
     fun current() = mounted.get() && canAct() && ApiClient.isCurrentSession(expectedGeneration)
@@ -293,6 +304,13 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
                         style = AppButtonStyle.Secondary,
                         icon = Icons.Default.Search,
                         loading = lostBusy,
+                    )
+                }
+                if (onOpenCompletedChat != null) {
+                    AppButton(
+                        text = appText("Открыть чат поездки", "Сәфәр чатын асыу"),
+                        onClick = { if (current()) onOpenCompletedChat(r.bookingId) },
+                        style = AppButtonStyle.Secondary,
                     )
                 }
                 CompletedRidePhoneAction(r.bookingId, r.role, expectedGeneration, canUse = ::current)

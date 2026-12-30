@@ -1,0 +1,345 @@
+package com.yuldash.app
+
+import android.os.SystemClock
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.CompletedBookingContact
+import com.yuldash.app.data.MessageDto
+import com.yuldash.app.data.getBookingChatMessagePage
+import com.yuldash.app.data.getCompletedBookingContact
+import com.yuldash.app.data.sendCompletedBookingMessage
+import java.util.UUID
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private data class ArchivedMessageAttempt(val text: String, val requestKey: String)
+private enum class ArchivedChatFeedback { AccessDenied, Failed, RetrySend }
+
+@Composable
+internal fun TripReceiptAndChatDestination(
+    destination: Screen,
+    bookingId: Int,
+    onBack: () -> Unit,
+    isCurrent: (Int) -> Boolean,
+    openChat: () -> Unit,
+) {
+    if (destination == Screen.TripReceipt) {
+        TripReceiptScreen(bookingId, onBack, onOpenCompletedChat = { id ->
+            if (id == bookingId && isCurrent(id)) openChat()
+        })
+    } else {
+        CompletedTripChatScreen(bookingId, onBack, isDestinationCurrent = { isCurrent(bookingId) })
+    }
+}
+
+@Composable
+private fun CompletedTripChatScreen(bookingId: Int, onBack: () -> Unit, isDestinationCurrent: () -> Boolean) {
+    val generation by ApiClient.sessionChanges.collectAsState()
+    val owner = remember(bookingId) { generation }
+    val leave by rememberUpdatedState(onBack)
+    if (owner != generation) {
+        LaunchedEffect(owner) { if (isDestinationCurrent()) leave() }
+        return
+    }
+    key(bookingId, owner) { CompletedTripChatContent(bookingId, owner, onBack, isDestinationCurrent) }
+}
+
+@Composable
+private fun CompletedTripChatContent(
+    bookingId: Int, generation: Long, onBack: () -> Unit, isDestinationCurrent: () -> Boolean,
+) {
+    val destinationCurrent by rememberUpdatedState(isDestinationCurrent)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val self = remember(generation) { ApiClient.myUserId() ?: -1 }
+    var access by remember { mutableStateOf<CompletedBookingContact?>(null) }
+    var messages by remember { mutableStateOf<List<MessageDto>>(emptyList()) }
+    var olderMessages by remember { mutableStateOf<List<MessageDto>>(emptyList()) }
+    var olderCursor by remember { mutableStateOf<Int?>(null) }
+    var historyRevision by remember { mutableIntStateOf(0) }
+    var loadedOlder by remember { mutableStateOf(false) }
+    var loadingOlder by remember { mutableStateOf(false) }
+    var starting by remember { mutableStateOf(true) }
+    var loadRequest by remember { mutableIntStateOf(0) }
+    var revision by remember { mutableIntStateOf(0) }
+    var draft by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<ArchivedChatFeedback?>(null) }
+    var pending by remember { mutableStateOf<ArchivedMessageAttempt?>(null) }
+
+    fun current() = bookingId > 0 && self > 0 &&
+        lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+        ApiClient.isCurrentSession(generation) && destinationCurrent()
+
+    fun hideAccess() {
+        access = null
+        messages = emptyList()
+        olderMessages = emptyList()
+        olderCursor = null
+        loadedOlder = false
+        loadingOlder = false
+    }
+
+    fun deny() {
+        revision++
+        hideAccess()
+        pending = null
+        draft = ""
+        sending = false
+        feedback = ArchivedChatFeedback.AccessDenied
+        starting = false
+    }
+
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                revision++
+                hideAccess()
+                starting = true
+                sending = false
+                feedback = null
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(loadRequest, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val started = revision
+            do {
+                if (!current() || revision != started) return@repeatOnLifecycle
+                val decision = ApiClient.getCompletedBookingContact(bookingId, null, generation)
+                if (!current() || revision != started) return@repeatOnLifecycle
+                val grant = decision.getOrNull()
+                if (grant == null) {
+                    if (decision.exceptionOrNull().isArchivedAccessDenied()) {
+                        deny()
+                        return@repeatOnLifecycle
+                    }
+                    access = null
+                    feedback = ArchivedChatFeedback.Failed
+                    starting = false
+                } else {
+                    val page = ApiClient.getBookingChatMessagePage(bookingId, null, generation, freshRead = true)
+                    if (!current() || revision != started) return@repeatOnLifecycle
+                    if (page.exceptionOrNull().isArchivedAccessDenied()) {
+                        deny()
+                        return@repeatOnLifecycle
+                    }
+                    page.onSuccess { latestPage ->
+                        // A shifted boundary invalidates the older slice and any request tied to it.
+                        if (messages.firstOrNull()?.id != latestPage.messages.firstOrNull()?.id) {
+                            historyRevision++
+                            olderMessages = emptyList()
+                            loadedOlder = false
+                            loadingOlder = false
+                        }
+                        messages = latestPage.messages
+                        if (!loadedOlder) olderCursor = latestPage.nextBeforeId.takeIf { latestPage.hasMore }
+                        access = grant
+                        starting = false
+                        if (feedback != ArchivedChatFeedback.RetrySend) feedback = null
+                    }.onFailure {
+                        access = null
+                        starting = false
+                        feedback = ArchivedChatFeedback.Failed
+                    }
+                }
+                delay(12_000)
+            } while (current() && revision == started)
+        }
+    }
+
+    LaunchedEffect(access) {
+        val deadline = access?.deadlineElapsedMs ?: return@LaunchedEffect
+        delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        access = access?.copy(canSendMessage = false, phone = null, deadlineElapsedMs = null)
+    }
+
+    fun send() {
+        if (!current() || sending || access?.canSendNow() != true) return
+        val text = draft.trim()
+        if (text.isEmpty()) return
+        val attempt = pending?.takeIf { it.text == text } ?: ArchivedMessageAttempt(text, UUID.randomUUID().toString())
+        pending = attempt
+        val started = revision
+        sending = true
+        feedback = null
+        scope.launch {
+            val latest = ApiClient.getCompletedBookingContact(bookingId, null, generation)
+            if (!current() || revision != started) return@launch
+            access = latest.getOrNull()
+            if (access?.canSendNow() != true) {
+                sending = false
+                if (latest.exceptionOrNull().isArchivedAccessDenied()) {
+                    deny()
+                } else if (latest.isFailure) {
+                    feedback = ArchivedChatFeedback.Failed
+                }
+                return@launch
+            }
+            val result = ApiClient.sendCompletedBookingMessage(bookingId, attempt.text, attempt.requestKey, generation) {
+                current() && revision == started && access?.canSendNow() == true
+            }
+            if (!current() || revision != started) return@launch
+            sending = false
+            val status = (result.exceptionOrNull() as? ApiException)?.status
+            when {
+                status == 401 || status == 403 || status == 404 -> {
+                    deny()
+                    loadRequest++
+                }
+                status == 409 -> {
+                    revision++
+                    access = null
+                    loadingOlder = false
+                    loadRequest++
+                }
+                result.isFailure -> feedback = ArchivedChatFeedback.RetrySend
+                else -> {
+                    draft = ""
+                    pending = null
+                    loadRequest++
+                }
+            }
+        }
+    }
+
+    fun loadOlder() {
+        val cursor = olderCursor ?: return
+        if (!current() || loadingOlder) return
+        val started = revision
+        val startedHistory = historyRevision
+        loadingOlder = true
+        scope.launch {
+            val result = ApiClient.getBookingChatMessagePage(bookingId, cursor, generation, freshRead = true)
+            if (!current() || revision != started) return@launch
+            if (result.exceptionOrNull().isArchivedAccessDenied()) {
+                deny()
+                return@launch
+            }
+            if (historyRevision != startedHistory || olderCursor != cursor) return@launch
+            loadingOlder = false
+            result.onSuccess { page ->
+                olderMessages = (page.messages + olderMessages).distinctBy { it.id }
+                loadedOlder = true
+                olderCursor = page.nextBeforeId.takeIf { page.hasMore }
+            }.onFailure { feedback = ArchivedChatFeedback.Failed }
+        }
+    }
+
+    val canSend = current() && access?.canSendNow() == true
+    val visible = (messages + olderMessages).distinctBy { it.id }.sortedBy { it.id }
+    TripAuthorityContent(::current) {
+        CompletedChatLayout(
+            listState, visible, self, onBack, canSend, starting, feedback, draft, sending,
+            olderCursor != null, loadingOlder, onDraftChange = {
+                if (it.codePointCount(0, it.length) <= 4_000) draft = it
+            }, onSend = ::send, onLoadOlder = ::loadOlder, onRetry = { loadRequest++ },
+        )
+    }
+}
+
+@Composable
+private fun CompletedChatLayout(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    visible: List<MessageDto>,
+    self: Int,
+    onBack: () -> Unit,
+    canSend: Boolean,
+    starting: Boolean,
+    feedback: ArchivedChatFeedback?,
+    draft: String,
+    sending: Boolean,
+    hasOlder: Boolean,
+    loadingOlder: Boolean,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+    onLoadOlder: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    ChatLayout(
+        listState = listState, messages = visible, myId = self,
+        modifier = Modifier.background(CanonBg),
+        header = { ScreenTopBar(appText("Чат поездки", "Сәфәр чаты"), onBack) },
+        composer = {
+            Column(Modifier.fillMaxWidth().padding(CanonSpace.md), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
+                if (canSend) {
+                    ChatSafetyDisclaimer()
+                    OutlinedTextField(
+                        value = draft, onValueChange = onDraftChange, enabled = !sending,
+                        label = { Text(appText("Сообщение", "Хәбәр")) },
+                        modifier = Modifier.fillMaxWidth(), maxLines = 4,
+                    )
+                    AppButton(
+                        text = if (feedback == ArchivedChatFeedback.RetrySend) appText("Повторить отправку", "Ебәреүҙе ҡабатлау")
+                            else appText("Отправить", "Ебәреү"),
+                        onClick = onSend, enabled = draft.isNotBlank(), loading = sending,
+                    )
+                } else if (!starting && feedback == null) {
+                    Text(appText("Переписка доступна для чтения.", "Яҙышыуҙы уҡырға мөмкин."), style = CanonCaption, color = CanonMuted)
+                }
+            }
+        },
+    ) {
+        items(visible.asReversed(), key = { it.id }) { message ->
+            MessageBubble(
+                text = message.text, voiceUrl = message.voiceUrl, mine = message.senderId == self,
+                deleted = message.deleted, edited = message.edited, flag = message.flag,
+                fromAdmin = message.fromAdmin, rideshare = true,
+            )
+        }
+        if (hasOlder) item(key = "older-messages") {
+            AppButton(
+                text = appText("Предыдущие сообщения", "Алдағы хәбәрҙәр"),
+                onClick = onLoadOlder, loading = loadingOlder, style = AppButtonStyle.Secondary,
+            )
+        }
+        if (feedback == ArchivedChatFeedback.Failed) item(key = "reload-chat") {
+            AppErrorState(onRetry = onRetry)
+        }
+        if (visible.isEmpty() && feedback != ArchivedChatFeedback.Failed) item {
+            when {
+                starting -> Text(appText("Загружаем переписку…", "Яҙышыуҙы тейәйбеҙ…"), style = CanonBody, color = CanonText)
+                feedback == ArchivedChatFeedback.AccessDenied -> Text(
+                    appText("Переписка недоступна.", "Яҙышыу мөмкин түгел."), style = CanonBody, color = CanonText,
+                )
+                else -> Text(appText("Сообщений пока нет.", "Әлегә хәбәрҙәр юҡ."), style = CanonBody, color = CanonText)
+            }
+        }
+    }
+}
+
+private fun CompletedBookingContact.canSendNow(): Boolean =
+    canSendMessage && (deadlineElapsedMs ?: 0L) > SystemClock.elapsedRealtime()
+
+private fun Throwable?.isArchivedAccessDenied(): Boolean =
+    this is ApiException && status in setOf(401, 403, 404, 409)

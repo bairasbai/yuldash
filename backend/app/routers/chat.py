@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import List, Literal, Optional
 
 from anyio import CapacityLimiter, from_thread, to_thread
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 from jose import JWTError
 from sqlmodel import Session, select
@@ -923,7 +923,7 @@ class BookingMessagePage(BaseModel):
 
 
 @router.get("/bookings/{booking_id}/message-page", response_model=BookingMessagePage)
-def booking_message_page(booking_id: int, before_id: int | None = Query(None, gt=0),
+def booking_message_page(booking_id: int, response: Response, before_id: int | None = Query(None, gt=0),
                          after_id: int | None = Query(None, gt=0), limit: int = Query(500, ge=1, le=500),
                          user: User = Depends(current_user), session: Session = Depends(get_session)):
     # The same participants can read historical messages after the writing window has closed.
@@ -942,6 +942,7 @@ def booking_message_page(booking_id: int, before_id: int | None = Query(None, gt
         query = query.order_by(Message.id.desc())
     rows = session.exec(query.limit(limit + 1)).all()
     page = rows[:limit] if after_id is not None else list(reversed(rows[:limit]))
+    response.headers['Cache-Control'] = 'private, no-store'
     return BookingMessagePage(
         messages=page, next_before_id=page[0].id if page else None, next_after_id=page[-1].id if page else None,
         has_more=len(rows) > limit,
@@ -1089,14 +1090,23 @@ class MessageEditIn(BaseModel):
     text: str = Field(..., max_length=4000)
 
 
+def _guard_completed_message_change(session: Session, booking: Booking, ride: Ride, user_id: int) -> None:
+    if booking.status != "done":
+        return
+    if is_blocked(session, user_id, _booking_peer(booking, ride, user_id)):
+        raise herr(403, "Переписка недоступна", "Яҙышыу мөмкин түгел")
+    _guard_booking_chat_open(booking, ride)
+
+
 @router.post("/bookings/{booking_id}/messages/{message_id}/edit", response_model=Message)
 def edit_message(booking_id: int, message_id: int, body: MessageEditIn,
                  user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Редактировать СВОЁ текстовое сообщение → пометка edited."""
-    booking_and_ride_for_user(session, booking_id, user)
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
     msg = _msg_in_booking(session, booking_id, message_id)
     if msg.sender_id != user.id:
         raise herr(403, "Редактировать можно только своё сообщение", "Тик үҙ хәбәреңде генә төҙәтергә була")
+    _guard_completed_message_change(session, booking, ride, user.id)
     if msg.deleted:
         raise herr(400, "Сообщение удалено", "Хәбәр юйылған")
     if msg.voice_url:
@@ -1123,7 +1133,7 @@ def delete_message(booking_id: int, message_id: int, scope: str = "all",
                    user: User = Depends(current_user), session: Session = Depends(get_session)):
     """scope=all — удалить у всех (только своё; текст очищается, видна пометка).
     scope=me — скрыть только у себя (на сервере остаётся)."""
-    booking_and_ride_for_user(session, booking_id, user)
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
     msg = _msg_in_booking(session, booking_id, message_id)
     if scope == "me":
         ids = _hidden_ids(msg)
@@ -1132,6 +1142,7 @@ def delete_message(booking_id: int, message_id: int, scope: str = "all",
     else:  # all
         if msg.sender_id != user.id:
             raise herr(403, "Удалить у всех можно только своё сообщение", "Барыһынан да тик үҙ хәбәреңде генә юйып була")
+        _guard_completed_message_change(session, booking, ride, user.id)
         msg.deleted = True
         msg.text = ""
         msg.voice_url = None

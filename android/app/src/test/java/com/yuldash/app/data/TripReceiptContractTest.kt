@@ -127,6 +127,37 @@ class TripReceiptContractTest {
         assertTrue(ApiClient.getCompletedBookingContact(42, "passenger", generation).isFailure)
     }
 
+    @Test fun completedChatUsesBoundOwnerAndRequestKeyWithoutQueuing() = runBlocking<Unit> {
+        val jwt = "test.eyJzdWIiOiI3In0.test"
+        ApiClient.saveToken(jwt)
+        val owner = ApiClient.queueSessionGeneration()
+        assertTrue(ApiClient.sendCompletedBookingMessage(42, "Забыл сумку", "archive-message-1", owner) { false }.isFailure)
+        assertEquals(0, server.requestCount)
+
+        server.enqueue(MockResponse().setBody("""{"id":9,"booking_id":42,"sender_id":7,"text":"Забыл сумку"}"""))
+        ApiClient.sendCompletedBookingMessage(42, "Забыл сумку", "archive-message-1", owner) { true }.getOrThrow()
+        val request = server.takeRequest()
+        assertEquals("/bookings/42/messages", request.path)
+        assertEquals("POST", request.method)
+        assertEquals("archive-message-1", request.getHeader("Idempotency-Key"))
+        assertEquals("Bearer $jwt", request.getHeader("Authorization"))
+        assertEquals("Забыл сумку", JSONObject(request.body.readUtf8()).optString("text"))
+
+        ApiClient.saveToken("closed-owner")
+        assertTrue(ApiClient.sendCompletedBookingMessage(42, "Забыл сумку", "archive-message-1", owner) { true }.isFailure)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun completedChatHistoryDoesNotReplayMissingHistoryThroughLegacyApi() = runBlocking<Unit> {
+        val owner = ApiClient.queueSessionGeneration()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))
+        assertTrue(ApiClient.getBookingChatMessagePage(42, null, owner, freshRead = true).isFailure)
+        val request = server.takeRequest()
+        assertEquals("/bookings/42/message-page?limit=100", request.path)
+        assertEquals("no-cache, no-store", request.getHeader("Cache-Control"))
+        assertEquals(1, server.requestCount)
+    }
+
     @Test fun allReceiptActionsRejectCapturedGenerationBeforeAnyHttp()=runBlocking<Unit> {
         val old=ApiClient.queueSessionGeneration();ApiClient.saveToken("synthetic-receipt-contract-b")
         assertTrue(ApiClient.getTripReceipt(42,old).isFailure)

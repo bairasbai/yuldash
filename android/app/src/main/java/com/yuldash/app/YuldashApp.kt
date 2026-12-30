@@ -1083,7 +1083,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
     LaunchedEffect(language) { ApiClient.setUiLanguageBashkir(language == AppLanguage.Ba) }
     // Не монтируем экран с утраченным root-контекстом: его загрузчик успел бы отправить GET /0.
     fun missingRootDestinations(): Set<Screen> = buildSet {
-        if (receiptBookingId <= 0) add(Screen.TripReceipt)
+        if (receiptBookingId <= 0) addAll(listOf(Screen.TripReceipt, Screen.CompletedTripChat))
         if (taxiReceiptOrderId <= 0) add(Screen.TaxiReceipt)
         if (parcelChatId <= 0) add(Screen.ParcelChat)
         if (instantTripOrderId <= 0) add(Screen.InstantDriverTrip)
@@ -1908,7 +1908,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             Screen.Wallet -> WalletScreen(onBack = { goBack() })
             Screen.DriverEarnings -> DriverEarningsScreen(onBack = { goBack() })
             Screen.SavedPlaces -> SavedPlacesScreen(onBack = { goBack() })
-            Screen.TripReceipt -> TripReceiptScreen(bookingId = receiptBookingId, onBack = { goBack() })
+            Screen.TripReceipt, Screen.CompletedTripChat -> TripReceiptAndChatDestination(
+                scr, receiptBookingId, { goBack() }, { screen == scr && receiptBookingId == it },
+                { screen = Screen.CompletedTripChat },
+            )
             Screen.FairnessCenter -> FairnessCenterScreen(
                 onBack = { goBack() },
                 onOpenIncident = { id -> incidentId = id; screen = Screen.IncidentDetail },

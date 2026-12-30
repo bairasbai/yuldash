@@ -261,6 +261,40 @@ def test_completed_minor_contact_does_not_expose_guardian_after_block(client, us
     assert bounded["phone"] is None
 
 
+@pytest.mark.parametrize("blocked", [True, False])
+def test_completed_chat_keeps_history_when_changes_for_both_participants_close(client, user_factory, monkeypatch, blocked):
+    monkeypatch.setattr(services, "_send_notification_push", lambda *args, **kwargs: None)
+    driver = user_factory("FinishedHistoryDriver", role=UserRole.driver)
+    passenger = user_factory("FinishedHistoryPassenger")
+    _, booking = _done_ride_with_booking(driver["id"], passenger["id"])
+    path = f"/bookings/{booking.id}"
+    assert client.post(f"{path}/lost-item", headers=passenger["auth"]).status_code == 200
+    original = "В машине осталась сумка."
+    sent = client.post(f"{path}/messages", json={"text": original}, headers=passenger["auth"])
+    assert sent.status_code == 200, sent.text
+    message_path = f"{path}/messages/{sent.json()['id']}"
+    with Session(engine) as session:
+        if blocked:
+            session.add(Block(user_id=driver["id"], blocked_user_id=passenger["id"]))
+        else:
+            stored = session.get(Booking, booking.id)
+            stored.lost_item_until = utcnow() - timedelta(seconds=1)
+            session.add(stored)
+        session.commit()
+    expected = 403 if blocked else 409
+    assert client.post(f"{message_path}/edit", json={"text": "Поздняя правка"}, headers=passenger["auth"]).status_code == expected
+    assert client.delete(message_path, headers=passenger["auth"]).status_code == expected
+    history = f"{path}/message-page"
+    for actor in (driver, passenger):
+        page = client.get(history, headers=actor["auth"])
+        assert page.status_code == 200, page.text
+        assert page.headers["cache-control"] == "private, no-store"
+        assert [message["text"] for message in page.json()["messages"]] == [original]
+    assert client.delete(message_path, params={"scope": "me"}, headers=passenger["auth"]).status_code == 200
+    assert client.get(history, headers=passenger["auth"]).json()["messages"] == []
+    assert [message["text"] for message in client.get(history, headers=driver["auth"]).json()["messages"]] == [original]
+
+
 def test_not_available_before_the_trip_is_over(client, user_factory):
     """До завершения поездки чат и так открыт — «забыл вещь» тут бессмыслен."""
     drv = user_factory("LostDrv4", role=UserRole.driver)
