@@ -10,7 +10,9 @@ from __future__ import annotations
 from sqlmodel import Session, select
 
 from app import models as M
+from app.config import settings
 from app.db import engine
+from test_api import _ride
 
 
 def _нажать(monkeypatch, кнопка: str, payment_id: int) -> list[str]:
@@ -102,11 +104,39 @@ def test_галочка_не_подтверждает_карточный_без_
     assert any("у провайдера" in t for t in сказано), сказано
 
 
+def _ожидающее_поднятие(client, user_factory, monkeypatch, name):
+    driver = user_factory(name, role=M.UserRole.driver)
+    ride_id = _ride(client, driver)
+    monkeypatch.setattr(settings, "payments_provider", "sbp_manual")
+    invoice = client.post("/boost/create", headers=driver["auth"], json={"ride_id": ride_id, "tier": "quick"})
+    assert invoice.status_code == 200, invoice.text
+    assert invoice.json()["status"] == "pending"
+    return invoice.json()["payment_id"], ride_id
+
+
 def test_галочка_по_ожидающему_переводу_подтверждает(client, user_factory, monkeypatch):
-    payer = user_factory("TgTruthOk")
-    pid = _платёж(payer["id"], status="pending")
+    pid, ride_id = _ожидающее_поднятие(client, user_factory, monkeypatch, "TgTruthOk")
 
     сказано = _нажать(monkeypatch, "pay:ok", pid)
 
     assert _статус(pid) == "succeeded"
     assert any("Подтверждена оплата" in t for t in сказано), сказано
+    with Session(engine) as session:
+        assert session.get(M.Ride, ride_id).boosted_until is not None
+
+
+def test_галочка_по_переводу_за_отменённую_поездку_записывает_возврат(client, user_factory, monkeypatch):
+    pid, ride_id = _ожидающее_поднятие(client, user_factory, monkeypatch, "TgTruthRefund")
+    with Session(engine) as session:
+        ride = session.get(M.Ride, ride_id)
+        ride.status = M.RideStatus.cancelled
+        session.add(ride)
+        session.commit()
+
+    сказано = _нажать(monkeypatch, "pay:ok", pid)
+
+    assert _статус(pid) == "refund_due"
+    assert any("Не удалось подтвердить платёж" in t for t in сказано), сказано
+    assert not any("Подтверждена оплата" in t for t in сказано), сказано
+    with Session(engine) as session:
+        assert session.get(M.Ride, ride_id).boosted_until is None

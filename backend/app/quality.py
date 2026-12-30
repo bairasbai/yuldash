@@ -124,10 +124,22 @@ def under_severe_review(session: Session, user_id: int,
     """
     now = now or utcnow()
     prof = _profile(session, user_id)
-    return bool(prof is not None
-                and prof.taxi_pause_reason == PAUSE_REASON_REVIEW
-                and prof.taxi_paused_until is not None
-                and prof.taxi_paused_until > now)
+    return prof is not None and _active_severe_review(prof.taxi_pause_reason, prof.taxi_paused_until, now)
+
+
+def _active_severe_review(reason: Optional[str], until: Optional[datetime], now: datetime) -> bool:
+    return reason == PAUSE_REASON_REVIEW and until is not None and until > now
+
+
+def severe_review_driver_ids(session: Session, driver_ids: list[int], now: datetime) -> set[int]:
+    if not driver_ids:
+        return set()
+
+    pauses = session.exec(
+        select(DriverProfile.user_id, DriverProfile.taxi_pause_reason, DriverProfile.taxi_paused_until)
+        .where(DriverProfile.user_id.in_(driver_ids))
+    )
+    return {driver_id for driver_id, reason, until in pauses if _active_severe_review(reason, until, now)}
 
 
 def severe_review_message() -> tuple:
