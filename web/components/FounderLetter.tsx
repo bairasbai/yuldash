@@ -1,14 +1,14 @@
 "use client";
 
+import { usePrefersReducedMotion } from "./useIsMobile";
 import Image from "next/image";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
   m,
   useMotionValue,
   useSpring,
   useTransform,
-  useReducedMotion,
 } from "framer-motion";
 import { useLang } from "./lang";
 import { useRevealOnce } from "./useRevealOnce";
@@ -23,7 +23,8 @@ import { track } from "./analytics";
 export function FounderLetter() {
   const { lang, tr } = useLang();
   const [contactOpen, setContactOpen] = useState(false);
-  const reduce = useReducedMotion();
+  const reduce = usePrefersReducedMotion();
+  const pullQuote = useMemo(() => [FOUNDER.pull[lang]], [lang]);
 
   // Depth-параллакс фото по движению мыши (слои едут с разной скоростью)
   const mx = useMotionValue(0);
@@ -168,7 +169,7 @@ export function FounderLetter() {
           <blockquote ref={pullRef} className="my-8 border-l-2 border-green-bright pl-5">
             <p className="font-display text-xl font-extrabold text-gradient sm:text-2xl">
               {pullInView ? (
-                <Typewriter key={lang} once phrases={[FOUNDER.pull[lang]]} startDelayMs={200} typeMs={38} />
+                <Typewriter key={lang} once phrases={pullQuote} startDelayMs={200} typeMs={38} />
               ) : (
                 <span className="opacity-0">{FOUNDER.pull[lang]}</span>
               )}
