@@ -16,6 +16,8 @@ import pytest
 
 from app import services
 from app.config import settings
+from app.routers import weather
+from app.weather_warn import RouteWeather, Warning
 
 
 @pytest.fixture
@@ -54,12 +56,25 @@ def test_аноним_не_может_потратить_наш_платный_�
     )
 
 
-def test_настоящие_города_погода_по_прежнему_находит(client, counted_geocoder, monkeypatch):
-    """Защита не должна ломать саму фичу: свой справочник работает как работал."""
-    monkeypatch.setattr(services, "CITY_COORDS", {**services.CITY_COORDS, "Баймак": (52.59, 58.31)})
-    r = client.get("/weather/route", params={"from_city": "Баймак", "to_city": "Баймак"})
-    assert r.status_code == 200, r.text
-    assert counted_geocoder["n"] == 0               # свои списки, наружу не ходили
+def test_погода_для_известных_городов_возвращает_карточку(client, counted_geocoder, monkeypatch):
+    cities = {"Тестовый Север": (52.59, 58.31), "Тестовый Юг": (52.71, 58.66)}
+    monkeypatch.setattr(services, "CITY_COORDS", cities)
+
+    def forecast(points, _when):
+        assert points == [cities["Тестовый Север"], cities["Тестовый Юг"]]
+        return RouteWeather(available=True, temperature_c=-12.5, warnings=[
+            Warning(kind="ice", ru="Гололёд", ba="Боҙлауыҡ", severe=True),
+        ])
+
+    monkeypatch.setattr(weather, "route_weather", forecast)
+    response = client.get("/weather/route", params={"from_city": "Тестовый Север", "to_city": "Тестовый Юг"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "available": True,
+        "temperature_c": -12.5,
+        "warnings": [{"kind": "ice", "ru": "Гололёд", "ba": "Боҙлауыҡ", "severe": True}],
+    }
+    assert counted_geocoder["n"] == 0
 
 
 def test_помощник_умеет_ходить_наружу_там_где_это_разрешено(counted_geocoder):

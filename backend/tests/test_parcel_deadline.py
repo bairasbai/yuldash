@@ -21,6 +21,7 @@ from datetime import timedelta
 import pytest
 from sqlmodel import Session
 
+from app import workday
 from app.config import settings
 from app.db import engine
 from app.models import ParcelDelivery, UserRole
@@ -35,6 +36,13 @@ _MAX_DAYS = 30           # окно выбора срока (parcels._DELIVER_BY
 def _iso(days_from_today: int) -> str:
     """Местный день + N дней в формате ГГГГ-ММ-ДД (как шлёт клиент)."""
     return (local_day() + timedelta(days=days_from_today)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def scenario_today(monkeypatch):
+    now = workday.utcnow()
+    monkeypatch.setattr(workday, "utcnow", lambda: now)
+    return local_day()
 
 
 def _set_deadline(parcel_id: int, days_from_today: int, status: str | None = None) -> None:
@@ -120,17 +128,19 @@ def test_no_deadline_works_as_before(client, user_factory):
 
 # ============================ Окно выбора ============================
 
-def test_deadline_today_and_max_day_allowed(client, user_factory):
+def test_deadline_today_and_max_day_allowed(client, user_factory, scenario_today):
     """Границы окна открыты: сегодня — можно (успеть за день реально), ровно +30 дней — тоже."""
     sender = user_factory(name="СрокОтпр4")
+    today_iso = scenario_today.isoformat()
+    edge_iso = (scenario_today + timedelta(days=_MAX_DAYS)).isoformat()
 
-    today = _create_parcel(client, sender, deliver_by=_iso(0))
+    today = _create_parcel(client, sender, deliver_by=today_iso)
     assert today.status_code == 200, today.text
-    assert today.json()["deliver_by"] == _iso(0)
+    assert today.json()["deliver_by"] == today_iso
 
-    edge = _create_parcel(client, sender, deliver_by=_iso(_MAX_DAYS))
+    edge = _create_parcel(client, sender, deliver_by=edge_iso)
     assert edge.status_code == 200, edge.text
-    assert edge.json()["deliver_by"] == _iso(_MAX_DAYS)
+    assert edge.json()["deliver_by"] == edge_iso
 
 
 def test_deadline_in_past_rejected(client, user_factory):
@@ -194,11 +204,19 @@ def test_overdue_false_when_delivered(client, user_factory):
         assert mine["deliver_by"] == _iso(-5)
 
 
-def test_overdue_false_on_last_day(client, user_factory):
+def test_overdue_false_on_last_day(client, user_factory, scenario_today):
     """Сегодняшний срок ещё НЕ просрочен: день не кончился, курьер успевает."""
     sender = user_factory(name="ПросрочОтпр3")
-    p = _create_parcel(client, sender, deliver_by=_iso(0)).json()
+    today_iso = scenario_today.isoformat()
+    created = _create_parcel(client, sender, deliver_by=today_iso)
+    assert created.status_code == 200, created.text
+    p = created.json()
+    assert p["deliver_by"] == today_iso
     assert p["overdue"] is False
+
+    with Session(engine) as session:
+        saved = session.get(ParcelDelivery, p["id"])
+        assert saved is not None and saved.deliver_by == scenario_today
 
 
 # ============================ Заказ курьера (тот же контракт) ============================

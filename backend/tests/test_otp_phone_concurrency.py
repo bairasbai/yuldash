@@ -156,8 +156,12 @@ def test_database_lock_failure_has_no_otp_sms_or_login_side_effects(client, monk
             raise RuntimeError("synthetic DB lock failure")
         return real_execute(session, statement, *args, **kwargs)
 
+    def synthetic_send(number, _code, *, lang, provider_key):
+        sent.append(number)
+        return SmsDelivery.SENT
+
     monkeypatch.setattr(Session, "execute", fail_only_real_phone_lock)
-    monkeypatch.setattr(auth, "send_sms", lambda *a, **kw: sent.append("synthetic SMS"))
+    monkeypatch.setattr(auth, "send_sms", synthetic_send)
     result = _post(path, {"phone": phone, "code": CODE})
     assert result.status_code == 500
     assert len(failed) == 1, "the fault must reach the real SQL locking operation"
@@ -167,3 +171,4 @@ def test_database_lock_failure_has_no_otp_sms_or_login_side_effects(client, monk
     with monkeypatch.context() as patch:
         patch.setattr(Session, "execute", real_execute)
         assert client.post(path, json={"phone": phone, "code": CODE}).status_code == 200
+    assert sent == ([phone] if path == "/auth/request-code" else [])

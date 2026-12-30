@@ -59,12 +59,21 @@ def test_private_legacy_helper_settles_agreed_amount_and_status_repeat_once(clie
         result = wallet._pay_cashless(session, payer, purpose="booking", amount_kop=40000,
                                      method="card", description="synthetic legacy booking", booking_id=bid)
     assert result["status"] == "pending" and calls == [40000]
-    monkeypatch.setattr(payments_router, "fetch_payment", lambda *args: {
-        "status": "succeeded", "metadata": {"payment_id": str(result["payment_id"])},
-    })
+    payment_id = result["payment_id"]
+    provider_reads = []
+
+    def fake_fetch_payment(provider_id):
+        provider_reads.append(provider_id)
+        return {"status": "succeeded", "metadata": {"payment_id": str(payment_id)}}
+
+    monkeypatch.setattr(payments_router, "fetch_payment", fake_fetch_payment)
     for _ in range(2):
-        polled = client.get(f"/payments/{result['payment_id']}/status", headers=passenger["auth"])
-        assert polled.status_code == 200 and polled.json()["status"] == "succeeded", polled.text
+        polled = client.get(f"/payments/{payment_id}/status", headers=passenger["auth"])
+        assert polled.status_code == 200, polled.text
+        data = polled.json()
+        assert data["payment_id"] == payment_id
+        assert data["status"] == "succeeded"
+        assert provider_reads == [f"synthetic-helper-{payment_id}"]
     rows = _rows(bid)
     assert rows["paid"] and len(rows["payments"]) == len(rows["ledger"]) == 1
     assert rows["payments"][0]["amount_kop"] == rows["ledger"][0]["amount_kop"] == 40000

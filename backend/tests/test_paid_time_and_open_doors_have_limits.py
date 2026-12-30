@@ -29,6 +29,7 @@ from sqlmodel import Session
 
 from app.db import engine
 from app.models import Booking, BookingStatus, Payment, Ride, UserRole
+from app.payments import BOOST_PLANS
 from app.routers.bookings import LOST_ITEM_MAX_CALLS
 from app.timeutil import utcnow
 
@@ -38,7 +39,7 @@ from test_api import _ride
 def _оплатить_поднятие(client, админ, ride_id: int, владелец, tier: str) -> None:
     with Session(engine) as s:
         pay = Payment(user_id=владелец["id"], purpose="boost", ride_id=ride_id,
-                      amount_kop=5000, status="pending", tier=tier)
+                      amount_kop=BOOST_PLANS[tier][1], status="pending", tier=tier)
         s.add(pay)
         s.commit()
         s.refresh(pay)
@@ -47,23 +48,25 @@ def _оплатить_поднятие(client, админ, ride_id: int, вла�
     assert r.status_code == 200, r.text
 
 
-def test_докупка_добавляет_время_а_не_обрезает(client, user_factory):
-    """Главное: человек не должен терять оплаченные часы, доплатив ещё."""
+def test_докупка_добавляет_время_а_не_обрезает(client, user_factory, monkeypatch):
+    # Ранее оплаченные часы сохраняются, дополнительные прибавляются к сроку.
     водитель = user_factory("БустВодитель", role=UserRole.driver)
     админ = user_factory("БустАдмин", role=UserRole.admin)
     ride_id = _ride(client, водитель, comment="буст")
+    начало = utcnow()
+    сейчас = начало
+    monkeypatch.setattr("app.routers.payments.utcnow", lambda: сейчас)
 
-    _оплатить_поднятие(client, админ, ride_id, водитель, "day")      # 24 часа
+    _оплатить_поднятие(client, админ, ride_id, водитель, "day")
     with Session(engine) as s:
         после_первого = s.get(Ride, ride_id).boosted_until
-    _оплатить_поднятие(client, админ, ride_id, водитель, "quick")    # +2 часа
+    assert после_первого == начало + timedelta(hours=24)
 
+    сейчас = начало + timedelta(hours=1)
+    _оплатить_поднятие(client, админ, ride_id, водитель, "quick")
     with Session(engine) as s:
         после_второго = s.get(Ride, ride_id).boosted_until
-    assert после_второго > после_первого, (
-        f"докупка обрезала оплаченное время ({после_первого} → {после_второго}): человек "
-        "заплатил 70 ₽ и остался с двумя часами вместо суток"
-    )
+    assert после_второго == после_первого + timedelta(hours=2)
 
 
 def test_докупка_не_понижает_уровень(client, user_factory):

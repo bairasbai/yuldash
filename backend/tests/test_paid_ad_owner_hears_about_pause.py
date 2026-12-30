@@ -39,10 +39,18 @@ def _ad(owner_id: int | None, status: str = "active") -> int:
         return ad.id
 
 
-def _notes(user_id: int) -> list[str]:
+def _notes(user_id: int) -> list[Notification]:
     with Session(engine) as s:
-        rows = s.exec(select(Notification).where(Notification.user_id == user_id)).all()
-    return [f"{n.title_ru} · {n.body_ru}" for n in rows]
+        return list(s.exec(select(Notification).where(Notification.user_id == user_id)).all())
+
+
+def _only_ad_note(user_id: int, ad_id: int) -> Notification:
+    notes = _notes(user_id)
+    assert len(notes) == 1, notes
+    note = notes[0]
+    assert (note.user_id, note.type, note.ref_kind, note.ref_id) == (user_id, "ads", "ad", ad_id)
+    assert note.title_ba and note.body_ba
+    return note
 
 
 def _set_status(client, admin, ad_id: int, status: str):
@@ -57,9 +65,9 @@ def test_снятие_с_показа_не_проходит_молча(client, u
     r = _set_status(client, admin, ad_id, "paused")
     assert r.status_code == 200, r.text
 
-    texts = _notes(owner["id"])
-    assert texts, "оплаченную рекламу сняли с показа, а владельцу не сказали"
-    assert any("не показывается" in t.lower() or "снята" in t.lower() for t in texts), texts
+    note = _only_ad_note(owner["id"], ad_id)
+    assert note.title_ru == "Реклама снята с показа"
+    assert "не показывается" in note.body_ru
 
 
 def test_возврат_в_эфир_тоже_новость(client, user_factory, quiet_push):
@@ -70,8 +78,9 @@ def test_возврат_в_эфир_тоже_новость(client, user_factory
     r = _set_status(client, admin, ad_id, "active")
     assert r.status_code == 200, r.text
 
-    texts = _notes(owner["id"])
-    assert any("эфир" in t.lower() for t in texts), f"рекламу вернули, человек не узнал: {texts}"
+    note = _only_ad_note(owner["id"], ad_id)
+    assert note.title_ru == "Реклама снова в эфире"
+    assert "опять показывается" in note.body_ru
 
 
 def test_объявление_платформы_никого_не_будит(client, user_factory, quiet_push):
