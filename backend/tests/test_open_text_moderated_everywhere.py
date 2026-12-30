@@ -122,8 +122,11 @@ def test_moderation_never_blocks_the_person(client, user_factory, monkeypatch):
     assert r.json()["comment"] == text, "текст порезали, а человека не предупредили"
 
 
-def test_the_check_itself_still_sees_a_phone_and_abuse():
-    """Контроль самой проверки — иначе тесты выше зелены при сломанных регулярках."""
+def test_the_check_itself_distinguishes_each_moderation_category():
+    assert af.moderate_text("код из SMS") == af.MESSAGE_FLAG_WARN
+    assert af.moderate_text("код из SMS", check_contact=False) == af.MESSAGE_FLAG_WARN
     assert af.moderate_text("позвони на 89170000000") == af.MESSAGE_FLAG_CONTACT
     assert af.moderate_text("позвони на 89170000000", check_contact=False) == ""
+    assert af.moderate_text("мудак") == af.MESSAGE_FLAG_ABUSE
+    assert af.moderate_text("мудак", check_contact=False) == af.MESSAGE_FLAG_ABUSE
     assert af.moderate_text("обычный текст про поездку") == ""
