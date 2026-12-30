@@ -194,10 +194,10 @@ def test_commission_is_not_taken_from_the_seat(client, user_factory, fake_redis)
 
     with Session(engine) as s:
         order = s.get(InstantOrder, oid)
-        debt = s.exec(select(CommissionDebt).where(
-            CommissionDebt.driver_id == d["id"]).order_by(CommissionDebt.id.desc())).first()
+        debt = s.exec(select(CommissionDebt).where(CommissionDebt.order_id == oid)).one()
         percent = debt_mod.driver_fee_percent(s, d["id"], order.created_at)
 
+    assert debt.driver_id == d["id"]
     ride_only_kop = (order.price_final - 150 - order.pickup_fee_kop // 100) * 100
     assert debt.amount_kop == debt_mod.fee_kop_for(ride_only_kop, percent)
     assert debt.amount_kop < debt_mod.fee_kop_for(order.price_final * 100, percent)
