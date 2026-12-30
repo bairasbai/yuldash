@@ -53,17 +53,20 @@ data class IncidentDto(
     val detourDutyFollowup: DetourDutyFollowup? = null,
     val detourDutyAdmin: DetourDutyAdmin? = null,
     val controlCallReviewRevision: Int? = null,
+    val taxiBoardingRevision: Int? = null,
+    val taxiBoardingMotionDetected: Boolean? = null,
 ) {
     /** Спор ещё живой — по нему можно что-то сделать. */
+    val isTaxiBoarding: Boolean get() = type == "taxi_boarding_dispute"
     val isActive: Boolean get() = status == "open" || status == "awaiting_response" ||
         status == "under_review" || status == "appealed"
     /** Ждём МОЕГО объяснения (меня обвинили и я ещё не ответил). */
     val needsMyStatement: Boolean get() = myRole == "respondent" && respondentStatement.isBlank() &&
         status != "resolved" && status != "closed"
     /** Решение вынесено — можно обжаловать (один раз). */
-    val canAppeal: Boolean get() = status == "resolved" && appealStatus.isBlank()
+    val canAppeal: Boolean get() = !isTaxiBoarding && status == "resolved" && appealStatus.isBlank()
     /** «Решили миром» — только заявитель и только до вердикта. */
-    val canWithdraw: Boolean get() = myRole == "reporter" &&
+    val canWithdraw: Boolean get() = !isTaxiBoarding && myRole == "reporter" &&
         (status == "open" || status == "awaiting_response" || status == "under_review")
 }
 
@@ -104,6 +107,8 @@ internal fun JSONObject.toIncidentDto(): IncidentDto {
         respondentName = optString("respondent_name"),
         respondentPhone = optString("respondent_phone"),
         disruptionRevision = optionalInt("disruption_revision"),
+        taxiBoardingRevision = (opt("taxi_boarding_revision") as? Int)?.takeIf { it > 0 },
+        taxiBoardingMotionDetected = opt("taxi_boarding_motion_detected") as? Boolean,
         childRestraintRevision = optionalInt("child_restraint_revision"),
         disruptionAt = optionalString("disruption_at"),
         disruptionPickupAt = optionalString("disruption_pickup_at"),

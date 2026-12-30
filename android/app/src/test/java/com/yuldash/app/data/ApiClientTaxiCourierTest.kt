@@ -342,10 +342,12 @@ class ApiClientTaxiCourierTest {
     @Test
     fun partialDriverTransitionRepliesFailAndReadbackKeepsTheServerStage() = runBlocking {
         suspend fun arrived(id: Int) = ApiClient.instantArrived(id, reassigns = 0)
+        suspend fun onboard(id: Int) = ApiClient.instantOnboard(id)
+        suspend fun done(id: Int) = ApiClient.instantDone(id)
         val transitions = listOf(
             Triple("arrived", "arriving", ::arrived),
-            Triple("onboard", "onboard", ApiClient::instantOnboard),
-            Triple("done", "done", ApiClient::instantDone),
+            Triple("onboard", "onboard", ::onboard),
+            Triple("done", "done", ::done),
         )
         for ((path, status, send) in transitions) {
             server.enqueue(json("""

@@ -22,7 +22,7 @@ internal class TaxiArrivalFix(
 /** Отметка и повторная проверка на месте. Время начала ожидания назначает сервер. */
 internal suspend fun ApiClient.instantArrived(
     id: Int, reassigns: Int, expectedGeneration: Long = queueSessionGeneration(),
-    fix: TaxiArrivalFix? = null, canSendLocation: () -> Boolean = { false },
+    fix: TaxiArrivalFix? = null, boardingRevision: Int = 0, canSendLocation: () -> Boolean = { false },
 ): Result<InstantOrderDto> {
     val proof = fix?.takeIf { canSendLocation() && it.isFresh() }
     val body = JSONObject().put("reassigns", reassigns)
@@ -31,7 +31,7 @@ internal suspend fun ApiClient.instantArrived(
             .put("measured_at", java.time.Instant.ofEpochMilli(proof.measuredAtMs).toString())
     }
     return taxiAttemptPost(
-        "/instant/orders/$id/arrived", body, expectedGeneration,
+        "/instant/orders/$id/arrived".withBoardingRevision(boardingRevision), body, expectedGeneration,
         admitWire = { isCurrentSession(expectedGeneration) && (proof == null || (canSendLocation() && proof.isFresh())) },
     ).mapCatching {
         it.toInstantOrderSnapshot().also { order ->

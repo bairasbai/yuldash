@@ -68,6 +68,8 @@ internal fun TaxiDriverOnboardNavigator(
     onOpenExternalNavigator: () -> Unit,
     onFinish: () -> Unit,
     tripControls: @Composable () -> Unit = {},
+    reviewLocked: Boolean = false,
+    boardingAction: @Composable () -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
     var stop by remember(order.id) { mutableStateOf(TaxiSheetStop.Half) }
@@ -104,12 +106,15 @@ internal fun TaxiDriverOnboardNavigator(
         },
         halfBodyFraction = 0.42f,
         mapControlsTopSpace = mapControlsSpace,
-        header = { DriverNavigatorHeader(order) },
+        header = {
+            if (order.boardingDisputeId != null) TaxiBoardingStatus(order.boardingDisputeId)
+            else DriverNavigatorHeader(order)
+        },
         body = {
             // Изменения маршрута, способа расчёта и стоянка требуют решения водителя.
             // Держим слот первым в прокручиваемой части: срочное действие не теряется
             // за обычными сведениями о пассажире и остаётся доступно в полной шторке.
-            tripControls()
+            if (!reviewLocked && order.boardingDisputeId == null) tripControls()
             DriverNavigatorPassengerCard(
                 order = order,
                 onChat = onChat,
@@ -133,6 +138,7 @@ internal fun TaxiDriverOnboardNavigator(
                     color = CanonGreen2,
                 )
             }
+            if (order.boardingDisputeId == null) boardingAction()
             if (!actionError.isNullOrBlank()) {
                 Text(actionError, style = CanonCaption, color = CanonRed)
             }
@@ -162,12 +168,13 @@ internal fun TaxiDriverOnboardNavigator(
                 }
             }
         },
+        hasFooter = order.boardingDisputeId == null,
         footer = {
             AppButton(
                 text = appText("Завершить поездку", "Сәфәрҙе тамамлау"),
                 onClick = onFinish,
                 loading = busy,
-                enabled = !busy,
+                enabled = !busy && !reviewLocked,
                 style = AppButtonStyle.Primary,
                 height = 54.dp,
             )
@@ -258,7 +265,9 @@ private fun DriverNavigatorPassengerCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(appText("Пассажир в машине", "Пассажир машинала"), style = CanonCaption, color = CanonMuted)
+                if (order.boardingDisputeId == null) {
+                    Text(appText("Пассажир в машине", "Пассажир машинала"), style = CanonCaption, color = CanonMuted)
+                }
             }
         }
 
@@ -388,4 +397,61 @@ private fun DriverNavigatorSosButton(onClick: () -> Unit, modifier: Modifier = M
             Text("SOS", style = CanonBodyStrong, color = CanonRed)
         }
     }
+}
+
+/**
+ * Изменяемая часть активной поездки водителя. Один блок используют и обычная карточка
+ * до посадки, и полноэкранный навигатор после посадки.
+ */
+@Composable
+internal fun DriverMutableTripControls(
+    order: InstantOrderDto,
+    onDestinationAck: () -> Unit,
+    onDestinationAccept: () -> Unit,
+    onDestinationDecline: (String) -> Unit,
+    onPaymentAck: () -> Unit,
+    onStopToggle: () -> Unit,
+) {
+    DriverDestinationCard(
+        order = order,
+        onAck = onDestinationAck,
+        onAccept = onDestinationAccept,
+        onDecline = onDestinationDecline,
+    )
+    DriverPayMethodCard(order = order, onAck = onPaymentAck)
+    if (order.stops.isNotEmpty()) {
+        Surface(color = CanonMint, shape = CanonItemShape) {
+            Column(
+                Modifier.fillMaxWidth().padding(CanonSpace.md),
+                verticalArrangement = Arrangement.spacedBy(CanonSpace.xs),
+            ) {
+                Text(
+                    appText("Остановки по пути", "Юлдағы туҡталыштар"),
+                    style = CanonCaption,
+                    color = CanonMuted,
+                )
+                order.stops.forEach { stop ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+                    ) {
+                        Icon(
+                            Icons.Default.Place,
+                            contentDescription = null,
+                            tint = if (stop.done) CanonMuted else CanonGreen2,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            stop.text,
+                            style = CanonBody,
+                            color = if (stop.done) CanonMuted else CanonText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    DriverStopButton(order = order, onToggle = onStopToggle)
 }
