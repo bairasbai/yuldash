@@ -47,8 +47,6 @@ from .models import DriverProfile, InstantOrder, InstantOrderStatus as S, Parcel
 from .services import push_notification
 from .timeutil import utcnow
 
-# Статусы, из которых заказ уже никуда не уедет сам (терминальные).
-_TERMINAL = (S.done, S.cancelled, S.expired)
 # Живые статусы, где заказ ждёт действий человека — именно они могут «зависнуть».
 # `created` тут не случайно: этот статус живёт доли секунды (между записью заказа и запуском
 # поиска), но если ровно там оборвалось — заказ висел в нём ВЕЧНО, а анти-дубль на создании
@@ -123,18 +121,21 @@ def close_stuck_orders(session: Session, dry_run: bool = False) -> list:
             InstantOrder.created_at <= cutoff,          # грубый предфильтр по индексу
         ).limit(500)
     ).all()
+    candidates = [(order.id, order.passenger_id) for order in rows if _last_move_at(order) <= cutoff]
+    if dry_run:
+        return [oid for oid, _ in candidates]
     closed = []
-    for o in rows:
-        if _last_move_at(o) > cutoff:
-            continue                                    # двигался недавно — не трогаем
-        if dry_run:
-            closed.append(o.id)
-            continue
+    for oid, passenger_id in candidates:
         try:
+            # Сначала право на скидку, затем заказ. Тот же порядок у отмены и consume.
+            promo_ride.lock_for_order_change(session, passenger_id)
             fresh = session.exec(
-                select(InstantOrder).where(InstantOrder.id == o.id).with_for_update()
+                select(InstantOrder).where(
+                    InstantOrder.id == oid, InstantOrder.passenger_id == passenger_id,
+                ).with_for_update().execution_options(populate_existing=True)
             ).first()
-            if not fresh or fresh.status in _TERMINAL or _last_move_at(fresh) > cutoff:
+            if not fresh or fresh.status not in _ALIVE or _last_move_at(fresh) > cutoff:
+                session.rollback()
                 continue                                # успели закрыть/сдвинуть параллельно
             # onboard/accepted → «отменён системой»; ещё не найден водитель → «истёк».
             fresh.status = S.cancelled if fresh.driver_id else S.expired
@@ -145,8 +146,10 @@ def close_stuck_orders(session: Session, dry_run: bool = False) -> list:
             fresh.offer_expires_at = None
             fresh.wait_until = None
             session.add(fresh)
+            session.flush()
+            promo_ride.release_locked(session, fresh)
             session.commit()
-            closed.append(fresh.id)
+            closed.append(oid)
             # Близкие, с которыми пассажир поделился поездкой, должны узнать о финале —
             # особенно об ЭТОМ финале (волна 128). Зухра едет ночью Сибай — Уфа, мама получила
             # SMS «села в такси». У водителя сел телефон, «Завершена» никто не нажал, и через
@@ -171,13 +174,8 @@ def close_stuck_orders(session: Session, dry_run: bool = False) -> list:
                 except Exception:  # noqa: BLE001 — пуш вторичен
                     pass
         except Exception as e:  # noqa: BLE001
-            log.warning(f"[TAXI-WORKER] закрытие зависшего #{o.id}: {type(e).__name__}: {e}")
-    # Поездки не было → промокод возвращаем. Он даётся раз в жизни аккаунта, и сжигать его
-    # за заказ, который закрыла сама система, нечестно (то же правило, что при отмене).
-    # dry-run только показывает кандидатов: отдельная сессия release_ids иначе всё равно
-    # коммитила возврат скидки, хотя статус заказа здесь намеренно не менялся.
-    if not dry_run:
-        promo_ride.release_ids(closed)
+            session.rollback()
+            log.warning(f"[TAXI-WORKER] закрытие зависшего #{oid}: {type(e).__name__}: {e}")
     return closed
 
 
@@ -230,26 +228,30 @@ def finish_expired_waits(session: Session, dry_run: bool = False) -> list:
             InstantOrder.status.in_((S.expired, S.searching)),
         ).limit(200)
     ).all()
+    candidates = [(order.id, order.passenger_id) for order in rows]
+    if dry_run:
+        return [oid for oid, _ in candidates]
     finished = []
-    for o in rows:
-        if dry_run:
-            finished.append(o.id)
-            continue
+    for oid, passenger_id in candidates:
         try:
+            promo_ride.lock_for_order_change(session, passenger_id)
             fresh = session.exec(
                 select(InstantOrder).where(
-                    InstantOrder.id == o.id, InstantOrder.wait_until <= now,
-                    InstantOrder.status.in_((S.expired, S.searching)),
+                    InstantOrder.id == oid, InstantOrder.passenger_id == passenger_id,
+                    InstantOrder.wait_until <= now, InstantOrder.status.in_((S.expired, S.searching)),
                 ).with_for_update().execution_options(populate_existing=True)
             ).first()
             if not fresh:
+                session.rollback()
                 continue
             fresh.wait_until = None
             fresh.status = S.expired
             fresh.expired_at = fresh.expired_at or utcnow()
             session.add(fresh)
+            session.flush()
+            promo_ride.release_locked(session, fresh)
             session.commit()
-            finished.append(fresh.id)
+            finished.append(oid)
             try:
                 push_notification(
                     session, fresh.passenger_id, "taxi",
@@ -263,12 +265,8 @@ def finish_expired_waits(session: Session, dry_run: bool = False) -> list:
             except Exception:  # noqa: BLE001
                 pass
         except Exception as e:  # noqa: BLE001
-            log.warning(f"[TAXI-WORKER] закрытие ожидания #{o.id}: {type(e).__name__}: {e}")
-    # Ждали до конца и машины так и не нашлось — скидку возвращаем: человек не виноват,
-    # что рядом никого. Обещано в шапке `promo_ride`, а звалось только при отмене.
-    # В режиме просмотра не должно быть побочных commit через отдельную сессию промокода.
-    if not dry_run:
-        promo_ride.release_ids(finished)
+            session.rollback()
+            log.warning(f"[TAXI-WORKER] закрытие ожидания #{oid}: {type(e).__name__}: {e}")
     return finished
 
 
