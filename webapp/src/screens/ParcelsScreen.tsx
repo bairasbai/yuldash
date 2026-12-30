@@ -378,6 +378,8 @@ function MineTab() {
 // ============================ Вкладка «Возить» («по пути») ============================
 function CarryTab() {
   const { appText } = useLang();
+  useAuth(); // Пересчитываем ключ текущего списка при смене учётной записи.
+  const generation = getSessionGeneration();
   const features = useFeatures();
   // Взять посылку «по пути» сервер разрешает, только пока включены посылки. Уже взятые
   // («Везу») доезжают и при выключенных: нового там просто нет.
@@ -397,7 +399,7 @@ function CarryTab() {
       {sub === "available" ? (
         carryOpen ? <AvailableList key={getSessionGeneration()} /> : <ComingSoon kind="delivery" variant="inline" />
       ) : (
-        carryOpen ? <CarryingList onGoAvailable={() => setPicked("available")} /> :
+        carryOpen ? <CarryingList key={generation} onGoAvailable={() => setPicked("available")} /> :
           <CarryOrders onGoAvailable={() => setPicked("available")} emptyContent={<ComingSoon kind="delivery" variant="inline" />} />
       )}
     </>
