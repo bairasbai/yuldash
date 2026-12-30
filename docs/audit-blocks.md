@@ -2,7 +2,7 @@
 
 ### 30.12.2026 — отказ Android-задания №853
 
-- [Android CI №853](https://github.com/bairasbai/yuldash/actions/runs/52750677977/job/163266551283) на `f7fcceab35c82a4c371ae8c5cff886b779a54e5d`. 5682 теста, один отказ и шесть пропусков. `TaxiTripActionBoundaryTest.actualParentCurrentOwnerCanWarnDriver` не нашёл узел `taxiSheetDragArea`. Git-дерево Android совпадает с исходной базой и с №852, где обязательный CI прошёл 9/9.  На момент сверки PostgreSQL №853 и обязательный CI №854 выполняются. Слияние и повтор Android открыты. В реестре 499 открытых записей из 665.
+- [Android CI №853](https://github.com/bairasbai/yuldash/actions/runs/52750677977/job/163266551283) на `f7fcceab35c82a4c371ae8c5cff886b779a54e5d`. 5682 теста, один отказ и шесть пропусков. `TaxiTripActionBoundaryTest.actualParentCurrentOwnerCanWarnDriver` не нашёл узел `taxiSheetDragArea`. Git-дерево Android совпадает с исходной базой и с №852, где обязательный CI прошёл 9/9.  PostgreSQL №853 прошёл. GitHub принял запрос повторить только неудавшееся Android-задание. Результат повтора, обязательный CI №854 и слияние открыты. В реестре 499 открытых записей из 665.
 
 ### 30.12.2026 — раздельные сроки по №091
 
