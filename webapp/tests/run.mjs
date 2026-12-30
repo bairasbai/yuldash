@@ -62,6 +62,7 @@ const ALL_SUITES = [
   { test: "taxi-route-draft-test", src: null, out: null, bundle: false },
   { test: "taxi-attempt-test", src: null, out: null, bundle: false },
   { test: "driver-taxi-history-test", src: null, out: null, bundle: false },
+  { test: "pretrip-check-submit-test", src: null, out: null, bundle: false },
   { test: "taxi-debt-copy-test", src: null, out: null, bundle: false },
   { test: "taxi-current-estimate-test", src: null, out: null, bundle: false },
   { test: "taxi-active-search-copy-test", src: null, out: null, bundle: false },
