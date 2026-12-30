@@ -20,7 +20,9 @@
 """
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 
 import fakeredis
 
@@ -137,32 +139,43 @@ def test_corrupted_snapshot_falls_back_to_the_new_price(monkeypatch):
     assert итог == _дорогой()
 
 
-def test_frozen_snapshot_covers_everything_the_order_reads():
-    """Сторож: всё, что создание доставки берёт из расчёта, обязано быть в списке заморозки.
-
-    Так дыра и появилась: в ответ человеку добавили `breakdown`, а в список заморозки
-    его добавить забыли — списки живут в разных файлах.
-    """
-    import pathlib
-    import re
-
-    исходник = (pathlib.Path("app") / "routers" / "courier.py").read_text(encoding="utf-8")
-    начало = исходник.index("def courier_order_create")
-    читает = set(re.findall(r'priced\["([a-z_]+)"\]', исходник[начало:]))
-
-    не_заморожены = читает - set(pf.FROZEN_COURIER_KEYS)
-    assert not не_заморожены, (
-        f"создание доставки читает из расчёта поля, которых нет в заморозке: "
-        f"{sorted(не_заморожены)}. Заказ соберётся из двух разных расчётов"
+def _courier_price_reads(source: str) -> set[str]:
+    create_order = next(
+        node for node in ast.parse(source).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "courier_order_create"
     )
+    keys = set()
+    for node in ast.walk(create_order):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            if isinstance(node.value, ast.Name) and node.value.id == "priced" and isinstance(node.slice, ast.Constant):
+                keys.add(node.slice.value)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args:
+            receiver = node.func.value
+            if isinstance(receiver, ast.Name) and receiver.id == "priced" and node.func.attr == "get":
+                if isinstance(node.args[0], ast.Constant):
+                    keys.add(node.args[0].value)
+    assert all(isinstance(key, str) for key in keys)
+    return keys
+
+
+def test_frozen_snapshot_covers_everything_the_order_reads():
+    """Замороженная цена и все её поля в заказе должны браться из одного расчёта."""
+    source = Path(__file__).resolve().parents[1] / "app" / "routers" / "courier.py"
+    read_fields = _courier_price_reads(source.read_text(encoding="utf-8"))
+
+    assert {"price_kop", "breakdown"} <= read_fields
+    missing = read_fields - set(pf.FROZEN_COURIER_KEYS)
+    assert not missing, f"Поля цены не входят в заморозку: {sorted(missing)}"
 
 
 def test_the_guard_itself_notices_a_missing_field():
-    """Сторож обязан уметь краснеть (урок волны 204)."""
-    читает = {"price_kop", "breakdown", "выдуманное_поле"}
-    assert читает - set(pf.FROZEN_COURIER_KEYS) == {"выдуманное_поле"} or (
-        "breakdown" not in pf.FROZEN_COURIER_KEYS
-    ), "проверка списка не отличает известное поле от неизвестного"
+    """Проверяем обе формы чтения и отличаем закреплённые поля от нового."""
+    read_fields = _courier_price_reads("""
+def courier_order_create():
+    return priced['price_kop'], priced["breakdown"], priced.get("выдуманное_поле")
+""")
+    assert read_fields == {"price_kop", "breakdown", "выдуманное_поле"}
+    assert read_fields - set(pf.FROZEN_COURIER_KEYS) == {"выдуманное_поле"}
 
 
 def test_the_json_snapshot_survives_a_nested_breakdown(monkeypatch):

@@ -148,19 +148,39 @@ def test_a_dropped_order_goes_to_the_next_driver(client, user_factory, fake_redi
     assert client.post(f"/instant/orders/{oid}/decline", headers=d["auth"]).status_code == 403
 
 
-def test_with_nobody_left_the_order_waits_instead_of_dying(client, user_factory, fake_redis):
-    """Свободных машин больше нет — заказ уходит в ожидание, а не в «отменён».
+def test_passenger_waits_for_a_new_driver_on_the_same_dropped_order(client, user_factory, fake_redis):
+    driver, passenger, order_id = _accepted(client, user_factory, "ЕдинственныйВод", "ОдинокийПассажир")
+    _отменил_водитель(client, driver, order_id)
+    dropped = _db_order(order_id)
+    assert (dropped.status, dropped.current_offer_driver_id, dropped.wait_until, dropped.reassigns) == (
+        S.expired, None, None, 1,
+    )
 
-    Разница для человека огромная: «ищем дальше» оставляет ему очередь и цену, «отменён»
-    отправляет вбивать адреса заново. Дальше работает обычная очередь «подожду машину».
-    """
-    d, pax, oid = _accepted(client, user_factory, "ЕдинственныйВод", "ОдинокийПассажир")
-    _отменил_водитель(client, d, oid)
+    wait = client.post(f"/instant/orders/{order_id}/wait", headers=passenger["auth"])
+    assert wait.status_code == 200, wait.text
+    assert wait.json()["order"]["id"] == order_id
 
-    o = _db_order(oid)
-    assert o.status != S.cancelled, "единственная машина отменила — и заказ похоронили"
-    assert o.status in (S.searching, S.offered, S.expired), o.status
-    assert o.reassigns == 1
+    def retry_wait():
+        _shift(order_id, searching_at=utcnow() - timedelta(minutes=settings.order_retry_every_min + 1))
+        with Session(engine) as session:
+            assert order_id in retry_waiting_orders(session)
+
+    for _ in range(2):
+        retry_wait()
+        queued = _db_order(order_id)
+        assert queued.status == S.expired and queued.wait_until > utcnow()
+        assert queued.current_offer_driver_id is None, "отказавшемуся водителю снова показали заказ"
+
+    replacement = _driver_online(client, user_factory, "НовыйВодительВОчереди")
+    _heartbeat(client, replacement)
+    retry_wait()
+    offered = _db_order(order_id)
+    assert (offered.status, offered.current_offer_driver_id) == (S.offered, replacement["id"]), (driver["id"], replacement["id"], offered.current_offer_driver_id)
+    accepted = client.post(f"/instant/orders/{order_id}/accept", headers=replacement["auth"])
+    assert accepted.status_code == 200, accepted.text
+    details = client.get(f"/instant/orders/{order_id}", headers=passenger["auth"])
+    assert details.status_code == 200, details.text
+    assert (details.json()["id"], details.json()["status"]) == (order_id, "accepted")
 
 
 def test_the_passenger_keeps_his_price_and_his_route(client, user_factory, fake_redis):

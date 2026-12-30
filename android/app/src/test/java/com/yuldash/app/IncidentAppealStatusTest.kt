@@ -38,6 +38,11 @@ class IncidentAppealStatusTest {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     requests += "${request.method} ${request.path}"
+                    if (request.path == "/incidents/1/withdraw") {
+                        return MockResponse().setResponseCode(409)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"detail":"QA_PEACE_REFUSED"}""")
+                    }
                     return MockResponse().setHeader("Content-Type","application/json").setBody(
                         """{"id":1,"booking_id":2,"type":"passenger_no_show","status":"$status","reporter_role":"driver","description":"QA_DESCRIPTION","respondent_statement":"QA_RESPONSE","resolution":"dismissed","fault":"none","resolution_note":"QA_APPEAL_RESULT","appeal_status":"$appeal","appeal_text":"QA_APPEAL","created_at":"2026-10-15T10:00:00Z","resolved_at":"2026-10-15T10:10:00Z","my_role":"reporter","other_name":"TestCounterparty","booking_route":"Сибай → Магнитогорск"}"""
                     )
@@ -60,9 +65,7 @@ class IncidentAppealStatusTest {
         server.shutdown()
     }
 
-    private fun verify(state: String, appealState: String, language: AppLanguage, waiting: Boolean) {
-        status = state
-        appeal = appealState
+    private fun mount(language: AppLanguage) {
         compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(LocalAppLanguage provides language) {
@@ -78,6 +81,12 @@ class IncidentAppealStatusTest {
         } catch (e: Throwable) { throw AssertionError("Incident requests=$requests; tree=" + compose.onRoot().printToString(), e) }
         compose.mainClock.autoAdvance = true
         compose.waitForIdle()
+    }
+
+    private fun verify(state: String, appealState: String, language: AppLanguage, waiting: Boolean) {
+        status = state
+        appeal = appealState
+        mount(language)
         val pending = if (language == AppLanguage.Ru)
             "Апелляция подана — ждём разбора человеком."
         else "Ялыу бирелде — кешенең ҡарауын көтәбеҙ."
@@ -92,6 +101,40 @@ class IncidentAppealStatusTest {
             compose.onAllNodesWithText(pending).assertCountEquals(0)
         }
         assertEquals(listOf("GET /incidents/1"), requests.toList())
+    }
+
+    @Test
+    fun cancellingPeaceRetryClearsThePreviousErrorWithoutPostingAgain() {
+        status = "open"
+        appeal = ""
+        mount(AppLanguage.Ru)
+        val list = compose.onNode(hasScrollAction())
+        fun openPeaceDialog() {
+            list.performScrollToNode(hasText("Мы решили миром"))
+            compose.onNodeWithText("Мы решили миром").performClick()
+            compose.onNodeWithText("Закрыть спор миром?").assertIsDisplayed()
+        }
+        openPeaceDialog()
+        compose.onNodeWithText("Да, решили миром").performClick()
+        compose.waitUntil(5_000) {
+            if ("POST /incidents/1/withdraw" !in requests) return@waitUntil false
+            try {
+                list.performScrollToNode(hasText("QA_PEACE_REFUSED"))
+                true
+            } catch (_: AssertionError) {
+                false
+            }
+        }
+        compose.onNodeWithText("QA_PEACE_REFUSED").assertIsDisplayed()
+
+        openPeaceDialog()
+        compose.onNodeWithText("Отмена").performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        list.performScrollToNode(hasText("Мы решили миром"))
+        compose.onNodeWithText("Мы решили миром").assertIsDisplayed()
+        repeat(2) { list.performTouchInput { swipeUp() }; compose.waitForIdle() }
+        compose.onNodeWithText("QA_PEACE_REFUSED").assertDoesNotExist()
+        assertEquals(listOf("GET /incidents/1", "POST /incidents/1/withdraw"), requests.toList())
     }
 
     @Test fun requestedAppealWaitsRu() = verify("appealed","requested",AppLanguage.Ru,true)
