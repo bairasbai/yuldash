@@ -30,7 +30,7 @@ from sqlmodel import Session, select
 from .antifraud import moderate_open_text
 from .errors import herr
 from .logs import log
-from .models import DriverProfile, Rating, User
+from .models import Rating, User
 from .safety_logic import account_paused, clean_tags
 from .timeutil import utcnow
 
@@ -190,7 +190,7 @@ def apply_rating(session: Session, rater: User, ratee_id: int, *, stars: int,
     пути (проверка плана 24.10.2026): водитель, только что высадивший человека, по такому пушу поймёт,
     кто поставил единицу, а пассажир, возможно, ещё на трассе. Балл и лестница считаются как обычно.
     """
-    from .services import driver_rating, rated_as_driver, user_rating
+    from .services import rated_as_driver, refresh_driver_rating, user_rating
 
     guard_rating_on_pause(session, rater.id, happened_at,
                           error_code="rating_paused" if with_outcome else None)
@@ -238,16 +238,7 @@ def apply_rating(session: Session, rater: User, ratee_id: int, *, stars: int,
     # приходили обе стороны — водителю переписывали его рабочий балл по единицам, которые он
     # получил, сидя ПАССАЖИРОМ в чужой машине.
     if rated_as_driver(session, ratee_id, booking_id=booking_id, order_id=order_id):
-        # У разных поездок разные замки оценки. Перед чтением среднего
-        # сериализуем пересчёт для одного профиля до конца транзакции.
-        prof = session.exec(
-            select(DriverProfile).where(DriverProfile.user_id == ratee_id)
-            .with_for_update().execution_options(populate_existing=True)
-        ).first()
-        d_avg, d_cnt = driver_rating(session, ratee_id)
-        if prof and d_cnt > 0:
-            prof.rating = round(d_avg, 1)
-            session.add(prof)
+        d_avg, d_cnt = refresh_driver_rating(session, ratee_id, reset_empty=False)
 
     avg, cnt = user_rating(session, ratee_id)
     session.commit()
