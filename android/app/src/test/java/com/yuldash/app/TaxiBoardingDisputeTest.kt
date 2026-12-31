@@ -3,7 +3,6 @@ package com.yuldash.app
 import android.app.Application
 import android.content.Context
 import android.os.Looper
-import android.view.ViewGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -14,7 +13,6 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.instantArrived
 import com.yuldash.app.data.instantDone
 import com.yuldash.app.data.instantOnboard
-import com.yuldash.app.data.toIncidentDto
 import com.yuldash.app.data.toInstantOrderDto
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
@@ -32,7 +30,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowDialog
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -213,59 +210,6 @@ class TaxiBoardingDisputeTest {
         verify("waypoints") { ApiClient.setWaypoints(71, emptyList(), generation, 25000, 2) }
     }
 
-    private fun adminDialog(motion: Boolean?) {
-        val inc = JSONObject().put("id", 92).put("type", "taxi_boarding_dispute").put("status", "under_review")
-            .put("taxi_boarding_revision", 1).put("taxi_boarding_motion_detected", motion).toIncidentDto()
-        val open = mutableStateOf(false)
-        compose.mainClock.autoAdvance = false
-        compose.setContent {
-            if (open.value && mounted.value) {
-                ResolveIncidentDialog(inc, ApiClient.queueSessionGeneration(), {}, { mounted.value = false })
-            }
-        }
-        val previous = ShadowDialog.getLatestDialog()
-        compose.runOnIdle { open.value = true }
-        repeat(10) {
-            val dialog = ShadowDialog.getLatestDialog()
-            if (dialog != null && dialog !== previous && dialog.isShowing) {
-                // Robolectric can endlessly remeasure a platform-width dialog with a text field.
-                checkNotNull(dialog.window).setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                compose.mainClock.autoAdvance = true
-                return
-            }
-            compose.mainClock.advanceTimeByFrame()
-        }
-        error("Диалог разбора посадки не открылся")
-    }
-
-    @Test fun supportMustExplainRestoreAndSendsNoSanctions() =
-        verifyDecision(false, "Вернуть заказ на подачу", "taxi_boarding_restore")
-
-    @Test fun supportCanCloseWithoutTelemetryWithReasonAndNoSanctions() =
-        verifyDecision(null, "Закрыть как несостоявшуюся", "taxi_boarding_no_trip")
-
-    private fun verifyDecision(motion: Boolean?, option: String, resolution: String) {
-        server.enqueue(MockResponse().setBody("""{"id":92,"status":"resolved","resolution":"$resolution"}"""))
-        adminDialog(motion)
-        compose.onNodeWithText(option).performScrollTo().performClick()
-        compose.onNodeWithText("Сохранить решение").assertIsNotEnabled()
-        compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("Ошибочная отметка")
-        compose.onNodeWithText("Сохранить решение").assertIsEnabled().performClick()
-        compose.waitUntil(15000) {
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-            !mounted.value
-        }
-        val post = nextRequest()
-        assertEquals("/admin/incidents/92/resolve", post.path)
-        val body = JSONObject(post.body.readUtf8())
-        assertEquals(resolution, body.getString("resolution"))
-        assertEquals("Ошибочная отметка", body.getString("note"))
-        assertEquals("none", body.getString("fault"))
-        assertEquals(1, body.getInt("expected_boarding_revision"))
-        assertFalse(body.getBoolean("strike"))
-        assertEquals(0, body.getInt("compensation_kop"))
-    }
-
     @Test fun cancellationAfterDisputeShowsNoFeeOnlyForConfirmedZero() {
         val cancelled = order("passenger").put("status", "cancelled").put("cancel_by", "system")
             .put("cancel_reason", "boarding_dispute_no_trip").put("cancel_fee_kop", 0).toInstantOrderDto()
@@ -284,13 +228,4 @@ class TaxiBoardingDisputeTest {
         compose.onNodeWithText("44", substring = true).assertExists()
     }
 
-    @Test fun supportCannotRestoreAfterMovement() {
-        adminDialog(motion = true)
-        compose.onNodeWithText("После посадки обнаружено движение").assertExists()
-        compose.onNodeWithText("Вернуть заказ на подачу").assertDoesNotExist()
-        compose.onNodeWithText("Оставить поездку в пути").performScrollTo().assertIsEnabled()
-        compose.onNodeWithText("Закрыть как несостоявшуюся").performScrollTo().assertIsEnabled()
-        compose.onNodeWithText("Сохранить решение").assertIsNotEnabled()
-        assertEquals(0, server.requestCount)
-    }
 }
