@@ -25,6 +25,7 @@ const ROUTES = {
   Booking: "/booking/:id",
   ActiveTrip: "/trip/:id",
   TripChat: "/trip/:id/chat",
+  CompletedTripChat: "/trip/:id/chat",
   Sos: "/sos",
   CreateRequest: "/request",
   VerifyDriver: "/verify-driver",
