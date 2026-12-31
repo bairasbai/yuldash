@@ -8,7 +8,9 @@ push (FCM), SMS, гео-дистанция, загрузка медиа, сид 
 """
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
 from datetime import timedelta, timezone
+from enum import Enum
 import base64
 import json
 import re
@@ -1118,33 +1120,66 @@ def _smsdar_send(phone: str, text: str) -> tuple[bool, str]:
     return ok, f"{r.status_code} {str(r.text)[:80]}"
 
 
-def notify_admin_telegram(text: str, reply_markup: dict | None = None) -> bool:
-    """Уведомление администратору (Александру) в Telegram через бот: запрос звонка и пр.
-    Тихо ничего не делает, если бот/chat_id не настроены.
+class AdminTelegramDelivery(Enum):
+    ACCEPTED = "accepted"
+    NOT_SENT = "not_sent"
+    UNKNOWN = "unknown"
 
-    Возвращает True, только если сообщение РЕАЛЬНО принято Telegram. Раньше функция всегда
-    возвращала None и глотала ошибку внутри — то есть вызывающий не мог отличить «доставлено»
-    от «не ушло никуда». Для обычного уведомления это неважно, а для повтора по непринятому
-    SOS оказалось важно: эскалация помечала сигнал как «напомнили», хотя не напомнила никому
-    (аудит 2026-08-08, волна 140)."""
+
+@dataclass(frozen=True)
+class AdminTelegramRetry:
+    after_seconds: int
+
+
+def notify_admin_telegram_result(
+    text: str, reply_markup: dict | None = None, *, require_message: bool = True,
+) -> AdminTelegramDelivery | AdminTelegramRetry:
+    """Различает подтверждение Telegram, гарантированную неотправку и неизвестный исход."""
     if not settings.telegram_bot_token or not settings.admin_telegram_chat_id:
         log.info("[ADMIN_TG] не настроено (нет токена/chat_id) — пропуск")
-        return False
+        return AdminTelegramDelivery.NOT_SENT
+
+    import httpx
+
     try:
-        import httpx
         payload = {"chat_id": settings.admin_telegram_chat_id, "text": text}
         if reply_markup:
             payload["reply_markup"] = reply_markup
-        r = httpx.post(
+        response = httpx.post(
             f"https://api.telegram.org/bot{settings.telegram_bot_token}/sendMessage",
             json=payload,
             timeout=8,
         )
-        return 200 <= r.status_code < 300
-    except Exception as e:  # noqa: BLE001 — уведомление не должно ронять запрос
-        # Exception text can contain the bot credential in the request URL.
-        log.warning("[ADMIN_TG] error %s", type(e).__name__)
-        return False
+        if 200 <= response.status_code < 300:
+            if not require_message:
+                return AdminTelegramDelivery.ACCEPTED
+            body = response.json()
+            message = body.get("result") if isinstance(body, dict) and body.get("ok") is True else None
+            if isinstance(message, dict) and type(message.get("message_id")) is int:
+                return AdminTelegramDelivery.ACCEPTED
+        if response.status_code in (400, 401, 403, 404, 429):
+            body = response.json()
+            if (isinstance(body, dict) and body.get("ok") is False
+                    and body.get("error_code") == response.status_code):
+                if response.status_code != 429:
+                    return AdminTelegramDelivery.NOT_SENT
+                parameters = body.get("parameters")
+                delay = parameters.get("retry_after") if isinstance(parameters, dict) else None
+                if type(delay) is int and delay > 0:
+                    return AdminTelegramRetry(delay)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as error:
+        log.warning("[ADMIN_TG] error %s", type(error).__name__)
+        return AdminTelegramDelivery.NOT_SENT
+    except Exception as error:  # noqa: BLE001 — уведомление не должно ронять запрос
+        # Текст ошибки может содержать токен бота из URL.
+        log.warning("[ADMIN_TG] error %s", type(error).__name__)
+    return AdminTelegramDelivery.UNKNOWN
+
+
+def notify_admin_telegram(text: str, reply_markup: dict | None = None) -> bool:
+    """Сообщить администратору. Сохраняет прежний контракт успеха HTTP 2xx."""
+    delivery = notify_admin_telegram_result(text, reply_markup, require_message=False)
+    return delivery is AdminTelegramDelivery.ACCEPTED
 
 
 # ------------------- Алерт при всплеске 5xx (наблюдаемость) -------------------

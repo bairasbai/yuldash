@@ -294,8 +294,9 @@ def test_каналы_отвечают_честно_а_не_пустотой():
     """
     src = (Path(__file__).resolve().parents[1] / "app" / "services.py").read_text(encoding="utf-8")
 
-    for функция in ("def notify_admin_telegram", "def send_text"):
-        подпись = src[src.index(функция): src.index(функция) + 200].splitlines()[0]
+    for функция in ("notify_admin_telegram", "send_text"):
+        начало = src.index(f"def {функция}(")
+        подпись = src[начало:].partition("\n")[0]
         assert "-> bool" in подпись, (
             f"{функция} снова ничего не возвращает: вызывающий не отличит «доставлено» от "
             f"«не ушло никуда», и проверка доставки станет фикцией — {подпись}"

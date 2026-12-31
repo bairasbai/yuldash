@@ -167,12 +167,22 @@ def test_чистка_медиа_переживает_недоступное_х�
 
 # ---------- Дневная сводка ----------
 
-def test_сводка_уходит_один_раз_в_сутки(client, monkeypatch):
+@pytest.fixture
+def daily_digest_messages(monkeypatch) -> list[str]:
+    messages: list[str] = []
+
+    def confirm_daily(text: str) -> digest.AdminTelegramDelivery:
+        messages.append(text)
+        return digest.AdminTelegramDelivery.ACCEPTED
+
+    monkeypatch.setattr(digest, "notify_admin_telegram_result", confirm_daily)
+    return messages
+
+
+def test_сводка_уходит_один_раз_в_сутки(client, monkeypatch, daily_digest_messages):
     from datetime import datetime
 
-    sent = []
     monkeypatch.setattr(settings, "daily_digest_enabled", True, raising=False)
-    monkeypatch.setattr(digest, "daily_digest", lambda s, d: sent.append(d))
     monkeypatch.setattr(digest, "_memo_sent_day", None, raising=False)
     # Время в базе — UTC, а порог часа считается по местному (Уфа = UTC+5).
     # 17:00 UTC = 22:00 в Сибае: день кончился, итоги подводить пора.
@@ -183,7 +193,7 @@ def test_сводка_уходит_один_раз_в_сутки(client, monkeyp
         # Второй воркер в том же процессе — память процесса уже помнит, что слали.
         assert digest.maybe_send_daily_digest(s, вечер) is False
 
-    assert len(sent) == 1, "пять воркеров не должны прислать пять одинаковых сводок"
+    assert len(daily_digest_messages) == 1, "пять воркеров не должны прислать пять одинаковых сводок"
 
 
 def test_днём_сводка_не_уходит(client, monkeypatch):
@@ -205,14 +215,12 @@ def test_выключенная_сводка_молчит(client, monkeypatch):
         assert digest.maybe_send_daily_digest(s, datetime(2026, 8, 4, 17, 0, 0)) is False
 
 
-def test_чужой_воркер_уже_отправил_сводку(client, monkeypatch):
+def test_чужой_воркер_уже_отправил_сводку(client, monkeypatch, daily_digest_messages):
     from datetime import date, datetime
 
     from app.models import DailyDigestLog
 
-    sent = []
     monkeypatch.setattr(settings, "daily_digest_enabled", True, raising=False)
-    monkeypatch.setattr(digest, "daily_digest", lambda s, d: sent.append(d))
     monkeypatch.setattr(digest, "_memo_sent_day", None, raising=False)
     day = date(2026, 8, 3)
     with Session(engine) as s:
@@ -220,7 +228,7 @@ def test_чужой_воркер_уже_отправил_сводку(client, mo
         s.commit()
         # Запись в базе от другого процесса → молчим, даже если своя память пуста.
         assert digest.maybe_send_daily_digest(s, datetime(2026, 8, 3, 17, 0, 0)) is False
-    assert sent == []
+    assert daily_digest_messages == []
 
 
 def test_ошибка_в_сводке_не_ломает_запросы(monkeypatch):
