@@ -19,6 +19,7 @@ import { useLocation, useNavigate, type NavigateFunction } from "react-router-do
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
 import { BOARDING_NO_TRIP_TITLE, closedWithoutBoarding, taxiCancellation } from "../utils/taxiCancellation";
+import { preorderTimedOut, PREORDER_TIMEOUT_TITLE, PREORDER_TIMEOUT_BODY } from "../utils/taxiPreorder";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
@@ -167,6 +168,7 @@ const POLL_MS = 3500;
 const SCHEDULE_MAX_DAYS = 7;
 
 function passengerOrderIsActive(order: InstantOrder): boolean {
+  if (preorderTimedOut(order)) return false;
   return ACTIVE_PASSENGER_STATUSES.includes(order.status)
     || (order.status === "expired" && serverMs(order.wait_until) > Date.now());
 }
@@ -1551,10 +1553,24 @@ export function TrackingView({
   const discountedRideOnly = order.promo_discount_kop > 0
     && Number.isSafeInteger(order.passenger_price_kop);
   const searching = s === "searching" || s === "offered" || s === "created";
+  const deadline = searching ? serverMs(order.scheduled_pickup_deadline) : NaN;
+  const [deadlineNow, setDeadlineNow] = useState(Date.now);
+  const checkingDeadline = deadline <= deadlineNow;
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return;
+    const update = () => setDeadlineNow(Date.now());
+    update();
+    const timer = window.setTimeout(update, Math.max(0, deadline - Date.now()));
+    window.addEventListener("focus", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+    };
+  }, [deadline]);
   const approved = order.role === "passenger" && order.price_consent_approved_kop != null
     && Number.isSafeInteger(order.price_consent_approved_kop) && order.price_consent_approved_kop > 0
     ? kopExactLabel(order.price_consent_approved_kop) : null;
-  const canSuggest = searching && !order.price_consent && !approved;
+  const canSuggest = searching && !checkingDeadline && !order.price_consent && !approved;
   const enRoute = s === "accepted" || s === "arriving";
   const unlocked = isUnlocked(s);
 
@@ -1591,7 +1607,7 @@ export function TrackingView({
   }, [canSuggest, order.id]);
 
   async function pickAlternative(category: string) {
-    if (altBusy || !canSuggest) return;
+    if (altBusy || !canSuggest || deadline <= Date.now()) return;
     setAltBusy(true);
     try {
       await addAlternative(order.id, category);
@@ -1613,10 +1629,13 @@ export function TrackingView({
     order, generation, enabled: order.role === "passenger" && !boarding.blocked && (searching || enRoute),
     appText, onClosed, onCancelled, onRefresh,
   });
-  const cancelSheet = cancellation.sheet && <CancelSheet {...cancellation.sheet} />;
+  const cancelSheet = !checkingDeadline && cancellation.sheet && <CancelSheet {...cancellation.sheet} />;
 
   // --- Поиск машины ---
   if (searching) {
+    const deadlineLabel = Number.isFinite(deadline) && !checkingDeadline
+      ? new Date(deadline).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+      : "";
     return (
       <>
         {/* TaxiSearchingScreen: карта во весь экран, поверх — шторка. Шапка: «Ищем машину» + чип-секундомер;
@@ -1631,16 +1650,21 @@ export function TrackingView({
           }
           header={
             <div className="taxi-search__head">
-              <h2 className="taxi-search__title">{appText("Ищем машину", "Машина эҙләйбеҙ")}</h2>
-              <SearchElapsedChip startedAt={order.created_at} />
+              <h2 className="taxi-search__title">{checkingDeadline
+                ? appText("Проверяем заказ…", "Заказды тикшерәбеҙ…") : appText("Ищем машину", "Машина эҙләйбеҙ")}</h2>
+              {!checkingDeadline && <SearchElapsedChip startedAt={order.created_at} />}
             </div>
           }
           body={
             <div className="taxi-search">
+              {deadlineLabel && <p className="taxi-search__note">{order.price_consent
+                ? appText(`Новую цену можно принять до ${deadlineLabel}`, `Яңы хаҡты ${deadlineLabel} ваҡытына тиклем ҡабул итеп була`)
+                : appText(`Поиск машины до ${deadlineLabel}`, `Машина эҙләү ${deadlineLabel} ваҡытына тиклем`)}</p>}
               {order.price_consent ? (
                 <TaxiPriceConsent key={order.price_consent.id} order={order} generation={generation}
+                  checkingDeadline={checkingDeadline} onTimedOut={onClosed}
                   disabled={cancellation.busy || !!cancellation.sheet} refresh={onRefresh} />
-              ) : approved ? (
+              ) : checkingDeadline ? null : approved ? (
                 <p className="taxi-search__note" role="status">
                   {appText(`Подтверждено до ${approved}, ждём водителя`, `${approved} тиклем раҫланды, йөрөтөүсене көтәбеҙ`)}
                 </p>
@@ -1710,10 +1734,11 @@ export function TrackingView({
               type="button"
               className="btn-soft"
               style={{ width: "100%" }}
-              onClick={cancellation.open}
+              onClick={checkingDeadline ? () => { void onRefresh(); } : cancellation.open}
               disabled={cancellation.busy}
             >
-              {appText("Отменить поиск", "Эҙләүҙе туҡтатыу")}
+              {checkingDeadline ? appText("Проверить заказ", "Заказды тикшерергә")
+                : appText("Отменить поиск", "Эҙләүҙе туҡтатыу")}
             </button>
           }
         />
@@ -1724,16 +1749,17 @@ export function TrackingView({
 
   // --- Поиск закончился или заказ ещё ждёт в очереди ---
   if (s === "expired") {
+    const preorderClosed = preorderTimedOut(order);
     // A later wait deadline can retain a prior system timeout. Neither one proves
     // that the most recent search ended because no drivers were available.
     const ambiguousExpiry = order.cancel_by === "system" && order.cancel_reason === "stuck_timeout";
-    const waiting = passengerOrderIsActive(order);
-    const title = waiting
+    const waiting = !preorderClosed && passengerOrderIsActive(order);
+    const title = preorderClosed ? appText(...PREORDER_TIMEOUT_TITLE) : waiting
       ? appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
       : ambiguousExpiry
         ? appText("Поиск завершён", "Эҙләү тамамланды")
         : appText("Рядом пока никого", "Яҡында әлегә бер кем юҡ");
-    const description = waiting
+    const description = preorderClosed ? appText(...PREORDER_TIMEOUT_BODY) : waiting
       ? appText("Поиск продолжается.", "Эҙләү дауам итә.")
       : ambiguousExpiry
         ? appText(
@@ -1759,7 +1785,11 @@ export function TrackingView({
           {/* Ждать — это ТРЕТИЙ ответ, между «попробовать снова» и «уехать попуткой».
               Ночью в райцентре машины освобождаются через десять минут, и человек
               обычно готов их дождаться, если ему не надо для этого сидеть в экране. */}
-          <WaitForCarCard key={order.id} order={order} waiting={waiting} onWaiting={onRefresh} onClosed={onClosed} onCancelled={onCancelled} onNewOrder={onNewOrder} />
+          {preorderClosed ? (
+            <button type="button" className="btn-primary" onClick={onNewOrder}>
+              {appText("Новый заказ", "Яңы заказ")}
+            </button>
+          ) : <WaitForCarCard key={order.id} order={order} waiting={waiting} onWaiting={onRefresh} onClosed={onClosed} onCancelled={onCancelled} onNewOrder={onNewOrder} />}
           {/* Машин нет — но в ту же сторону кто-то и так едет. Попутка дешевле
               и часто быстрее, чем ждать такси, которого в селе может не быть вовсе. */}
           <button type="button" className="btn-soft" onClick={() => navigate("/map")}>

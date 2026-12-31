@@ -69,6 +69,7 @@ internal fun TaxiSearchingScreen(
     consentEnabled: Boolean = false,
     consentError: Boolean = false,
     onConsent: () -> Unit = {},
+    onCheckOrder: () -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
     val approvedKop = order.priceConsentApprovedKop
@@ -78,6 +79,16 @@ internal fun TaxiSearchingScreen(
     }
     val screenOpenedMs = remember(order.id) { System.currentTimeMillis() }
     val now by rememberNowMs()
+    if (order.needsDeadlineCheck(now)) {
+        // Статус продолжает опрашивать родитель. Не держим запросы машин и альтернатив.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(Modifier.padding(horizontal = CanonSpace.md)) {
+                AppLoading(appText("Проверяем заказ…", "Заказды тикшерәбеҙ…"))
+                AppButton(appText("Проверить заказ", "Заказды тикшерергә"), onCheckOrder, enabled = !consentBusy)
+            }
+        }
+        return
+    }
     val serverSec = serverStartMs?.let { (now - it) / 1000 }?.takeIf { it in 0..7_200L }
     val watchedSec = serverSec ?: ((now - screenOpenedMs) / 1000).coerceAtLeast(0)
     val elapsed = serverSec?.let(::mmSs)
@@ -187,6 +198,7 @@ internal fun TaxiSearchingScreen(
             if (regularSearch) InstantAlternativesBlock(order = order, watchedSec = watchedSec)
         },
         footer = {
+            ScheduledDeadline(order, CanonText)
             if (approvedKop != null && order.priceConsent == null) {
                 val amount = formatTaxiKop(approvedKop)
                 Text(appText("Подтверждено до $amount. Ждём водителя.",

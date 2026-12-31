@@ -8,6 +8,12 @@ private val passengerRecoveryStatuses = setOf(
     "scheduled", "created", "searching", "offered", "accepted", "arriving", "onboard", "done", "cancelled", "expired",
 )
 
+internal fun JSONObject.toScheduledActionResult(orderId: Int, ownerId: Int?): InstantOrderDto {
+    require(orderId > 0 && opt("id") == orderId && opt("role") == "passenger")
+    require(isNull("passenger_id") || (ownerId != null && opt("passenger_id") == ownerId))
+    return toInstantOrderDto()
+}
+
 internal fun JSONObject.toMyInstantOrders(activeFirst: Boolean, ownerId: Int?): List<InstantOrderDto> {
     val rows = optJSONArray("items") ?: run {
         if (activeFirst) throw IOException("Missing taxi recovery list")
@@ -163,6 +169,7 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         passengerName = optString("passenger_name"),
         passengerPhone = optString("passenger_phone"),
         scheduledAt = if (isNull("scheduled_at")) null else optString("scheduled_at").ifBlank { null },
+        scheduledPickupDeadline = (opt("scheduled_pickup_deadline") as? String)?.takeIf { it.isNotBlank() },
         driverPlate = optString("driver_plate"),
         driverAvatar = optString("driver_avatar"),
         driverTrips = optInt("driver_trips"),

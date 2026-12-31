@@ -3170,25 +3170,25 @@ object ApiClient {
             .map { it.toInstantOrderDto() }.onSuccess { Analytics.log("instant_order_schedule") }
     }
 
-    /** Мои предзаказы: ещё ждут (scheduled) + только что активированные ко времени (activated). */
+    /** Старый сервер не присылает закрытые предзаказы. */
     suspend fun getScheduledOrders(expectedGeneration: Long? = null): Result<ScheduledOrdersDto> =
         call("GET", "/instant/scheduled", null, auth = true, expectedGeneration = expectedGeneration).map { obj ->
             fun arr(key: String) = (obj.optJSONArray(key) ?: JSONArray()).let { a ->
                 (0 until a.length()).map { a.getJSONObject(it).toInstantOrderDto() }
             }
-            ScheduledOrdersDto(scheduled = arr("scheduled"), activated = arr("activated"))
+            ScheduledOrdersDto(scheduled = arr("scheduled"), activated = arr("activated"), closed = arr("closed"))
         }
 
     /** Активировать предзаказ вручную → перевод в поиск (цена пересчитывается на сервере). */
     suspend fun activateScheduledOrder(id: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantOrderDto> =
         taxiAttemptPost("/instant/scheduled/$id/activate", JSONObject(), expectedGeneration)
-            .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id && order.role == "passenger") } }
+            .mapCatching { it.toScheduledActionResult(id, myUserId()) }
             .onSuccess { Analytics.log("instant_schedule_activate") }
 
     /** Отменить предзаказ. */
     suspend fun cancelScheduledOrder(id: Int, expectedGeneration: Long = queueSessionGeneration()): Result<InstantOrderDto> =
         taxiAttemptPost("/instant/scheduled/$id/cancel", JSONObject(), expectedGeneration)
-            .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id && order.role == "passenger") } }
+            .mapCatching { it.toScheduledActionResult(id, myUserId()) }
 
     // ---------- Такси-гейт + онбординг таксиста (580-ФЗ) ----------
     // Пассажирский гейт: доступно ли такси в его точке. Водительский гейт: заявка «Стать таксистом»
@@ -6032,7 +6032,9 @@ data class InstantOrderDto(
     val boardingRevision: Int = 0,
     val boardingDisputeId: Int? = null,
     val boardingReviewed: Boolean = false,
+    val scheduledPickupDeadline: String? = null,
 ) {
+    val isScheduledTimeout: Boolean get() = status == "expired" && cancelReason == "scheduled_pickup_timeout"
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100
 
@@ -6060,7 +6062,7 @@ data class InstantOrderDto(
     val isWaitingQueue: Boolean
         get() {
             val до = waitUntil
-            if (до.isNullOrBlank() || status == "done" || status == "cancelled") return false
+            if (до.isNullOrBlank() || status == "done" || status == "cancelled" || isScheduledTimeout) return false
             // Срок ожидания СВЕРЯЕМ С ЧАСАМИ (аудит сценариев 30.08, P0). Раньше проверялось
             // только наличие срока — и когда воркер переставал искать, экран продолжал писать
             // «ищем машину дальше» до конца времён. Человек ждал машину, которую никто уже
@@ -6080,10 +6082,11 @@ data class InstantOrderDto(
     val isActive: Boolean get() = status == "accepted" || status == "arriving" || status == "onboard"
 }
 
-/** Мои предзаказы «на время»: ещё ждут (scheduled) + активированные ко времени (activated). */
+/** Мои предзаказы: ожидающие, активированные и закрытые по сроку. */
 data class ScheduledOrdersDto(
     val scheduled: List<InstantOrderDto>,
     val activated: List<InstantOrderDto>,
+    val closed: List<InstantOrderDto> = emptyList(),
 )
 
 /** Доступность такси в точке (гейт пассажира). reason: ok | global_off | city_off.

@@ -44,6 +44,24 @@ internal fun shouldShowActivatedScheduled(
 internal fun shouldRefreshAfterActivationFailure(error: Throwable): Boolean =
     error !is ApiException || error.status != 409 || error.detailCode != "scheduled_return_unavailable"
 
+internal fun ScheduledOrdersDto.withScheduledTimeout(order: InstantOrderDto) = copy(
+    scheduled = scheduled.filterNot { it.id == order.id },
+    activated = listOf(order) + activated.filterNot { it.id == order.id },
+)
+
+internal fun InstantOrderDto.needsDeadlineCheck(nowMs: Long): Boolean =
+    scheduledMinutesUntil(scheduledPickupDeadline, nowMs) == 0L
+
+internal fun ScheduledOrdersDto.nextScheduleTick(nowMs: Long): Long =
+    (scheduled.asSequence() + activated.asSequence().filter { it.isSearching })
+        .mapNotNull { scheduledOrderTime(it.scheduledPickupDeadline) }
+        .filter { it > nowMs }
+        .fold(30_000L) { delay, deadline -> minOf(delay, deadline - nowMs) }
+
+internal fun InstantOrderDto.isOwnScheduledTimeout(ownerId: Int?): Boolean =
+    isScheduledTimeout && id > 0 && role == "passenger" && (passengerId == null || passengerId == ownerId) &&
+        scheduledOrderTime(scheduledAt) != null
+
 internal fun mergeScheduledOrders(
     loaded: ScheduledOrdersDto,
     recent: List<InstantOrderDto>?,
@@ -74,6 +92,12 @@ internal fun mergeScheduledOrders(
         if (shouldShowActivatedScheduled(order.status, order.scheduledAt, order.waitUntil) ||
             (order.isTerminal && (order.id in shown || order.id in visible || order.id in shownPending))
         ) visible[order.id] = order
+    }
+    // Подтверждённое закрытие окончательно, даже если /mine не ответил и есть старый снимок.
+    for (order in loaded.closed) {
+        if (!order.isOwnScheduledTimeout(ownerId)) continue
+        promoted += order.id
+        visible[order.id] = order
     }
     val scheduled = loaded.scheduled.filterNot { it.id in promoted }
     scheduled.forEach { visible.remove(it.id) }

@@ -79,6 +79,7 @@ export interface InstantOrder {
   distance_km: number;
   eta_min: number;
   scheduled_at: string | null;
+  scheduled_pickup_deadline?: string | null;
   driver_id: number | null;
   offer_expires_at: string | null;
   cancel_by: string | null;
@@ -391,6 +392,7 @@ export function createScheduledOrder(
 export interface ScheduledResponse {
   scheduled: InstantOrder[];
   activated: InstantOrder[];
+  closed?: InstantOrder[];
 }
 
 /** GET /instant/scheduled — мои предзаказы (+ленивая авто-активация наступивших). */
