@@ -60,6 +60,19 @@ class TaxiPassengerWaitBreakdownTest {
         }
     }
 
+    @Test fun arrivalWithoutTimerShowsOnlyDriverReportAndNoPickupEta() {
+        current.value = current.value.copy(status = "arriving", waitingFeeKop = 0, waitingStartedAt = null)
+        mount(AppLanguage.Ba, dark = true)
+        compose.onNodeWithText("Йөрөтөүсе килеп етеүен билдәләне").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Көтөү әлегә бушлай").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("≈ 20 мин").assertCountEquals(0)
+        compose.onAllNodesWithText("Машина урынында").assertCountEquals(0)
+        compose.runOnIdle { current.value = current.value.copy(waitingStartedAt = "2026-12-13T00:10:00Z") }
+        compose.onNodeWithText("Машина урынында").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("Көтөү әлегә бушлай").assertCountEquals(0)
+        compose.onAllNodesWithText("≈ 20 мин").assertCountEquals(0)
+    }
+
     @Test fun boardingAndLaterStopShowServerWaitingWithoutChangingTheRideFare() {
         current.value = current.value.copy(status = "arriving", waitingFeeKop = 0)
         mount(AppLanguage.Ru, dark = false)

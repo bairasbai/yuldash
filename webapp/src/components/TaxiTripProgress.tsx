@@ -79,7 +79,7 @@ export function ProgressRail({
   );
 }
 
-/** Рельса поездки такси: «Едет · На месте · В пути · Готово» (Android TaxiTripProgress). */
+/** Рельса поездки такси: «Едет · Прибытие · В пути · Готово» (Android TaxiTripProgress). */
 export default function TaxiTripProgress({ status, accent = "taxi" }: { status: string; accent?: "taxi" | "courier" }) {
   const { appText } = useLang();
   const current = taxiProgressIndex(status);
@@ -88,7 +88,7 @@ export default function TaxiTripProgress({ status, accent = "taxi" }: { status: 
   }
   const labels = [
     appText("Едет", "Килә"),
-    appText("На месте", "Урында"),
+    appText("Прибытие", "Килеү"),
     appText("В пути", "Юлда"),
     appText("Готово", "Әҙер"),
   ];

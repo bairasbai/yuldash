@@ -114,6 +114,26 @@ check(
 );
 
 for (const [lang, finishName] of [["ru", "Завершить поездку"], ["ba", "Сәфәрҙе тамамлау"]]) {
+  const Cancelled = await bundleComponent("src/screens/TaxiDriverCancelledScreen.tsx", {
+    mocks: {
+      "../i18n/lang": langMock(lang),
+      "../utils/serverTime": "export const serverDate = iso => iso ? new Date(iso) : null, serverMs = iso => Date.parse(iso);",
+      "../utils/format": "export const hhmm = date => date.toISOString().slice(11,16), kopExactLabel = () => '';",
+    },
+  });
+  for (const [extra, expected] of [
+    [{ arriving_at: "2026-12-30T10:00:00Z" }, "10:00"],
+    [{}, "10:05"],
+  ]) {
+    const view = mount(Cancelled, { order: { id: 17, no_show: true, waiting_started_at: "2026-12-30T10:05:00Z",
+      no_show_at: "2026-12-30T10:13:00Z", ...extra } });
+    try {
+      const facts = all(view.render()).filter(node => node.type?.name === "Fact");
+      check(facts[0]?.props.label === (lang === "ru" ? "Прибыл" : "Килде") &&
+        facts[0]?.props.value === expected && facts[1]?.props.value === "8+ мин",
+        lang + ": отметка прибытия " + expected + ", время ожидания считается от подтверждения");
+    } finally { view.unmount(); }
+  }
   const Navigator = await bundleComponent("src/screens/TaxiDriverNavigationScreen.tsx", {
     mocks: {
       "../i18n/lang": langMock(lang),

@@ -31,6 +31,7 @@ import RouteTimeline from "../components/RouteTimeline";
 import AlertDialog from "../components/AlertDialog";
 import { IconClock, IconCloudOff, IconInfo } from "../components/Icons";
 import { serverDate, serverMs } from "../utils/serverTime";
+import { pickupStatus } from "../utils/taxiArrival";
 
 type Status = "loading" | "ready";
 const REFRESH_DEADLINE_MS = 12_000; // Оба списка и детали вместе, меньше интервала опроса.
@@ -321,7 +322,9 @@ export default function ScheduledOrdersScreen() {
     if (o.status === "done") return appText("Поездка завершена", "Сәфәр тамамланды");
     if (o.status === "expired") return serverMs(o.wait_until) > nowMs
       ? appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ") : appText("Поиск завершён", "Эҙләү тамамланды");
-    if (o.status === "accepted" || o.status === "arriving") return appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә");
+    const pickup = pickupStatus(o, appText);
+    if (pickup) return pickup.note ? `${pickup.title} · ${pickup.note}` : pickup.title;
+    if (o.status === "accepted") return appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә");
     if (o.status === "onboard") return appText("Поездка началась", "Сәфәр башланды");
     return appText("Пора ехать — ищем машину", "Барыр ваҡыт — машина эҙләйбеҙ");
   }

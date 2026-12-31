@@ -542,11 +542,11 @@ internal fun taxiProgressIndex(status: String): Int = when (status) {
 }
 
 @Composable
-internal fun TaxiTripProgress(status: String, modifier: Modifier = Modifier) {
+internal fun TaxiTripProgress(status: String, modifier: Modifier = Modifier, awaitingPickupCheck: Boolean = false) {
     MobilityProgressRail(
         labels = listOf(
             appText("Едет", "Килә"),
-            appText("На месте", "Урында"),
+            if (awaitingPickupCheck) appText("Прибытие", "Килеү") else appText("На месте", "Урында"),
             appText("В пути", "Юлда"),
             appText("Готово", "Әҙер"),
         ),

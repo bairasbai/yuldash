@@ -443,7 +443,7 @@ class ApiClientEndpointContractTest {
             strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantAccept(id = 1) },
         Ep("instantArrived", "POST", "/instant/orders/1/arrived",
             okBody = """{"id":1,"role":"driver","status":"arriving"}""",
-            strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantArrived(id = 1) },
+            strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantArrived(id = 1, reassigns = 0) },
         Ep("instantOnboard", "POST", "/instant/orders/1/onboard",
             okBody = """{"id":1,"role":"driver","status":"onboard"}""",
             strictEmptyReason = "Без id нельзя подтвердить действие для выбранного заказа") { ApiClient.instantOnboard(id = 1) },

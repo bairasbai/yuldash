@@ -342,7 +342,7 @@ private fun TaxiDriverCancelledRoute(order: InstantOrderDto, modifier: Modifier 
 
 @Composable
 private fun TaxiDriverCancelledFacts(order: InstantOrderDto, modifier: Modifier = Modifier) {
-    val arrival = taxiDriverCancelledTime(order.waitingStartedAt)
+    val arrival = taxiDriverCancelledTime(order.arrivingAt) ?: taxiDriverCancelledTime(order.waitingStartedAt)
     val waitMinutes = taxiDriverCancelledRequiredWaitMinutes(order)
     val classInfo = InstantClasses.firstOrNull { it.category == order.category }
     val className = classInfo?.let { appText(it.titleRu, it.titleBa) } ?: appText("Эконом", "Эконом")

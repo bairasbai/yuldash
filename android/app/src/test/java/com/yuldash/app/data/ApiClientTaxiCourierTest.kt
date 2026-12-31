@@ -303,9 +303,47 @@ class ApiClientTaxiCourierTest {
     }
 
     @Test
+    fun arrivalProofUsesMeasurementTimeAndRejectsStaleOrFutureReadings() = runBlocking {
+        val measuredMs = System.currentTimeMillis() - 1_234L
+        val measuredNanos = android.os.SystemClock.elapsedRealtimeNanos()
+        val fix = TaxiArrivalFix(54.735, 55.958, measuredMs, measuredNanos)
+        val minute = TimeUnit.MINUTES.toNanos(1)
+        assertTrue(fix.isFresh(measuredMs + 60_000, measuredNanos + minute))
+        assertFalse(fix.isFresh(measuredMs + 60_001, measuredNanos + minute))
+        assertFalse(fix.isFresh(measuredMs + 60_000, measuredNanos + minute + 1))
+        assertFalse(fix.isFresh(measuredMs - 1, measuredNanos))
+        assertFalse(fix.isFresh(measuredMs, measuredNanos - 1))
+        val reply = """{"id":91,"role":"driver","driver_id":11,"status":"arriving","reassigns":3,
+            "arriving_at":"2026-12-30T00:01:00Z","waiting_started_at":"2026-12-30T00:03:00Z"}"""
+        server.enqueue(json(reply))
+        val order = ApiClient.instantArrived(91, 3, fix = fix) { true }.getOrThrow()
+        assertEquals("2026-12-30T00:01:00Z", order.arrivingAt)
+        assertEquals("2026-12-30T00:03:00Z", order.waitingStartedAt)
+        val request = server.takeRequest()
+        assertEquals("/instant/orders/91/arrived", request.path)
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals(4, body.length())
+        assertEquals(3, body.getInt("reassigns"))
+        assertEquals(54.735, body.getDouble("lat"), 0.0)
+        assertEquals(55.958, body.getDouble("lng"), 0.0)
+        assertEquals(java.time.Instant.ofEpochMilli(measuredMs).toString(), body.getString("measured_at"))
+
+        server.enqueue(json(reply))
+        assertTrue(ApiClient.instantArrived(91, 4, fix = fix) { false }.isFailure)
+        val unverified = JSONObject(server.takeRequest().body.readUtf8())
+        assertEquals(1, unverified.length())
+        assertEquals(4, unverified.getInt("reassigns"))
+        var checks = 0
+        assertTrue(ApiClient.instantArrived(91, 3, fix = fix) { ++checks == 1 }.isFailure)
+        assertEquals(2, checks)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun partialDriverTransitionRepliesFailAndReadbackKeepsTheServerStage() = runBlocking {
+        suspend fun arrived(id: Int) = ApiClient.instantArrived(id, reassigns = 0)
         val transitions = listOf(
-            Triple("arrived", "arriving", ApiClient::instantArrived),
+            Triple("arrived", "arriving", ::arrived),
             Triple("onboard", "onboard", ApiClient::instantOnboard),
             Triple("done", "done", ApiClient::instantDone),
         )

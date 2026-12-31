@@ -68,6 +68,7 @@ import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, Ic
 import { YuMoon, YuWomenOnly } from "../components/BrandIcons";
 import { priceLabel, kopExactLabel } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
+import { pickupStatus } from "../utils/taxiArrival";
 import { taxiRequest } from "../utils/taxiRequest";
 import { taxiMapPoint, validTaxiPoints } from "../utils/taxiPoints";
 import { minDateTimeNow, maxDateTimeInDays } from "../utils/dateInput";
@@ -1779,9 +1780,10 @@ export function TrackingView({
   }
 
   // --- Водитель едет / в пути ---
-  const phaseTitle = enRoute
+  const pickup = pickupStatus(order, appText);
+  const phaseTitle = pickup?.title ?? (enRoute
     ? appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
-    : appText("В пути", "Юлда");
+    : appText("В пути", "Юлда"));
 
   /* TaxiTripScreen Android: карта во весь экран, шторка с положениями. Шапка — статус и рельса;
      тело — водитель и маршрут с ценой; развёрнутая — «поделиться», ожидание, действия в пути;
@@ -1805,7 +1807,7 @@ export function TrackingView({
           <div className="taxi-trip-head">
             <h1 className="taxi-trip-head__title">{phaseTitle}</h1>
             <p className="taxi-trip-head__sub">
-              {enRoute
+              {pickup ? pickup.note || appText("Можно выходить", "Сығырға була") : enRoute
                 ? appText(`≈ ${Math.round(order.eta_min)} мин до подачи`, `≈ ${Math.round(order.eta_min)} мин килеүгә`)
                 : appText("Хорошей дороги 🌿", "Юлың уң булһын 🌿")}
             </p>

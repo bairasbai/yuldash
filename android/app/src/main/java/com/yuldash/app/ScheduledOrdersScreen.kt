@@ -530,7 +530,8 @@ private fun RouteLine(order: InstantOrderDto) {
 
 @Composable
 private fun activatedScheduledTitle(order: InstantOrderDto): String = when (order.status) {
-    "accepted", "arriving" -> appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
+    "accepted" -> appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
+    "arriving" -> taxiArrivalTitle(order)
     "onboard" -> appText("Поездка началась", "Сәфәр башланды")
     "expired" -> if (order.isWaitingQueue) {
         appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")

@@ -1364,7 +1364,7 @@ class InstantOrder(SQLModel, table=True):
     unpaid_reported: bool = False
     contact_then_cancel: bool = False
     # Отмены/ожидание (волна 2, §5, Модель А = страйки, денег не двигаем).
-    # waiting_started_at — водитель нажал «Я на месте» (подача завершена, пошло ожидание).
+    # waiting_started_at — с этого момента учитываем ожидание после подтверждения прибытия.
     waiting_started_at: Optional[datetime] = None
     waiting_fee_kop: int = Field(default=0, sa_type=BigInteger)         # платное ожидание сверх бесплатного, копейки (фикс на onboard)
     cancel_fee_kop: int = Field(default=0, sa_type=BigInteger)          # штраф за позднюю отмену / no-show = подача, копейки (Модель А: только фиксируем)
