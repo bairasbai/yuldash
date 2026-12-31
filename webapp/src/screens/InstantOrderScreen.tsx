@@ -505,6 +505,7 @@ export default function InstantOrderScreen() {
         setFrom(point);
       }}
       setTo={setTo}
+      onPickupInteraction={() => bootController.current?.abort()}
       onOrdered={(o) => {
         if (getSessionGeneration() !== ownerGeneration) return;
         bootController.current?.abort();
@@ -527,6 +528,7 @@ export function ComposeView({
   to,
   setFrom,
   setTo,
+  onPickupInteraction,
   onOrdered,
   onUnknown,
   ownerGeneration,
@@ -537,6 +539,7 @@ export function ComposeView({
   draft?: ReturnType<typeof loadTaxiRoute>;
   setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
+  onPickupInteraction?: () => void;
   onOrdered: (o: InstantOrder) => void;
   onUnknown?: () => void;
   ownerGeneration?: string;
@@ -584,6 +587,10 @@ export function ComposeView({
   const [returnWaitMin, setReturnWaitMin] = useState(draft?.returnWaitMin ?? 60);
   const [manual, setManual] = useState(!!draft?.from);
   const pickupEdit = useRef(0);
+  function markPickupInteraction() {
+    pickupEdit.current++;
+    onPickupInteraction?.();
+  }
   const [saving, setSaving] = useState(!!draft);
   const [saveFailed, setSaveFailed] = useState(false);
   const revision = useRef(draft?.revision ?? null);
@@ -812,12 +819,14 @@ export function ComposeView({
           origin
           value={from}
           locationNote={geoNote}
-          onPick={(p) => { pickupEdit.current++; setGeoNote(""); setManual(!!p); setFrom(p); }}
+          onEdit={markPickupInteraction}
+          onPick={(p) => { markPickupInteraction(); setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
             from
               ? undefined
               : () => {
-                  const request = ++pickupEdit.current;
+                  markPickupInteraction();
+                  const request = pickupEdit.current;
                   const reportFailure = () => {
                     if (request !== pickupEdit.current) return;
                     setGeoNote(
@@ -1342,12 +1351,14 @@ export function ComposeView({
 function PlacePicker({
   value,
   onPick,
+  onEdit,
   onUseMyLocation,
   locationNote,
   origin = false,
 }: {
   value: Point | null;
   onPick: (p: Point | null) => void;
+  onEdit?: () => void;
   onUseMyLocation?: () => void;
   locationNote?: string;
   origin?: boolean;
@@ -1456,7 +1467,10 @@ function PlacePicker({
           <input
             className="taxi-route__input"
             value={query.text}
-            onChange={(e) => setQuery({ text: e.target.value })}
+            onChange={(e) => {
+              onEdit?.();
+              setQuery({ text: e.target.value });
+            }}
             onFocus={() => setFocus(true)}
             placeholder={appText("Адрес или место", "Адрес йәки урын")}
             aria-label={origin ? appText("Откуда едем", "Ҡайҙан барабыҙ") : appText("Куда едем", "Ҡайҙа барабыҙ")}

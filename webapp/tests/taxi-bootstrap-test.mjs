@@ -480,9 +480,12 @@ await check('the next order offers an automatic pickup only while there is no ma
   const form=screen(h,'ComposeView');
   assert.ok(form);
   assert.ok(h.gps);
+  form.props.onPickupInteraction();
+  h.gps.yes({coords:{latitude:54,longitude:55}});
+  await settle(h);
+  assert.equal(screen(h,'ComposeView').props.from,null,'late GPS must not close the pickup input');
   const manual={lat:54.8,lng:56,text:'Выбранный адрес'};
   form.props.setFrom(manual);
-  h.gps.yes({coords:{latitude:54,longitude:55}});
   await settle(h);
   assert.deepEqual(screen(h,'ComposeView').props.from,manual);
 });
