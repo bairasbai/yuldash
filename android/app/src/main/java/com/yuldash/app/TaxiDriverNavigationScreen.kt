@@ -363,7 +363,7 @@ private fun DriverNavigatorPayment(order: InstantOrderDto, showRecordedWaiting: 
                 horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
             ) {
                 Text(
-                    if (separateWaiting) appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+                    if (!showRecordedWaiting || separateWaiting) appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
                     else appText("Пассажир платит", "Пассажир түләй"),
                     style = CanonCaption, color = CanonMuted, modifier = Modifier.weight(1f),
                 )

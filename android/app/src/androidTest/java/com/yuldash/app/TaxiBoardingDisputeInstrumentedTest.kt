@@ -101,7 +101,8 @@ class TaxiBoardingDisputeInstrumentedTest {
             .put("driver_name", "Тест").put("passenger_name", "Тест")
             .put("from_lat", 1.0).put("from_lng", longitude).put("from_text", "А-04")
             .put("to_lat", 1.05).put("to_lng", longitude).put("to_text", "Б-04")
-            .put("payment_method", "cash").put("category", "standard").put("price_estimate", 350)
+            .put("payment_method", "cash").put("category", "standard").put("price_estimate", 300)
+            .put("promo_discount_kop", 5000).put("passenger_price_kop", 25000).put("waiting_fee_kop", 6300)
             .toInstantOrderDto()
         val shown = mutableStateOf(pending)
         compose.setContent {
@@ -128,6 +129,8 @@ class TaxiBoardingDisputeInstrumentedTest {
         }
 
         val title = if (ru) "Разбор посадки открыт · №45" else "Ултырыу буйынса бәхәс асылды · №45"
+        val baseFare = if (ru) "За поездку без ожидания" else "Сәфәр өсөн (көтөүһеҙ)"
+        val recordedWaiting = if (ru) "Ожидание · 63 ₽" else "Көтөү · 63 ₽"
         captureIfRequested(role, ru, dark)
         assertReadable(title)
         assertReadable(
@@ -143,6 +146,9 @@ class TaxiBoardingDisputeInstrumentedTest {
         if (driver) {
             compose.onNodeWithText(if (ru) "Завершить поездку" else "Сәфәрҙе тамамлау").assertDoesNotExist()
             compose.onNodeWithText(if (ru) "Пассажир в машине" else "Пассажир машинала").assertDoesNotExist()
+            compose.onNodeWithText(if (ru) "Пассажир платит" else "Пассажир түләй").assertDoesNotExist()
+            compose.onNodeWithText(baseFare).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("250 ₽").performScrollTo().assertIsDisplayed()
         } else {
             // Ручное завершение находится только в полной шторке. Проверяем, что она раскрылась.
             compose.onNodeWithTag("taxiSheetDragArea").performTouchInput { swipeUp(durationMillis = 700) }
@@ -153,13 +159,10 @@ class TaxiBoardingDisputeInstrumentedTest {
         compose.onNodeWithText(if (ru) "Отменить заказ" else "Заказды кире алыу").assertDoesNotExist()
 
         // Снимок после решения поддержки до движения. Нового подтверждения ожидания ещё нет.
-        val baseFare = if (ru) "За поездку без ожидания" else "Сәфәр өсөн (көтөүһеҙ)"
-        val recordedWaiting = if (ru) "Ожидание · 63 ₽" else "Көтөү · 63 ₽"
         compose.runOnIdle {
             shown.value = pending.copy(
                 status = "arriving", boardingRevision = 2, boardingDisputeId = null,
                 passengerCanClose = false, arrivingAt = "2026-12-30T14:00:00Z", waitingStartedAt = null,
-                waitingFeeKop = 6300, promoDiscountKop = 5000, passengerPriceKop = 25000,
             )
         }
         compose.onNodeWithText(title).assertDoesNotExist()
@@ -183,6 +186,7 @@ class TaxiBoardingDisputeInstrumentedTest {
             shown.value = shown.value.copy(status = "onboard", boardingRevision = 3, boardingReviewed = true)
         }
         compose.onNodeWithText(if (driver) baseFare else "$baseFare: 250 ₽").performScrollTo().assertIsDisplayed()
+        if (driver) compose.onNodeWithText("250 ₽").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(recordedWaiting).performScrollTo().assertIsDisplayed()
     }
 

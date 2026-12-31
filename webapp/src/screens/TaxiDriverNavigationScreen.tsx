@@ -128,7 +128,7 @@ export default function TaxiDriverOnboardNavigator({
           </div>
           {/* DriverNavigatorPayment */}
           <div className="tdn-pay">
-            <span>{separateWaiting
+            <span>{!boardingConfirmed || separateWaiting
               ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
               : appText("Пассажир платит", "Пассажир түләй")}</span>
             <b>{kopExactLabel(passengerPayKop(order))}</b>

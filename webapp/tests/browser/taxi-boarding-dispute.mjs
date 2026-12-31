@@ -24,7 +24,7 @@ const labels = {
     payment: /^Расчёт:/, paymentPicker: "Чем рассчитаемся",
     passengerInCar: "Пассажир в машине", seated: "Пассажир сел", arrived: "Водитель отметил прибытие",
     waitingFree: "Ожидание пока бесплатно", waiting: "Ожидание",
-    read: "Проверить заказ", tripFare: "За поездку без ожидания",
+    read: "Проверить заказ", tripFare: "За поездку без ожидания", passengerPays: "Пассажир платит",
   },
   ba: {
     open: "Ултырыу яңылыш билдәләнгән", pending: "Ултырыу буйынса бәхәс асылды · №45", expand: "Панелде йәйеү",
@@ -32,7 +32,7 @@ const labels = {
     payment: /^Түләү:/, paymentPicker: "Нимә менән түләйбеҙ",
     passengerInCar: "Пассажир машинала", seated: "Пассажир ултырҙы", arrived: "Йөрөтөүсе килеп етеүен билдәләне",
     waitingFree: "Көтөү әлегә бушлай", waiting: "Көтөү",
-    read: "Заказды тикшерергә", tripFare: "Сәфәр өсөн (көтөүһеҙ)",
+    read: "Заказды тикшерергә", tripFare: "Сәфәр өсөн (көтөүһеҙ)", passengerPays: "Пассажир түләй",
   },
 };
 const profileReads = {
@@ -131,6 +131,7 @@ async function run(browser, origin, role, lang, theme) {
       const read = page.getByRole("button", { name: copy.read, exact: true });
       await read.waitFor();
       assert.equal(await passengerInCar.count(), 0);
+      assert.equal(await page.getByText(copy.passengerPays, { exact: true }).count(), 0);
       allowRead = true;
       await read.click();
     }
@@ -141,6 +142,8 @@ async function run(browser, origin, role, lang, theme) {
     assert.ok(await pending.isVisible());
     if (driver) {
       assert.equal(await passengerInCar.count(), 0);
+      assert.equal(await page.getByText(copy.passengerPays, { exact: true }).count(), 0);
+      assert.equal(await page.locator(".tdn-pay").getByText(copy.tripFare, { exact: true }).count(), 1);
       assert.equal(await page.getByRole("button", { name: copy.finish, exact: true }).isDisabled(), true);
     }
     assert.equal(await page.getByRole("button", { name: copy.route, exact: true }).count(), 0);
