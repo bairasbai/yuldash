@@ -6031,6 +6031,7 @@ data class InstantOrderDto(
     val validQueueResult: Boolean = false,
     val boardingRevision: Int = 0,
     val boardingDisputeId: Int? = null,
+    val boardingReviewed: Boolean = false,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100

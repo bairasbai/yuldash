@@ -6,10 +6,13 @@ import android.os.Looper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.canDisputeBoarding
+import com.yuldash.app.data.disputeBoarding
 import com.yuldash.app.data.instantArrived
 import com.yuldash.app.data.instantDone
 import com.yuldash.app.data.instantOnboard
@@ -66,6 +69,7 @@ class TaxiBoardingDisputeTest {
         .put("passenger_can_close", true).put("driver_name", "Тест").put("passenger_name", "Тест")
 
     private fun pending(role: String) = order(role).put("boarding_revision", 1).put("boarding_dispute_id", 92)
+    private fun kept(role: String) = order(role).put("boarding_revision", 2).put("boarding_reviewed", true)
     private fun nextRequest() = requireNotNull(server.takeRequest(3, TimeUnit.SECONDS))
     private fun awaitText(text: String) = compose.waitUntil(15000) {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -169,6 +173,52 @@ class TaxiBoardingDisputeTest {
         assertEquals(2, server.requestCount)
     }
 
+    @Test fun driverKeepLeavesFinishEnabledAndRetiredActionCannotPostAgain() {
+        val current = mutableStateOf(order("driver").toInstantOrderDto())
+        compose.setContent {
+            if (mounted.value) InstantDriverTripScreen(
+                71, {}, {}, initialOrder = current.value, observeRemote = false, mapContent = { Box(it) },
+            )
+        }
+        val action = compose.onNodeWithText("Посадка отмечена ошибочно")
+        val retained = action.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle { current.value = kept("driver").toInstantOrderDto() }
+        action.assertDoesNotExist()
+        compose.onNodeWithText("Завершить поездку").assertIsEnabled()
+        compose.runOnIdle { retained() }
+        runBlocking {
+            assertTrue(ApiClient.disputeBoarding(current.value, ApiClient.queueSessionGeneration()).isFailure)
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun passengerLostReplyReadsKeepWithoutBlockingTripOrOfferingAnotherDispute() {
+        val current = mutableStateOf(order("passenger").toInstantOrderDto())
+        server.enqueue(MockResponse().setResponseCode(503).setBody("{}"))
+        server.enqueue(MockResponse().setBody(kept("passenger").toString()))
+        compose.setContent {
+            if (mounted.value) TaxiTripScreen(
+                current.value, onCancel = { fail("unexpected cancel") }, onOrderUpdated = { current.value = it },
+                enableLiveTracking = false, mapContent = { Box(it) },
+            )
+        }
+        compose.onNodeWithText("Посадка отмечена ошибочно").performScrollTo().performClick()
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.mainClock.advanceTimeBy(100)
+            current.value.boardingReviewed
+        }
+        compose.onNodeWithText("Посадка отмечена ошибочно").assertDoesNotExist()
+        compose.onNodeWithText("Проверить заказ").assertDoesNotExist()
+        compose.onNodeWithTag("taxiSheetDragArea").performTouchInput {
+            swipe(center, center.copy(y = center.y - 160f), 300)
+        }
+        compose.onNodeWithText("Поездка закончилась").performScrollTo().assertIsEnabled()
+        assertEquals("/instant/orders/71/boarding-dispute", nextRequest().path)
+        assertEquals("GET", nextRequest().method)
+        assertEquals(2, server.requestCount)
+    }
+
     @Test fun staleOnboardCannotEraseDisputeOrReopenItAfterDecision() {
         for (role in listOf("driver", "passenger")) {
             val initial = order(role).toInstantOrderDto()
@@ -176,7 +226,13 @@ class TaxiBoardingDisputeTest {
             assertNull(initial.boardingDisputeId)
             val open = pending(role).toInstantOrderDto()
             val restored = initial.copy(status = "arriving", boardingRevision = 2)
-            val kept = initial.copy(boardingRevision = 2)
+            val kept = kept(role).toInstantOrderDto()
+            assertFalse(initial.boardingReviewed)
+            assertTrue(kept.boardingReviewed)
+            assertFalse(kept.canDisputeBoarding)
+            assertTrue(kept.copy(status = "done").canReplaceTaxiOrder(kept))
+            assertFalse(kept.copy(boardingReviewed = false).canReplaceTaxiOrder(kept))
+            assertTrue(restored.copy(status = "onboard").canDisputeBoarding)
             assertTrue(open.canReplaceTaxiOrder(initial))
             assertFalse(initial.canReplaceTaxiOrder(open))
             assertFalse(open.copy(boardingDisputeId = null).canReplaceTaxiOrder(open))

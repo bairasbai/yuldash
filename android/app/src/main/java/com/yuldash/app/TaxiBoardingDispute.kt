@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.canDisputeBoarding
 import com.yuldash.app.data.disputeBoarding
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -19,7 +20,8 @@ import kotlinx.coroutines.launch
 /** Открытие и решение спора меняют версию даже при прежнем статусе onboard. */
 internal fun InstantOrderDto.canReplaceTaxiOrder(current: InstantOrderDto?): Boolean =
     current != null && id == current.id && (boardingRevision > current.boardingRevision ||
-        (boardingRevision == current.boardingRevision && boardingDisputeId == current.boardingDisputeId))
+        (boardingRevision == current.boardingRevision && boardingDisputeId == current.boardingDisputeId &&
+            (!current.boardingReviewed || boardingReviewed)))
 
 internal class TaxiBoardingReview {
     var sending by mutableStateOf(false)
@@ -30,7 +32,9 @@ internal class TaxiBoardingReview {
 
 @Composable
 internal fun rememberTaxiBoardingReview(order: InstantOrderDto?, generation: Long) =
-    remember(order?.id, order?.boardingRevision, order?.boardingDisputeId, generation) { TaxiBoardingReview() }
+    remember(order?.id, order?.boardingRevision, order?.boardingDisputeId, order?.boardingReviewed, generation) {
+        TaxiBoardingReview()
+    }
 
 @Composable
 internal fun TaxiBoardingStatus(id: Int) {
@@ -58,14 +62,14 @@ internal fun TaxiBoardingAction(
     current: () -> Boolean,
     onOrder: (InstantOrderDto) -> Unit,
 ) {
-    if (order.status != "onboard" || order.boardingDisputeId != null) return
+    if (!order.canDisputeBoarding) return
     val scope = rememberCoroutineScope()
     val latest by rememberUpdatedState(order)
     val isCurrent by rememberUpdatedState(current)
     val update by rememberUpdatedState(onOrder)
     fun ownsOrder() = scope.isActive && ApiClient.isCurrentSession(generation) && isCurrent() &&
-        latest.id == order.id && latest.role == order.role && latest.status == "onboard" &&
-        latest.boardingRevision == order.boardingRevision && latest.boardingDisputeId == null
+        latest.id == order.id && latest.role == order.role && latest.canDisputeBoarding &&
+        latest.boardingRevision == order.boardingRevision
     fun matches(reply: InstantOrderDto) = reply.canReplaceTaxiOrder(order) && reply.role == order.role &&
         (if (order.role == "driver") reply.matchesDriverTrip(order.id, ApiClient.myUserId())
         else reply.role == "passenger" && reply.passengerId == order.passengerId && (reply.isActive || reply.isTerminal))
@@ -112,7 +116,7 @@ internal fun TaxiBoardingAction(
                         update(fresh)
                         review.needsRead = false
                     }
-                    review.failed = true
+                    review.failed = review.needsRead || fresh?.canDisputeBoarding == true
                 } finally {
                     review.sending = false
                 }

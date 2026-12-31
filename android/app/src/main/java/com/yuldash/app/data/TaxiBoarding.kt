@@ -18,15 +18,21 @@ internal suspend fun ApiClient.instantDone(
     taxiAttemptPost("/instant/orders/$id/done".withBoardingRevision(boardingRevision), JSONObject(), generation)
         .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
 
+/** KEEP завершает разбор только этой посадки. Обычные действия поездки остаются доступны. */
+internal val InstantOrderDto.canDisputeBoarding: Boolean
+    get() = status == "onboard" && boardingDisputeId == null && !boardingReviewed
+
 internal suspend fun ApiClient.disputeBoarding(
     shown: InstantOrderDto, generation: Long,
 ): Result<InstantOrderDto> {
+    if (!shown.canDisputeBoarding) return Result.failure(IllegalStateException("Boarding review unavailable"))
     val body = JSONObject().put("expected_boarding_revision", shown.boardingRevision)
     return taxiAttemptPost("/instant/orders/${shown.id}/boarding-dispute", body, generation)
         .mapCatching {
             it.toInstantOrderSnapshot().also { reply ->
                 require(reply.id == shown.id && reply.role == shown.role && reply.status == "onboard")
-                require(reply.boardingRevision > shown.boardingRevision && reply.boardingDisputeId != null)
+                require(reply.boardingRevision > shown.boardingRevision &&
+                    (reply.boardingDisputeId != null || reply.boardingReviewed))
             }
         }
 }
