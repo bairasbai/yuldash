@@ -88,6 +88,7 @@ export interface InstantOrder {
   reassigns?: number;
   boarding_revision?: number;
   boarding_dispute_id?: number | null;
+  boarding_reviewed?: boolean;
   cancel_reason: string | null;
   contact_then_cancel: boolean;
   /** Первая отметка водителя. Старый сервер сообщал только начало ожидания. */

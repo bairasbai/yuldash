@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { all, JSX, LANG, load, mount, REACT, settle, text } from "./fake-react.mjs";
 import { all as nodes, bundleComponent, button, langMock, mount as mountComponent, ofType, text as screenText } from "./shallow-harness.mjs";
 
-const { useTaxiBoardingDispute } = await load(
-  'export { useTaxiBoardingDispute } from "./src/components/TaxiBoardingDispute";',
+const { isOlderBoardingSnapshot, useTaxiBoardingDispute } = await load(
+  'export { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "./src/components/TaxiBoardingDispute";',
   [
     [/^react$/, REACT],
     [/^react\/jsx-runtime$/, JSX],
@@ -65,6 +65,38 @@ for (const role of ["passenger", "driver"]) {
   assert.equal(all(card(), "button").length, 0);
   view.unmount();
   console.log(`✓ ${role}: потеря ответа, чтение без повторного POST, видимый спор`);
+}
+
+for (const role of ["passenger", "driver"]) {
+  const { state, view, order, card, click } = start(role);
+  const report = all(card(), "button")[0].props.onClick;
+  const kept = { ...order, boarding_revision: 2, boarding_dispute_id: null, boarding_reviewed: true };
+  state.read = async () => kept;
+  report();
+  await settle(view);
+  assert.deepEqual(state.snapshots, [kept]);
+  assert.equal(view.tree.card, null);
+  assert.equal(view.tree.blocked, false);
+  assert.equal(view.tree.canChange(), true);
+  report();
+  await settle(view);
+  assert.deepEqual([state.posts.length, state.reads.length], [1, 1]);
+
+  assert.equal(isOlderBoardingSnapshot(order, kept), true);
+  assert.equal(isOlderBoardingSnapshot({ ...kept, boarding_reviewed: false }, kept), true);
+  assert.equal(isOlderBoardingSnapshot({ ...kept, boarding_reviewed: undefined }, kept), true);
+  assert.equal(isOlderBoardingSnapshot({ ...kept, status: "done" }, kept), false);
+  const nextBoarding = { ...kept, boarding_revision: 4, boarding_reviewed: false };
+  assert.equal(isOlderBoardingSnapshot(nextBoarding, kept), false);
+  view.render({ order: nextBoarding });
+  state.reply = async () => ({ ...nextBoarding, boarding_revision: 5, boarding_dispute_id: 46 });
+  click();
+  await settle(view);
+  assert.equal(state.posts.length, 2);
+  assert.deepEqual(state.posts[1][1], { expected_boarding_revision: 4 });
+  assert.match(text(card()), /№46/);
+  view.unmount();
+  console.log(`✓ ${role}: KEEP после потери ответа, устаревшие снимки и новая посадка`);
 }
 
 {

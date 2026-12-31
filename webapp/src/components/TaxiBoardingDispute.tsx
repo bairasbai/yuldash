@@ -6,7 +6,11 @@ import { validTaxiPoints } from "../utils/taxiPoints";
 import { taxiRequest } from "../utils/taxiRequest";
 
 export function isOlderBoardingSnapshot(next: InstantOrder, current: InstantOrder): boolean {
-  return next.id === current.id && (next.boarding_revision ?? 0) < (current.boarding_revision ?? 0);
+  if (next.id !== current.id) return false;
+  const nextRevision = next.boarding_revision ?? 0;
+  const currentRevision = current.boarding_revision ?? 0;
+  return nextRevision < currentRevision ||
+    (nextRevision === currentRevision && current.boarding_reviewed === true && next.boarding_reviewed !== true);
 }
 
 type Feedback = "idle" | "sending" | "reading" | "read" | "failed";
@@ -31,16 +35,24 @@ export function useTaxiBoardingDispute(
   }, [id, generation]);
 
   const boardingRevision = order?.boarding_revision ?? 0;
+  const reviewed = order?.boarding_reviewed === true;
   useEffect(() => {
+    if (reviewed) {
+      request.current?.abort();
+      request.current = null;
+      unverified.current = null;
+      setFeedback("idle");
+      return;
+    }
     if (feedback === "read" && unverified.current !== null && boardingRevision > unverified.current) {
       // Опрос уже подтвердил, что сервер перешёл на новую версию отметки.
       unverified.current = null;
       setFeedback("idle");
     }
-  }, [boardingRevision, feedback]);
+  }, [boardingRevision, feedback, reviewed]);
 
   async function act() {
-    if (!order || request.current || latest.current !== order || getSessionGeneration() !== generation) return;
+    if (!order || reviewed || request.current || latest.current !== order || getSessionGeneration() !== generation) return;
     const retryRead = unverified.current !== null;
     if (!retryRead && (order.status !== "onboard" || order.boarding_dispute_id)) return;
     const controller = new AbortController();
@@ -74,7 +86,7 @@ export function useTaxiBoardingDispute(
       const fresh = await taxiRequest(signal => fetchInstantOrder(order.id, signal, generation), controller.signal);
       if (!valid(fresh)) return;
       onRead(fresh);
-      const unchanged = !fresh.boarding_dispute_id && fresh.status === "onboard" &&
+      const unchanged = !fresh.boarding_dispute_id && fresh.boarding_reviewed !== true && fresh.status === "onboard" &&
         (fresh.boarding_revision ?? 0) === unverified.current;
       unverified.current = null;
       setFeedback(unchanged ? "failed" : "idle");
@@ -89,9 +101,10 @@ export function useTaxiBoardingDispute(
   }
 
   return {
-    blocked: !!order?.boarding_dispute_id || feedback === "sending" || feedback === "reading" || feedback === "read",
-    canChange: () => !request.current && unverified.current === null && !latest.current?.boarding_dispute_id,
-    card: order && (order.status === "onboard" || order.boarding_dispute_id || feedback === "read")
+    blocked: !!order?.boarding_dispute_id || (!reviewed && (feedback === "sending" || feedback === "reading" || feedback === "read")),
+    canChange: () => !latest.current?.boarding_dispute_id &&
+      (latest.current?.boarding_reviewed === true || (!request.current && unverified.current === null)),
+    card: order && (order.boarding_dispute_id || (!reviewed && (order.status === "onboard" || feedback === "read")))
       ? <TaxiBoardingDisputeCard disputeId={order.boarding_dispute_id} feedback={feedback} onAct={act} />
       : null,
   };
