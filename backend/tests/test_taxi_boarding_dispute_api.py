@@ -1,11 +1,15 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta, timezone
+from threading import Barrier
 
 import pytest
+from fastapi import HTTPException
 from sqlmodel import Session, select
 
-from app import cleanup, debt, instant_service, ledger, livepos, taxi_boarding_dispute
+from app import cleanup, debt, instant_service, ledger, livepos, services, taxi_boarding_dispute
 from app.db import engine
-from app.models import CommissionDebt, Incident, InstantOrder, InstantOrderStatus as S, LedgerEntry, UserRole
+from app.models import CommissionDebt, Incident, InstantOrder, InstantOrderStatus as S, LedgerEntry, User, UserRole
+from app.routers import instant as instant_routes
 from app.timeutil import utcnow
 from test_instant import fake_redis  # noqa: F401 — фикстура
 
@@ -82,6 +86,69 @@ def test_open_review_blocks_all_finishing_paths_and_allows_ordinary_finish_after
     assert client.get(trip + "/receipt", headers=passenger).status_code == 200
 
 
+def test_open_dispute_blocks_payment_method_from_a_stale_order(client, boarding_trip, monkeypatch):
+    oid, passenger, _, admin, _, _ = boarding_trip
+    notices = []
+    monkeypatch.setattr(services, "push_bilingual", lambda *_args, **_kwargs: notices.append("payment"))
+    trip = f"/instant/orders/{oid}"
+    with Session(engine, expire_on_commit=False) as payment_session:
+        stale_order = payment_session.get(InstantOrder, oid)
+        rider = payment_session.get(User, stale_order.passenger_id)
+        assert stale_order.boarding_dispute_id is None
+        payment_session.commit()
+
+        opened = client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 0}, headers=passenger)
+        assert opened.status_code == 200, opened.text
+        with pytest.raises(HTTPException) as caught:
+            instant_routes.set_payment_method(
+                oid, instant_routes.PaymentMethodIn(method="cash"), rider, payment_session,
+            )
+        assert caught.value.status_code == 409
+        assert not notices
+        payment_session.rollback()
+
+    case = opened.json()
+    resolved = client.post(f"/admin/incidents/{case['boarding_dispute_id']}/resolve", json={
+        "expected_boarding_revision": 1, "resolution": taxi_boarding_dispute.KEEP,
+        "note": "Участники подтвердили, что поездка состоялась",
+    }, headers=admin)
+    assert resolved.status_code == 200, resolved.text
+    saved = client.post(trip + "/payment", json={"method": "cash"}, headers=passenger)
+    assert saved.status_code == 200 and saved.json() == {"payment_method": "cash", "changed": True}
+    assert notices == ["payment"]
+
+
+def test_open_dispute_and_completion_cannot_both_succeed(client, boarding_trip):
+    oid, passenger, driver, _, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    start = Barrier(2)
+
+    def open_case():
+        start.wait(10)
+        return client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 0}, headers=passenger)
+
+    def finish():
+        start.wait(10)
+        return client.post(trip + "/done?boarding_revision=0", headers=driver)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        case_result = pool.submit(open_case)
+        finish_result = pool.submit(finish)
+        opened, finished = case_result.result(), finish_result.result()
+
+    assert sorted((opened.status_code, finished.status_code)) == [200, 409]
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        cases = session.exec(select(Incident).where(Incident.order_id == oid)).all()
+        if opened.status_code == 200:
+            assert order.status == S.onboard and order.price_final is None
+            assert len(cases) == 1 and order.boarding_dispute_id == cases[0].id
+            assert session.exec(select(CommissionDebt).where(CommissionDebt.order_id == oid)).first() is None
+        else:
+            assert order.status == S.done and order.price_final is not None
+            assert not cases and order.boarding_dispute_id is None
+
+
 def test_new_pickup_fix_keeps_prior_wait_and_excludes_the_dispute_interval(client, boarding_trip, monkeypatch):
     oid, passenger, driver, admin, started, confirmed_wait = boarding_trip
     trip = f"/instant/orders/{oid}"
@@ -145,9 +212,12 @@ def test_confirmed_ride_resumes_and_cannot_open_a_second_case(client, boarding_t
 
 def test_support_can_close_a_moving_car_without_passenger_and_without_billing(client, boarding_trip, caplog):
     oid, passenger, driver, admin, _, confirmed_wait = boarding_trip
+    asked_at = utcnow()
     with Session(engine) as session:
         order = session.get(InstantOrder, oid)
         order.driven_km = 1.2
+        order.pending_to_lat, order.pending_to_lng = 52.8, 58.9
+        order.pending_to_text, order.pending_asked_at = "Изменённый финиш", asked_at
         session.add(order)
         session.commit()
     trip = f"/instant/orders/{oid}"
@@ -169,7 +239,14 @@ def test_support_can_close_a_moving_car_without_passenger_and_without_billing(cl
     assert not result["no_show"] and result["cancel_fee_kop"] == result["waiting_fee_kop"] == 0
     assert client.get(trip + "/receipt", headers=passenger).status_code == 409
     assert client.post(trip + "/done?boarding_revision=1", headers=driver).status_code == 409
+    for action in ("accept", "decline"):
+        response = client.post(trip + f"/destination/{action}?boarding_revision=2",
+                               json={"asked_at": asked_at.isoformat()}, headers=driver)
+        assert response.status_code == 409, response.text
     with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.to_text == "Финиш стенда"
+        assert order.pending_to_lat is None and order.pending_asked_at is None
         assert session.exec(select(CommissionDebt).where(CommissionDebt.order_id == oid)).first() is None
         assert session.exec(select(LedgerEntry).where(LedgerEntry.order_id == oid)).first() is None
         record = session.get(Incident, case["boarding_dispute_id"])

@@ -201,7 +201,7 @@ for (const lang of ["ru", "ba"]) {
     mocks: { "/i18n/lang": langMock(lang), "react-router-dom": "export const useNavigate = () => () => {};" },
   });
   const view = mountComponent(Cancelled, {
-    order: { id: 91, status: "cancelled", cancel_reason: "boarding_dispute_no_trip", cancel_fee_kop: 0, no_show: false },
+    order: { id: 91, status: "cancelled", cancel_by: "support", cancel_reason: "boarding_dispute_no_trip", cancel_fee_kop: 0, no_show: false },
   });
   try {
     await view.settle();

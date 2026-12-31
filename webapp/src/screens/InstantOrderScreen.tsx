@@ -18,7 +18,7 @@ import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
-import { BOARDING_NO_TRIP_REASON, BOARDING_NO_TRIP_TITLE, taxiCancellation } from "../utils/taxiCancellation";
+import { BOARDING_NO_TRIP_TITLE, closedWithoutBoarding, taxiCancellation } from "../utils/taxiCancellation";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
@@ -1773,7 +1773,7 @@ export function TrackingView({
   // --- Отменён: InstantFinalCard (красный круг, честный текст про плату/страйки, «Новый заказ») ---
   if (s === "cancelled") {
     const { passengerNote, details } = taxiCancellation(order, appText);
-    const boardingNoTrip = order.cancel_reason === BOARDING_NO_TRIP_REASON;
+    const boardingNoTrip = closedWithoutBoarding(order);
     const cancelledTitle = boardingNoTrip ? appText(...BOARDING_NO_TRIP_TITLE) : appText("Заказ отменён", "Заказ кире алынды");
     return (
       <>

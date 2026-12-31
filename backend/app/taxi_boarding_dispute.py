@@ -191,7 +191,9 @@ def resolve_dispute(session: Session, incident_id: int, moderator: User, expecte
         changes.update(status=S.cancelled, cancelled_at=now, cancel_by="support",
                        cancel_reason="boarding_dispute_no_trip", onboard_at=None,
                        waiting_started_at=None, stop_started_at=None, boarding_wait_elapsed_s=0,
-                       waiting_fee_kop=0, cancel_fee_kop=0, no_show=False)
+                       waiting_fee_kop=0, cancel_fee_kop=0, no_show=False,
+                       pending_to_lat=None, pending_to_lng=None, pending_to_text="",
+                       pending_price=None, pending_asked_at=None, pending_reason="")
     else:
         changes["boarding_reviewed"] = True
         if order.stop_started_at is not None:

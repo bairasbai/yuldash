@@ -29,7 +29,7 @@ import {
 } from "../components/Icons";
 import { hhmm, kopExactLabel } from "../utils/format";
 import { serverDate, serverMs } from "../utils/serverTime";
-import { BOARDING_NO_TRIP_NOTE, BOARDING_NO_TRIP_REASON, BOARDING_NO_TRIP_TITLE } from "../utils/taxiCancellation";
+import { BOARDING_NO_TRIP_NOTE, BOARDING_NO_TRIP_TITLE, closedWithoutBoarding } from "../utils/taxiCancellation";
 import { payMethodShortLabel } from "./TaxiDriverCompletedScreen";
 
 function categoryLabel(cat: string, appText: (ru: string, ba: string) => string): string {
@@ -88,7 +88,7 @@ export default function TaxiDriverCancelled({
   const [errorText, setErrorText] = useState("");
 
   const noShow = order.no_show;
-  const boardingNoTrip = order.cancel_reason === BOARDING_NO_TRIP_REASON;
+  const boardingNoTrip = closedWithoutBoarding(order);
   const title = boardingNoTrip ? appText(...BOARDING_NO_TRIP_TITLE) : noShow
     ? appText("Пассажир не вышел", "Пассажир сыҡманы")
     : order.cancel_by === "passenger"
@@ -116,7 +116,7 @@ export default function TaxiDriverCancelled({
   })();
   const hasFee = order.cancel_fee_kop > 0;
   const moneyLabel = hasFee ? appText("Плата за подачу зафиксирована", "Килеү хаҡы теркәлде") : appText("Без компенсации", "Компенсацияһыҙ");
-  const moneyNote = boardingNoTrip && !hasFee ? appText(...BOARDING_NO_TRIP_NOTE) : hasFee
+  const moneyNote = boardingNoTrip ? appText(...BOARDING_NO_TRIP_NOTE) : hasFee
     ? appText("Пассажиру выставлена эта сумма. Деньги не списываются автоматически.", "Пассажирға был сумма ҡуйылды. Аҡса автоматик рәүештә алынмай.")
     : noShow
       ? appText("Сервер не указал плату за подачу. Если это ошибка — открой проблему с заказом.", "Сервер килеү хаҡын күрһәтмәне. Был хата булһа — заказ буйынса проблема ас.")

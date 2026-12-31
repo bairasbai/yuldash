@@ -12,7 +12,7 @@ const { taxiCancellation } = await import(
 
 const parts = { total_kop: 1236, base_kop: 1001, pickup_kop: 202, waiting_kop: 33 };
 const order = {
-  cancel_fee_kop: 1236, cancel_fee_parts: parts, cancel_by: "passenger",
+  status: "cancelled", cancel_fee_kop: 1236, cancel_fee_parts: parts, cancel_by: "passenger",
   no_show: false, wait_free_min: 5,
 };
 
@@ -26,12 +26,16 @@ for (const lang of ["ru", "ba"]) {
   }
   assert.match(freeNote("passenger"), text(/Ты отменил/, /Һин заказды кире алдың/));
   assert.match(freeNote("driver"), text(/Водитель отменил/, /Йөрөтөүсе баш тартты/));
-  const noTrip = summary({ cancel_by: "system", cancel_reason: "boarding_dispute_no_trip", cancel_fee_kop: 0 });
+  const resolution = { cancel_by: "support", cancel_reason: "boarding_dispute_no_trip", cancel_fee_kop: 0 };
+  const noTrip = summary(resolution);
   const noTripNote = text("Поездка не состоялась. За отмену не начислено.",
     "Сәфәр булманы. Кире алған өсөн түләү иҫәпләнмәне.");
   assert.equal(noTrip.passengerNote, noTripNote);
   assert.equal(noTrip.driverNote, noTripNote);
   assert.equal(noTrip.details, "");
+  for (const invalid of [{ cancel_by: "driver" }, { no_show: true }, { cancel_fee_kop: 1236 }]) {
+    assert.notEqual(summary({ ...resolution, ...invalid }).driverNote, noTripNote);
+  }
   console.log("✓", lang, "Решение поддержки закрывает поездку без начисления");
   for (const no_show of [false, true]) {
     const paid = summary({ no_show, cancel_by: no_show ? "driver" : "passenger" });

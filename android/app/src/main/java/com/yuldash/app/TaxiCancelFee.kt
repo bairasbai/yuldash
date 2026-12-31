@@ -32,7 +32,8 @@ internal fun taxiCancelWarning(order: InstantOrderDto, short: Boolean = false): 
 }
 
 internal val InstantOrderDto.closedWithoutBoarding: Boolean
-    get() = status == "cancelled" && cancelReason == "boarding_dispute_no_trip" && cancelFeeKop == 0 && !noShow
+    get() = status == "cancelled" && cancelBy == "support" &&
+        cancelReason == "boarding_dispute_no_trip" && cancelFeeKop == 0 && !noShow
 
 @Composable
 internal fun taxiCancelReceipt(order: InstantOrderDto): String {

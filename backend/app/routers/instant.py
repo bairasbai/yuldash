@@ -1299,8 +1299,9 @@ def _locked_order(session: Session, order_id: int) -> InstantOrder | None:
                         .with_for_update().execution_options(populate_existing=True)).first()
 
 
-def _guard_route_write(session: Session, order: InstantOrder, boarding_revision: int | None) -> None:
-    taxi_boarding_dispute.guard_order(order, boarding_revision, require_revision=True)
+def _guard_order_write(session: Session, order: InstantOrder, boarding_revision: int | None,
+                       *, require_revision: bool = True) -> None:
+    taxi_boarding_dispute.guard_order(order, boarding_revision, require_revision=require_revision)
     if session.get_bind().dialect.name == "sqlite":
         # FOR UPDATE в SQLite не держит строку. Подтверждаем версию под блокировкой записи.
         claim = update(InstantOrder).where(
@@ -1329,7 +1330,7 @@ def change_destination(order_id: int, body: DestinationIn,
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
 
-    _guard_route_write(session, order, boarding_revision)
+    _guard_order_write(session, order, boarding_revision)
     blocked = isv.can_change_destination(order)
     if blocked == "status":
         raise herr(409, "Сейчас адрес поменять нельзя",
@@ -1385,7 +1386,7 @@ def ack_destination(order_id: int, body: DestinationAckIn | None = None,
     order = _locked_order(session, order_id)
     if not order or order.driver_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
-    _guard_route_write(session, order, boarding_revision)
+    _guard_order_write(session, order, boarding_revision)
     version = body.destination_changes if body is not None else None
     if order.status not in (S.accepted, S.arriving, S.onboard) or (
         version is not None and order.destination_changes != version
@@ -1409,7 +1410,7 @@ def withdraw_destination(order_id: int, user: User = Depends(current_user),
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
-    _guard_route_write(session, order, boarding_revision)
+    _guard_order_write(session, order, boarding_revision)
     if order.pending_to_lat is None:
         # Водитель мог ответить, пока летел запрос. Не ошибка: цель достигнута — ожидания нет.
         return {"ok": True, "order": isv.order_payload(session, order, user)}
@@ -1428,7 +1429,9 @@ def accept_destination(order_id: int, body: DestinationVersion | None = None, us
     order = _locked_order(session, order_id)
     if not order or order.driver_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
-    _guard_route_write(session, order, boarding_revision)
+    _guard_order_write(session, order, boarding_revision)
+    if order.status in (S.done, S.cancelled, S.expired):
+        raise herr(409, "Поездка уже завершена", "Сәфәр тамамланған")
     if order.pending_to_lat is None or order.pending_to_lng is None:
         raise herr(409, "Нечего подтверждать", "Раҫлар нәмә юҡ")
     if body is not None or order.fare_consent is not None:
@@ -1469,7 +1472,9 @@ def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
     # После потери ответа такой же запрос не должен превратиться в завершение.
     has_version = body is not None and "asked_at" in body.model_fields_set
     pending = order.pending_to_lat is not None
-    _guard_route_write(session, order, boarding_revision)
+    _guard_order_write(session, order, boarding_revision)
+    if order.status in (S.done, S.cancelled, S.expired):
+        raise herr(409, "Поездка уже завершена", "Сәфәр тамамланған")
     expected = order.pending_asked_at.isoformat() if pending and order.pending_asked_at else None
     if (pending and order.fare_consent is not None and not has_version) or (
         pending and has_version and body.asked_at != expected
@@ -1522,7 +1527,7 @@ def _waypoints(session, order_id, user, body, *, preview, boarding_revision=None
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if not preview:
-        _guard_route_write(session, order, boarding_revision)
+        _guard_order_write(session, order, boarding_revision)
     blocked = isv.can_change_destination(order)
     if blocked == "status":
         raise herr(409, "Сейчас маршрут поменять нельзя", "Хәҙер маршрутты үҙгәртеп булмай")
@@ -1922,10 +1927,10 @@ def set_payment_method(order_id: int, body: PaymentMethodIn,
     Водителю уходит уведомление. Без него смена была бы тихой подменой договорённости:
     он везёт, рассчитывая на наличные, а на высадке узнаёт про перевод.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
-    taxi_boarding_dispute.guard_order(order)
+    _guard_order_write(session, order, None, require_revision=False)
     if order.status in (S.done, S.cancelled, S.expired):
         raise herr(409, "Поездка уже завершена", "Сәфәр тамамланған")
 

@@ -560,7 +560,7 @@ await check('passenger sees the no-trip outcome without a payment instruction or
   const trip={id:91,role:'passenger',status:'onboard',boarding_revision:1,from_lat:54,from_lng:55};
   h.orders=async()=>[trip];await start(h);
   screen(h,'TrackingView').props.onClosed({...trip,status:'cancelled',boarding_revision:2,
-    cancel_by:'system',cancel_reason:'boarding_dispute_no_trip',cancel_fee_kop:0,contact_then_cancel:true});
+    cancel_by:'support',cancel_reason:'boarding_dispute_no_trip',cancel_fee_kop:0,contact_then_cancel:true});
   await settle(h);
   const tracking=screen(h,'TrackingView');
   const final=tracking.type(tracking.props);

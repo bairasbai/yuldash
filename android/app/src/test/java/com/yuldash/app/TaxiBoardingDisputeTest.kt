@@ -267,7 +267,7 @@ class TaxiBoardingDisputeTest {
     }
 
     @Test fun cancellationAfterDisputeShowsNoFeeOnlyForConfirmedZero() {
-        val cancelled = order("passenger").put("status", "cancelled").put("cancel_by", "system")
+        val cancelled = order("passenger").put("status", "cancelled").put("cancel_by", "support")
             .put("cancel_reason", "boarding_dispute_no_trip").put("cancel_fee_kop", 0).toInstantOrderDto()
         val current = mutableStateOf(cancelled)
         val language = mutableStateOf(AppLanguage.Ru)
@@ -279,6 +279,8 @@ class TaxiBoardingDisputeTest {
         compose.onNodeWithText("Поездка не состоялась. За отмену не начислено.").assertExists()
         compose.runOnIdle { language.value = AppLanguage.Ba }
         compose.onNodeWithText("Сәфәр булманы. Кире алған өсөн түләү иҫәпләнмәне.").assertExists()
+        compose.runOnIdle { current.value = cancelled.copy(cancelBy = "driver") }
+        compose.onNodeWithText("Сәфәр булманы.", substring = true).assertDoesNotExist()
         compose.runOnIdle { current.value = cancelled.copy(cancelFeeKop = 4400) }
         compose.onNodeWithText("Кире алған өсөн түләү иҫәпләнмәне.", substring = true).assertDoesNotExist()
         compose.onNodeWithText("44", substring = true).assertExists()
