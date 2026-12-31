@@ -25,6 +25,7 @@ const labels = {
     passengerInCar: "Пассажир в машине", seated: "Пассажир сел", arrived: "Водитель отметил прибытие",
     waitingFree: "Ожидание пока бесплатно", waiting: "Ожидание",
     read: "Проверить заказ", tripFare: "За поездку без ожидания", passengerPays: "Пассажир платит",
+    paymentMethod: "Рассчитаются",
   },
   ba: {
     open: "Ултырыу яңылыш билдәләнгән", pending: "Ултырыу буйынса бәхәс асылды · №45", expand: "Панелде йәйеү",
@@ -33,6 +34,7 @@ const labels = {
     passengerInCar: "Пассажир машинала", seated: "Пассажир ултырҙы", arrived: "Йөрөтөүсе килеп етеүен билдәләне",
     waitingFree: "Көтөү әлегә бушлай", waiting: "Көтөү",
     read: "Заказды тикшерергә", tripFare: "Сәфәр өсөн (көтөүһеҙ)", passengerPays: "Пассажир түләй",
+    paymentMethod: "Иҫәпләшәләр",
   },
 };
 const profileReads = {
@@ -119,7 +121,11 @@ async function run(browser, origin, role, lang, theme) {
     await grip.press("Enter");
     const report = page.getByRole("button", { name: copy.open, exact: true });
     const passengerInCar = page.getByText(copy.passengerInCar, { exact: true });
-    if (driver) await passengerInCar.waitFor();
+    const paymentMethod = page.getByText(copy.paymentMethod, { exact: true });
+    if (driver) {
+      await passengerInCar.waitFor();
+      await paymentMethod.waitFor();
+    }
     const payment = page.getByRole("button", { name: copy.payment });
     const paymentPicker = page.getByText(copy.paymentPicker, { exact: true });
     if (!driver) {
@@ -132,6 +138,7 @@ async function run(browser, origin, role, lang, theme) {
       await read.waitFor();
       assert.equal(await passengerInCar.count(), 0);
       assert.equal(await page.getByText(copy.passengerPays, { exact: true }).count(), 0);
+      assert.equal(await paymentMethod.count(), 0);
       allowRead = true;
       await read.click();
     }
@@ -143,6 +150,7 @@ async function run(browser, origin, role, lang, theme) {
     if (driver) {
       assert.equal(await passengerInCar.count(), 0);
       assert.equal(await page.getByText(copy.passengerPays, { exact: true }).count(), 0);
+      assert.equal(await paymentMethod.count(), 0);
       assert.equal(await page.locator(".tdn-pay").getByText(copy.tripFare, { exact: true }).count(), 1);
       assert.equal(await page.getByRole("button", { name: copy.finish, exact: true }).isDisabled(), true);
     }
@@ -197,6 +205,7 @@ async function run(browser, origin, role, lang, theme) {
       order = { ...order, status: "onboard", boarding_revision: 3, boarding_reviewed: true };
       await page.reload();
       await passengerInCar.waitFor();
+      await paymentMethod.waitFor();
       const wait = page.locator(".tdn-pay").filter({ has: page.getByText(copy.waiting, { exact: true }) });
       await wait.getByText("63 ₽", { exact: true }).scrollIntoViewIfNeeded();
       const fare = page.locator(".tdn-pay").filter({ has: page.getByText(copy.tripFare, { exact: true }) });

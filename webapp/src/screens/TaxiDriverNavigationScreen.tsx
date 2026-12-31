@@ -91,7 +91,7 @@ export default function TaxiDriverOnboardNavigator({
       )}
       body={
         <>
-          {tripControls}
+          {boardingConfirmed && tripControls}
           {/* DriverNavigatorPassengerCard */}
           <div className="tdn-who">
             <div className="tdn-who__row">

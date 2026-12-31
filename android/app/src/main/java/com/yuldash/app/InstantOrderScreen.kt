@@ -702,6 +702,7 @@ internal fun TaxiPromoPayRow(
     forDriver: Boolean,
     modifier: Modifier = Modifier,
     waitingShownSeparately: Boolean = false,
+    showPayoutDetail: Boolean = true,
 ) {
     if (!order.hasPromoDiscount) return
     val savedText = formatTaxiKop(order.promoDiscountKop)
@@ -731,7 +732,10 @@ internal fun TaxiPromoPayRow(
                 )
             }
             Text(
-                if (forDriver) appText(
+                if (!showPayoutDetail || order.boardingDisputeId != null) appText(
+                    "Скидка по промокоду −$savedText",
+                    "Промокод буйынса ташлама −$savedText",
+                ) else if (forDriver) appText(
                     "Промокод −$savedText оплачивает Юлдаш: разницу берём из своей комиссии, не хватит — доплатим тебе в кошелёк. Ты получаешь столько же, как без промокода.",
                     "Промокод −$savedText хаҡын Юлдаш түләй: айырманы үҙ комиссиябыҙҙан алабыҙ, етмәһә — кеҫәңә өҫтәйбеҙ. Һин промокодһыҙҙағы кеүек үк алаһың.",
                 ) else appText(

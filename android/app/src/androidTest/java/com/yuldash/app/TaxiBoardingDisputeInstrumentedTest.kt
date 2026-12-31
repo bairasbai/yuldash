@@ -131,6 +131,7 @@ class TaxiBoardingDisputeInstrumentedTest {
         val title = if (ru) "Разбор посадки открыт · №45" else "Ултырыу буйынса бәхәс асылды · №45"
         val baseFare = if (ru) "За поездку без ожидания" else "Сәфәр өсөн (көтөүһеҙ)"
         val recordedWaiting = if (ru) "Ожидание · 63 ₽" else "Көтөү · 63 ₽"
+        val payout = if (ru) "водитель получит своё полностью" else "йөрөтөүсе үҙенекен тулыһынса ала"
         captureIfRequested(role, ru, dark)
         assertReadable(title)
         assertReadable(
@@ -155,6 +156,13 @@ class TaxiBoardingDisputeInstrumentedTest {
             compose.onNodeWithText(pending.fromText, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText(if (ru) "Поездка закончилась" else "Сәфәр тамамланды").assertDoesNotExist()
             compose.onNodeWithText(if (ru) "Изменить адрес" else "Адресты үҙгәртеү").assertDoesNotExist()
+            val saved = if (ru) "Скидка по промокоду −50 ₽" else "Промокод буйынса ташлама −50 ₽"
+            compose.onNodeWithText("$baseFare: 250 ₽").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(saved).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(payout, substring = true).assertDoesNotExist()
+            compose.runOnIdle { shown.value = shown.value.copy(waitingFeeKop = 0) }
+            compose.onNodeWithText("$baseFare: 250 ₽").assertExists()
+            compose.onNodeWithText(payout, substring = true).assertDoesNotExist()
         }
         compose.onNodeWithText(if (ru) "Отменить заказ" else "Заказды кире алыу").assertDoesNotExist()
 
@@ -174,6 +182,7 @@ class TaxiBoardingDisputeInstrumentedTest {
             compose.onNodeWithText(if (ru) "Водитель отметил прибытие" else "Йөрөтөүсе килеп етеүен билдәләне")
                 .assertIsDisplayed()
             compose.onNodeWithText(recordedWaiting).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(payout, substring = true).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText(if (ru) "Ожидание пока бесплатно" else "Көтөү әлегә бушлай")
                 .assertDoesNotExist()
             compose.runOnIdle { shown.value = shown.value.copy(waitingFeeKop = 0) }

@@ -970,7 +970,10 @@ private fun TripLabeledAction(
 @Composable
 private fun TripPriceRow(order: InstantOrderDto, enabled: Boolean, onOpenPayments: () -> Unit = {}) {
     if (order.hasPromoDiscount) {
-        TaxiPromoPayRow(order = order, forDriver = false, waitingShownSeparately = !enabled || order.waitingFeeKop > 0)
+        TaxiPromoPayRow(
+            order = order, forDriver = false, waitingShownSeparately = !enabled || order.waitingFeeKop > 0,
+            showPayoutDetail = enabled,
+        )
         return
     }
     Surface(
