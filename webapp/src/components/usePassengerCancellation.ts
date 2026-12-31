@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { getSessionGeneration } from "../api/client";
 import { cancelPassengerOrder, fetchInstantOrder, type InstantOrder } from "../api/instant";
 import { cancelFeeDetails } from "../utils/taxiCancellation";
+import { serverMs } from "../utils/serverTime";
+import { preorderTimedOut } from "../utils/taxiPreorder";
 
 type Props = {
   order: InstantOrder;
@@ -61,6 +63,12 @@ export function usePassengerCancellation({
     if (!shown || active.current !== shown || request.current || !enabled ||
         generation !== getSessionGeneration() || shown.id !== order.id ||
         shown.boardingRevision !== (order.boarding_revision ?? 0)) return;
+    const searching = ["created", "searching", "offered"].includes(order.status);
+    if (!needsReadback.current && searching && serverMs(order.scheduled_pickup_deadline) <= Date.now()) {
+      display(null);
+      onRefresh();
+      return;
+    }
     const pending = new AbortController();
     request.current = pending;
     const current = () => request.current === pending && generation === getSessionGeneration();
@@ -72,13 +80,14 @@ export function usePassengerCancellation({
           const stopped = await cancelPassengerOrder(shown.id, reason ?? "", shown.feeKop, generation, pending.signal,
             shown.boardingRevision);
           if (!current()) return;
-          if (stopped.id !== shown.id || stopped.role !== "passenger" || stopped.status !== "cancelled" ||
+          const timedOut = preorderTimedOut(stopped);
+          if (stopped.id !== shown.id || stopped.role !== "passenger" || (stopped.status !== "cancelled" && !timedOut) ||
               (stopped.boarding_revision ?? 0) < shown.boardingRevision) {
             throw new Error("cancellation not confirmed");
           }
           needsReadback.current = false;
           display(null);
-          if (stopped.cancel_fee_kop > 0 || stopped.no_show) onClosed(stopped);
+          if (timedOut || stopped.cancel_fee_kop > 0 || stopped.no_show) onClosed(stopped);
           else onCancelled();
           return;
         } catch {
@@ -94,7 +103,7 @@ export function usePassengerCancellation({
       if (fresh.id !== shown.id || fresh.role !== "passenger" ||
           (fresh.boarding_revision ?? 0) < shown.boardingRevision) throw new Error("wrong order");
       needsReadback.current = false;
-      if (fresh.status === "cancelled" || fresh.status === "done") {
+      if (fresh.status === "cancelled" || fresh.status === "done" || preorderTimedOut(fresh)) {
         display(null);
         onClosed(fresh);
       } else if (active.current !== shown || fresh.boarding_dispute_id || (fresh.boarding_revision ?? 0) !== shown.boardingRevision) {

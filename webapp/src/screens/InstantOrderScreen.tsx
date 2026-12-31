@@ -1626,10 +1626,10 @@ export function TrackingView({
    * Платная отмена объясняется прямо тут — счёт постфактум люди не прощают.
    */
   const cancellation = usePassengerCancellation({
-    order, generation, enabled: order.role === "passenger" && !boarding.blocked && !checkingDeadline && (searching || enRoute),
+    order, generation, enabled: order.role === "passenger" && !boarding.blocked && (searching || enRoute),
     appText, onClosed, onCancelled, onRefresh,
   });
-  const cancelSheet = cancellation.sheet && <CancelSheet {...cancellation.sheet} />;
+  const cancelSheet = !checkingDeadline && cancellation.sheet && <CancelSheet {...cancellation.sheet} />;
 
   // --- Поиск машины ---
   if (searching) {
