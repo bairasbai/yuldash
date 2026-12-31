@@ -1927,7 +1927,13 @@ function DriverTrip({
         onSafety={onSafety}
         onOpenExternalNavigator={() => openNavigator(order.to_lat, order.to_lng)}
         onFinish={() => onAdvance("done")}
-        tripControls={<>{boardingCard}<TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} /></>}
+        boardingStatus={order.boarding_dispute_id ? boardingCard : null}
+        tripControls={
+          <>
+            {!order.boarding_dispute_id && boardingCard}
+            <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} />
+          </>
+        }
       />
     );
   }

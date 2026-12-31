@@ -26,6 +26,7 @@ export default function TaxiDriverOnboardNavigator({
   onSafety,
   onOpenExternalNavigator,
   onFinish,
+  boardingStatus,
   tripControls,
 }: {
   order: InstantOrder;
@@ -38,6 +39,7 @@ export default function TaxiDriverOnboardNavigator({
   onSafety: () => void;
   onOpenExternalNavigator: () => void;
   onFinish: () => void;
+  boardingStatus?: ReactNode;
   /** Смена адреса, способ расчёта, «Стоим» — первым в прокрутке, чтобы срочное не терялось. */
   tripControls?: ReactNode;
 }) {
@@ -79,12 +81,12 @@ export default function TaxiDriverOnboardNavigator({
           </button>
         </>
       }
-      header={
+      header={boardingStatus ?? (
         <div className="tdn-head">
           <h1>{eta > 0 ? appText(`В пути · ${eta} мин`, `Юлда · ${eta} мин`) : appText("В пути", "Юлда")}</h1>
           <p>{arrival ? appText(`Приедем около ${arrival}`, `${arrival} тирәһендә барып етәбеҙ`) : appText("Следим за маршрутом", "Юлды күҙәтәбеҙ")}</p>
         </div>
-      }
+      )}
       body={
         <>
           {tripControls}

@@ -169,6 +169,12 @@ for (const [lang, finishName] of [["ru", "Завершить поездку"], [
     check(pending.props["aria-label"] === finishName,
       "кнопка сохраняет доступное имя при ожидании: " + lang);
 
+    const boardingStatus = { type: "div", props: { role: "status" } };
+    view.props = { ...props, boardingStatus, finishBlocked: true };
+    const disputed = view.render().props;
+    check(disputed.header === boardingStatus && !all(disputed.body).includes(boardingStatus) && disputed.footer.props.disabled,
+      "разбор посадки заменяет шапку без дублирования и блокирует завершение: " + lang);
+
     const actionError = "Учебный ответ об ошибке";
     view.props = { ...props, actionError };
     const failed = view.render().props;

@@ -1842,7 +1842,7 @@ export function TrackingView({
             </TaxiSheetOverlayButton>
           </>
         }
-        header={
+        header={order.boarding_dispute_id ? boarding.card : (
           <div className="taxi-trip-head">
             <h1 className="taxi-trip-head__title">{phaseTitle}</h1>
             <p className="taxi-trip-head__sub">
@@ -1853,7 +1853,7 @@ export function TrackingView({
             {/* Рельса прогресса — как TaxiTripProgress в шапке поездки Android. */}
             <TaxiTripProgress status={order.status} />
           </div>
-        }
+        )}
         body={
           <>
       {/* Карточка водителя */}
@@ -1932,6 +1932,7 @@ export function TrackingView({
           </div>
         )}
       </div>
+      {!order.boarding_dispute_id && boarding.card}
 
           </>
         }
@@ -1946,7 +1947,6 @@ export function TrackingView({
       {/* Всё, что человек может сделать в пути: «уже выхожу», новый адрес, остановки,
           способ расчёта, помощь на трассе. Что именно показать — решает сам блок
           по статусу заказа. */}
-      {boarding.card}
       <TaxiTripActions order={order} onChanged={onRefresh} boardingBlocked={boarding.blocked} />
 
       {enRoute && !boarding.blocked && (

@@ -547,6 +547,15 @@ await check('driver rejects an older GET even when it was requested after restor
   assert.deepEqual(trip().order,restored);
 });
 
+await check('passenger cold restore places an open boarding dispute only in the sheet header',async h=>{
+  const trip={id:91,role:'passenger',status:'onboard',boarding_revision:1,boarding_dispute_id:45,from_lat:54,from_lng:55};
+  h.orders=async()=>[trip];await start(h);
+  const tracking=screen(h,'TrackingView');
+  const sheet=nodes(tracking.type(tracking.props)).find(node=>node.props?.header);
+  assert.equal(sheet.props.header.props.disputeId,45);
+  assert.equal([...nodes(sheet.props.body),...nodes(sheet.props.extra)].some(node=>node.props?.disputeId===45),false);
+});
+
 await check('passenger sees the no-trip outcome without a payment instruction or receipt',async h=>{
   const trip={id:91,role:'passenger',status:'onboard',boarding_revision:1,from_lat:54,from_lng:55};
   h.orders=async()=>[trip];await start(h);

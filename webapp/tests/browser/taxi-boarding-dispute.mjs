@@ -131,10 +131,14 @@ async function run(browser, origin, role, lang, theme) {
     await page.getByRole("button", { name: copy.sos, exact: true }).click({ trial: true });
     assert.deepEqual(writes, [["/instant/orders/91/boarding-dispute", { expected_boarding_revision: 0 }]]);
     assert.ok(verified);
-    await page.screenshot({ path: resolve(evidence, `${role}-${lang}-${theme}.png`), animations: "disabled" });
     await page.reload();
-    await grip.press("Enter");
-    await pending.getByText(copy.pending, { exact: true }).waitFor();
+    const restoredTitle = page.locator(".taxi-sheet__header").getByText(copy.pending, { exact: true });
+    await restoredTitle.waitFor();
+    assert.equal(await page.locator(".taxi-sheet-scaffold").getAttribute("data-stop"), "half");
+    assert.equal(await page.getByText(copy.pending, { exact: true }).count(), 1);
+    const bounds = await restoredTitle.boundingBox();
+    assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height);
+    await page.screenshot({ path: resolve(evidence, `${role}-${lang}-${theme}.png`), animations: "disabled" });
     assert.equal(writes.length, 1);
     console.log(`PASS ${role} ${lang} ${theme}: #45, один POST, потерянный ответ, повторное открытие экрана, SOS доступен`);
   } finally {
