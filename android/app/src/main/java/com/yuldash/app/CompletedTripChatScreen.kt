@@ -61,24 +61,42 @@ internal fun TripReceiptAndChatDestination(
 }
 
 @Composable
-internal fun InboxTripHistory(
+internal fun InboxTripTerminalCleanup(
     bookingId: Int,
     session: Long,
     terminal: SnapshotTerminal,
-    isCurrent: () -> Boolean,
     onBack: () -> Unit,
-    onOpenTrip: () -> Unit,
 ) {
-    val cancelled = terminal.status == "cancelled"
     val hint = ActiveTripTerminalHint(bookingId, terminal.status, terminal.role, terminal.inTransit)
     val cancellation = rememberCancelledInTransitState(bookingId, hint, session)
-    val leave = { if (isCurrent()) onBack() }
-    // This destination never mounts the live passport; use the shared durable removal and retry.
+    // The fresh terminal ROLE is sufficient for cleanup, even when history isn't authorized.
     ActiveTripTerminalCleanup(bookingId, terminal.status, session, terminal.role, cancellation,
-        onPassDropped = {}, onFinish = leave, keepCancelledScreen = true)
+        onPassDropped = {}, onFinish = onBack, keepCancelledScreen = true)
+}
+
+internal fun SnapshotTerminal.isPassengerRoadsideCancellation(): Boolean =
+    status == "cancelled" && role == "passenger" && inTransit
+
+@Composable
+internal fun InboxTripDetailsButton(onClick: () -> Unit) {
+    AppButton(appText("Детали поездки", "Сәфәр тураһында"), onClick = onClick, style = AppButtonStyle.Secondary)
+}
+
+@Composable
+internal fun InboxTripHistory(
+    bookingId: Int,
+    terminal: SnapshotTerminal,
+    isCurrent: () -> Boolean,
+    onBack: () -> Unit,
+    onEmergencyHelp: (() -> Unit)?,
+    onOpenTrip: () -> Unit,
+) {
+    val passengerRoadside = terminal.isPassengerRoadsideCancellation()
     CompletedTripChatScreen(
-        bookingId, leave, isDestinationCurrent = isCurrent, historyOnly = cancelled,
-        onOpenTrip = onOpenTrip.takeIf { !cancelled || cancellation.keepsScreen(terminal.role) },
+        bookingId, { if (isCurrent()) onBack() }, isDestinationCurrent = isCurrent,
+        historyOnly = terminal.status == "cancelled",
+        onOpenTrip = onOpenTrip.takeIf { terminal.status == "done" || passengerRoadside },
+        onEmergencyHelp = onEmergencyHelp.takeIf { passengerRoadside },
     )
 }
 
@@ -89,6 +107,7 @@ private fun CompletedTripChatScreen(
     isDestinationCurrent: () -> Boolean,
     historyOnly: Boolean = false,
     onOpenTrip: (() -> Unit)? = null,
+    onEmergencyHelp: (() -> Unit)? = null,
 ) {
     val generation by ApiClient.sessionChanges.collectAsState()
     val owner = remember(bookingId) { generation }
@@ -98,14 +117,14 @@ private fun CompletedTripChatScreen(
         return
     }
     key(bookingId, owner, historyOnly) {
-        CompletedTripChatContent(bookingId, owner, onBack, isDestinationCurrent, historyOnly, onOpenTrip)
+        CompletedTripChatContent(bookingId, owner, onBack, isDestinationCurrent, historyOnly, onOpenTrip, onEmergencyHelp)
     }
 }
 
 @Composable
 private fun CompletedTripChatContent(
     bookingId: Int, generation: Long, onBack: () -> Unit, isDestinationCurrent: () -> Boolean,
-    historyOnly: Boolean, onOpenTrip: (() -> Unit)?,
+    historyOnly: Boolean, onOpenTrip: (() -> Unit)?, onEmergencyHelp: (() -> Unit)?,
 ) {
     val destinationCurrent by rememberUpdatedState(isDestinationCurrent)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -304,12 +323,16 @@ private fun CompletedTripChatContent(
     val openTrip: (() -> Unit)? = onOpenTrip?.takeUnless { feedback == ArchivedChatFeedback.AccessDenied }?.let { action ->
         { if (current() && feedback != ArchivedChatFeedback.AccessDenied) action() }
     }
+    val emergencyHelp: (() -> Unit)? = onEmergencyHelp?.takeIf { feedback == ArchivedChatFeedback.AccessDenied }?.let { action ->
+        { if (current()) action() }
+    }
     TripAuthorityContent(::current) {
         CompletedChatLayout(
             listState, visible, self, onBack, canSend, starting, feedback, draft, sending,
             olderCursor != null, loadingOlder, onDraftChange = {
                 if (it.codePointCount(0, it.length) <= 4_000) draft = it
-            }, onSend = ::send, onLoadOlder = ::loadOlder, onRetry = { loadRequest++ }, onOpenTrip = openTrip,
+            }, onSend = ::send, onLoadOlder = ::loadOlder, onRetry = { loadRequest++ },
+            onOpenTrip = openTrip, onEmergencyHelp = emergencyHelp,
         )
     }
 }
@@ -332,6 +355,7 @@ private fun CompletedChatLayout(
     onLoadOlder: () -> Unit,
     onRetry: () -> Unit,
     onOpenTrip: (() -> Unit)?,
+    onEmergencyHelp: (() -> Unit)?,
 ) {
     ChatLayout(
         listState = listState, messages = visible, myId = self,
@@ -354,8 +378,9 @@ private fun CompletedChatLayout(
                 } else if (!starting && feedback == null) {
                     Text(appText("Переписка доступна для чтения.", "Яҙышыуҙы уҡырға мөмкин."), style = CanonCaption, color = CanonMuted)
                 }
-                if (onOpenTrip != null) {
-                    AppButton(appText("Детали поездки", "Сәфәр тураһында"), onClick = onOpenTrip, style = AppButtonStyle.Secondary)
+                if (onOpenTrip != null) InboxTripDetailsButton(onOpenTrip)
+                if (onEmergencyHelp != null) {
+                    AppButton(appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"), onClick = onEmergencyHelp, style = AppButtonStyle.Danger)
                 }
             }
         },

@@ -73,21 +73,21 @@ internal class YuldashViewModel(private val saved: SavedStateHandle) : ViewModel
     val hasHandledBookingIntent: Boolean get() = (saved.get<Long>(KEY_PENDING_REVISION) ?: 0L) > 0L
     val privateNavigationRevisions = saved.getStateFlow(KEY_PENDING_REVISION, 0L)
     val privateNavigationRevision: Long get() = privateNavigationRevisions.value
-    private var inboxTripChatOrigin by mutableStateOf(saved.get<LongArray>(KEY_INBOX_TRIP_CHAT))
+    private val inboxTripChatOrigin = mutableStateOf(saved.get<LongArray>(KEY_INBOX_TRIP_CHAT))
 
     fun markInboxTripChat(bookingId: Int) {
         val origin = longArrayOf(bookingId.toLong(), privateNavigationRevision)
         saved[KEY_INBOX_TRIP_CHAT] = origin
-        inboxTripChatOrigin = origin
+        inboxTripChatOrigin.value = origin
     }
 
     fun isInboxTripChat(bookingId: Int?, revision: Long): Boolean =
         bookingId != null && bookingId > 0 && bookingId == activeBookingId.value &&
             revision == privateNavigationRevision &&
-            inboxTripChatOrigin?.getOrNull(0) == bookingId.toLong() && inboxTripChatOrigin?.getOrNull(1) == revision
+            inboxTripChatOrigin.value?.getOrNull(0) == bookingId.toLong() && inboxTripChatOrigin.value?.getOrNull(1) == revision
 
     fun forgetInboxTripChat() {
-        inboxTripChatOrigin = null
+        inboxTripChatOrigin.value = null
         saved.remove<LongArray>(KEY_INBOX_TRIP_CHAT)
     }
 

@@ -24,6 +24,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -57,7 +58,7 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
         }
     }
 
-    private fun mount(vm: YuldashViewModel) {
+    private fun mount(vm: YuldashViewModel, emergencyHelp: (() -> Unit)? = null) {
         compose.mainClock.autoAdvance = true
         val session = ApiClient.queueSessionGeneration()
         mounted.value = true
@@ -67,6 +68,7 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
                     vm, session, emptyList(), null, vm.screen.value.tripChatView(),
                     onBack = { vm.screen.value = Screen.Home }, onTripEnd = {}, onSos = {}, onSupport = {},
                     onTrustedContacts = {}, onTripStopped = {}, onOpenReceipt = {}, currentReceiptBookingId = { 0 },
+                    onUnverifiedSos = emergencyHelp,
                 )
             }
         }
@@ -171,5 +173,46 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
         compose.onNodeWithText("Чат поездки").assertDoesNotExist()
         assertEquals(0, historyReads())
         assertFalse(requests.any { it.path?.contains("/completed-contact") == true })
+    }
+
+    @Test fun terminalRoleRetiresThePassportAndKeepsRoadsideHelpDuringDetailsFailure() = runBlocking {
+        warm()
+        ApiClient.testTimeoutMs = 5_000
+        handler = { request -> when (request.path) {
+            "/bookings/11/role" -> MockResponse().setBody(roleJson(status = "cancelled").put("cancelled_in_transit", true).toString())
+            "/bookings/11/details" -> MockResponse().setResponseCode(500).setBody("{}")
+            else -> defaultResponse(request)
+        } }
+        val vm = inbox()
+        mount(vm)
+        awaitText("Детали поездки")
+        assertNull(TripPassStore.load(context, 11))
+        assertNull(OfflineTripSnapshots.load(owner(), 11))
+        assertEquals(0, historyReads())
+        compose.onNodeWithText("Детали поездки").performClick()
+        awaitText("Поездку отменили в пути")
+        assertEquals(Screen.ActiveTrip, vm.screen.value)
+    }
+
+    @Test fun archive403OffersUnverifiedEmergencyHelpWithoutOpeningPrivateDetails() {
+        ApiClient.testTimeoutMs = 5_000
+        handler = { request -> when (request.path?.substringBefore('?')) {
+            "/bookings/11/role" -> MockResponse().setBody(roleJson(status = "cancelled").put("cancelled_in_transit", true).toString())
+            "/bookings/11/details" -> MockResponse().setBody(detailsJson(status = "cancelled").put("cancelled_in_transit", true).toString())
+            "/bookings/11/message-page" -> MockResponse().setResponseCode(403).setBody("{}")
+            else -> defaultResponse(request)
+        } }
+        val emergencyOpens = AtomicInteger()
+        val vm = inbox()
+        mount(vm, emergencyHelp = { emergencyOpens.incrementAndGet() })
+        awaitText("SOS — нужна помощь")
+        compose.onNodeWithText("Чат поездки").assertIsDisplayed()
+        compose.onNodeWithText("Детали поездки").assertDoesNotExist()
+        compose.onNodeWithText(messageText).assertDoesNotExist()
+        compose.onNodeWithText("Отправить").assertDoesNotExist()
+        compose.onNodeWithText("SOS — нужна помощь").performClick()
+        assertEquals(1, emergencyOpens.get())
+        assertEquals(Screen.TripChat, vm.screen.value)
+        assertTrue(historyReads() > 0)
     }
 }

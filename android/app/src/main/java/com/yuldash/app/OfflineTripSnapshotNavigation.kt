@@ -77,6 +77,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
     val initialTerminalContext = remember(owner, booking, session) { ride to revision }
     var confirmedTerminalContext by remember(owner, booking, session, ride, revision) { mutableStateOf(false) }
     var inboxTerminal by remember(owner, booking, session, ride, revision) { mutableStateOf<SnapshotTerminal?>(null) }
+    var inboxCleanupTerminal by remember(owner, booking, session, ride, revision) { mutableStateOf<SnapshotTerminal?>(null) }
     val scope = rememberCoroutineScope()
     val navigation = remember(owner, booking, session, revision) { TripNavigationReadGate() }
     var retry by remember(owner, booking, revision) { mutableIntStateOf(0) }
@@ -108,6 +109,11 @@ internal suspend fun restoreBookingSnapshotNavigation(
         state?.role?.takeIf { it.isNotBlank() }?.let { recoveryRole = it }
         val error = read.live.exceptionOrNull()
         if (state?.status in setOf("done", "cancelled")) confirmedTerminalContext = true
+        if (fromInbox && state != null) {
+            inboxCleanupTerminal = OfflineTripSnapshots.terminal(id)?.takeIf {
+                it.owner == owner && it.role == state.role && it.status == state.status
+            }
+        }
         if (state != null && state.status == "pending") {
             vm.applyBookingLink(id, state.role, state.status, false); loading = false; return@LaunchedEffect
         }
@@ -119,10 +125,13 @@ internal suspend fun restoreBookingSnapshotNavigation(
             details.getOrNull()?.role?.takeIf { it.isNotBlank() }?.let { recoveryRole = it }
             failure = details.exceptionOrNull() ?: error
             if (details.getOrNull()?.status in setOf("done", "cancelled")) confirmedTerminalContext = true
-            if (fromInbox) inboxTerminal = details.getOrNull()?.let { details ->
-                OfflineTripSnapshots.terminal(id)?.takeIf {
-                    it.owner == owner && it.role == details.role && it.status == details.status
+            if (fromInbox) {
+                inboxTerminal = details.getOrNull()?.let { details ->
+                    OfflineTripSnapshots.terminal(id)?.takeIf {
+                        it.owner == owner && it.role == details.role && it.status == details.status
+                    }
                 }
+                inboxTerminal?.let { inboxCleanupTerminal = it }
             }
         } else failure = error
         if (read.live.isSuccess) vm.offlineTripSnapshot.value = null
@@ -151,6 +160,10 @@ internal suspend fun restoreBookingSnapshotNavigation(
         return
     }
     val observedTerminal = booking?.let(OfflineTripSnapshots::terminal)
+    val cleanupTerminal = inboxCleanupTerminal
+    if (fromInbox && booking != null && cleanupTerminal != null && currentLive()) {
+        InboxTripTerminalCleanup(booking, session, cleanupTerminal) { if (currentLive()) onBack() }
+    }
     val terminal = observedTerminal?.takeIf {
         if (fromInbox) !loading && inboxTerminal == it
         else confirmedTerminalContext || initialTerminalContext == (ride to revision)
@@ -170,10 +183,20 @@ internal suspend fun restoreBookingSnapshotNavigation(
             retry++
         }
     }
+    fun canOpenInboxRoadsideHelp(): Boolean {
+        val error = failure
+        return fromInbox && !loading && cleanupTerminal?.isPassengerRoadsideCancellation() == true &&
+            (error is java.io.IOException || error is ApiException && error.status in 500..599) &&
+            booking != null && OfflineTripSnapshots.terminal(booking) == cleanupTerminal &&
+            currentLive() && vm.screen.value == Screen.TripChat && vm.isInboxTripChat(booking, revision)
+    }
     if (!live && terminal == null) {
         ActiveTripUnverifiedScreen(loading, failure ?: IllegalStateException("Fresh trip authority unavailable"),
             onRetry = ::retryUnverifiedTrip, onBack = { if (currentLive()) onBack() },
             onUnverifiedSos = onUnverifiedSos?.let { action -> { if (currentLive()) action() } },
+            passengerStatus = if (canOpenInboxRoadsideHelp()) { {
+                InboxTripDetailsButton { if (canOpenInboxRoadsideHelp()) vm.showTripChat(false) }
+            } } else null,
             cancellationRecovery = {
                 booking?.let { id ->
                     ActiveTripCancellationRecovery(session, id, { recoveryRole }, ::currentLive, cancellationWork) {
@@ -198,7 +221,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
         fun currentInbox() = canDraw() && vm.screen.value == Screen.TripChat &&
             vm.isInboxTripChat(booking, revision) && navigation.isOpen
         TripAuthorityContent(::currentInbox) {
-            InboxTripHistory(booking, session, capturedTerminal, ::currentInbox, onBack) {
+            InboxTripHistory(booking, capturedTerminal, ::currentInbox, onBack, onUnverifiedSos) {
                 if (currentInbox()) vm.showTripChat(false)
             }
         }
