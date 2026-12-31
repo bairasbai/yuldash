@@ -220,7 +220,7 @@ export default function InstantOrderScreen() {
     }
   }, [order]);
 
-  // ---------------- boot: гео → доступность → восстановление активного ----------------
+  // ---------------- boot: восстановление активного заказа, затем форма нового ----------------
   const bootController = useRef<AbortController | null>(null);
   const boot = useCallback(() => {
     if (getSessionGeneration() !== ownerGeneration) return;
@@ -230,7 +230,7 @@ export default function InstantOrderScreen() {
     const current = () => !controller.signal.aborted && getSessionGeneration() === ownerGeneration;
     setView("boot");
     const bootRevision = loadTaxiRoute(ownerGeneration)?.revision ?? null;
-    const proceed = (pt: GeoPoint | null) => {
+    const seedPickupPoint = (pt: GeoPoint | null) => {
       if (!current()) return;
       if (pt && !manualPickup.current) {
         const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
@@ -246,7 +246,10 @@ export default function InstantOrderScreen() {
           })
           .catch(() => {});
       }
-      // Сначала — есть ли уже живой заказ (восстановление экрана).
+    };
+
+    const restoreTrip = (locatePickup: boolean) => {
+      if (!current()) return;
       taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
         .then(async (list) => {
           if (!current()) return;
@@ -279,7 +282,20 @@ export default function InstantOrderScreen() {
             }
             setTo(saved.to);
           }
-          checkAvailability(saved?.from ?? pt);
+          const openNewOrder = (pt: GeoPoint | null) => {
+            if (!current()) return;
+            seedPickupPoint(pt);
+            checkAvailability(saved?.from ?? pt);
+          };
+          if (locatePickup && !saved?.from && navigator.geolocation) {
+            navigator.geolocation.getCurrentPosition(
+              p => openNewOrder({ lat: p.coords.latitude, lng: p.coords.longitude }),
+              () => openNewOrder(null),
+              { timeout: 8000, maximumAge: 60000 },
+            );
+          } else {
+            openNewOrder(null);
+          }
         })
         // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
         .catch(() => { if (current()) setView("error"); });
@@ -313,21 +329,13 @@ export default function InstantOrderScreen() {
           discardTaxiRoute(ownerGeneration, bootRevision);
           setOrder(restored);
           setView("tracking");
-        } else proceed(null);
+        } else restoreTrip(false);
       }).catch(() => {
         if (current()) setView("error");
       });
       return;
     }
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (p) => proceed({ lat: p.coords.latitude, lng: p.coords.longitude }),
-        () => proceed(null),
-        { timeout: 8000, maximumAge: 60000 }
-      );
-    } else {
-      proceed(null);
-    }
+    restoreTrip(true);
   }, [appText, ownerGeneration, scheduledOrderId]);
 
   useEffect(() => {
