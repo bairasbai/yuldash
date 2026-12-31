@@ -1547,7 +1547,7 @@ export function TrackingView({
   const [altBusy, setAltBusy] = useState(false);
 
   const s = order.status;
-  const hasRecordedWait = !boarding.blocked && s === "onboard" && order.waiting_fee_kop > 0;
+  const hasRecordedWait = !boarding.blocked && (s === "arriving" || s === "onboard") && order.waiting_fee_kop > 0;
   const discountedRideOnly = order.promo_discount_kop > 0
     && Number.isSafeInteger(order.passenger_price_kop);
   const searching = s === "searching" || s === "offered" || s === "created";
@@ -1845,11 +1845,13 @@ export function TrackingView({
         header={order.boarding_dispute_id ? boarding.card : (
           <div className="taxi-trip-head">
             <h1 className="taxi-trip-head__title">{phaseTitle}</h1>
-            <p className="taxi-trip-head__sub">
-              {pickup ? pickup.note || appText("Можно выходить", "Сығырға була") : enRoute
-                ? appText(`≈ ${Math.round(order.eta_min)} мин до подачи`, `≈ ${Math.round(order.eta_min)} мин килеүгә`)
-                : appText("Хорошей дороги 🌿", "Юлың уң булһын 🌿")}
-            </p>
+            {!(pickup?.note && hasRecordedWait) && (
+              <p className="taxi-trip-head__sub">
+                {pickup ? pickup.note || appText("Можно выходить", "Сығырға була") : enRoute
+                  ? appText(`≈ ${Math.round(order.eta_min)} мин до подачи`, `≈ ${Math.round(order.eta_min)} мин килеүгә`)
+                  : appText("Хорошей дороги 🌿", "Юлың уң булһын 🌿")}
+              </p>
+            )}
             {/* Рельса прогресса — как TaxiTripProgress в шапке поездки Android. */}
             <TaxiTripProgress status={order.status} />
           </div>

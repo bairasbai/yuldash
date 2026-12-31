@@ -96,7 +96,7 @@ export default function TaxiDriverOnboardNavigator({
               <span className="tdn-who__avatar" aria-hidden>{initial}</span>
               <span className="tdn-who__text">
                 <strong>{name}</strong>
-                <small>{appText("Пассажир в машине", "Пассажир машинала")}</small>
+                {!order.boarding_dispute_id && <small>{appText("Пассажир в машине", "Пассажир машинала")}</small>}
               </span>
             </div>
             <div className="tdn-who__actions">

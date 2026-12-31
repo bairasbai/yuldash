@@ -39,11 +39,23 @@ internal fun taxiArrivalTitle(order: InstantOrderDto): String =
     if (order.awaitingPickupCheck) appText("Водитель отметил прибытие", "Йөрөтөүсе килеп етеүен билдәләне")
     else appText("Машина на месте", "Машина урынында")
 
+@Composable
+internal fun InstantRecordedWaiting(order: InstantOrderDto) {
+    if (order.waitingFeeKop <= 0) return
+    Text(
+        "${appText("Ожидание", "Көтөү")} · ${formatTaxiKop(order.waitingFeeKop)}",
+        style = CanonBody, color = CanonText,
+    )
+}
+
 /** До конца бесплатного окна — таймер, затем ставка. Общий потолок знает только сервер. */
 @Composable
-internal fun InstantWaitingRow(order: InstantOrderDto) {
+internal fun InstantWaitingRow(order: InstantOrderDto, showRecordedWaiting: Boolean = true) {
+    if (showRecordedWaiting) InstantRecordedWaiting(order)
     if (order.awaitingPickupCheck) {
-        Text(appText("Ожидание пока бесплатно", "Көтөү әлегә бушлай"), style = CanonBody, color = CanonText)
+        if (order.waitingFeeKop <= 0) {
+            Text(appText("Ожидание пока бесплатно", "Көтөү әлегә бушлай"), style = CanonBody, color = CanonText)
+        }
         return
     }
     val startMs = order.waitingStartedAt?.let { isoUtcToEpochMs(it) } ?: return

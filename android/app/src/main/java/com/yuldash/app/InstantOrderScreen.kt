@@ -6915,7 +6915,7 @@ internal fun InstantDriverTripScreen(
                                     Text(appText("Проверить местоположение", "Урынды тикшерергә"), color = CanonGreen2)
                                 }
                             } else if (current.status == "arriving") {
-                                InstantWaitingRow(current)
+                                InstantWaitingRow(current, showRecordedWaiting = false)
                             }
                             // Только после подтверждения точки подачи и серверного срока неявки.
                             val nowMs by rememberNowMs()

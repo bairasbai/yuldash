@@ -22,11 +22,15 @@ const labels = {
     open: "Посадка отмечена ошибочно", pending: "Разбор посадки открыт · №45", expand: "Развернуть панель",
     finish: "Завершить поездку", route: "Изменить адрес", standing: "Стоим на остановке", sos: "Экстренная помощь",
     payment: /^Расчёт:/, paymentPicker: "Чем рассчитаемся",
+    passengerInCar: "Пассажир в машине", seated: "Пассажир сел", arrived: "Водитель отметил прибытие",
+    waitingFree: "Ожидание пока бесплатно", waiting: "Ожидание",
   },
   ba: {
     open: "Ултырыу яңылыш билдәләнгән", pending: "Ултырыу буйынса бәхәс асылды · №45", expand: "Панелде йәйеү",
     finish: "Сәфәрҙе тамамлау", route: "Адрес үҙгәртергә", standing: "Туҡталышта торабыҙ", sos: "Ашығыс ярҙам",
     payment: /^Түләү:/, paymentPicker: "Нимә менән түләйбеҙ",
+    passengerInCar: "Пассажир машинала", seated: "Пассажир ултырҙы", arrived: "Йөрөтөүсе килеп етеүен билдәләне",
+    waitingFree: "Көтөү әлегә бушлай", waiting: "Көтөү",
   },
 };
 const profileReads = {
@@ -109,6 +113,8 @@ async function run(browser, origin, role, lang, theme) {
     const grip = page.getByRole("button", { name: copy.expand, exact: true });
     await grip.press("Enter");
     const report = page.getByRole("button", { name: copy.open, exact: true });
+    const passengerInCar = page.getByText(copy.passengerInCar, { exact: true });
+    if (driver) await passengerInCar.waitFor();
     const payment = page.getByRole("button", { name: copy.payment });
     const paymentPicker = page.getByText(copy.paymentPicker, { exact: true });
     if (!driver) {
@@ -121,7 +127,10 @@ async function run(browser, origin, role, lang, theme) {
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     assert.equal(await page.locator(".taxi-sheet-scaffold").getAttribute("data-stop"), "full");
     assert.ok(await pending.isVisible());
-    if (driver) assert.equal(await page.getByRole("button", { name: copy.finish, exact: true }).isDisabled(), true);
+    if (driver) {
+      assert.equal(await passengerInCar.count(), 0);
+      assert.equal(await page.getByRole("button", { name: copy.finish, exact: true }).isDisabled(), true);
+    }
     assert.equal(await page.getByRole("button", { name: copy.route, exact: true }).count(), 0);
     assert.equal(await page.getByRole("button", { name: copy.standing, exact: true }).count(), 0);
     assert.equal(await payment.count(), 0);
@@ -136,11 +145,26 @@ async function run(browser, origin, role, lang, theme) {
     await restoredTitle.waitFor();
     assert.equal(await page.locator(".taxi-sheet-scaffold").getAttribute("data-stop"), "half");
     assert.equal(await page.getByText(copy.pending, { exact: true }).count(), 1);
+    if (driver) assert.equal(await passengerInCar.count(), 0);
     const bounds = await restoredTitle.boundingBox();
     assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height);
     await page.screenshot({ path: resolve(evidence, `${role}-${lang}-${theme}.png`), animations: "disabled" });
+    order = { ...baseOrder, status: "arriving", boarding_revision: 2, waiting_fee_kop: 6300, waiting_started_at: null };
+    await page.reload();
+    if (driver) {
+      await page.getByRole("button", { name: copy.seated, exact: true }).waitFor();
+      const driverPay = await page.locator(".ttrip__pay").textContent();
+      assert.match(driverPay, /63\s*₽/);
+    } else {
+      await page.getByText(copy.arrived, { exact: true }).waitFor();
+      if (await grip.isVisible()) await grip.press("Enter");
+      const waiting = page.locator(".info-row").filter({ has: page.getByText(copy.waiting, { exact: true }) });
+      await waiting.getByText("63 ₽", { exact: true }).waitFor();
+      assert.equal(await page.getByText(copy.waitingFree, { exact: true }).count(), 0);
+    }
+    await page.screenshot({ path: resolve(evidence, `${role}-${lang}-${theme}-restored.png`), animations: "disabled" });
     assert.equal(writes.length, 1);
-    console.log(`PASS ${role} ${lang} ${theme}: #45, один POST, потерянный ответ, повторное открытие экрана, SOS доступен`);
+    console.log(`PASS ${role} ${lang} ${theme}: спор, потерянный ответ, перезагрузка, SOS, сохранённое ожидание`);
   } finally {
     await context.close();
   }

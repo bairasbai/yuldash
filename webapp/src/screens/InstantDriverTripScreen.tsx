@@ -1948,7 +1948,7 @@ function DriverTrip({
         : { label: appText("Обновить", "Яңыртыу"), next: null };
   const payToDriver = kopExactLabel(passengerPayKop(order));
   const waiting = !boardingBlocked && s === "arriving" && Number.isFinite(serverMs(order.waiting_started_at));
-  const waitKop = waiting ? order.waiting_fee_kop : 0;
+  const waitKop = !boardingBlocked && s === "arriving" ? order.waiting_fee_kop : 0;
   const noShowAt = serverMs(order.no_show_at);
   const noShowReady = waiting && !Number.isNaN(noShowAt) && now >= noShowAt;
   const hasBreakdown = (order.driver_gross_kop ?? 0) > 0;

@@ -334,6 +334,7 @@ private fun TaxiTripContent(
                 )
                 if (order.status == "onboard" && order.boardingDisputeId == null) {
                     TripOnboardRouteSummary(order)
+                    InstantRecordedWaiting(order)
                 }
                 if (order.status == "arriving") {
                     InstantWaitingRow(order)

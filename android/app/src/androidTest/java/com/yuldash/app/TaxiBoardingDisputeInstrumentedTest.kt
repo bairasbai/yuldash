@@ -157,15 +157,22 @@ class TaxiBoardingDisputeInstrumentedTest {
             shown.value = pending.copy(
                 status = "arriving", boardingRevision = 2, boardingDisputeId = null,
                 passengerCanClose = false, arrivingAt = "2026-12-30T14:00:00Z", waitingStartedAt = null,
+                waitingFeeKop = 6300,
             )
         }
         compose.onNodeWithText(title).assertDoesNotExist()
         if (driver) {
             compose.onNodeWithText(if (ru) "Пассажир сел" else "Пассажир ултырҙы").assertIsDisplayed().assertIsEnabled()
             compose.onNodeWithText(if (ru) "Пассажир не вышел" else "Пассажир сыҡманы").assertDoesNotExist()
+            compose.onNodeWithText("63 ₽", substring = true).performScrollTo().assertIsDisplayed()
         } else {
             compose.onNodeWithText(if (ru) "Водитель отметил прибытие" else "Йөрөтөүсе килеп етеүен билдәләне")
                 .assertIsDisplayed()
+            compose.onNodeWithText(if (ru) "Ожидание · 63 ₽" else "Көтөү · 63 ₽")
+                .performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(if (ru) "Ожидание пока бесплатно" else "Көтөү әлегә бушлай")
+                .assertDoesNotExist()
+            compose.runOnIdle { shown.value = shown.value.copy(waitingFeeKop = 0) }
             compose.onNodeWithText(if (ru) "Ожидание пока бесплатно" else "Көтөү әлегә бушлай")
                 .performScrollTo().assertIsDisplayed()
         }
