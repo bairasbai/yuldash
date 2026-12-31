@@ -2802,9 +2802,11 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         values.update(pickup_settlement)
     if confirmed_arrival:
         values["waiting_started_at"] = now
-    if target == S.onboard and order.waiting_started_at is not None:
-        # Пассажир сел → фиксируем платное ожидание (целые копейки, задним числом не меняем).
-        values["waiting_fee_kop"] = _pickup_wait_total(order, now)
+    if target == S.onboard:
+        values["boarding_reviewed"] = False
+        if order.waiting_started_at is not None:
+            # Пассажир сел → фиксируем платное ожидание (целые копейки, задним числом не меняем).
+            values["waiting_fee_kop"] = _pickup_wait_total(order, now)
     if target == S.done:
         # Водитель мог завершить поездку, не нажав «Поехали» после остановки. Раньше это
         # время пропадало: человек стоял и ждал, а деньги не доставались никому. То же
@@ -4169,6 +4171,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "status": order.status.value,
         "role": role,
         "boarding_revision": order.boarding_revision,
+        "boarding_reviewed": order.boarding_reviewed and (role == "passenger" or viewer.id == order.driver_id),
         "boarding_dispute_id": order.boarding_dispute_id if role == "passenger" or viewer.id == order.driver_id else None,
         # «Поездка закончилась?» — кнопка пассажира на случай, когда водитель не нажал
         # «Завершил». Считает сервер: локальный секундомер экрана умирает при перезапуске.

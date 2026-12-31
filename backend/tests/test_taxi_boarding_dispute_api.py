@@ -112,6 +112,35 @@ def test_new_pickup_fix_keeps_prior_wait_and_excludes_the_dispute_interval(clien
         instant - timedelta(minutes=9), instant,
     ) - confirmed_wait
     assert boarded.json()["waiting_fee_kop"] == confirmed_wait + expected_increment
+    assert boarded.json()["boarding_reviewed"] is False
+    reopened = client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 2}, headers=driver)
+    assert reopened.status_code == 200, reopened.text
+    assert reopened.json()["boarding_dispute_id"] != case["boarding_dispute_id"]
+
+
+def test_confirmed_ride_resumes_and_cannot_open_a_second_case(client, boarding_trip):
+    oid, passenger, driver, admin, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    opened = client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 0}, headers=passenger)
+    assert opened.status_code == 200, opened.text
+    case_id = opened.json()["boarding_dispute_id"]
+    decided = client.post(f"/admin/incidents/{case_id}/resolve", json={
+        "expected_boarding_revision": 1, "resolution": taxi_boarding_dispute.KEEP,
+        "note": "Участники подтвердили состоявшуюся поездку",
+    }, headers=admin)
+    assert decided.status_code == 200, decided.text
+    for actor in (passenger, driver):
+        current = client.get(trip, headers=actor).json()
+        assert current["status"] == "onboard" and current["boarding_dispute_id"] is None
+        assert current["boarding_reviewed"] is True and current["boarding_revision"] == 2
+        repeated = client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 2}, headers=actor)
+        assert repeated.status_code == 409, repeated.text
+    with Session(engine) as session:
+        cases = session.exec(select(Incident).where(Incident.order_id == oid)).all()
+        assert len(cases) == 1 and cases[0].id == case_id and cases[0].resolution == taxi_boarding_dispute.KEEP
+    finished = client.post(trip + "/done?boarding_revision=2", headers=driver)
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["boarding_reviewed"] is True
 
 
 def test_support_can_close_a_moving_car_without_passenger_and_without_billing(client, boarding_trip, caplog):

@@ -1324,6 +1324,7 @@ class InstantOrder(SQLModel, table=True):
     # Только открытое дело. Обратная связь с историей — Incident.order_id, без цикла FK.
     boarding_dispute_id: Optional[int] = None
     boarding_revision: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    boarding_reviewed: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     boarding_wait_elapsed_s: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     # Водитель завершил поездку досрочно («Не смогу ехать по новому адресу») и почему:
     # shift_end | out_of_zone | no_fuel | other. Пустое = обычное завершение.

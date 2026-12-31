@@ -102,6 +102,8 @@ def open_dispute(session: Session, order_id: int, actor_user_id: int, expected_r
     if actor_user_id is None or actor_user_id not in (order.passenger_id, order.driver_id):
         raise herr(403, "Это не твой заказ", "Был һинең заказың түгел")
     _require_unsettled(session, order)
+    if order.boarding_reviewed:
+        raise _changed()
     description = (description or "").strip()
     if len(description) > 2000:
         raise herr(422, "Сократи описание.", "Аңлатманы ҡыҫҡарт.")
@@ -190,11 +192,13 @@ def resolve_dispute(session: Session, incident_id: int, moderator: User, expecte
                        cancel_reason="boarding_dispute_no_trip", onboard_at=None,
                        waiting_started_at=None, stop_started_at=None, boarding_wait_elapsed_s=0,
                        waiting_fee_kop=0, cancel_fee_kop=0, no_show=False)
-    elif order.stop_started_at is not None:
-        # Остановка продолжается, но часы спора не входят в платное ожидание.
-        overlap_start = max(order.stop_started_at, case.created_at)
-        if now > overlap_start:
-            changes["stop_started_at"] = order.stop_started_at + (now - overlap_start)
+    else:
+        changes["boarding_reviewed"] = True
+        if order.stop_started_at is not None:
+            # Остановка продолжается, но часы спора не входят в платное ожидание.
+            overlap_start = max(order.stop_started_at, case.created_at)
+            if now > overlap_start:
+                changes["stop_started_at"] = order.stop_started_at + (now - overlap_start)
     _advance(session, order, None, **changes)
     case.taxi_boarding_snapshot = {
         **case.taxi_boarding_snapshot, "motion_at_decision": motion_detected(order),

@@ -16,6 +16,7 @@ def upgrade() -> None:
         ("instantorder", (
             sa.Column("boarding_dispute_id", sa.Integer(), nullable=True),
             sa.Column("boarding_revision", sa.Integer(), nullable=False, server_default="0"),
+            sa.Column("boarding_reviewed", sa.Boolean(), nullable=False, server_default=sa.false()),
             sa.Column("boarding_wait_elapsed_s", sa.Integer(), nullable=False, server_default="0"),
         )),
         ("incident", (
@@ -33,5 +34,6 @@ def downgrade() -> None:
     op.drop_column("incident", "taxi_boarding_snapshot")
     op.drop_column("incident", "taxi_boarding_revision")
     op.drop_column("instantorder", "boarding_wait_elapsed_s")
+    op.drop_column("instantorder", "boarding_reviewed")
     op.drop_column("instantorder", "boarding_revision")
     op.drop_column("instantorder", "boarding_dispute_id")
