@@ -468,6 +468,24 @@ await check('an active order is restored without waiting for geolocation or avai
   assert.equal(screen(h,'TrackingView')?.props.order.id,42);
   assert.equal(h.availabilityCalls,0);
 });
+await check('the next order offers an automatic pickup only while there is no manual address',async h=>{
+  const trip={id:42,role:'passenger',status:'onboard'};
+  h.orders=async()=>[trip];
+  await settle(h);
+  assert.equal(h.gps,null);
+  screen(h,'TrackingView').props.onClosed({...trip,status:'done'});
+  await settle(h);
+  screen(h,'TrackingView').props.onNewOrder();
+  await settle(h);
+  const form=screen(h,'ComposeView');
+  assert.ok(form);
+  assert.ok(h.gps);
+  const manual={lat:54.8,lng:56,text:'Выбранный адрес'};
+  form.props.setFrom(manual);
+  h.gps.yes({coords:{latitude:54,longitude:55}});
+  await settle(h);
+  assert.deepEqual(screen(h,'ComposeView').props.from,manual);
+});
 await check('silent mine permits retry and late empty result cannot replace the recovered trip',async h=>{
   const held=deferred(), timers=new Set();
   const original=[globalThis.setTimeout,globalThis.clearTimeout];

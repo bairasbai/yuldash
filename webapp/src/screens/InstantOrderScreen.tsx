@@ -98,6 +98,18 @@ function categoryLabel(cat: string, appText: (ru: string, ba: string) => string)
 type Point = { lat: number; lng: number; text: string };
 type View = "boot" | "error" | "gate" | "compose" | "tracking";
 
+function locateTaxiPickup(onPoint: (point: GeoPoint | null) => void) {
+  if (!navigator.geolocation) {
+    onPoint(null);
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    p => onPoint({ lat: p.coords.latitude, lng: p.coords.longitude }),
+    () => onPoint(null),
+    { timeout: 8000, maximumAge: 60000 },
+  );
+}
+
 /**
  * «Такси скоро в твоём городе» — карточка закрытого такси. Обычная функция, а не компонент:
  * экран вызывает её на месте (хуки у него свои), а App показывает ту же карточку гостю,
@@ -220,6 +232,18 @@ export default function InstantOrderScreen() {
     }
   }, [order]);
 
+  const seedPickupPoint = useCallback((point: GeoPoint | null, current: () => boolean) => {
+    if (!point || !current() || manualPickup.current) return;
+    const origin = { lat: point.lat, lng: point.lng, text: appText("Моё место", "Урыным") };
+    setFrom(origin);
+    // Геокодер уточняет подпись только пока это всё ещё автоматически выбранная точка.
+    reverseGeocode(origin.lat, origin.lng)
+      .then(r => {
+        if (current() && r.title) setFrom(previous => previous === origin ? { ...origin, text: r.title } : previous);
+      })
+      .catch(() => {});
+  }, [appText]);
+
   // ---------------- boot: восстановление активного заказа, затем форма нового ----------------
   const bootController = useRef<AbortController | null>(null);
   const boot = useCallback(() => {
@@ -230,24 +254,6 @@ export default function InstantOrderScreen() {
     const current = () => !controller.signal.aborted && getSessionGeneration() === ownerGeneration;
     setView("boot");
     const bootRevision = loadTaxiRoute(ownerGeneration)?.revision ?? null;
-    const seedPickupPoint = (pt: GeoPoint | null) => {
-      if (!current()) return;
-      if (pt && !manualPickup.current) {
-        const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
-        setFrom(origin);
-        // «Моё место» — это подпись для человека, а не адрес. Без обратного геокодера
-        // ровно эта строка уходила в заказ, и водитель в списке видел безымянную точку;
-        // сам пассажир потом не мог понять в истории, откуда ехал. Ответ пустой
-        // (нет ключа, геокодер молчит) — оставляем прежнюю подпись, экран не ломается.
-        reverseGeocode(pt.lat, pt.lng)
-          .then((r) => {
-            // Ручной выбор мог произойти, пока геокодер отвечал.
-            if (current() && r.title) setFrom((point) => point === origin ? { ...origin, text: r.title } : point);
-          })
-          .catch(() => {});
-      }
-    };
-
     const restoreTrip = (locatePickup: boolean) => {
       if (!current()) return;
       taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
@@ -284,15 +290,11 @@ export default function InstantOrderScreen() {
           }
           const openNewOrder = (pt: GeoPoint | null) => {
             if (!current()) return;
-            seedPickupPoint(pt);
+            seedPickupPoint(pt, current);
             checkAvailability(saved?.from ?? pt);
           };
-          if (locatePickup && !saved?.from && navigator.geolocation) {
-            navigator.geolocation.getCurrentPosition(
-              p => openNewOrder({ lat: p.coords.latitude, lng: p.coords.longitude }),
-              () => openNewOrder(null),
-              { timeout: 8000, maximumAge: 60000 },
-            );
+          if (locatePickup && !saved?.from) {
+            locateTaxiPickup(openNewOrder);
           } else {
             openNewOrder(null);
           }
@@ -336,7 +338,7 @@ export default function InstantOrderScreen() {
       return;
     }
     restoreTrip(true);
-  }, [appText, ownerGeneration, scheduledOrderId]);
+  }, [ownerGeneration, scheduledOrderId, seedPickupPoint]);
 
   useEffect(() => {
     boot();
@@ -378,11 +380,19 @@ export default function InstantOrderScreen() {
   }, [pollingId, applyRefresh, ownerGeneration]);
 
   function backToCompose() {
+    if (getSessionGeneration() !== ownerGeneration) return;
     setDraft(null);
     setActiveTaxiOrder(null);
     setOrder(null);
     setTo(null);
     setView("compose");
+    if (!from && !manualPickup.current) {
+      bootController.current?.abort();
+      const controller = new AbortController();
+      bootController.current = controller;
+      const current = () => !controller.signal.aborted && getSessionGeneration() === ownerGeneration;
+      locateTaxiPickup(point => seedPickupPoint(point, current));
+    }
   }
 
   /**
@@ -497,6 +507,7 @@ export default function InstantOrderScreen() {
       setTo={setTo}
       onOrdered={(o) => {
         if (getSessionGeneration() !== ownerGeneration) return;
+        bootController.current?.abort();
         setOrder(o);
         setView("tracking");
       }}
