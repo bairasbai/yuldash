@@ -384,6 +384,12 @@ def test_прощённая_комиссия_не_показана_удержа�
     with Session(engine) as s:                                 # до прощения комиссия видна
         row = debt_mod.driver_rides(s, drv["id"])["rides"][0]
         assert row["fee_kop"] == fee and row["net_kop"] == 40_000 - fee
+        assert row["fee_status"] == "unpaid"
+
+        assert debt_mod.declare_paid(s, drv["id"]) == fee
+        row = debt_mod.driver_rides(s, drv["id"])["rides"][0]
+        assert row["fee_status"] == "pending"
+        assert row["fee_kop"] == fee and row["net_kop"] == 40_000 - fee
 
     r = client.post(f"/admin/debts/{did}/forgive", headers=admin["auth"],
                     json={"reason": "пассажир не заплатил"})
@@ -392,6 +398,8 @@ def test_прощённая_комиссия_не_показана_удержа�
     with Session(engine) as s:
         row = debt_mod.driver_rides(s, drv["id"])["rides"][0]
         assert row["fee_kop"] == 0, "списанная комиссия всё ещё вычитается из заработка"
+        assert row["fee_status"] == "void"
+        assert s.get(CommissionDebt, did).status == DebtStatus.paid
         assert row["net_kop"] == 40_000
         assert debt_mod.driver_dashboard(s, drv["id"])["fee_today_kop"] == 0
 
@@ -411,6 +419,20 @@ def test_комиссия_удержанная_онлайн_остаётся_в_
     with Session(engine) as s:
         row = debt_mod.driver_rides(s, drv["id"])["rides"][0]
         assert row["fee_kop"] == 1_200          # комиссия реально удержана — показываем
+        assert row["fee_status"] == "paid"
+
+
+def test_поездка_без_начисленной_комиссии_не_получает_метку(client, user_factory):
+    drv = user_factory("NoFeeHistoryDrv", role=UserRole.driver)
+    pax = user_factory("NoFeeHistoryPax")
+    oid = _order(pax["id"], drv["id"], done_at=utcnow(), price=150)
+
+    r = client.get("/driver/taxi-rides", headers=drv["auth"])
+    assert r.status_code == 200
+    row, = r.json()["rides"]
+    assert row["order_id"] == oid
+    assert row["fee_status"] == "none"
+    assert row["fee_kop"] == 0
 
 
 # ============ 6. Показы рекламы не накручиваются ============

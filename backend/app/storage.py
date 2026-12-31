@@ -13,14 +13,16 @@
   `docs/<файл>` (приватные документы водителя, 152-ФЗ).
 
 Внешние URL приложения (`/media/...`, `/secure/docs/...`) НЕ меняются: загрузка по-прежнему
-возвращает стабильный app-URL (см. services.public_media_url/secure_docs_url), а в S3-режиме
-эти маршруты просто редиректят на подписанный (presigned) URL объекта. Так сохраняются:
-валидация voice_url в чате, стабильные ссылки в БД и авторизация на /secure/docs.
+возвращает стабильный app-URL (см. services.public_media_url/secure_docs_url).
+При S3 маршруты /secure/carphoto и /secure/evidence отдают изображение с адреса API,
+остальная выдача использует подписанные URL. Ссылки в БД и проверки прав сохраняются.
 """
 from __future__ import annotations
 
+import io
 import os
 from abc import ABC, abstractmethod
+from typing import BinaryIO
 
 from .config import settings
 from .services import (MEDIA_DIR, PRIVATE_DIR, public_media_url, secure_carphoto_url,
@@ -50,7 +52,7 @@ def _is_private(key: str) -> bool:
 class Storage(ABC):
     """Единый контракт хранилища. Реализации: LocalStorage, S3Storage."""
 
-    #: True — файлы лежат в облаке (нужен редирект на presigned URL при отдаче).
+    #: True — файлы лежат в облаке.
     is_remote: bool = False
 
     @abstractmethod
@@ -60,6 +62,10 @@ class Storage(ABC):
     @abstractmethod
     def load(self, key: str) -> bytes:
         """Прочитать байты. Нет объекта → FileNotFoundError."""
+
+    def open(self, key: str) -> BinaryIO:
+        """Открыть чтение объекта. Поток закрывает вызывающий."""
+        return io.BytesIO(self.load(key))
 
     @abstractmethod
     def exists(self, key: str) -> bool:
@@ -231,6 +237,14 @@ class S3Storage(Storage):
             if _is_not_found(e):
                 raise FileNotFoundError(key) from e
             raise StorageError(str(e)) from e
+
+    def open(self, key: str) -> BinaryIO:
+        try:
+            return self.client.get_object(Bucket=self.bucket, Key=self._key(key))["Body"]
+        except Exception as exc:
+            if _is_not_found(exc):
+                raise FileNotFoundError(key) from None
+            raise StorageError("Could not open stored object") from None
 
     def exists(self, key: str) -> bool:
         try:

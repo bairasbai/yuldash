@@ -1,6 +1,7 @@
 """Unit tests for the low-level payment provider adapter."""
 
 import httpx
+import pytest
 
 from app.config import settings
 from app import payments
@@ -130,3 +131,23 @@ def test_yookassa_fetch_payment_returns_status_and_metadata(monkeypatch):
     assert result == {"status": "succeeded", "metadata": {"payment_id": "42"}, "confirmation_url": ""}
     assert captured["url"] == f"{payments.YOOKASSA_API}/yk_123"
     assert captured["auth"] == ("shop", "secret")
+
+
+@pytest.mark.parametrize("failure", ["connection", "http", "bad_json", "bad_shape"])
+def test_yookassa_lookup_translates_unavailable_or_malformed_response(monkeypatch, failure):
+    monkeypatch.setattr(settings, "payments_provider", "yookassa")
+    monkeypatch.setattr(payments, "_yookassa_credentials_present", lambda: True)
+
+    def get(url, **_kwargs):
+        request = httpx.Request("GET", url)
+        if failure == "connection":
+            raise httpx.ConnectError("synthetic connection error", request=request)
+        if failure == "http":
+            return httpx.Response(503, request=request)
+        if failure == "bad_json":
+            return httpx.Response(200, content=b"unreadable", request=request)
+        return httpx.Response(200, json=[], request=request)
+
+    monkeypatch.setattr(httpx, "get", get)
+    with pytest.raises(payments.PaymentsUnavailable, match="Не удалось получить данные платежа"):
+        payments.fetch_yookassa_payment("test-provider-id")
