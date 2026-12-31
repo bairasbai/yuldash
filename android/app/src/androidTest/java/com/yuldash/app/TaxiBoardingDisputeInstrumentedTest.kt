@@ -25,8 +25,11 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.toInstantOrderDto
 import com.yuldash.app.ui.theme.YuldashTheme
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -36,10 +39,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.net.InetAddress
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
+import java.util.concurrent.TimeUnit
 
-/** Два настоящих экрана на синтетических снимках заказа, без сети, геолокации и MapKit. */
+/** Реальные экраны и синтетическая сессия. Только локальный выход, без геолокации и MapKit. */
 @RunWith(AndroidJUnit4::class)
 class TaxiBoardingDisputeInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -57,6 +62,32 @@ class TaxiBoardingDisputeInstrumentedTest {
     @Test fun driverBaDark() = checkDispute("driver", AppLanguage.Ba, dark = true)
 
     private fun checkDispute(role: String, language: AppLanguage, dark: Boolean) {
+        check(!BuildConfig.YULDASH_NATIVE_QA_PINNED_API)
+        ApiClient.init(compose.activity.applicationContext)
+        check(!ApiClient.isLoggedIn()) { "Нужен чистый эмулятор без активной сессии" }
+        val previousBase = ApiClient.testBaseUrl
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            ApiClient.testBaseUrl = "http://127.0.0.1:${server.port}"
+            try {
+                ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
+                renderDispute(role, language, dark, checkNotNull(ApiClient.myUserId()))
+                assertEquals(0, server.requestCount)
+            } finally {
+                try {
+                    if (ApiClient.isLoggedIn()) {
+                        server.enqueue(MockResponse().setBody("{}"))
+                        ApiClient.logout()
+                        assertEquals("/auth/logout", server.takeRequest(5, TimeUnit.SECONDS)?.path)
+                    }
+                } finally {
+                    ApiClient.testBaseUrl = previousBase
+                }
+            }
+        }
+    }
+
+    private fun renderDispute(role: String, language: AppLanguage, dark: Boolean, subject: Int) {
         val ru = language == AppLanguage.Ru
         val driver = role == "driver"
         ThemePrefs.darkOverride = dark
@@ -66,7 +97,8 @@ class TaxiBoardingDisputeInstrumentedTest {
             .put("id", 90004).put("role", role).put("status", "onboard")
             .put("boarding_revision", 1).put("boarding_dispute_id", 45)
             .put("passenger_can_close", true)
-            .put("driver_id", 77).put("driver_name", "Тест").put("passenger_name", "Тест")
+            .put("driver_id", if (driver) subject else 77).put("passenger_id", if (driver) 77 else subject)
+            .put("driver_name", "Тест").put("passenger_name", "Тест")
             .put("from_lat", 1.0).put("from_lng", longitude).put("from_text", "А-04")
             .put("to_lat", 1.05).put("to_lng", longitude).put("to_text", "Б-04")
             .put("payment_method", "cash").put("category", "standard").put("price_estimate", 350)
@@ -96,6 +128,7 @@ class TaxiBoardingDisputeInstrumentedTest {
         }
 
         val title = if (ru) "Разбор посадки открыт · №45" else "Ултырыу буйынса бәхәс асылды · №45"
+        captureIfRequested(role, ru, dark)
         assertReadable(title)
         assertReadable(
             if (ru) "Поддержка проверяет отметку. Пока поездку нельзя завершить."
@@ -106,7 +139,6 @@ class TaxiBoardingDisputeInstrumentedTest {
         compose.onNodeWithContentDescription(if (ru) "Безопасность" else "Именлек").assertIsEnabled().assertHasClickAction()
         val chat = if (driver) "Чат" else if (ru) "Написать водителю" else "Йөрөтөүсегә яҙырға"
         compose.onNodeWithContentDescription(chat).assertIsEnabled().assertHasClickAction()
-        captureIfRequested(role, ru, dark)
 
         if (driver) {
             compose.onNodeWithText(if (ru) "Завершить поездку" else "Сәфәрҙе тамамлау").assertDoesNotExist()
@@ -144,9 +176,12 @@ class TaxiBoardingDisputeInstrumentedTest {
         val layouts = mutableListOf<TextLayoutResult>()
         node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val layout = layouts.single()
-        assertFalse("Текст не поместился", layout.hasVisualOverflow)
-        assertEquals(label.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
-        assertTrue("Шторка обрезала подпись", node.fetchSemanticsNode().boundsInRoot.height + 1f >= layout.size.height)
+        val bounds = node.fetchSemanticsNode().boundsInRoot
+        val sizes = "layout=${layout.size}, node=${bounds.width}×${bounds.height}, lines=${layout.lineCount}, " +
+            "overflowWidth=${layout.didOverflowWidth}, overflowHeight=${layout.didOverflowHeight}"
+        assertFalse("Текст не поместился. $sizes", layout.hasVisualOverflow)
+        assertEquals(sizes, label.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        assertTrue("Шторка обрезала подпись. $sizes", bounds.height + 1f >= layout.size.height)
     }
 
     private fun captureIfRequested(role: String, ru: Boolean, dark: Boolean) {

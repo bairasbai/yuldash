@@ -2,6 +2,7 @@ package com.yuldash.app
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -10,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.canDisputeBoarding
@@ -41,14 +43,14 @@ internal fun TaxiBoardingStatus(id: Int) {
     Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
         Text(
             appText("Разбор посадки открыт · №$id", "Ултырыу буйынса бәхәс асылды · №$id"),
-            style = CanonBodyStrong, color = CanonText,
+            modifier = Modifier.fillMaxWidth(), style = CanonBodyStrong, color = CanonText,
         )
         Text(
             appText(
                 "Поддержка проверяет отметку. Пока поездку нельзя завершить.",
                 "Ярҙам хеҙмәте билдәне тикшерә. Әлегә сәфәрҙе тамамлап булмай.",
             ),
-            style = CanonCaption, color = CanonMutedStrong,
+            modifier = Modifier.fillMaxWidth(), style = CanonCaption, color = CanonMutedStrong,
         )
     }
 }
