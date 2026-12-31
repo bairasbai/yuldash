@@ -86,6 +86,9 @@ export interface InstantOrder {
    *  Экрану поиска это нужно, чтобы объяснить, куда делась принятая машина: без строки
    *  человек видит просто «ищем машину» и решает, что приложение сбросило заказ. */
   reassigns?: number;
+  boarding_revision?: number;
+  boarding_dispute_id?: number | null;
+  boarding_reviewed?: boolean;
   cancel_reason: string | null;
   contact_then_cancel: boolean;
   /** Первая отметка водителя. Старый сервер сообщал только начало ожидания. */
@@ -419,15 +422,25 @@ export async function fetchMyOrders(limit = 20, signal?: AbortSignal, activeFirs
 
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */
 export function fetchInstantOrder(id: number, signal?: AbortSignal, generation?: string): Promise<InstantOrder> {
-  return apiGet<InstantOrder>(`/instant/orders/${id}`, { signal, _generation: generation });
+  return apiGet<InstantOrder>(`/instant/orders/${id}`, { signal, _generation: generation, cache: "no-store" });
+}
+
+function boardingCommand(id: number, action: string, revision = 0): string {
+  const query = revision > 0 ? `?boarding_revision=${revision}` : "";
+  return `/instant/orders/${id}/${action}${query}`;
+}
+
+export function openBoardingDispute(id: number, revision: number, generation: string, signal: AbortSignal): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(boardingCommand(id, "boarding-dispute"), { expected_boarding_revision: revision },
+    { _generation: generation, signal, oneShot: true });
 }
 
 /** Нулевой предел защищает и бесплатную отмену, если водитель уже назначен. */
 export function cancelPassengerOrder(
-  id: number, reason: string, maxCancelFeeKop: number, generation: string, signal?: AbortSignal,
+  id: number, reason: string, maxCancelFeeKop: number, generation: string, signal?: AbortSignal, boardingRevision = 0,
 ): Promise<InstantOrder> {
   if (!Number.isSafeInteger(maxCancelFeeKop) || maxCancelFeeKop < 0) throw new RangeError("max_cancel_fee_kop");
-  return apiPost<InstantOrder>(`/instant/orders/${id}/cancel`,
+  return apiPost<InstantOrder>(boardingCommand(id, "cancel", boardingRevision),
     { reason, max_cancel_fee_kop: maxCancelFeeKop }, { _generation: generation, signal, oneShot: true });
 }
 
@@ -435,8 +448,11 @@ export function cancelPassengerOrder(
 type DriverCancellation = InstantOrder | {
   id: number; role: "driver"; status: "cancelled"; driver_released: true; from_text: ""; to_text: "";
 };
-export function cancelInstantOrder(id: number, reason: "driver_cancel" | "no_show", generation: string, signal: AbortSignal) {
-  return apiPost<DriverCancellation>(`/instant/orders/${id}/cancel`, { reason }, { _generation: generation, signal, oneShot: true });
+export function cancelInstantOrder(
+  id: number, reason: "driver_cancel" | "no_show", generation: string, signal: AbortSignal, boardingRevision = 0,
+) {
+  return apiPost<DriverCancellation>(boardingCommand(id, "cancel", boardingRevision), { reason },
+    { _generation: generation, signal, oneShot: true });
 }
 
 /** POST /instant/orders/{id}/rate — оценить вторую сторону завершённого заказа (1..5). */
@@ -508,16 +524,18 @@ export const DECLINE_REASONS: { key: DeclineReason; ru: string; ba: string }[] =
 ];
 export function arrivedOrder(
   id: number, reassigns: number, fix: { lat: number; lng: number; measured_at: string } | null,
-  generation: string, signal: AbortSignal,
+  generation: string, signal: AbortSignal, boardingRevision = 0,
 ): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/arrived`, { reassigns, ...fix },
+  return apiPost<InstantOrder>(boardingCommand(id, "arrived", boardingRevision), { reassigns, ...fix },
     { oneShot: true, _generation: generation, signal });
 }
-export function onboardOrder(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/onboard`, undefined);
+export function onboardOrder(id: number, boardingRevision = 0, generation?: string): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(boardingCommand(id, "onboard", boardingRevision), undefined,
+    { _generation: generation, oneShot: boardingRevision > 0 });
 }
-export function doneOrder(id: number): Promise<InstantOrder> {
-  return apiPost<InstantOrder>(`/instant/orders/${id}/done`, undefined);
+export function doneOrder(id: number, boardingRevision = 0, generation?: string): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(boardingCommand(id, "done", boardingRevision), undefined,
+    { _generation: generation, oneShot: boardingRevision > 0 });
 }
 
 /** GET /instant/nearby-drivers — анонимные свободные машины рядом (для карты пассажира). */
@@ -1035,12 +1053,12 @@ export function previewDestination(
  * «на потом» нельзя: человек будет уверен, что адрес сменился, а машина поедет по старому.
  */
 function applyRoute(orderId: number, action: "destination" | "waypoints", body: object,
-  maxPriceKop: number, generation: string): Promise<DestinationQuote> {
+  maxPriceKop: number, generation: string, boardingRevision: number): Promise<DestinationQuote> {
   const owner = getAccountSession();
   if (!owner || owner.generation !== generation || !Number.isSafeInteger(maxPriceKop) || maxPriceKop < 0) {
     return Promise.reject(new Error("Invalid route consent"));
   }
-  return apiCommand<DestinationQuote>(`/instant/orders/${orderId}/${action}`, owner, {
+  return apiCommand<DestinationQuote>(boardingCommand(orderId, action, boardingRevision), owner, {
     method: "POST", oneShot: true, body: JSON.stringify({ ...body, max_price_kop: maxPriceKop }),
   });
 }
@@ -1050,24 +1068,25 @@ export function changeDestination(
   to: { lat: number; lng: number; text?: string },
   maxPriceKop: number,
   generation: string,
+  boardingRevision = 0,
 ): Promise<DestinationQuote> {
   return applyRoute(orderId, "destination", {
     to_lat: to.lat,
     to_lng: to.lng,
     to_text: (to.text ?? "").slice(0, 200),
     preview: false,
-  }, maxPriceKop, generation);
+  }, maxPriceKop, generation, boardingRevision);
 }
 
 /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
-export function ackDestination(orderId: number, destinationChanges: number): Promise<{ ok: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/destination/ack`, { destination_changes: destinationChanges });
+export function ackDestination(orderId: number, destinationChanges: number, boardingRevision = 0): Promise<{ ok: boolean; order?: InstantOrder }> {
+  return apiPost(boardingCommand(orderId, "destination/ack", boardingRevision), { destination_changes: destinationChanges });
 }
 
 /** Водитель согласился на крупную смену (межгород / тройная цена). */
-export function acceptDestination(orderId: number, askedAt: string): Promise<{ ok: boolean; order?: InstantOrder }> {
+export function acceptDestination(orderId: number, askedAt: string, boardingRevision = 0): Promise<{ ok: boolean; order?: InstantOrder }> {
   if (!askedAt?.trim()) throw new RangeError("Missing destination proposal version");
-  return apiPost(`/instant/orders/${orderId}/destination/accept`, { asked_at: askedAt }, { oneShot: true });
+  return apiPost(boardingCommand(orderId, "destination/accept", boardingRevision), { asked_at: askedAt }, { oneShot: true });
 }
 
 /** Почему водитель не может ехать по новому адресу. */
@@ -1084,8 +1103,10 @@ export function declineDestination(
   orderId: number,
   reason: DeclineDestinationReason,
   askedAt: string,
+  boardingRevision = 0,
 ): Promise<{ ok: boolean; kept_old_destination?: boolean; finished_early?: boolean; order?: InstantOrder }> {
-  return apiPost(`/instant/orders/${orderId}/destination/decline`, { reason, asked_at: askedAt }, { oneShot: true });
+  return apiPost(boardingCommand(orderId, "destination/decline", boardingRevision),
+    { reason, asked_at: askedAt }, { oneShot: true });
 }
 
 /**
@@ -1111,8 +1132,8 @@ export function previewWaypoints(orderId: number, stops: RouteStop[]) {
     { ...routeStops(stops), preview: true });
 }
 
-export function setWaypoints(orderId: number, stops: RouteStop[], maxPriceKop: number, generation: string) {
-  return applyRoute(orderId, "waypoints", routeStops(stops), maxPriceKop, generation);
+export function setWaypoints(orderId: number, stops: RouteStop[], maxPriceKop: number, generation: string, boardingRevision = 0) {
+  return applyRoute(orderId, "waypoints", routeStops(stops), maxPriceKop, generation, boardingRevision);
 }
 
 /**
@@ -1127,8 +1148,9 @@ export function setStop(
   expectedRevision: number,
   owner: Parameters<typeof apiCommand>[1],
   signal: AbortSignal,
+  boardingRevision = 0,
 ): Promise<{ ok: boolean; standing: boolean; order: InstantOrder }> {
-  return apiCommand(`/instant/orders/${orderId}/stop`, owner, {
+  return apiCommand(boardingCommand(orderId, "stop", boardingRevision), owner, {
     method: "PUT",
     signal,
     oneShot: true,

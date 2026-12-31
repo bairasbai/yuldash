@@ -367,7 +367,8 @@ private fun TaxiDriverCancelledFacts(order: InstantOrderDto, modifier: Modifier 
                     waitMinutes?.let { appText("$it+ мин", "$it+ мин") }
                         ?: appText("Завершено", "Тамамланған")
                 } else {
-                    when (order.cancelBy) {
+                    if (order.closedWithoutBoarding) appText("Поддержка", "Ярҙам хеҙмәте")
+                    else when (order.cancelBy) {
                         "passenger" -> appText("Пассажир", "Пассажир")
                         "driver" -> appText("Ты", "Һин")
                         else -> appText("Система", "Система")
@@ -445,6 +446,7 @@ private fun TaxiDriverCancelledMoney(order: InstantOrderDto, modifier: Modifier 
         appText("Без компенсации", "Компенсацияһыҙ")
     }
     val explanation = when {
+        order.closedWithoutBoarding -> taxiCancelReceipt(order)
         hasFee -> appText(
             "Пассажиру выставлена эта сумма. Деньги не списываются автоматически.",
             "Пассажирға был сумма ҡуйылды. Аҡса автоматик рәүештә алынмай.",

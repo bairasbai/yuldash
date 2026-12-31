@@ -15,7 +15,7 @@ internal suspend fun submitDriverTaxiStop(
 ) {
     if (!isCurrent()) return
     val result = shown.stopRevision?.let {
-        ApiClient.setInstantStop(shown.id, !shown.standing, it, driverSession)
+        ApiClient.setInstantStop(shown.id, !shown.standing, it, driverSession, shown.boardingRevision)
     }
     if (!isCurrent()) return
 
@@ -25,13 +25,15 @@ internal suspend fun submitDriverTaxiStop(
         invalidateRevision()
         onError(failure?.message ?: fallbackError)
         ApiClient.getInstantOrder(shown.id, driverSession, freshRead = true).onSuccess { refreshed ->
-            if (isCurrent() && refreshed.id == shown.id) {
+            if (isCurrent() && refreshed.canReplaceTaxiOrder(shown)) {
                 onOrder(refreshed)
                 if (failure == null && refreshed.stopRevision != null) onError(null)
             }
         }
     } else {
-        result.onSuccess { onOrder(it); onError(null) }
+        result.onSuccess {
+            if (it.canReplaceTaxiOrder(shown)) { onOrder(it); onError(null) } else onError(fallbackError)
+        }
             .onFailure { onError((it as? ApiException)?.message ?: fallbackError) }
     }
 }

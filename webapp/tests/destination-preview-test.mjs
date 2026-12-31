@@ -62,7 +62,7 @@ check(
   "настоящий ChangeDestination запрещает подтверждение чужой цены"
 );
 check(
-  component.includes("changeDestination(order.id, preview.point, preview.quote.total_kop, generation)"),
+  component.includes("changeDestination(order.id, preview.point, preview.quote.total_kop, generation, order.boarding_revision)"),
   "клиент отправляет точку, к которой привязана показанная цена"
 );
 
@@ -97,7 +97,7 @@ for (const [name, route] of [["Stops", "waypoints"], ["ChangeDestination", "dest
     },
   });
   let done = 0;
-  const view = mount(Screen, { order: { id: 17, role: "passenger", stops: [B] }, onDone: () => done++ });
+  const view = mount(Screen, { order: { id: 17, role: "passenger", boarding_revision: 6, stops: [B] }, onDone: () => done++ });
   const submit = () => ofType(view.tree, "button").find(n => n.props.className === "btn-primary");
   try {
     view.render();
@@ -134,7 +134,7 @@ for (const [name, route] of [["Stops", "waypoints"], ["ChangeDestination", "dest
     h.generation = "one";
     submit().props.onClick();
     await view.settle();
-    assert.equal(h.writes[1].path, path);
+    assert.equal(h.writes[1].path, path + "?boarding_revision=6");
     assert.equal(h.writes[1].body.max_price_kop, 34550);
     assert.equal(done, 1);
     check(true, name + " — старый сервер, новая цена, повторное согласие и смена сессии");

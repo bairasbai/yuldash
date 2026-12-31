@@ -207,7 +207,11 @@ private fun TaxiTripContent(
         ApiClient.runIfCurrentSession(generation) { if (isCurrentAction()) action() }
     }
     var routeBusy by remember { mutableStateOf(false) }
-    val changeStops = rememberStopChange(order, generation, ::isCurrentAction) { routeBusy = it }
+    val review = rememberTaxiBoardingReview(order, generation)
+    val locked = order.boardingDisputeId != null || review.locked
+    fun canChange() = isCurrentAction() && !review.locked && currentOrder.boardingDisputeId == null &&
+        currentOrder.boardingRevision == order.boardingRevision
+    val changeStops = rememberStopChange(order, generation, ::canChange) { routeBusy = it }
 
     // Ночная поездка: после заката экран и карта приглушаются сами, даже если в телефоне
     // светлая тема. Такси нужнее всего ночью, и белый экран в лицо в половине первого —
@@ -250,8 +254,8 @@ private fun TaxiTripContent(
         }
     }
 
-    var showChangeDestination by remember { mutableStateOf(false) }
-    var addingStop by remember { mutableStateOf(false) }
+    var showChangeDestination by remember(order.boardingRevision) { mutableStateOf(false) }
+    var addingStop by remember(order.boardingRevision) { mutableStateOf(false) }
     var showSafety by remember { mutableStateOf(false) }
     var showShare by remember(order.id) { mutableStateOf(false) }
     var cancelQuote by remember(order.status == "onboard") { mutableStateOf<InstantOrderDto?>(null) }
@@ -300,7 +304,8 @@ private fun TaxiTripContent(
             },
             halfBodyFraction = if (order.status == "onboard") 0.44f else 0.36f,
             header = {
-                AnimatedContent(
+                if (order.boardingDisputeId != null) TaxiBoardingStatus(order.boardingDisputeId)
+                else AnimatedContent(
                     targetState = stop == TaxiSheetStop.Peek,
                     transitionSpec = {
                         fadeIn(tween(CanonMotion.NORMAL))
@@ -327,19 +332,23 @@ private fun TaxiTripContent(
                     onCall = callDriver,
                     onSafety = { commit { showSafety = true } },
                 )
-                if (order.status == "onboard") {
+                if (order.status == "onboard" && order.boardingDisputeId == null) {
                     TripOnboardRouteSummary(order)
+                    InstantRecordedWaiting(order)
                 }
                 if (order.status == "arriving") {
                     InstantWaitingRow(order)
                 }
-                TripPriceRow(order) { commit(onOpenPayments) }
+                TripPriceRow(order, !locked) { if (canChange()) commit(onOpenPayments) }
+                TaxiBoardingAction(order, generation, review, !routeBusy,
+                    current = { isCurrentAction() && !routeBusy && currentOrder.boardingRevision == order.boardingRevision },
+                    onOrder = onOrderUpdated)
             },
             extra = {
                 TripRouteBlock(
-                    order = order,
-                    onChangeDestination = { commit { if (!routeBusy) showChangeDestination = true } },
-                    onAddStop = { commit { if (!routeBusy) addingStop = true } },
+                    order = order, enabled = !locked,
+                    onChangeDestination = { commit { if (!routeBusy && canChange()) showChangeDestination = true } },
+                    onAddStop = { commit { if (!routeBusy && canChange()) addingStop = true } },
                     onRemoveStop = { i ->
                         if (order.stops.getOrNull(i)?.done == false) {
                             changeStops(order.stops.filterIndexed { j, st -> !st.done && j != i }, order.stops)
@@ -354,15 +363,15 @@ private fun TaxiTripContent(
                     )
                 }
                 // Просил сменить адрес, водитель молчит — можно отозвать просьбу.
-                key(order.pendingToText, order.pendingAskedAt) {
+                if (!locked) key(order.pendingToText, order.pendingAskedAt) {
                     TripDestinationPending(order, onOrderUpdated, generation) {
-                        isCurrentAction() && currentOrder.pendingToText == order.pendingToText &&
+                        canChange() && currentOrder.pendingToText == order.pendingToText &&
                             currentOrder.pendingAskedAt == order.pendingAskedAt && order.pendingToText.isNotBlank()
                     }
                 }
                 // Водитель забыл нажать «Завершить» — пассажир закрывает поездку сам.
-                TripFinishedPrompt(order, onOrderUpdated, generation) {
-                    isCurrentAction() && currentOrder.status == "onboard" && currentOrder.passengerCanClose
+                if (!locked) TripFinishedPrompt(order, onOrderUpdated, generation) {
+                    canChange() && currentOrder.status == "onboard" && currentOrder.passengerCanClose
                 }
                 TripCancelButton(
                     order = order,
@@ -379,7 +388,7 @@ private fun TaxiTripContent(
             },
             hasFooter = order.status == "accepted" || order.status == "arriving",
             overlay = {
-                if (stop == TaxiSheetStop.Peek) {
+                if (stop == TaxiSheetStop.Peek && order.boardingDisputeId == null) {
                     TripMapStatusPill(
                         order = order,
                         modifier = Modifier
@@ -418,22 +427,22 @@ private fun TaxiTripContent(
     }
 
     // ---- всё, что открывается поверх ----
-    if (showChangeDestination) {
+    if (!locked && showChangeDestination) {
         ChangeDestinationSheet(
             order = order,
             onDismiss = { showChangeDestination = false },   // всегда, даже после смены фазы: иначе невидимое окно поверх экрана
             ownerGeneration = generation,
-            isCurrentParent = { isCurrentAction() && showChangeDestination },
+            isCurrentParent = { canChange() && showChangeDestination },
             // Экран сам переспросит сервер через пару секунд — новую цену и адрес возьмёт
             // оттуда, а не из нашего локального предположения.
             onChanged = {},
         )
     }
-    if (addingStop) {
+    if (!locked && addingStop) {
         PickStopSheet(
             onDismiss = { commit { addingStop = false } },
             ownerGeneration = generation,
-            isCurrentParent = { isCurrentAction() && addingStop },
+            isCurrentParent = { canChange() && addingStop },
             onPicked = { hit ->
                 commit {
                     if (addingStop) {
@@ -959,13 +968,16 @@ private fun TripLabeledAction(
  * в машину и вспоминал цену по памяти, а со скидкой по промокоду это прямой спор на дороге.
  */
 @Composable
-private fun TripPriceRow(order: InstantOrderDto, onOpenPayments: () -> Unit = {}) {
+private fun TripPriceRow(order: InstantOrderDto, enabled: Boolean, onOpenPayments: () -> Unit = {}) {
     if (order.hasPromoDiscount) {
-        TaxiPromoPayRow(order = order, forDriver = false)
+        TaxiPromoPayRow(
+            order = order, forDriver = false, waitingShownSeparately = !enabled || order.waitingFeeKop > 0,
+            showPayoutDetail = enabled,
+        )
         return
     }
     Surface(
-        onClick = onOpenPayments,
+        onClick = onOpenPayments, enabled = enabled,
         color = CanonBg,
         shape = CanonItemShape,
         modifier = Modifier.fillMaxWidth(),
@@ -1001,7 +1013,7 @@ private fun TripPriceRow(order: InstantOrderDto, onOpenPayments: () -> Unit = {}
             )
             // Стрелка — единственное, что говорит «сюда можно нажать». Без неё строка
             // кликабельна, но выглядит надписью, и способ никто не меняет.
-            Icon(
+            if (enabled) Icon(
                 Icons.Default.KeyboardArrowRight,
                 contentDescription = appText("Сменить способ", "Ысулды алмаштырырға"),
                 tint = CanonMuted,
@@ -1052,12 +1064,12 @@ private fun TripImComingButton(orderId: Int, generation: Long, isCurrentParent: 
 /** Маршрут: откуда, остановки, куда. Отсюда же меняют адрес и добавляют остановку. */
 @Composable
 private fun TripRouteBlock(
-    order: InstantOrderDto,
+    order: InstantOrderDto, enabled: Boolean,
     onChangeDestination: () -> Unit,
     onAddStop: () -> Unit,
     onRemoveStop: (Int) -> Unit,
 ) {
-    val active = order.status in setOf("accepted", "arriving", "onboard")
+    val active = enabled && order.status in setOf("accepted", "arriving", "onboard")
     val removeLabel = appText("Убрать остановку", "Туҡталышты алыу")
     val changeLabel = appText("Изменить адрес", "Адресты үҙгәртеү")
     Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
@@ -1086,7 +1098,7 @@ private fun TripRouteBlock(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!st.done) {
+                    if (active && !st.done) {
                         Surface(
                             onClick = { onRemoveStop(i) },
                             shape = CircleShape,
@@ -1204,7 +1216,7 @@ private fun TripDestinationPending(order: InstantOrderDto, onWithdrawn: (Instant
                     busy = true
                     scope.launch {
                         if (!isCurrent()) return@launch
-                        val result = ApiClient.withdrawDestination(order.id, expectedGeneration = generation)
+                        val result = ApiClient.withdrawDestination(order.id, generation, order.boardingRevision)
                         if (!isCurrent()) return@launch
                         val fresh = if (result.isSuccess) ApiClient.getInstantOrder(order.id, expectedGeneration = generation).getOrNull() else null
                         commit {
@@ -1306,9 +1318,9 @@ private fun TripFinishedPrompt(order: InstantOrderDto, onClosed: (InstantOrderDt
                         busy = true
                         scope.launch {
                             if (!isCurrent()) return@launch
-                            val result = ApiClient.instantPassengerDone(order.id, expectedGeneration = generation)
+                            val result = ApiClient.instantPassengerDone(order.id, generation, order.boardingRevision)
                             commit {
-                                result.onSuccess { if (it.id == order.id) { ask = false; onClosed(it) } }
+                                result.onSuccess { if (it.canReplaceTaxiOrder(current = order)) { ask = false; onClosed(it) } }
                                     .onFailure { Toast.makeText(ctx, serverSaid(it, failMsg), Toast.LENGTH_LONG).show() }
                                 busy = false
                             }

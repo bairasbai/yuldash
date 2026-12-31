@@ -18,6 +18,7 @@ from sqlmodel import Session, select, update
 
 from .. import ride_control_call, ride_reschedule, ride_seats, rideshare_detour_cases, rideshare_disruption, rideshare_overbooking
 from .. import rideshare_child_restraint, rideshare_detour_duty, rideshare_detour_owner_response, trip_wake
+from .. import promo_ride, taxi_boarding_dispute
 from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
@@ -82,6 +83,7 @@ class ResolveIn(BaseModel):
     expected_child_restraint_revision: Optional[int] = Field(None, ge=0, strict=True)
     expected_disruption_revision: Optional[int] = Field(None, ge=0)
     expected_detour_revision: Optional[int] = Field(None, ge=0)
+    expected_boarding_revision: Optional[int] = Field(None, ge=0, strict=True)
 
 
 class IncidentOut(BaseModel):
@@ -162,6 +164,8 @@ class AdminIncidentOut(BaseModel):
     respondent_evidence_urls: List[str] = []
     booking_route: Optional[str] = None
     control_call_review_revision: Optional[int] = None
+    taxi_boarding_revision: Optional[int] = None
+    taxi_boarding_motion_detected: Optional[bool] = None
     child_restraint_revision: Optional[int] = None
     disruption_revision: Optional[int] = None
     disruption_at: Optional[datetime] = None
@@ -512,6 +516,8 @@ def file_incident(body: IncidentIn, background: BackgroundTasks,
     # привязкой к общей сущности и запретом жалобы на себя.
     if body.type == rideshare_detour_cases.INCIDENT_TYPE:
         return _file_detour_case(session, body, user)
+    if body.type == taxi_boarding_dispute.INCIDENT_TYPE:
+        raise herr(422, "Сообщи об ошибке на экране поездки.", "Хата тураһында сәфәр экранында хәбәр ит.")
     if body.detour is not None:
         raise herr(422, "Выбери обращение по согласованному заезду.", "Килешелгән өҫтәмә инеү буйынса мөрәжәғәтте һайла.")
     if body.booking_id is None and body.order_id is None:
@@ -565,6 +571,15 @@ def respond_incident(incident_id: int, body: RespondIn,
     inc = _lock_child_restraint_case(session, inc)
     if user.id != inc.respondent_id:
         raise herr(403, "Объясниться может только вторая сторона", "Аңлатманы тик икенсе яҡ бирә ала")
+    if inc.type == taxi_boarding_dispute.INCIDENT_TYPE:
+        order = session.get(InstantOrder, inc.order_id) if inc.order_id is not None else None
+        if order is None or order.boarding_dispute_id != inc.id:
+            raise herr(409, "Спор уже закрыт", "Бәхәс ябылған инде")
+        if body.evidence_urls:
+            raise herr(422, "Фото передай через поддержку.", "Фотоны ярҙам хеҙмәте аша ебәр.")
+        taxi_boarding_dispute.open_dispute(session, order.id, user.id, order.boarding_revision, body.statement)
+        session.refresh(inc)
+        return _incident_out(session, inc, user)
     if inc.type == ride_control_call.REVIEW:
         # SQLite игнорирует FOR UPDATE. Версию и ответ фиксируем одной транзакцией
         # только пока решение ещё не принято. Ошибка проверки откатывает обе записи.
@@ -690,6 +705,10 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if inc.type == ride_control_call.REVIEW:
         raise herr(409, "По вопросу посадки обратись в поддержку.", "Ултырыу буйынса ярҙам хеҙмәтенә мөрәжәғәт ит.")
+    if inc.type == taxi_boarding_dispute.INCIDENT_TYPE:
+        if user.id not in (inc.reporter_id, inc.respondent_id):
+            raise herr(404, "Спор не найден", "Бәхәс табылманы")
+        raise herr(409, "Обратись в поддержку по этому спору.", "Был бәхәс буйынса ярҙам хеҙмәтенә мөрәжәғәт ит.")
     disruption = inc.type == rideshare_disruption.INCIDENT_TYPE
     detour = inc.type == rideshare_detour_cases.INCIDENT_TYPE
     inc = _lock_child_restraint_case(session, inc)
@@ -747,6 +766,8 @@ def withdraw_incident(incident_id: int, user: User = Depends(current_user), sess
     inc = _lock_child_restraint_case(session, inc)
     if user.id != inc.reporter_id:
         raise herr(403, "Закрыть спор миром может только заявитель", "Бәхәсте тыныслыҡ менән тик ялыу биреүсе яба ала")
+    if inc.type == taxi_boarding_dispute.INCIDENT_TYPE:
+        raise herr(409, "Посадку проверит поддержка.", "Ултырыуҙы ярҙам хеҙмәте тикшерер.")
     if inc.type == ride_control_call.REVIEW:
         raise herr(409, "Посадку проверит поддержка.", "Ултырыуҙы ярҙам хеҙмәте тикшерер.")
     if inc.type == rideshare_detour_cases.INCIDENT_TYPE:
@@ -874,11 +895,14 @@ def admin_incidents(
         if inc.respondent_id is not None:
             ids.add(inc.respondent_id)
     users = {u.id: u for u in session.exec(select(User).where(User.id.in_(ids))).all()} if ids else {}
+    taxi_ids = {inc.order_id for inc in rows if inc.type == taxi_boarding_dispute.INCIDENT_TYPE and inc.order_id}
+    taxis = {order.id: order for order in session.exec(select(InstantOrder).where(InstantOrder.id.in_(taxi_ids)))} if taxi_ids else {}
     out: List[AdminIncidentOut] = []
     for inc, reporter_role in cases:
         reporter_id = None if reporter_role == "system" else inc.reporter_id
         rep = users.get(reporter_id) if reporter_id is not None else None
         resp = users.get(inc.respondent_id) if inc.respondent_id is not None else None
+        taxi = taxis.get(inc.order_id) if inc.type == taxi_boarding_dispute.INCIDENT_TYPE else None
         out.append(AdminIncidentOut(
             id=inc.id, booking_id=inc.booking_id, type=inc.type,
             severe=inc.type in SEVERE_TYPES or rideshare_detour_cases.severe(inc),
@@ -900,6 +924,9 @@ def admin_incidents(
             **_detour_fields(session, inc, admin_id=user.id),
             **({"control_call_review_revision": inc.control_call_review_revision}
                if inc.type == ride_control_call.REVIEW else {}),
+            **({"taxi_boarding_revision": inc.taxi_boarding_revision,
+                "taxi_boarding_motion_detected": taxi_boarding_dispute.motion_detected(taxi) if taxi else None}
+               if inc.type == taxi_boarding_dispute.INCIDENT_TYPE else {}),
             **({"child_restraint_revision": inc.child_restraint_revision}
                if inc.type == rideshare_child_restraint.INCIDENT_TYPE else {}),
             **({
@@ -1106,11 +1133,31 @@ def _check_child_restraint_resolution(inc: Incident, body: ResolveIn, moderator_
     return False
 
 
+def _resolve_taxi_boarding(session: Session, incident_id: int, body: ResolveIn, moderator: User) -> IncidentOut:
+    if body.expected_boarding_revision is None:
+        raise herr(409, "Обнови обращение перед решением.", "Ҡарар алдынан мөрәжәғәтте яңырт.")
+    if body.compensation_kop or body.strike or body.suspend_days or body.exclude_rating or body.shield:
+        raise herr(422, "Денежные решения и ограничения оформляются отдельно.",
+                   "Түләү ҡарарҙары һәм сикләүҙәр айырым рәсмиләштерелә.")
+    inc = taxi_boarding_dispute.resolve_dispute(
+        session, incident_id, moderator, body.expected_boarding_revision, body.resolution, body.note,
+    )
+    if inc.resolution == taxi_boarding_dispute.VOID:
+        # Решение уже сохранено. Возврат скидки идемпотентен и сохраняет обычный порядок блокировок.
+        order = session.get(InstantOrder, inc.order_id)
+        if order is not None:
+            promo_ride.release(session, order)
+            session.refresh(inc)
+    return _incident_out(session, inc, moderator)
+
+
 @router.post("/admin/incidents/{incident_id}/resolve", response_model=IncidentOut)
 def resolve_incident(incident_id: int, body: ResolveIn,
                      user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
     # Заезд берёт блокировки пользователей до дела, как отзыв роли и удаление аккаунта.
     incident_type = session.exec(select(Incident.type).where(Incident.id == incident_id)).first()
+    if incident_type == taxi_boarding_dispute.INCIDENT_TYPE:
+        return _resolve_taxi_boarding(session, incident_id, body, user)
     if incident_type == ride_control_call.REVIEW:
         return _resolve_call_review(session, incident_id, body, user)
     if incident_type == rideshare_detour_cases.INCIDENT_TYPE:
@@ -1118,9 +1165,7 @@ def resolve_incident(incident_id: int, body: ResolveIn,
     # В PostgreSQL блокируем спор до проверки статуса. Повторный запрос увидит
     # принятое решение и не начислит второй страйк. Блокировка профиля обвинённого
     # внутри apply_incident_resolution защищает только сам профиль.
-    inc = session.exec(
-        select(Incident).where(Incident.id == incident_id).with_for_update()
-    ).first()
+    inc = session.exec(select(Incident).where(Incident.id == incident_id).with_for_update()).first()
     if not inc:
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if inc.type == rideshare_disruption.INCIDENT_TYPE:

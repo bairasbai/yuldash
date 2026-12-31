@@ -59,6 +59,8 @@ async function loadScreen(relative) {
   delete stubs["../utils/taxiRequest"];
   delete stubs["../utils/taxiArrival"];
   delete stubs["../utils/serverTime"];
+  delete stubs["../utils/taxiPoints"];
+  delete stubs["../components/TaxiBoardingDispute"];
   const runtime = {
     ...stubs,
     react,
@@ -76,6 +78,7 @@ async function loadScreen(relative) {
     runtime[path] = fixtureSource + (stubs[path] ?? "") + "\n" + names
       .map(name => "export const " + name + " = (...args) => f()." + name + "(...args);").join("\n");
   }
+  runtime["../api/instant"] += "\nexport function openBoardingDispute() { throw new Error('Unexpected boarding dispute'); }";
   const result = await build({
     entryPoints: [entry], bundle: true, write: false, platform: "node", format: "esm", jsx: "automatic",
     plugins: [{

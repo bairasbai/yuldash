@@ -17,6 +17,7 @@ function quote(order: InstantOrder) {
   const fee = order.status === "accepted" || order.status === "arriving" ? order.cancel_fee_now_kop : 0;
   return {
     id: order.id,
+    boardingRevision: order.boarding_revision ?? 0,
     feeKop: Number.isSafeInteger(fee) && fee > 0 ? fee : 0,
     cancel_fee_parts: order.cancel_fee_parts && { ...order.cancel_fee_parts },
   };
@@ -47,7 +48,7 @@ export function usePassengerCancellation({
       request.current?.abort();
       request.current = null;
     };
-  }, [order.id, generation, enabled]);
+  }, [order.id, order.boarding_revision, generation, enabled]);
 
   function open() {
     if (!enabled || request.current || generation !== getSessionGeneration()) return;
@@ -58,7 +59,8 @@ export function usePassengerCancellation({
 
   async function confirm() {
     if (!shown || active.current !== shown || request.current || !enabled ||
-        generation !== getSessionGeneration() || shown.id !== order.id) return;
+        generation !== getSessionGeneration() || shown.id !== order.id ||
+        shown.boardingRevision !== (order.boarding_revision ?? 0)) return;
     const pending = new AbortController();
     request.current = pending;
     const current = () => request.current === pending && generation === getSessionGeneration();
@@ -67,9 +69,11 @@ export function usePassengerCancellation({
       if (!needsReadback.current) {
         needsReadback.current = true;
         try {
-          const stopped = await cancelPassengerOrder(shown.id, reason ?? "", shown.feeKop, generation, pending.signal);
+          const stopped = await cancelPassengerOrder(shown.id, reason ?? "", shown.feeKop, generation, pending.signal,
+            shown.boardingRevision);
           if (!current()) return;
-          if (stopped.id !== shown.id || stopped.role !== "passenger" || stopped.status !== "cancelled") {
+          if (stopped.id !== shown.id || stopped.role !== "passenger" || stopped.status !== "cancelled" ||
+              (stopped.boarding_revision ?? 0) < shown.boardingRevision) {
             throw new Error("cancellation not confirmed");
           }
           needsReadback.current = false;
@@ -87,12 +91,14 @@ export function usePassengerCancellation({
       setIssue("read");
       const fresh = await fetchInstantOrder(shown.id, pending.signal, generation);
       if (!current()) return;
-      if (fresh.id !== shown.id || fresh.role !== "passenger") throw new Error("wrong order");
+      if (fresh.id !== shown.id || fresh.role !== "passenger" ||
+          (fresh.boarding_revision ?? 0) < shown.boardingRevision) throw new Error("wrong order");
       needsReadback.current = false;
       if (fresh.status === "cancelled" || fresh.status === "done") {
         display(null);
         onClosed(fresh);
-      } else if (active.current !== shown) {
+      } else if (active.current !== shown || fresh.boarding_dispute_id || (fresh.boarding_revision ?? 0) !== shown.boardingRevision) {
+        display(null);
         onRefresh();
       } else if (["created", "searching", "offered", "accepted", "arriving"].includes(fresh.status)) {
         const next = quote(fresh);

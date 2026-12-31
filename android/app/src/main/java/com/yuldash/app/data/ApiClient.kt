@@ -2907,14 +2907,14 @@ object ApiClient {
      *  и смена прилетит водителю через десять минут, когда он уже почти на месте. */
     suspend fun changeDestination(
         orderId: Int, lat: Double, lng: Double, text: String = "", preview: Boolean = false, expectedGeneration: Long? = null,
-        maxPriceKop: Int? = null,
+        maxPriceKop: Int? = null, boardingRevision: Int = 0,
     ): Result<DestinationQuoteDto> {
         val body = JSONObject()
             .put("to_lat", lat).put("to_lng", lng)
             .put("to_text", text.take(200))
             .put("preview", preview)
         if (!preview) body.put("max_price_kop", requireNotNull(maxPriceKop))
-        return taxiAttemptPost("/instant/orders/$orderId/destination", body,
+        return taxiAttemptPost("/instant/orders/$orderId/destination".withBoardingRevision(boardingRevision), body,
             expectedGeneration ?: queueSessionGeneration()).map { o ->
             DestinationQuoteDto(
                 totalKop = (o.opt("total_kop") as? Int)?.takeIf { it >= 0 },
@@ -2937,13 +2937,13 @@ object ApiClient {
      *  Порядок задаём тем, в каком идут точки; переставлять на ходу нельзя (водитель уже
      *  едет к первой, и навигатор ведёт туда же). */
     internal suspend fun setWaypoints(
-        orderId: Int, stops: List<TaxiStop>, expectedGeneration: Long, maxPriceKop: Int? = null,
+        orderId: Int, stops: List<TaxiStop>, expectedGeneration: Long, maxPriceKop: Int? = null, boardingRevision: Int = 0,
     ): Result<DestinationQuoteDto> {
         val body = JSONObject().put("waypoints", stopsArray(stops))
         val path = "/instant/orders/$orderId/waypoints"
         val endpoint = if (maxPriceKop == null) "$path/preview" else {
             body.put("max_price_kop", maxPriceKop)
-            path
+            path.withBoardingRevision(boardingRevision)
         }
         return taxiAttemptPost(endpoint, body, expectedGeneration).map { o ->
             DestinationQuoteDto(
@@ -2966,7 +2966,7 @@ object ApiClient {
      *  Кнопкой, а не автоматом по координатам: машина, застрявшая в пробке у светофора рядом
      *  с остановкой, начала бы «зарабатывать» сама. */
     suspend fun setInstantStop(
-        orderId: Int, standing: Boolean, expectedStopRevision: Int?, expectedGeneration: Long,
+        orderId: Int, standing: Boolean, expectedStopRevision: Int?, expectedGeneration: Long, boardingRevision: Int = 0,
     ): Result<InstantOrderDto> {
         if (expectedStopRevision == null || expectedStopRevision !in 0 until Int.MAX_VALUE) {
             return Result.failure(IllegalArgumentException("Missing or invalid stop revision"))
@@ -2975,25 +2975,25 @@ object ApiClient {
             if (isCurrentSession(expectedGeneration)) myUserId() else null
         } ?: return staleSession()
         val body = JSONObject().put("standing", standing).put("expected_stop_revision", expectedStopRevision)
-        return call("PUT", "/instant/orders/$orderId/stop", body, auth = true, expectedGeneration = expectedGeneration)
+        return call("PUT", "/instant/orders/$orderId/stop".withBoardingRevision(boardingRevision), body, auth = true, expectedGeneration = expectedGeneration)
             .mapCatching { it.toUpdatedInstantStop(orderId, driverId, standing, expectedStopRevision) }
     }
 
     /** Водитель: «Понял, вижу новый адрес». Снимает с пассажира тревогу «а он вообще знает?». */
     suspend fun ackDestination(
-        orderId: Int, expectedGeneration: Long = queueSessionGeneration(), destinationChanges: Int? = null,
+        orderId: Int, expectedGeneration: Long = queueSessionGeneration(), destinationChanges: Int? = null, boardingRevision: Int = 0,
     ): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$orderId/destination/ack",
+        call("POST", "/instant/orders/$orderId/destination/ack".withBoardingRevision(boardingRevision),
             destinationChanges?.let { JSONObject().put("destination_changes", it) },
             auth = true, expectedGeneration = expectedGeneration)
             .mapCatching { it.getJSONObject("order").toInstantOrderDto().also { order -> require(order.id == orderId) } }
 
     /** Водитель согласился на крупную смену (межгород / тройная цена). */
     suspend fun acceptDestination(
-        orderId: Int, askedAt: String, expectedGeneration: Long = queueSessionGeneration(),
+        orderId: Int, askedAt: String, expectedGeneration: Long = queueSessionGeneration(), boardingRevision: Int = 0,
     ): Result<InstantOrderDto> {
         if (askedAt.isBlank()) return Result.failure(IllegalArgumentException("Missing destination version"))
-        return taxiAttemptPost("/instant/orders/$orderId/destination/accept",
+        return taxiAttemptPost("/instant/orders/$orderId/destination/accept".withBoardingRevision(boardingRevision),
             JSONObject().put("asked_at", askedAt), expectedGeneration)
             .mapCatching { it.getJSONObject("order").toInstantOrderDto().also { order -> require(order.id == orderId) } }
     }
@@ -3004,9 +3004,9 @@ object ApiClient {
      *  Иначе поездка ЗАВЕРШАЕТСЯ там, где стоит машина: пассажир платит за проеденное,
      *  водитель получает деньги. Это не отмена — работа сделана. */
     suspend fun declineDestination(
-        orderId: Int, reason: String, askedAt: String, expectedGeneration: Long = queueSessionGeneration(),
+        orderId: Int, reason: String, askedAt: String, expectedGeneration: Long = queueSessionGeneration(), boardingRevision: Int = 0,
     ): Result<InstantOrderDto> =
-        taxiAttemptPost("/instant/orders/$orderId/destination/decline",
+        taxiAttemptPost("/instant/orders/$orderId/destination/decline".withBoardingRevision(boardingRevision),
             JSONObject().put("reason", reason).put("asked_at", askedAt), expectedGeneration)
             .mapCatching { it.getJSONObject("order").toInstantOrderDto().also { order -> require(order.id == orderId) } }
 
@@ -3104,26 +3104,16 @@ object ApiClient {
             .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
             .onSuccess { Analytics.log("instant_order_accept") }
 
-    /** Пассажир сел: arriving → onboard. */
-    suspend fun instantOnboard(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/onboard", JSONObject(), auth = true)
-            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
-
-    /** Поездка завершена: onboard → done. */
-    suspend fun instantDone(id: Int): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/done", JSONObject(), auth = true)
-            .mapCatching { it.toInstantOrderSnapshot().also { order -> require(order.id == id) } }
-
     /** Пассажир отзывает свой вопрос про новый адрес: едем по старому. */
-    suspend fun withdrawDestination(id: Int, expectedGeneration: Long? = null): Result<Unit> =
-        call("POST", "/instant/orders/$id/destination/withdraw", JSONObject(), auth = true, expectedGeneration = expectedGeneration).map { }
+    suspend fun withdrawDestination(id: Int, expectedGeneration: Long? = null, boardingRevision: Int = 0): Result<Unit> =
+        call("POST", "/instant/orders/$id/destination/withdraw".withBoardingRevision(boardingRevision), JSONObject(), auth = true, expectedGeneration = expectedGeneration).map { }
 
     /**
      * «Поездка закончилась» — пассажир закрывает поездку, которую водитель не закрыл.
      * Сервер пускает только после расчётного времени поездки плюс запас.
      */
-    suspend fun instantPassengerDone(id: Int, expectedGeneration: Long? = null): Result<InstantOrderDto> =
-        call("POST", "/instant/orders/$id/passenger-done", JSONObject(), auth = true, expectedGeneration = expectedGeneration)
+    suspend fun instantPassengerDone(id: Int, expectedGeneration: Long? = null, boardingRevision: Int = 0): Result<InstantOrderDto> =
+        call("POST", "/instant/orders/$id/passenger-done".withBoardingRevision(boardingRevision), JSONObject(), auth = true, expectedGeneration = expectedGeneration)
             .map { it.toInstantOrderDto() }
             .onSuccess { Analytics.log("instant_passenger_done") }
 
@@ -3134,13 +3124,14 @@ object ApiClient {
         expectedGeneration: Long? = null,
         maxCancelFeeKop: Int? = null, // Водитель отменяет без согласования цены пассажира.
         singleAttempt: Boolean = false,
+        boardingRevision: Int = 0,
     ): Result<InstantOrderDto> {
         val body = JSONObject().put("reason", reason)
         if (maxCancelFeeKop != null) {
             if (maxCancelFeeKop < 0) return Result.failure(IllegalArgumentException("max_cancel_fee_kop"))
             body.put("max_cancel_fee_kop", maxCancelFeeKop)
         }
-        return call("POST", "/instant/orders/$id/cancel", body, auth = true,
+        return call("POST", "/instant/orders/$id/cancel".withBoardingRevision(boardingRevision), body, auth = true,
             expectedGeneration = expectedGeneration, retryOnNetwork = !singleAttempt && maxCancelFeeKop == null,
             singleAttemptMutation = singleAttempt || maxCancelFeeKop != null, withoutAuthReplay = singleAttempt)
             .mapCatching { it.toInstantOrderDto().also { order -> require(order.id == id) } }
@@ -5661,7 +5652,7 @@ object ApiClient {
         excludeRating: Boolean = false, shield: Boolean = false,
         expectedDisruptionRevision: Int? = null, expectedDetourRevision: Int? = null, expectedGeneration: Long? = null,
         expectedChildRestraintRevision: Int? = null,
-        expectedControlCallReviewRevision: Int? = null,
+        expectedControlCallReviewRevision: Int? = null, expectedBoardingRevision: Int? = null,
     ): Result<IncidentDto> {
         val body = JSONObject()
             .put("resolution", resolution).put("fault", fault).put("note", note.take(2000))
@@ -5672,7 +5663,9 @@ object ApiClient {
         if (expectedChildRestraintRevision != null) body.put("expected_child_restraint_revision", expectedChildRestraintRevision)
         if (expectedDetourRevision != null) body.put("expected_detour_revision", expectedDetourRevision)
         if (expectedControlCallReviewRevision != null) body.put("expected_control_call_review_revision", expectedControlCallReviewRevision)
-        val versioned = expectedDetourRevision != null || expectedControlCallReviewRevision != null || expectedChildRestraintRevision != null
+        if (expectedBoardingRevision != null) body.put("expected_boarding_revision", expectedBoardingRevision)
+        val versioned = expectedDetourRevision != null || expectedControlCallReviewRevision != null ||
+            expectedChildRestraintRevision != null || expectedBoardingRevision != null
         return call("POST", "/admin/incidents/$id/resolve", body, auth = true, expectedGeneration = expectedGeneration,
             singleAttemptMutation = versioned, retryOnNetwork = !versioned, withoutAuthReplay = versioned).map { it.toIncidentDto() }
     }
@@ -6036,6 +6029,9 @@ data class InstantOrderDto(
     val stopRevision: Int? = null,
     val driverReleased: Boolean = false,
     val validQueueResult: Boolean = false,
+    val boardingRevision: Int = 0,
+    val boardingDisputeId: Int? = null,
+    val boardingReviewed: Boolean = false,
 ) {
     /** Полная цена поездки в копейках: фактическая, а до завершения — оценка. */
     val fullPriceKop: Int get() = (priceFinal ?: priceEstimate).coerceAtLeast(0) * 100

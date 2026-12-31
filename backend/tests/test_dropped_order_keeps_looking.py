@@ -237,7 +237,7 @@ def test_cancelled_driver_is_released_without_redis_history(
         assert order.status == S.offered and order.current_offer_driver_id == replacement["id"]
 
 
-def test_wait_retry_cannot_reoffer_while_decline_advances(client, user_factory, fake_redis, monkeypatch):
+def test_wait_retry_cannot_reoffer_while_decline_advances(client, user_factory, fake_redis, monkeypatch, request):
     driver = _driver_online(client, user_factory, "ОтказавшийсяВодитель")
     _heartbeat(client, driver)
     passenger = user_factory("ПассажирВОчереди")
@@ -246,6 +246,8 @@ def test_wait_retry_cannot_reoffer_while_decline_advances(client, user_factory, 
     payload = creation.json()
     assert payload["status"] == "offered"
     order_id = payload["id"]
+    # В общей тестовой БД заявка не должна попасть в очередь следующего теста.
+    request.addfinalizer(lambda: _shift(order_id, wait_until=None))
     wait_until = utcnow() + timedelta(minutes=5)
     with Session(engine) as session:
         order = session.get(InstantOrder, order_id)
@@ -269,9 +271,10 @@ def test_wait_retry_cannot_reoffer_while_decline_advances(client, user_factory, 
                 worker_ran = True
                 retried_orders.extend(retry_waiting_orders(worker))
 
-    monkeypatch.setattr(Session, "commit", commit_and_run_wait_retry)
-    decline = client.post(f"/instant/orders/{order_id}/decline", headers=driver["auth"],
-                          json={"offer_expires_at": payload["offer_expires_at"], "track_reason": True})
+    with monkeypatch.context() as race:
+        race.setattr(Session, "commit", commit_and_run_wait_retry)
+        decline = client.post(f"/instant/orders/{order_id}/decline", headers=driver["auth"],
+                              json={"offer_expires_at": payload["offer_expires_at"], "track_reason": True})
     assert decline.status_code == 200
     assert worker_ran
     assert order_id not in retried_orders

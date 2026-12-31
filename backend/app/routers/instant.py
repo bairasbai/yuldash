@@ -27,6 +27,7 @@ from ..timeutil import utcnow
 from .referral import reward_driver_referral
 from .. import car_class
 from .. import taxi_attempts
+from .. import taxi_boarding_dispute
 from .. import rating_service
 from ..rating_service import guard_rating_window
 from .. import debt as debt_mod
@@ -1074,6 +1075,8 @@ def _arrival_confirmed(order: InstantOrder, body: ArrivedIn | None, now: datetim
         measured_at = body.measured_at.astimezone(timezone.utc).replace(tzinfo=None)
         if measured_at < order.accepted_at or not (0 <= (now - measured_at).total_seconds() <= _ARRIVED_POS_FRESH_SEC):
             return False
+        if order.boarding_revision and order.arriving_at and measured_at < order.arriving_at:
+            return False
         lat, lng = body.lat, body.lng
     elif body is not None and body.lat is not None and body.lng is not None:
         # Старый запрос ещё проверяем на дальность. Его координаты не запускают ожидание.
@@ -1092,29 +1095,49 @@ def _arrival_confirmed(order: InstantOrder, body: ArrivedIn | None, now: datetim
 
 @router.post("/instant/orders/{order_id}/arrived")
 def arrived(order_id: int, body: ArrivedIn | None = None,
-            user: User = Depends(current_user), session: Session = Depends(get_session)):
+            user: User = Depends(current_user), session: Session = Depends(get_session),
+            boarding_revision: int | None = None):
     """Отметка прибытия доступна без GPS. Ожидание начинается после свежего замера у точки подачи."""
     _order_for_view(session, order_id, user)
     order = isv.transition(
         session, order_id, isv.Actor.driver, S.arriving, user.id,
         verify_arrival=lambda current, now: _arrival_confirmed(current, body, now),
+        boarding_revision=boarding_revision,
     )
     return isv.order_payload(session, order, user)
 
 
 @router.post("/instant/orders/{order_id}/onboard")
-def onboard(order_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+def onboard(order_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
+            boarding_revision: int | None = None):
     """Пассажир сел: arriving → onboard."""
-    order = isv.transition(session, order_id, isv.Actor.driver, S.onboard, user.id)
+    order = isv.transition(session, order_id, isv.Actor.driver, S.onboard, user.id,
+                           boarding_revision=boarding_revision)
+    return isv.order_payload(session, order, user)
+
+
+class BoardingDisputeIn(BaseModel):
+    expected_boarding_revision: int = Field(ge=0, strict=True)
+    description: str = Field("", max_length=2000)
+
+
+@router.post("/instant/orders/{order_id}/boarding-dispute")
+def boarding_dispute(order_id: int, body: BoardingDisputeIn, user: User = Depends(current_user),
+                     session: Session = Depends(get_session)):
+    order = taxi_boarding_dispute.open_dispute(
+        session, order_id, user.id, body.expected_boarding_revision, body.description,
+    )
     return isv.order_payload(session, order, user)
 
 
 @router.post("/instant/orders/{order_id}/done")
-def done(order_id: int, user: User = Depends(current_user), session: Session = Depends(get_session)):
+def done(order_id: int, user: User = Depends(current_user), session: Session = Depends(get_session),
+         boarding_revision: int | None = None):
     """Поездка завершена: onboard → done (фиксируем price_final).
     Начисляем долг по комиссии (Модель А «на доверии»): 8% с завершённого такси-заказа —
     водитель получил деньги напрямую, комиссию должен платформе. Идемпотентно (на заказ — раз)."""
-    order = isv.transition(session, order_id, isv.Actor.driver, S.done, user.id)
+    order = isv.transition(session, order_id, isv.Actor.driver, S.done, user.id,
+                           boarding_revision=boarding_revision)
     if order.status == S.done:
         debt = debt_mod.accrue_for_order(session, order)
         # Крупная комиссия (дальний межгород) гасится сразу — предупреждаем в тот же момент,
@@ -1276,10 +1299,24 @@ def _locked_order(session: Session, order_id: int) -> InstantOrder | None:
                         .with_for_update().execution_options(populate_existing=True)).first()
 
 
+def _guard_order_write(session: Session, order: InstantOrder, boarding_revision: int | None,
+                       *, require_revision: bool = True) -> None:
+    taxi_boarding_dispute.guard_order(order, boarding_revision, require_revision=require_revision)
+    if session.get_bind().dialect.name == "sqlite":
+        # FOR UPDATE в SQLite не держит строку. Подтверждаем версию под блокировкой записи.
+        claim = update(InstantOrder).where(
+            InstantOrder.id == order.id, InstantOrder.status == order.status,
+            InstantOrder.boarding_revision == order.boarding_revision,
+            InstantOrder.boarding_dispute_id.is_(None),
+        ).values(boarding_revision=InstantOrder.boarding_revision)
+        if session.execute(claim).rowcount != 1:
+            raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
+
+
 @router.post("/instant/orders/{order_id}/destination")
 def change_destination(order_id: int, body: DestinationIn,
                        user: User = Depends(current_user),
-                       session: Session = Depends(get_session)):
+                       session: Session = Depends(get_session), boarding_revision: int | None = None):
     """Пассажир меняет адрес назначения.
 
     Цена = уже проеденное + остаток до нового адреса. Не «новая поездка от текущей точки»:
@@ -1293,6 +1330,7 @@ def change_destination(order_id: int, body: DestinationIn,
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
 
+    _guard_order_write(session, order, boarding_revision, require_revision=not body.preview)
     blocked = isv.can_change_destination(order)
     if blocked == "status":
         raise herr(409, "Сейчас адрес поменять нельзя",
@@ -1337,7 +1375,8 @@ class DestinationAckIn(BaseModel):
 
 @router.post("/instant/orders/{order_id}/destination/ack")
 def ack_destination(order_id: int, body: DestinationAckIn | None = None,
-                    user: User = Depends(current_user), session: Session = Depends(get_session)):
+                    user: User = Depends(current_user), session: Session = Depends(get_session),
+                    boarding_revision: int | None = None):
     """Водитель нажал «Понял» — он видел новый адрес.
 
     Пока подтверждения нет, пассажиру через минуту покажем «водитель ещё не видел, позвони».
@@ -1347,6 +1386,7 @@ def ack_destination(order_id: int, body: DestinationAckIn | None = None,
     order = _locked_order(session, order_id)
     if not order or order.driver_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
+    _guard_order_write(session, order, boarding_revision)
     version = body.destination_changes if body is not None else None
     if order.status not in (S.accepted, S.arriving, S.onboard) or (
         version is not None and order.destination_changes != version
@@ -1359,7 +1399,7 @@ def ack_destination(order_id: int, body: DestinationAckIn | None = None,
 
 @router.post("/instant/orders/{order_id}/destination/withdraw")
 def withdraw_destination(order_id: int, user: User = Depends(current_user),
-                         session: Session = Depends(get_session)):
+                         session: Session = Depends(get_session), boarding_revision: int | None = None):
     """Пассажир передумал менять адрес, пока водитель ещё не ответил.
 
     Спросить водителя пассажир мог, а отозвать вопрос — нет: шторка закрывалась, и человек
@@ -1370,6 +1410,7 @@ def withdraw_destination(order_id: int, user: User = Depends(current_user),
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
+    _guard_order_write(session, order, boarding_revision)
     if order.pending_to_lat is None:
         # Водитель мог ответить, пока летел запрос. Не ошибка: цель достигнута — ожидания нет.
         return {"ok": True, "order": isv.order_payload(session, order, user)}
@@ -1383,11 +1424,14 @@ class DestinationVersion(BaseModel):
 
 @router.post("/instant/orders/{order_id}/destination/accept")
 def accept_destination(order_id: int, body: DestinationVersion | None = None, user: User = Depends(current_user),
-                       session: Session = Depends(get_session)):
+                       session: Session = Depends(get_session), boarding_revision: int | None = None):
     """Водитель согласился на крупную смену (межгород / тройная цена)."""
     order = _locked_order(session, order_id)
     if not order or order.driver_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
+    _guard_order_write(session, order, boarding_revision)
+    if order.status in (S.done, S.cancelled, S.expired):
+        raise herr(409, "Поездка уже завершена", "Сәфәр тамамланған")
     if order.pending_to_lat is None or order.pending_to_lng is None:
         raise herr(409, "Нечего подтверждать", "Раҫлар нәмә юҡ")
     if body is not None or order.fare_consent is not None:
@@ -1410,7 +1454,7 @@ def accept_destination(order_id: int, body: DestinationVersion | None = None, us
 @router.post("/instant/orders/{order_id}/destination/decline")
 def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
                         user: User = Depends(current_user),
-                        session: Session = Depends(get_session)):
+                        session: Session = Depends(get_session), boarding_revision: int | None = None):
     """Водитель не может ехать дальше: поездка ЗАВЕРШАЕТСЯ там, где стоит машина.
 
     Именно завершается, а не отменяется. Работа сделана: человека везли, километры накрутили,
@@ -1428,6 +1472,9 @@ def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
     # После потери ответа такой же запрос не должен превратиться в завершение.
     has_version = body is not None and "asked_at" in body.model_fields_set
     pending = order.pending_to_lat is not None
+    _guard_order_write(session, order, boarding_revision)
+    if order.status in (S.done, S.cancelled, S.expired):
+        raise herr(409, "Поездка уже завершена", "Сәфәр тамамланған")
     expected = order.pending_asked_at.isoformat() if pending and order.pending_asked_at else None
     if (pending and order.fare_consent is not None and not has_version) or (
         pending and has_version and body.asked_at != expected
@@ -1456,8 +1503,8 @@ def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
 @router.post("/instant/orders/{order_id}/waypoints")
 def set_waypoints(order_id: int, body: WaypointsIn,
                   user: User = Depends(current_user),
-                  session: Session = Depends(get_session)):
-    return _waypoints(session, order_id, user, body, preview=False)
+                  session: Session = Depends(get_session), boarding_revision: int | None = None):
+    return _waypoints(session, order_id, user, body, preview=False, boarding_revision=boarding_revision)
 
 
 @router.post("/instant/orders/{order_id}/waypoints/preview")
@@ -1466,7 +1513,7 @@ def preview_waypoints(order_id: int, body: WaypointsIn, user: User = Depends(cur
     return _waypoints(session, order_id, user, body, preview=True)
 
 
-def _waypoints(session, order_id, user, body, *, preview):
+def _waypoints(session, order_id, user, body, *, preview, boarding_revision=None):
     """Пассажир меняет остановки уже в поездке.
 
     Добавлять можно всегда, убирать — тоже: «мама сама доехала» это живой случай, цена
@@ -1479,6 +1526,8 @@ def _waypoints(session, order_id, user, body, *, preview):
     order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
+    if not preview:
+        _guard_order_write(session, order, boarding_revision)
     blocked = isv.can_change_destination(order)
     if blocked == "status":
         raise herr(409, "Сейчас маршрут поменять нельзя", "Хәҙер маршрутты үҙгәртеп булмай")
@@ -1509,10 +1558,12 @@ class StopIn(BaseModel):
     expected_stop_revision: int = Field(ge=0, strict=True)
 
 
-def _locked_driver_stop(session: Session, order_id: int, driver_id: int) -> InstantOrder:
+def _locked_driver_stop(session: Session, order_id: int, driver_id: int,
+                        boarding_revision: int | None) -> InstantOrder:
     order = _locked_order(session, order_id)
     if not order or order.driver_id != driver_id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
+    taxi_boarding_dispute.guard_order(order, boarding_revision, require_revision=True)
     if order.status != S.onboard:
         raise herr(409, "Так можно только в поездке", "Былай тик сәфәр барышында була")
     return order
@@ -1520,16 +1571,16 @@ def _locked_driver_stop(session: Session, order_id: int, driver_id: int) -> Inst
 
 @router.post("/instant/orders/{order_id}/stop")
 def toggle_stop(order_id: int, user: User = Depends(current_user),
-                session: Session = Depends(get_session)):
-    order = isv.toggle_stop(session, _locked_driver_stop(session, order_id, user.id))
+                session: Session = Depends(get_session), boarding_revision: int | None = None):
+    order = isv.toggle_stop(session, _locked_driver_stop(session, order_id, user.id, boarding_revision))
     return {"ok": True, "standing": order.stop_started_at is not None,
             "order": isv.order_payload(session, order, user)}
 
 
 @router.put("/instant/orders/{order_id}/stop")
 def set_stop(order_id: int, body: StopIn, user: User = Depends(current_user),
-             session: Session = Depends(get_session)):
-    order = _locked_driver_stop(session, order_id, user.id)
+             session: Session = Depends(get_session), boarding_revision: int | None = None):
+    order = _locked_driver_stop(session, order_id, user.id, boarding_revision)
     order = isv.set_stop(session, order, standing=body.standing, expected_revision=body.expected_stop_revision)
     return {"ok": True, "standing": order.stop_started_at is not None,
             "order": isv.order_payload(session, order, user)}
@@ -1537,7 +1588,7 @@ def set_stop(order_id: int, body: StopIn, user: User = Depends(current_user),
 
 @router.post("/instant/orders/{order_id}/cancel")
 def cancel(order_id: int, body: CancelIn | None = None, user: User = Depends(current_user),
-           session: Session = Depends(get_session)):
+           session: Session = Depends(get_session), boarding_revision: int | None = None):
     """Отмена заказа. Пассажир — до посадки; водитель — после accept. Причина опциональна.
     Водитель с reason="no_show" («пассажир не вышел») — только после «Я на месте» +
     бесплатное ожидание + запас; фиксирует no_show и штраф-подачу (Модель А, денег не двигаем)."""
@@ -1552,13 +1603,14 @@ def cancel(order_id: int, body: CancelIn | None = None, user: User = Depends(cur
         raise herr(403, "Нет доступа к заказу", "Заказға рөхсәт юҡ")
     reason = body.reason if body else ""
     order = isv.cancel_order(session, order_id, actor, user.id, reason,
-                             max_cancel_fee_kop=body.max_cancel_fee_kop if body else 0)
+                             max_cancel_fee_kop=body.max_cancel_fee_kop if body else 0,
+                             boarding_revision=boarding_revision)
     return _after_release(session, order, user)
 
 
 @router.post("/instant/orders/{order_id}/passenger-done")
 def passenger_done(order_id: int, user: User = Depends(current_user),
-                   session: Session = Depends(get_session)):
+                   session: Session = Depends(get_session), boarding_revision: int | None = None):
     """«Поездка закончилась» — пассажир закрывает поездку, которую водитель не закрыл.
 
     Водитель довёз, высадил и уехал, а «Завершил» не нажал: сел телефон, отвлёкся, удалил
@@ -1576,6 +1628,7 @@ def passenger_done(order_id: int, user: User = Depends(current_user),
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.passenger_id != user.id:
         raise herr(403, "Это не твой заказ", "Был һинең заказың түгел")
+    taxi_boarding_dispute.guard_order(order, boarding_revision, require_revision=True)
     if order.status == S.done:
         return isv.order_payload(session, order, user)   # двойной тап — не ошибка
     if not isv.passenger_may_close(order):
@@ -1591,7 +1644,8 @@ def passenger_done(order_id: int, user: User = Depends(current_user),
         if debt is not None and not debt.note:
             debt.note = "Поездку закрыл пассажир (водитель не нажал «Завершил»)"
 
-    order = isv.transition(session, order_id, isv.Actor.driver, S.done, order.driver_id, before_commit=accrue)
+    order = isv.transition(session, order_id, isv.Actor.driver, S.done, order.driver_id, before_commit=accrue,
+                           boarding_revision=boarding_revision)
     # Предупредить о близком блоке — можно и нужно: это не требование заплатить сейчас,
     # а шанс не проснуться отключённым. Срочный пуш «плати немедленно» намеренно НЕ шлём.
     isv.notify_debt_near_block(session, debt)
@@ -1614,6 +1668,7 @@ def order_receipt(order_id: int, user: User = Depends(current_user),
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if user.id not in (order.passenger_id, order.driver_id):
         raise herr(403, "Это не твой заказ", "Был һинең заказың түгел")
+    taxi_boarding_dispute.guard_order(order)
     if order.status != S.done:
         raise herr(409, "Квитанция появится после завершения поездки",
                    "Квитанция сәфәр тамамланғандан һуң күренәсәк")
@@ -1872,9 +1927,10 @@ def set_payment_method(order_id: int, body: PaymentMethodIn,
     Водителю уходит уведомление. Без него смена была бы тихой подменой договорённости:
     он везёт, рассчитывая на наличные, а на высадке узнаёт про перевод.
     """
-    order = session.get(InstantOrder, order_id)
+    order = _locked_order(session, order_id)
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
+    _guard_order_write(session, order, None, require_revision=False)
     if order.status in (S.done, S.cancelled, S.expired):
         raise herr(409, "Поездка уже завершена", "Сәфәр тамамланған")
 
@@ -1937,6 +1993,7 @@ def cash_received(order_id: int, user: User = Depends(current_user),
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     if order.driver_id != user.id:
         raise herr(403, "Это не твой заказ", "Был һинең заказың түгел")
+    taxi_boarding_dispute.guard_order(order)
     if order.status != S.done:
         raise herr(409, "Отметить оплату можно после завершения поездки",
                    "Түләүҙе сәфәр тамамланғандан һуң билдәләп була")

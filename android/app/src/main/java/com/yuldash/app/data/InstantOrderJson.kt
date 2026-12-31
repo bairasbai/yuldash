@@ -202,6 +202,9 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         } ?: emptyList(),
         standing = optBoolean("standing", false),
         stopRevision = (opt("stop_revision") as? Int)?.takeIf { it >= 0 },
+        boardingRevision = (opt("boarding_revision") as? Int)?.takeIf { it >= 0 } ?: 0,
+        boardingDisputeId = (opt("boarding_dispute_id") as? Int)?.takeIf { it > 0 },
+        boardingReviewed = opt("boarding_reviewed") == true,
     )
 }
 

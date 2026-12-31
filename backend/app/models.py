@@ -1032,6 +1032,8 @@ class Incident(SQLModel, table=True):
     detour_key: Optional[str] = None
     detour_context_json: str = Field(default="", sa_column=Column(Text, nullable=False, server_default=""))
     detour_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
+    taxi_boarding_revision: Optional[int] = None
+    taxi_boarding_snapshot: Optional[dict] = Field(default=None, exclude=True, sa_column=Column(JSON(none_as_null=True)))
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
     resolved_at: Optional[datetime] = None
@@ -1319,6 +1321,11 @@ class InstantOrder(SQLModel, table=True):
     # с остановкой, начала бы «зарабатывать» сама, а разбираться пришлось бы пассажиру.
     stop_started_at: Optional[datetime] = None
     stop_revision: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    # Только открытое дело. Обратная связь с историей — Incident.order_id, без цикла FK.
+    boarding_dispute_id: Optional[int] = None
+    boarding_revision: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    boarding_reviewed: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
+    boarding_wait_elapsed_s: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     # Водитель завершил поездку досрочно («Не смогу ехать по новому адресу») и почему:
     # shift_end | out_of_zone | no_fuel | other. Пустое = обычное завершение.
     # Пассажиру показываем причину словами: «просто завершено» посреди поездки звучит как

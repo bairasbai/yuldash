@@ -35,6 +35,7 @@ import {
 import { CHILD_RESTRAINT_TYPE, CHILD_RESTRAINT_TITLE, CHILD_RESTRAINT_EXPLANATION, PROMISED_CHILD_RESTRAINT_EXPLANATION } from "../utils/childRestraint";
 import { incidentStatusLabel } from "./FairnessCenterScreen";
 import { DETOUR_TITLE, DETOUR_TYPE, canAppealDetour, canRespondToDetour, detourKindLabel, detourOwnerOutcomeLabel, detourResolutionLabel } from "../utils/detourIncident";
+import { TAXI_BOARDING_TITLE, TAXI_BOARDING_TYPE, taxiBoardingResolutionLabel } from "../utils/taxiBoardingIncident";
 
 type Status = "loading" | "error" | "ready";
 type DetourAction = "respond" | "appeal";
@@ -226,11 +227,12 @@ export default function IncidentDetailScreen() {
   }
 
   const disruption = inc?.type === LATE_DISRUPTION_TYPE;
-  const canRespond = inc && (detour ? canRespondToDetour(inc)
+  const taxiBoarding = inc?.type === TAXI_BOARDING_TYPE;
+  const canRespond = inc && !taxiBoarding && (detour ? canRespondToDetour(inc)
     : childRestraint ? mayRespondToChildCase(inc) : inc.my_role === "respondent" && inc.status === "awaiting_response");
   const canPeace =
-    inc != null && !disruption && !detour && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
-  const canAppeal = inc && (detour ? canAppealDetour(inc) : inc.status === "resolved" && !inc.appeal_text &&
+    inc != null && !taxiBoarding && !disruption && !detour && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
+  const canAppeal = inc && !taxiBoarding && (detour ? canAppealDetour(inc) : inc.status === "resolved" && !inc.appeal_text &&
     (!disruption || (inc.my_role === "respondent" && !inc.appeal_status && inc.resolution === LATE_DISRUPTION_CONFIRMED)));
   const childResponseSheet = childRestraint && sheet === "respond";
   const refreshNeeded = (detour && detourForm?.revision == null) || (childResponseSheet && childResponseRevision == null);
@@ -241,6 +243,7 @@ export default function IncidentDetailScreen() {
         title={status === "ready" && childRestraint ? appText(...CHILD_RESTRAINT_TITLE)
           : status === "ready" && detour ? appText(...DETOUR_TITLE)
           : status === "ready" && disruption ? appText(...LATE_DISRUPTION_TITLE)
+          : status === "ready" && taxiBoarding ? appText(...TAXI_BOARDING_TITLE)
           : appText("Разбор спора", "Бәхәсте ҡарау")}
         onBack={() => navigate(-1)}
       />
@@ -377,6 +380,7 @@ export default function IncidentDetailScreen() {
               <div className="act-card act-card--mint">
                 {disruption && <div className="act-card__title">{lateDisruptionResolutionLabel(inc.resolution, appText)}</div>}
                 {detour && <div className="act-card__title">{detourResolutionLabel(inc.resolution, appText)}</div>}
+                {taxiBoarding && <div className="act-card__title">{taxiBoardingResolutionLabel(inc.resolution, appText)}</div>}
                 {(!disruption || !!inc.resolution_note) && (
                   <p className="act-card__text" style={{ margin: 0 }}>
                     {inc.resolution_note || appText("Решение принято.", "Ҡарар ҡабул ителде.")}

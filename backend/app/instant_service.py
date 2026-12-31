@@ -32,8 +32,8 @@ from . import car_class as cc
 from . import compensation as comp_mod
 from . import class_rollout
 from . import pricing
-from .livepos import livepos_get
-from . import promo_ride, taxi_consent
+from .livepos import livepos_get, taxi_boarding_position_kind
+from . import promo_ride, taxi_boarding_dispute, taxi_consent
 from .models import (
     Booking, BookingStatus, DriverCancel, DriverProfile, InstantOrder,
     InstantOrderStatus as S, Notification, OfferDecline, Tariff, TripShare, TrustedContact, User,
@@ -1772,7 +1772,12 @@ DESTINATION_LOCK_KM = 0.7
 DESTINATION_MIN_GAP_SEC = 15
 
 
-def _driven_km_so_far(order: InstantOrder) -> float:
+def _boarding_position(order: InstantOrder) -> dict | None:
+    kind = taxi_boarding_position_kind(order.driver_id, order.accepted_at, order.reassigns, order.onboard_at)
+    return livepos_get(kind, order.id) if kind and order.id else None
+
+
+def _driven_km_so_far(order: InstantOrder, pos: dict | None) -> float:
     """Сколько машина реально прошла с пассажиром, км.
 
     Основа — накопленный след (`driven_km`). Но связь в дороге рвётся, и след бывает дырявым:
@@ -1780,7 +1785,6 @@ def _driven_km_so_far(order: InstantOrder) -> float:
     водителю из-за нашей же потерянной сети нельзя — он эти километры проехал.
     """
     tracked = float(order.driven_km or 0.0)
-    pos = livepos_get("order", order.id) if order.id else None
     straight = 0.0
     if pos and order.from_lat and order.from_lng:
         straight = haversine_km(order.from_lat, order.from_lng,
@@ -1789,10 +1793,18 @@ def _driven_km_so_far(order: InstantOrder) -> float:
 
 
 def _minutes_on_board(order: InstantOrder, now: datetime) -> float:
-    """Сколько минут пассажир уже едет. Время — половина цены, терять его нельзя."""
+    """Фактические минуты с посадки, включая время спора."""
     if order.onboard_at is None:
         return 0.0
     return max((now - order.onboard_at).total_seconds() / 60.0, 0.0)
+
+
+def _priced_minutes_on_board(session: Session, order: InstantOrder, now: datetime) -> float:
+    pause = taxi_boarding_dispute.pricing_pause(session, order, now)
+    if order.onboard_at is None:
+        return 0.0
+    # Вычитание до перевода в минуты сохраняет округление тарифа на границе.
+    return max((now - order.onboard_at - pause).total_seconds() / 60.0, 0.0)
 
 
 def booked_for_guest(order: InstantOrder) -> bool:
@@ -1851,7 +1863,7 @@ def passenger_may_close(order: InstantOrder, now: Optional[datetime] = None) -> 
     поездки, а не абсолютной цифрой: час для поездки по селу — это давно приехали, а для
     Уфа→Сибай — середина пути.
     """
-    if order.status != S.onboard or order.onboard_at is None:
+    if order.status != S.onboard or order.onboard_at is None or order.boarding_dispute_id is not None:
         return False
     now = now or utcnow()
     порог = max(float(order.eta_min or 0.0), 0.0) + float(settings.taxi_passenger_close_slack_min)
@@ -1867,15 +1879,17 @@ def destination_quote(session: Session, order: InstantOrder, new_to: tuple,
     проеденного «с пассажиром» нет, и подача уже заложена в тариф.
     """
     now = now or utcnow()
+    taxi_boarding_dispute.guard_order(order)
     on_board = order.status == S.onboard
     if on_board:
-        pos = livepos_get("order", order.id) if order.id else None
+        pos = _boarding_position(order)
         start = (float(pos["lat"]), float(pos["lng"])) if pos else (order.from_lat, order.from_lng)
-        driven_km = _driven_km_so_far(order)
+        driven_km = _driven_km_so_far(order, pos)
         driven_min = _minutes_on_board(order, now)
+        priced_driven_min = _priced_minutes_on_board(session, order, now)
     else:
         start = (order.from_lat, order.from_lng)
-        driven_km = driven_min = 0.0
+        driven_km = driven_min = priced_driven_min = 0.0
 
     # Остановки, до которых ещё не доехали, остаются: человек едет в другое место, но
     # заехать за ребёнком ему всё ещё надо. Проеденные в остаток не считаем — они уже
@@ -1885,6 +1899,7 @@ def destination_quote(session: Session, order: InstantOrder, new_to: tuple,
     rest = route_through(start, ahead, new_to) if ahead else pricing.route_metrics(start, new_to)
     total_km = max(driven_km + rest.distance_km, 0.5)
     total_min = max(driven_min + rest.duration_min, 0.1)
+    priced_min = max(priced_driven_min + rest.duration_min, 0.1)
 
     zone = zone_for_km(total_km)
     t = active_tariff(session, zone, order.category or "standard")
@@ -1892,8 +1907,8 @@ def destination_quote(session: Session, order: InstantOrder, new_to: tuple,
         return {"ok": False, "reason": "no_tariff"}
 
     k = order_pricing_k(order)
-    price = _tariff_price(t, total_km, total_min, k)
-    base_price = _tariff_price(t, total_km, total_min, 1.0)   # та же поездка без наценки — для чека
+    price = _tariff_price(t, total_km, priced_min, k)
+    base_price = _tariff_price(t, total_km, priced_min, 1.0)   # та же поездка без наценки — для чека
     # Сравниваем ПОЕЗДКУ с поездкой. Компенсация за подачу в обеих суммах одна и та же
     # (водитель к пассажиру уже съездил), и втягивать её в проверку «цена выросла втрое»
     # значит сравнивать разное с разным.
@@ -1985,6 +2000,7 @@ def toggle_stop(session: Session, order: InstantOrder,
 
 def set_stop(session: Session, order: InstantOrder, *, standing: bool,
              expected_revision: int, now: Optional[datetime] = None) -> InstantOrder:
+    taxi_boarding_dispute.guard_order(order)
     was_standing = order.stop_started_at is not None
     if expected_revision != order.stop_revision:
         if expected_revision + 1 == order.stop_revision and standing == was_standing:
@@ -1999,6 +2015,8 @@ def set_stop(session: Session, order: InstantOrder, *, standing: bool,
     claim = update(InstantOrder).where(
         InstantOrder.id == order.id, InstantOrder.status == S.onboard,
         InstantOrder.driver_id == order.driver_id, InstantOrder.stop_revision == expected_revision,
+        InstantOrder.boarding_revision == order.boarding_revision,
+        InstantOrder.boarding_dispute_id.is_(None),
     )
     if session.execute(claim.values(**values)).rowcount != 1:
         raise herr(409, "Остановка уже изменилась", "Туҡталыш үҙгәргән инде", code="stop_changed")
@@ -2155,10 +2173,18 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
     from .services import push_notification   # локальный импорт: в шапке был бы цикл
     now = now or utcnow()
     reason = reason if reason in EARLY_FINISH_REASONS else "other"
+    taxi_boarding_dispute.guard_order(order)
+    driven_min = max(_priced_minutes_on_board(session, order, now), 0.1)
+    claim = update(InstantOrder).where(
+        InstantOrder.id == order.id, InstantOrder.status == S.onboard,
+        InstantOrder.boarding_revision == order.boarding_revision,
+        InstantOrder.boarding_dispute_id.is_(None),
+    ).values(status=S.done, done_at=now)
+    if session.execute(claim).rowcount != 1:
+        raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
 
     # Цена по факту: сколько реально проехали и сколько это заняло.
-    driven_km = max(_driven_km_so_far(order), 0.5)
-    driven_min = max(_minutes_on_board(order, now), 0.1)
+    driven_km = max(_driven_km_so_far(order, _boarding_position(order)), 0.5)
     t = session.get(Tariff, order.tariff_id) if order.tariff_id else None
     if t is None:
         t = active_tariff(session, zone_for_km(driven_km), order.category or "standard")
@@ -2171,8 +2197,6 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
         add_waiting_fee(order, order.stop_started_at, now)
         order.stop_started_at = None
 
-    order.status = S.done
-    order.done_at = now
     # Поездку пересчитали по факту; компенсация за подачу остаётся — водитель к пассажиру
     # доехал полностью, независимо от того, где закончилась сама поездка.
     order.ride_price = int(price)
@@ -2239,7 +2263,7 @@ def payment_ack_overdue(order: InstantOrder, now: Optional[datetime] = None) -> 
 def can_change_destination(order: InstantOrder, now: Optional[datetime] = None) -> Optional[str]:
     """Можно ли сейчас менять адрес. None = можно, иначе код причины отказа."""
     now = now or utcnow()
-    if order.status not in _DESTINATION_CHANGEABLE:
+    if order.status not in _DESTINATION_CHANGEABLE or order.boarding_dispute_id is not None:
         return "status"
     # Слишком часто — почти всегда двойной тап или подвисшая сеть.
     if order.destination_changed_at is not None:
@@ -2247,7 +2271,7 @@ def can_change_destination(order: InstantOrder, now: Optional[datetime] = None) 
             return "too_often"
     # Почти доехали: менять поздно, это уже другая поездка.
     if order.status == S.onboard and order.id:
-        pos = livepos_get("order", order.id)
+        pos = _boarding_position(order)
         if pos and order.to_lat and order.to_lng:
             left = haversine_km(float(pos["lat"]), float(pos["lng"]), order.to_lat, order.to_lng)
             if left <= DESTINATION_LOCK_KM:
@@ -2400,6 +2424,25 @@ def capped_waiting_kop(current_kop: int, started, now) -> int:
     return min(total, settings.wait_fee_cap_rub * 100)
 
 
+def _effective_pickup_wait_start(order: InstantOrder) -> datetime | None:
+    start = order.waiting_started_at
+    if start is None:
+        return None
+    return start - timedelta(seconds=order.boarding_wait_elapsed_s)
+
+
+def _pickup_wait_total(order: InstantOrder, now: datetime) -> int:
+    """Продолжить подтверждённое ожидание, исключая неподтверждённый промежуток и спор."""
+    start = order.waiting_started_at
+    if start is None:
+        return int(order.waiting_fee_kop or 0)
+    if not order.boarding_wait_elapsed_s:
+        return capped_waiting_kop(order.waiting_fee_kop, start, now)
+    anchor = _effective_pickup_wait_start(order)
+    delta = waiting_fee_kop(anchor, now) - waiting_fee_kop(anchor, start)
+    return min(int(order.waiting_fee_kop or 0) + max(delta, 0), settings.wait_fee_cap_rub * 100)
+
+
 def add_waiting_fee(order: InstantOrder, started, now) -> int:
     """Добавить промежуток ожидания к заказу и вернуть НОВЫЙ итог по заказу, копейки.
 
@@ -2476,7 +2519,7 @@ def cancel_fee_with_pickup_kop(session: Session, order: InstantOrder, now=None) 
     t = session.get(Tariff, order.tariff_id) if order.tariff_id else None
     итого = (_order_base_fee_kop(session, order)
              + int(getattr(order, "pickup_fee_kop", 0) or 0)
-             + capped_waiting_kop(order.waiting_fee_kop, order.waiting_started_at, now))
+             + _pickup_wait_total(order, now))
     потолок = int(getattr(t, "pickup_max_rub", 0) or 0) * 100 if t is not None else 0
     return min(итого, потолок) if потолок > 0 else итого
 
@@ -2497,9 +2540,10 @@ def passenger_cancel_fee_kop(session: Session, order: InstantOrder, now=None) ->
 
 def no_show_available_at(order: InstantOrder):
     """Подтверждённое прибытие + бесплатное ожидание + запас для отметки неявки."""
-    if order.waiting_started_at is None:
+    start = _effective_pickup_wait_start(order)
+    if start is None:
         return None
-    return order.waiting_started_at + timedelta(
+    return start + timedelta(
         minutes=settings.wait_free_minutes + settings.no_show_extra_minutes)
 
 
@@ -2720,7 +2764,8 @@ def _stage_pickup_fee_notice(
 def transition(session: Session, order_id: int, actor: Actor, target: S,
                user_id: int, idempotent: bool = True, *,
                before_commit: Callable[[InstantOrder], None] | None = None,
-               verify_arrival: Callable[[InstantOrder, datetime], bool] | None = None) -> InstantOrder:
+               verify_arrival: Callable[[InstantOrder, datetime], bool] | None = None,
+               boarding_revision: int | None = None) -> InstantOrder:
     """Один переход состояния заказа. Гонки безопасны на любой БД:
     — row-lock (`with_for_update`, паттерн из bookings.py) для Postgres в проде;
     — атомарный условный UPDATE `WHERE status = <ожидаемый>` — корректно и на SQLite
@@ -2739,12 +2784,13 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
     repeated = idempotent and source == target
     if repeated:
         _guard_owns(order, actor, user_id)
-        if target != S.arriving:
-            return order
     else:
         if ALLOWED.get((source, actor)) != target:
             raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
         _guard_actor(order, actor, user_id, target)
+    taxi_boarding_dispute.guard_order(order, boarding_revision, require_revision=target in (S.arriving, S.onboard, S.done))
+    if repeated and target != S.arriving:
+        return order
 
     now = utcnow()
     confirmed_arrival = target == S.arriving and verify_arrival is not None and verify_arrival(order, now)
@@ -2767,9 +2813,11 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
         values.update(pickup_settlement)
     if confirmed_arrival:
         values["waiting_started_at"] = now
-    if target == S.onboard and order.waiting_started_at is not None:
-        # Пассажир сел → фиксируем платное ожидание (целые копейки, задним числом не меняем).
-        values["waiting_fee_kop"] = waiting_fee_kop(order.waiting_started_at, now)
+    if target == S.onboard:
+        values["boarding_reviewed"] = False
+        if order.waiting_started_at is not None:
+            # Пассажир сел → фиксируем платное ожидание (целые копейки, задним числом не меняем).
+            values["waiting_fee_kop"] = _pickup_wait_total(order, now)
     if target == S.done:
         # Водитель мог завершить поездку, не нажав «Поехали» после остановки. Раньше это
         # время пропадало: человек стоял и ждал, а деньги не доставались никому. То же
@@ -2784,7 +2832,11 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
             values["price_final"] = order.price_estimate + ожидание_коп // 100
 
     # Атомарно: сдвигаем статус ТОЛЬКО если он всё ещё source. Иначе гонку проиграли.
-    claim = update(InstantOrder).where(InstantOrder.id == order_id, InstantOrder.status == source)
+    claim = update(InstantOrder).where(
+        InstantOrder.id == order_id, InstantOrder.status == source,
+        InstantOrder.boarding_revision == order.boarding_revision,
+        InstantOrder.boarding_dispute_id.is_(None),
+    )
     if target == S.accepted:
         claim = claim.where(InstantOrder.fare_consent == order.fare_consent,
                             InstantOrder.price_estimate == order.price_estimate,
@@ -2820,7 +2872,8 @@ def transition(session: Session, order_id: int, actor: Actor, target: S,
 
 
 def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, reason: str = "",
-                 *, max_cancel_fee_kop: int = 0, scheduled_only: bool = False) -> InstantOrder:
+                 *, max_cancel_fee_kop: int = 0, scheduled_only: bool = False,
+                 boarding_revision: int | None = None) -> InstantOrder:
     """Отмена заказа пассажиром или водителем. Идемпотентна, под замком.
 
     Деньги (Модель А — только фиксируем, ничего не списываем):
@@ -2836,6 +2889,7 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     if not order:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
     _guard_owns(order, actor, user_id)
+    taxi_boarding_dispute.guard_order(order, boarding_revision, require_revision=not scheduled_only)
     if scheduled_only and order.status != S.scheduled and not (
         order.status == S.cancelled and order.cancel_reason == "scheduled_cancel"
     ):
@@ -2883,7 +2937,8 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     был_принят = order.accepted_at is not None
     result = session.execute(
         update(InstantOrder)
-        .where(InstantOrder.id == order_id, InstantOrder.status == order.status)
+        .where(InstantOrder.id == order_id, InstantOrder.status == order.status,
+               InstantOrder.boarding_revision == order.boarding_revision, InstantOrder.boarding_dispute_id.is_(None))
         .values(**values)
     )
     if result.rowcount == 0:
@@ -2956,6 +3011,7 @@ def _reassign_after_driver_cancel(session: Session, order_id: int,
         .values(status=S.searching, searching_at=utcnow(), search_round=0,
                 reassigns=InstantOrder.reassigns + 1,
                 driver_id=None, accepted_at=None, arriving_at=None,
+                boarding_wait_elapsed_s=0, waiting_fee_kop=0,
                 waiting_started_at=None, current_offer_driver_id=None, offer_expires_at=None,
                 cancel_by="", cancel_reason="", cancelled_at=None, cancel_fee_kop=0)
     )
@@ -4119,11 +4175,15 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
 
     cancel_parts = cancel_fee_parts_kop(session, order)
     no_show_at = no_show_available_at(order) if order.status == S.arriving else None
+    pickup_wait_start = _effective_pickup_wait_start(order) if order.status == S.arriving else order.waiting_started_at
     return {
         **taxi_consent.payload(order, role),
         "id": order.id,
         "status": order.status.value,
         "role": role,
+        "boarding_revision": order.boarding_revision,
+        "boarding_reviewed": order.boarding_reviewed and (role == "passenger" or viewer.id == order.driver_id),
+        "boarding_dispute_id": order.boarding_dispute_id if role == "passenger" or viewer.id == order.driver_id else None,
         # «Поездка закончилась?» — кнопка пассажира на случай, когда водитель не нажал
         # «Завершил». Считает сервер: локальный секундомер экрана умирает при перезапуске.
         "passenger_can_close": role == "passenger" and passenger_may_close(order),
@@ -4229,7 +4289,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "contact_then_cancel": order.contact_then_cancel,
         # Ожидание/отмены (волна 2 §5): всё для честных таймеров и предупреждений в UI.
         "arriving_at": order.arriving_at.isoformat() if order.arriving_at else None,
-        "waiting_started_at": order.waiting_started_at.isoformat() if order.waiting_started_at else None,
+        "waiting_started_at": pickup_wait_start.isoformat() if pickup_wait_start else None,
         "waiting_fee_kop": order.waiting_fee_kop,
         "cancel_fee_kop": order.cancel_fee_kop,
         # Из чего сложилась бы платная отмена ПРЯМО СЕЙЧАС. Показываем ДО тапа и в чеке

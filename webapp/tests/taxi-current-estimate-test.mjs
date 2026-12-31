@@ -204,6 +204,7 @@ await checks.test("Восстановление без точки подачи �
       `,
       "react-router-dom": "export const useNavigate = () => () => {}, useLocation = () => ({});",
       "/components/usePassengerCancellation": "export const usePassengerCancellation = ({ enabled }) => ({ open: () => enabled, busy:false });",
+      "/components/TaxiBoardingDispute": "export const useTaxiBoardingDispute = () => ({ blocked: false, card: null }); export const isOlderBoardingSnapshot = () => false;",
     },
   });
   const base = { id: 7, role: "passenger", status: "offered", passenger_price_kop: 15000 };

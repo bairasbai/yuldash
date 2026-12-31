@@ -219,6 +219,9 @@ def pay_instant_order(order_id: int, body: PayIn, user: User = Depends(current_u
         raise herr(403, "Это не твой заказ", "Был һинең заказың түгел")
     if order.status != InstantOrderStatus.done:
         raise herr(409, "Оплатить можно только завершённую поездку", "Тик тамамланған сәфәр өсөн түләп була")
+    if order.boarding_dispute_id is not None:
+        raise herr(409, "Поддержка проверяет посадку.", "Ярҙам хеҙмәте ултырыуҙы тикшерә.",
+                   code="boarding_dispute_open")
     if order.driver_id is None:
         raise herr(409, "У заказа нет водителя", "Заказдың водителе юҡ")
     if order.paid:                                        # идемпотентно: повторная оплата не начисляет второй раз

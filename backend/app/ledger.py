@@ -17,13 +17,13 @@
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
-from sqlalchemy import Index, and_, func
+from sqlalchemy import Index, and_, func, update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
 from . import promo_ride
 from .config import settings
-from .models import Booking, InstantOrder, LedgerEntry, LedgerKind, Payment
+from .models import Booking, InstantOrder, InstantOrderStatus, LedgerEntry, LedgerKind, Payment
 from .timeutil import utcnow
 
 # Способы оплаты, при которых деньги идут ЧЕРЕЗ нас (начисляем водителю через ledger).
@@ -406,14 +406,21 @@ def settle_instant_order(session: Session, order_id: int, method: str, amount_ko
     commit=False: вызывающий сохраняет эффект и Payment в общей транзакции."""
     order = session.exec(
         select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()
+        .execution_options(populate_existing=True)
     ).first()
-    if not order or order.driver_id is None:
+    if (not order or order.driver_id is None or order.boarding_dispute_id is not None
+            or (order.boarding_revision and order.status != InstantOrderStatus.done)):
         return "skip"
     if order.paid:
         return "already"            # уже начислено — повторный webhook НЕ задваивает
-    order.paid = True
-    order.payment_method = method
-    session.add(order)
+    claim = update(InstantOrder).where(
+        InstantOrder.id == order.id, InstantOrder.status == order.status,
+        InstantOrder.boarding_revision == order.boarding_revision,
+        InstantOrder.boarding_dispute_id.is_(None), InstantOrder.paid.is_(False),
+    ).values(paid=True, payment_method=method)
+    if session.execute(claim).rowcount != 1:
+        session.refresh(order)
+        return "already" if order.paid and order.boarding_dispute_id is None else "skip"
     if method in _CASHLESS:
         # Комиссия по фактической ставке водителя (лесенка/промо), той же, что Model-A долг,
         # который мы тут же гасим — иначе онлайн-оплата удержит плоские 8% в обход промо/лесенки.

@@ -37,6 +37,9 @@ delete mocks['../utils/privacy'];
 delete mocks['../utils/taxiRequest'];
 delete mocks['../utils/taxiPoints'];
 delete mocks['../utils/serverTime'];
+delete mocks['../utils/taxiCancellation'];
+delete mocks['../components/TaxiBoardingDispute'];
+mocks['../api/instant']+="\nexport const openBoardingDispute=(...args)=>globalThis.__taxiBoot.openBoarding(...args);";
 mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked=()=>null;',
   "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
 mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
@@ -83,7 +86,16 @@ async function check(name,fn){total++;const h=globalThis.__taxiBoot={slots:[],cu
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{geolocation:{getCurrentPosition:(yes,no)=>{h.gps={yes,no};}}}});globalThis.window={setInterval:()=>1,clearInterval:()=>{}};
  try{await fn(h);console.log('PASS '+name);}catch(e){failed++;console.error('FAIL '+name+'\n'+e.stack);}
  finally{for(const slot of h.slots)slot?.cleanup?.();}}
-async function start(h,geo=false){await settle(h);geo?h.gps.yes({coords:{latitude:54,longitude:55}}):h.gps.no();await settle(h);}
+async function start(h,geo=false){
+  await settle(h);
+  const gps=h.gps;
+  h.gps=null;
+  if(gps){
+    if(geo)gps.yes({coords:{latitude:54,longitude:55}});
+    else gps.no();
+  }
+  await settle(h);
+}
 function safetyButton(trip){
   const tree=trip.type(trip.props);
   const sheet=nodes(tree).find(n=>n.props?.overlay);
@@ -411,7 +423,8 @@ await check('retry after scheduled read error first restores the live trip',asyn
   const live={...reservation,id:52,status:'accepted'};
   h.orders=async()=>[live];
   nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить').props.onClick();
-  await settle(h);h.gps.no();await settle(h);
+  await settle(h);
+  assert.equal(h.gps,null);
   assert.equal(h.reads.length,1);
   assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
 });
@@ -429,10 +442,11 @@ await check('older scheduled read cannot replace a later active trip',async h=>{
   assert.deepEqual(screen(h,'TrackingView')?.props.order,live);
 });
 await check('restoring the passenger trip after an account switch cannot bind it to the new session',async h=>{
-  h.orders=async()=>[{id:51,status:'accepted',role:'passenger'}];
+  const held=deferred();
+  h.orders=()=>held.promise;
   await settle(h);
   h.generation='other';
-  h.gps.no();
+  held.resolve([{id:51,status:'accepted',role:'passenger'}]);
   await settle(h);
   assert.equal(screen(h,'TrackingView'),undefined,'previous account trip must never mount');
   assert.deepEqual(h.nav,[]);
@@ -445,8 +459,36 @@ await check('current trip can open generic SOS when an older response omits the 
 });
 await check('orders outage does not offer a duplicate new order',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);assert.equal(screen(h,'ComposeView'),undefined);assert.match(text(h.tree),/Не получилось/);assert.equal(h.availabilityCalls,0);});
 await check('availability outage is a retryable error, not a closed city',async h=>{h.availability=async()=>{throw Error('offline');};await start(h);assert.doesNotMatch(text(h.tree),/Такси скоро/);assert.match(text(h.tree),/Не получилось/);});
-await check('retry restores the existing trip instead of creating another',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);h.orders=async()=>[{id:42,status:'accepted'}];const retry=nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить');assert.ok(retry);retry.props.onClick();await settle(h);h.gps.no();await settle(h);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
-await check('an active order is restored before availability',async h=>{h.orders=async()=>[{id:42,status:'onboard'}];await start(h);assert.equal(h.activeFirst,true);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
+await check('retry restores the existing trip instead of creating another',async h=>{h.orders=async()=>{throw Error('offline');};await start(h);h.orders=async()=>[{id:42,status:'accepted'}];const retry=nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить');assert.ok(retry);retry.props.onClick();await settle(h);assert.equal(h.gps,null);assert.equal(screen(h,'TrackingView')?.props.order.id,42);assert.equal(h.availabilityCalls,0);});
+await check('an active order is restored without waiting for geolocation or availability',async h=>{
+  h.orders=async()=>[{id:42,status:'onboard'}];
+  await settle(h);
+  assert.equal(h.gps,null,'active trip must not wait for browser permission');
+  assert.equal(h.activeFirst,true);
+  assert.equal(screen(h,'TrackingView')?.props.order.id,42);
+  assert.equal(h.availabilityCalls,0);
+});
+await check('the next order offers an automatic pickup only while there is no manual address',async h=>{
+  const trip={id:42,role:'passenger',status:'onboard'};
+  h.orders=async()=>[trip];
+  await settle(h);
+  assert.equal(h.gps,null);
+  screen(h,'TrackingView').props.onClosed({...trip,status:'done'});
+  await settle(h);
+  screen(h,'TrackingView').props.onNewOrder();
+  await settle(h);
+  const form=screen(h,'ComposeView');
+  assert.ok(form);
+  assert.ok(h.gps);
+  form.props.onPickupInteraction();
+  h.gps.yes({coords:{latitude:54,longitude:55}});
+  await settle(h);
+  assert.equal(screen(h,'ComposeView').props.from,null,'late GPS must not close the pickup input');
+  const manual={lat:54.8,lng:56,text:'Выбранный адрес'};
+  form.props.setFrom(manual);
+  await settle(h);
+  assert.deepEqual(screen(h,'ComposeView').props.from,manual);
+});
 await check('silent mine permits retry and late empty result cannot replace the recovered trip',async h=>{
   const held=deferred(), timers=new Set();
   const original=[globalThis.setTimeout,globalThis.clearTimeout];
@@ -464,7 +506,8 @@ await check('silent mine permits retry and late empty result cannot replace the 
     const trip={id:91,role:'passenger',status:'onboard',from_lat:54,from_lng:55};
     h.orders=async()=>[trip];
     nodes(h.tree).find(n=>n.type==='button'&&text(n)==='Повторить').props.onClick();
-    await settle(h);h.gps.no();await settle(h);
+    await settle(h);
+    assert.equal(h.gps,null);
     held.resolve([]);await settle(h);
     assert.deepEqual(screen(h,'TrackingView').props.order,trip);
     assert.equal(h.availabilityCalls,0);
@@ -479,6 +522,50 @@ await check('incomplete coordinates cannot replace a known passenger trip',async
   screen(h,'TrackingView').props.onRefresh();
   h.pending.resolve({...trip,status:'onboard',from_lng:null});await settle(h);
   assert.deepEqual(screen(h,'TrackingView').props.order,trip);
+});
+
+await check('passenger rejects an older onboard snapshot after restoration to pickup',async h=>{
+  const trip={id:91,role:'passenger',status:'arriving',boarding_revision:3,from_lat:54,from_lng:55};
+  h.orders=async()=>[trip];await start(h);
+  h.pending=deferred();
+  const refresh=screen(h,'TrackingView').props.onRefresh();
+  h.pending.resolve({...trip,status:'onboard',boarding_revision:2,boarding_dispute_id:45});
+  assert.equal(await refresh,false);
+  await settle(h);
+  assert.deepEqual(screen(h,'TrackingView').props.order,trip);
+});
+
+await check('driver rejects an older GET even when it was requested after restoration to pickup',async h=>{
+  const trip=await enterDriver(h);
+  const restored={...driverOrder,status:'arriving',boarding_revision:3};
+  h.detail=()=>restored;
+  h.poll();
+  await settle(h,Driver);
+  h.detail=()=>({...restored,status:'onboard',boarding_revision:2,boarding_dispute_id:45});
+  h.poll();
+  await settle(h,Driver);
+  assert.deepEqual(trip().order,restored);
+});
+
+await check('passenger cold restore places an open boarding dispute only in the sheet header',async h=>{
+  const trip={id:91,role:'passenger',status:'onboard',boarding_revision:1,boarding_dispute_id:45,from_lat:54,from_lng:55};
+  h.orders=async()=>[trip];await start(h);
+  const tracking=screen(h,'TrackingView');
+  const sheet=nodes(tracking.type(tracking.props)).find(node=>node.props?.header);
+  assert.equal(sheet.props.header.props.disputeId,45);
+  assert.equal([...nodes(sheet.props.body),...nodes(sheet.props.extra)].some(node=>node.props?.disputeId===45),false);
+});
+
+await check('passenger sees the no-trip outcome without a payment instruction or receipt',async h=>{
+  const trip={id:91,role:'passenger',status:'onboard',boarding_revision:1,from_lat:54,from_lng:55};
+  h.orders=async()=>[trip];await start(h);
+  screen(h,'TrackingView').props.onClosed({...trip,status:'cancelled',boarding_revision:2,
+    cancel_by:'support',cancel_reason:'boarding_dispute_no_trip',cancel_fee_kop:0,contact_then_cancel:true});
+  await settle(h);
+  const tracking=screen(h,'TrackingView');
+  const final=tracking.type(tracking.props);
+  assert.match(text(final),/Поездка не состоялась\. За отмену не начислено\./);
+  assert.doesNotMatch(text(final),/Договорились ехать|Переведи|Чек/);
 });
 
 await check('late refresh cannot replace the paid cancellation receipt', async h=>{
