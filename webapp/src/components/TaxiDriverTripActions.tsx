@@ -431,7 +431,7 @@ export default function TaxiDriverTripActions({
         order={order}
         onDone={onChanged}
       />}
-      <DriverPaymentMethod order={order} onDone={onChanged} />
+      {!boardingBlocked && <DriverPaymentMethod order={order} onDone={onChanged} />}
 
       {/* Куда заезжаем по пути. Водитель должен видеть это списком, а не узнавать голосом. */}
       {stops.length > 0 && (
