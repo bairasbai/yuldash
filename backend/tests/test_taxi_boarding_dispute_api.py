@@ -8,7 +8,7 @@ from sqlmodel import Session, select
 
 from app import cleanup, debt, instant_service, ledger, livepos, services, taxi_boarding_dispute
 from app.db import engine
-from app.models import CommissionDebt, Incident, InstantOrder, InstantOrderStatus as S, LedgerEntry, User, UserRole
+from app.models import CommissionDebt, Incident, InstantOrder, InstantOrderStatus as S, LedgerEntry, Tariff, User, UserRole
 from app.routers import instant as instant_routes
 from app.timeutil import utcnow
 from test_instant import fake_redis  # noqa: F401 — фикстура
@@ -238,6 +238,131 @@ def test_destination_preview_after_boarding_review_is_read_only(client, boarding
     assert current["to_text"] == "Финиш стенда"
     assert current["destination_changes"] == 0
     assert current["pending_destination"] is None
+
+
+def _open_timed_boarding_review(client, boarding_trip, restore_first):
+    oid, passenger, driver, admin, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    body = {"expected_boarding_revision": 0}
+    if restore_first:
+        opened = client.post(trip + "/boarding-dispute", json=body, headers=passenger)
+        assert opened.status_code == 200, opened.text
+        case_id = opened.json()["boarding_dispute_id"]
+        restored = client.post(f"/admin/incidents/{case_id}/resolve", json={
+            "expected_boarding_revision": 1, "resolution": taxi_boarding_dispute.RESTORE,
+            "note": "До первой отметки поездка не началась",
+        }, headers=admin)
+        assert restored.status_code == 200, restored.text
+        reboarded = client.post(trip + "/onboard?boarding_revision=2", headers=driver)
+        assert reboarded.status_code == 200, reboarded.text
+        body["expected_boarding_revision"] = reboarded.json()["boarding_revision"]
+
+    opened = client.post(trip + "/boarding-dispute", json=body, headers=passenger)
+    assert opened.status_code == 200, opened.text
+    case_id = opened.json()["boarding_dispute_id"]
+    repeated = client.post(trip + "/boarding-dispute", json=body, headers=driver)
+    assert repeated.status_code == 200 and repeated.json()["boarding_dispute_id"] == case_id
+
+    with Session(engine) as session:
+        onboard_at = session.get(InstantOrder, oid).onboard_at
+        case = session.get(Incident, case_id)
+        case.created_at = onboard_at + timedelta(minutes=3)
+        decided_at = case.created_at + timedelta(minutes=25)
+        session.add(case)
+        session.commit()
+        return case_id, case.taxi_boarding_revision, onboard_at, decided_at
+
+
+@pytest.mark.parametrize("restore_first,after_review", [(False, 0), (True, 2)])
+def test_reviewed_boarding_price_excludes_only_review_time(client, boarding_trip, monkeypatch, restore_first, after_review):
+    oid, passenger, driver, admin, _, confirmed_wait = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    case_id, revision, onboard_at, decided_at = _open_timed_boarding_review(client, boarding_trip, restore_first)
+    changed = {"to_lat": 52.702, "to_lng": 58.683, "to_text": "Другой финиш стенда"}
+    preview = {**changed, "preview": True}
+    early_finish = {"asked_at": "", "reason": "other"}
+
+    assert client.post(trip + "/destination", json=preview, headers=passenger).status_code == 409
+    assert client.post(trip + "/waypoints/preview", json={"waypoints": []}, headers=passenger).status_code == 409
+    assert client.post(trip + f"/destination/decline?boarding_revision={revision}", json=early_finish,
+                       headers=driver).status_code == 409
+
+    resolution = {"expected_boarding_revision": revision, "resolution": taxi_boarding_dispute.KEEP,
+                  "note": "Участники подтвердили поездку"}
+    resolve = f"/admin/incidents/{case_id}/resolve"
+    monkeypatch.setattr(taxi_boarding_dispute, "utcnow", lambda: decided_at)
+    result = client.post(resolve, json=resolution, headers=admin)
+    assert result.status_code == 200, result.text
+
+    now = decided_at + timedelta(minutes=after_review)
+    monkeypatch.setattr(taxi_boarding_dispute, "utcnow", lambda: now)
+    monkeypatch.setattr(instant_service, "utcnow", lambda: now)
+    monkeypatch.setattr(instant_service.settings, "taxi_passenger_close_slack_min", 10)
+    with Session(engine) as session:
+        tariff = Tariff(per_min=10, active=False)
+        session.add(tariff)
+        session.commit()
+        session.refresh(tariff)
+    monkeypatch.setattr(instant_service, "active_tariff", lambda *_args: tariff)
+    monkeypatch.setattr(instant_service.pricing, "route_metrics",
+                        lambda *_args, **_kwargs: instant_service.pricing.RouteMetrics(2.0, 4.0))
+    assert client.post(resolve, json=resolution, headers=admin).status_code == 200
+    assert client.get(trip, headers=passenger).json()["passenger_can_close"] is True
+
+    # Синтетический тариф 10 ₽/мин. У нового адреса ещё 4 минуты пути.
+    eta = 3 + after_review + 4
+    for path, body in (("/destination", preview), ("/waypoints/preview", {"waypoints": []})):
+        quoted = client.post(trip + path, json=body, headers=passenger)
+        assert quoted.status_code == 200, quoted.text
+        assert quoted.json()["eta_min"] == eta
+        assert quoted.json()["total_kop"] == eta * 1000 and quoted.json()["applied"] is False
+
+    current_revision = revision + 1
+    applied = client.post(trip + f"/destination?boarding_revision={current_revision}",
+                          json={**changed, "max_price_kop": eta * 1000}, headers=passenger)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["applied"] is True and applied.json()["order"]["ride_price"] == eta * 10
+    finished = client.post(trip + f"/destination/decline?boarding_revision={current_revision}",
+                           json=early_finish, headers=driver)
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["order"]["ride_price"] == (3 + after_review) * 10
+    assert finished.json()["order"]["waiting_fee_kop"] == confirmed_wait
+    assert finished.json()["order"]["price_final"] == (3 + after_review) * 10 + confirmed_wait // 100
+    assert client.post(trip + f"/destination/decline?boarding_revision={current_revision}",
+                       json=early_finish, headers=driver).status_code == 409
+    with Session(engine) as session:
+        assert session.get(InstantOrder, oid).onboard_at == onboard_at
+        assert session.get(Incident, case_id).resolved_at == decided_at
+
+
+def test_reviewed_boarding_price_requires_the_current_case(client, boarding_trip, monkeypatch):
+    oid, passenger, driver, admin, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    case_id, revision, _, decided_at = _open_timed_boarding_review(client, boarding_trip, False)
+    monkeypatch.setattr(taxi_boarding_dispute, "utcnow", lambda: decided_at)
+    monkeypatch.setattr(instant_service, "utcnow", lambda: decided_at)
+    resolved = client.post(f"/admin/incidents/{case_id}/resolve", json={
+        "expected_boarding_revision": revision, "resolution": taxi_boarding_dispute.KEEP,
+        "note": "Участники подтвердили поездку",
+    }, headers=admin)
+    assert resolved.status_code == 200, resolved.text
+    with Session(engine) as session:
+        case = session.get(Incident, case_id)
+        case.taxi_boarding_snapshot = {**case.taxi_boarding_snapshot, "assignment": {}}
+        session.add(case)
+        session.commit()
+
+    monkeypatch.setattr(instant_service.pricing, "route_metrics",
+                        lambda *_args, **_kwargs: instant_service.pricing.RouteMetrics(2.0, 4.0))
+    preview = {"to_lat": 52.702, "to_lng": 58.683, "preview": True}
+    quoted = client.post(trip + "/destination", json=preview, headers=passenger)
+    assert quoted.status_code == 409, quoted.text
+    finished = client.post(trip + f"/destination/decline?boarding_revision={revision + 1}",
+                           json={"asked_at": ""}, headers=driver)
+    assert finished.status_code == 409, finished.text
+    with Session(engine) as session:
+        order = session.get(InstantOrder, oid)
+        assert order.status == S.onboard and order.price_final is None and order.done_at is None
 
 
 def test_support_can_close_a_moving_car_without_passenger_and_without_billing(client, boarding_trip, caplog):

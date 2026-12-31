@@ -1,5 +1,7 @@
 """Спор о конкретной посадке. Дело и заказ меняются одной транзакцией."""
 
+from datetime import datetime
+
 from sqlmodel import Session, select, update
 
 from .errors import herr
@@ -94,6 +96,29 @@ def _check_case(order: InstantOrder, case: Incident | None) -> None:
             or {case.reporter_id, case.respondent_id} != {order.driver_id, order.passenger_id}
             or (case.taxi_boarding_snapshot or {}).get("assignment") != _assignment(order)):
         raise _changed()
+
+
+def pricing_pause_seconds(session: Session, order: InstantOrder, now: datetime) -> float:
+    if not order.boarding_reviewed:
+        return 0.0
+    cases = session.exec(select(Incident).where(
+        Incident.order_id == order.id,
+        Incident.type == INCIDENT_TYPE,
+        Incident.status == "resolved",
+        Incident.resolution == KEEP,
+        Incident.taxi_boarding_revision == order.boarding_revision - 1,
+    ).limit(2)).all()
+    if len(cases) != 1:
+        raise _changed()
+    case = cases[0]
+    snapshot = case.taxi_boarding_snapshot
+    if (not isinstance(snapshot, dict)
+            or snapshot.get("assignment") != _assignment(order)
+            or snapshot.get("result_revision") != order.boarding_revision
+            or order.onboard_at is None or case.resolved_at is None
+            or not order.onboard_at <= case.created_at <= case.resolved_at <= now):
+        raise _changed()
+    return (case.resolved_at - case.created_at).total_seconds()
 
 
 def open_dispute(session: Session, order_id: int, actor_user_id: int, expected_revision: int,

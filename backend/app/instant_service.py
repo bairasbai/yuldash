@@ -1793,10 +1793,15 @@ def _driven_km_so_far(order: InstantOrder, pos: dict | None) -> float:
 
 
 def _minutes_on_board(order: InstantOrder, now: datetime) -> float:
-    """Сколько минут пассажир уже едет. Время — половина цены, терять его нельзя."""
+    """Фактические минуты с посадки, включая время спора."""
     if order.onboard_at is None:
         return 0.0
     return max((now - order.onboard_at).total_seconds() / 60.0, 0.0)
+
+
+def _priced_minutes_on_board(session: Session, order: InstantOrder, now: datetime) -> float:
+    pause_minutes = taxi_boarding_dispute.pricing_pause_seconds(session, order, now) / 60.0
+    return max(_minutes_on_board(order, now) - pause_minutes, 0.0)
 
 
 def booked_for_guest(order: InstantOrder) -> bool:
@@ -1871,12 +1876,13 @@ def destination_quote(session: Session, order: InstantOrder, new_to: tuple,
     проеденного «с пассажиром» нет, и подача уже заложена в тариф.
     """
     now = now or utcnow()
+    taxi_boarding_dispute.guard_order(order)
     on_board = order.status == S.onboard
     if on_board:
         pos = _boarding_position(order)
         start = (float(pos["lat"]), float(pos["lng"])) if pos else (order.from_lat, order.from_lng)
         driven_km = _driven_km_so_far(order, pos)
-        driven_min = _minutes_on_board(order, now)
+        driven_min = _priced_minutes_on_board(session, order, now)
     else:
         start = (order.from_lat, order.from_lng)
         driven_km = driven_min = 0.0
@@ -2163,6 +2169,7 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
     now = now or utcnow()
     reason = reason if reason in EARLY_FINISH_REASONS else "other"
     taxi_boarding_dispute.guard_order(order)
+    driven_min = max(_priced_minutes_on_board(session, order, now), 0.1)
     claim = update(InstantOrder).where(
         InstantOrder.id == order.id, InstantOrder.status == S.onboard,
         InstantOrder.boarding_revision == order.boarding_revision,
@@ -2173,7 +2180,6 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
 
     # Цена по факту: сколько реально проехали и сколько это заняло.
     driven_km = max(_driven_km_so_far(order, _boarding_position(order)), 0.5)
-    driven_min = max(_minutes_on_board(order, now), 0.1)
     t = session.get(Tariff, order.tariff_id) if order.tariff_id else None
     if t is None:
         t = active_tariff(session, zone_for_km(driven_km), order.category or "standard")
