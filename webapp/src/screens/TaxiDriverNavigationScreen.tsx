@@ -55,6 +55,8 @@ export default function TaxiDriverOnboardNavigator({
   const name = order.passenger_name.trim() || appText("Пассажир", "Пассажир");
   const initial = order.passenger_name.trim().charAt(0).toUpperCase() || "?";
   const stops = (order.stops ?? []).filter((s) => !s.done);
+  const boardingConfirmed = !finishBlocked && !order.boarding_dispute_id;
+  const separateWaiting = boardingConfirmed && order.waiting_fee_kop > 0;
 
   return (
     <TaxiSheet
@@ -96,7 +98,7 @@ export default function TaxiDriverOnboardNavigator({
               <span className="tdn-who__avatar" aria-hidden>{initial}</span>
               <span className="tdn-who__text">
                 <strong>{name}</strong>
-                {!order.boarding_dispute_id && <small>{appText("Пассажир в машине", "Пассажир машинала")}</small>}
+                {boardingConfirmed && <small>{appText("Пассажир в машине", "Пассажир машинала")}</small>}
               </span>
             </div>
             <div className="tdn-who__actions">
@@ -126,9 +128,17 @@ export default function TaxiDriverOnboardNavigator({
           </div>
           {/* DriverNavigatorPayment */}
           <div className="tdn-pay">
-            <span>{appText("Пассажир платит", "Пассажир түләй")}</span>
+            <span>{separateWaiting
+              ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+              : appText("Пассажир платит", "Пассажир түләй")}</span>
             <b>{kopExactLabel(passengerPayKop(order))}</b>
           </div>
+          {separateWaiting && (
+            <div className="tdn-pay">
+              <span>{appText("Ожидание", "Көтөү")}</span>
+              <b>{kopExactLabel(order.waiting_fee_kop)}</b>
+            </div>
+          )}
           <button type="button" className="tdn-navi" disabled={!toPt} onClick={onOpenExternalNavigator}>
             <YuRoute size={18} />
             {appText("Открыть голосовой навигатор", "Тауышлы навигаторҙы асыу")}

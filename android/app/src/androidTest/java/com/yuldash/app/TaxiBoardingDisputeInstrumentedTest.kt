@@ -153,11 +153,13 @@ class TaxiBoardingDisputeInstrumentedTest {
         compose.onNodeWithText(if (ru) "Отменить заказ" else "Заказды кире алыу").assertDoesNotExist()
 
         // Снимок после решения поддержки до движения. Нового подтверждения ожидания ещё нет.
+        val baseFare = if (ru) "За поездку без ожидания" else "Сәфәр өсөн (көтөүһеҙ)"
+        val recordedWaiting = if (ru) "Ожидание · 63 ₽" else "Көтөү · 63 ₽"
         compose.runOnIdle {
             shown.value = pending.copy(
                 status = "arriving", boardingRevision = 2, boardingDisputeId = null,
                 passengerCanClose = false, arrivingAt = "2026-12-30T14:00:00Z", waitingStartedAt = null,
-                waitingFeeKop = 6300,
+                waitingFeeKop = 6300, promoDiscountKop = 5000, passengerPriceKop = 25000,
             )
         }
         compose.onNodeWithText(title).assertDoesNotExist()
@@ -168,14 +170,20 @@ class TaxiBoardingDisputeInstrumentedTest {
         } else {
             compose.onNodeWithText(if (ru) "Водитель отметил прибытие" else "Йөрөтөүсе килеп етеүен билдәләне")
                 .assertIsDisplayed()
-            compose.onNodeWithText(if (ru) "Ожидание · 63 ₽" else "Көтөү · 63 ₽")
-                .performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(recordedWaiting).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText(if (ru) "Ожидание пока бесплатно" else "Көтөү әлегә бушлай")
                 .assertDoesNotExist()
             compose.runOnIdle { shown.value = shown.value.copy(waitingFeeKop = 0) }
             compose.onNodeWithText(if (ru) "Ожидание пока бесплатно" else "Көтөү әлегә бушлай")
                 .performScrollTo().assertIsDisplayed()
         }
+        if (!driver) compose.runOnIdle { shown.value = shown.value.copy(waitingFeeKop = 6300) }
+        compose.onNodeWithText("$baseFare: 250 ₽").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle {
+            shown.value = shown.value.copy(status = "onboard", boardingRevision = 3, boardingReviewed = true)
+        }
+        compose.onNodeWithText(if (driver) baseFare else "$baseFare: 250 ₽").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(recordedWaiting).performScrollTo().assertIsDisplayed()
     }
 
     private fun assertReadable(label: String) {

@@ -24,6 +24,7 @@ const labels = {
     payment: /^Расчёт:/, paymentPicker: "Чем рассчитаемся",
     passengerInCar: "Пассажир в машине", seated: "Пассажир сел", arrived: "Водитель отметил прибытие",
     waitingFree: "Ожидание пока бесплатно", waiting: "Ожидание",
+    read: "Проверить заказ", tripFare: "За поездку без ожидания",
   },
   ba: {
     open: "Ултырыу яңылыш билдәләнгән", pending: "Ултырыу буйынса бәхәс асылды · №45", expand: "Панелде йәйеү",
@@ -31,6 +32,7 @@ const labels = {
     payment: /^Түләү:/, paymentPicker: "Нимә менән түләйбеҙ",
     passengerInCar: "Пассажир машинала", seated: "Пассажир ултырҙы", arrived: "Йөрөтөүсе килеп етеүен билдәләне",
     waitingFree: "Көтөү әлегә бушлай", waiting: "Көтөү",
+    read: "Заказды тикшерергә", tripFare: "Сәфәр өсөн (көтөүһеҙ)",
   },
 };
 const profileReads = {
@@ -67,6 +69,8 @@ async function run(browser, origin, role, lang, theme) {
   let order = baseOrder;
   let lostReply = false;
   let verified = false;
+  const checkLostRead = driver && lang === "ru" && theme === "light";
+  let allowRead = !checkLostRead;
   try {
     const userId = driver ? 19 : 20;
     const token = "e30." + Buffer.from(JSON.stringify({ sub: String(userId) })).toString("base64url") + ".fixture";
@@ -92,6 +96,7 @@ async function run(browser, origin, role, lang, theme) {
       if (method === "GET" && Object.hasOwn(profileReads, path)) return route.fulfill({ json: profileReads[path] });
       if (method === "GET" && path === "/instant/orders/mine") return route.fulfill({ json: [order] });
       if (method === "GET" && path === "/instant/orders/91") {
+        if (lostReply && !allowRead) return route.abort();
         verified ||= lostReply;
         return route.fulfill({ json: order });
       }
@@ -122,6 +127,13 @@ async function run(browser, origin, role, lang, theme) {
       await paymentPicker.waitFor();
     }
     await report.click();
+    if (checkLostRead) {
+      const read = page.getByRole("button", { name: copy.read, exact: true });
+      await read.waitFor();
+      assert.equal(await passengerInCar.count(), 0);
+      allowRead = true;
+      await read.click();
+    }
     const pending = page.getByRole("status").filter({ hasText: copy.pending });
     await pending.getByText(copy.pending, { exact: true }).scrollIntoViewIfNeeded();
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
@@ -149,20 +161,44 @@ async function run(browser, origin, role, lang, theme) {
     const bounds = await restoredTitle.boundingBox();
     assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= page.viewportSize().height);
     await page.screenshot({ path: resolve(evidence, `${role}-${lang}-${theme}.png`), animations: "disabled" });
-    order = { ...baseOrder, status: "arriving", boarding_revision: 2, waiting_fee_kop: 6300, waiting_started_at: null };
+    order = { ...baseOrder, status: "arriving", boarding_revision: 2, waiting_fee_kop: 6300, waiting_started_at: null,
+      promo_discount_kop: 5000, passenger_price_kop: 25000 };
     await page.reload();
     if (driver) {
       await page.getByRole("button", { name: copy.seated, exact: true }).waitFor();
-      const driverPay = await page.locator(".ttrip__pay").textContent();
-      assert.match(driverPay, /63\s*₽/);
+      const driverPay = page.locator(".ttrip__pay");
+      await driverPay.scrollIntoViewIfNeeded();
+      assert.match(await driverPay.textContent(), /250\s*₽.*63\s*₽/);
+      const promo = await page.locator(".ttrip-promo strong").textContent();
+      assert.ok(promo.startsWith(copy.tripFare + ": "));
+      assert.match(promo, /250\s*₽/);
     } else {
       await page.getByText(copy.arrived, { exact: true }).waitFor();
       if (await grip.isVisible()) await grip.press("Enter");
       const waiting = page.locator(".info-row").filter({ has: page.getByText(copy.waiting, { exact: true }) });
       await waiting.getByText("63 ₽", { exact: true }).waitFor();
+      const fareRow = page.locator(".info-row").filter({ has: page.getByText(copy.tripFare, { exact: true }) });
+      const fare = fareRow.getByText("250 ₽", { exact: true });
+      await fare.scrollIntoViewIfNeeded();
+      assert.ok(await fare.evaluate(node => {
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const text = range.getBoundingClientRect();
+        const row = node.closest(".info-row").getBoundingClientRect();
+        return text.left >= row.left && text.right <= row.right && text.left >= 0 && text.right <= innerWidth;
+      }), "Сумма поездки должна полностью помещаться в строке");
       assert.equal(await page.getByText(copy.waitingFree, { exact: true }).count(), 0);
     }
     await page.screenshot({ path: resolve(evidence, `${role}-${lang}-${theme}-restored.png`), animations: "disabled" });
+    if (driver) {
+      order = { ...order, status: "onboard", boarding_revision: 3, boarding_reviewed: true };
+      await page.reload();
+      await passengerInCar.waitFor();
+      const wait = page.locator(".tdn-pay").filter({ has: page.getByText(copy.waiting, { exact: true }) });
+      await wait.getByText("63 ₽", { exact: true }).scrollIntoViewIfNeeded();
+      const fare = page.locator(".tdn-pay").filter({ has: page.getByText(copy.tripFare, { exact: true }) });
+      await fare.getByText("250 ₽", { exact: true }).waitFor();
+    }
     assert.equal(writes.length, 1);
     console.log(`PASS ${role} ${lang} ${theme}: спор, потерянный ответ, перезагрузка, SOS, сохранённое ожидание`);
   } finally {

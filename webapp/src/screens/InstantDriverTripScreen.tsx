@@ -2013,7 +2013,9 @@ function DriverTrip({
               <div className="ttrip-promo">
                 <span className="ttrip-promo__row">
                   <IconGift size={18} />
-                  <strong>{appText(`Пассажир отдаёт на руки ${payToDriver}`, `Пассажир ҡулға ${payToDriver} бирә`)}</strong>
+                  <strong>{waitKop > 0
+                    ? appText(`За поездку без ожидания: ${payToDriver}`, `Сәфәр өсөн (көтөүһеҙ): ${payToDriver}`)
+                    : appText(`Пассажир отдаёт на руки ${payToDriver}`, `Пассажир ҡулға ${payToDriver} бирә`)}</strong>
                   <s>{kopExactLabel(Math.max(0, order.price_final ?? order.price_estimate) * 100)}</s>
                 </span>
                 <small>

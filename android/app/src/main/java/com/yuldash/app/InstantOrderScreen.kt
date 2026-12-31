@@ -711,12 +711,12 @@ internal fun TaxiPromoPayRow(
                 Icon(Icons.Default.Redeem, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (forDriver) appText(
-                        "Пассажир отдаёт на руки ${formatTaxiKop(order.passengerPayKop)}",
-                        "Пассажир ҡулға ${formatTaxiKop(order.passengerPayKop)} бирә",
-                    ) else if (waitingShownSeparately) appText(
+                    if (waitingShownSeparately) appText(
                         "За поездку без ожидания: ${formatTaxiKop(order.passengerPayKop)}",
                         "Сәфәр өсөн (көтөүһеҙ): ${formatTaxiKop(order.passengerPayKop)}",
+                    ) else if (forDriver) appText(
+                        "Пассажир отдаёт на руки ${formatTaxiKop(order.passengerPayKop)}",
+                        "Пассажир ҡулға ${formatTaxiKop(order.passengerPayKop)} бирә",
                     ) else appText(
                         "К оплате водителю ${formatTaxiKop(order.passengerPayKop)}",
                         "Йөрөтөүсегә түләргә ${formatTaxiKop(order.passengerPayKop)}",
@@ -4078,7 +4078,7 @@ internal fun InstantDriverEnRouteCard(
                 // Сколько отдать водителю. Раньше в активном заказе суммы не было вообще: человек
                 // садился в машину и вспоминал цену по памяти, а со скидкой по промокоду это
                 // прямой спор на дороге. Зафиксированное ожидание показываем отдельной суммой.
-                val hasRecordedWait = order.status == "onboard" && order.waitingFeeKop > 0
+                val hasRecordedWait = (order.status == "arriving" || order.status == "onboard") && order.waitingFeeKop > 0
                 if (order.hasPromoDiscount) {
                     TaxiPromoPayRow(order = order, forDriver = false, waitingShownSeparately = hasRecordedWait)
                 } else {
@@ -4106,7 +4106,7 @@ internal fun InstantDriverEnRouteCard(
                         }
                     }
                 }
-                if (hasRecordedWait) {
+                if (hasRecordedWait && order.status == "onboard") {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = CanonSpace.md),
                         verticalAlignment = Alignment.CenterVertically,
@@ -6869,7 +6869,7 @@ internal fun InstantDriverTripScreen(
                                 ),
                                 color = CanonMuted, fontSize = 14.sp,
                             )
-                            TaxiPromoPayRow(order = current, forDriver = true)
+                            TaxiPromoPayRow(order = current, forDriver = true, waitingShownSeparately = waitKop > 0)
                             if (current.driverGrossKop > 0) {
                                 Text(
                                     appText(

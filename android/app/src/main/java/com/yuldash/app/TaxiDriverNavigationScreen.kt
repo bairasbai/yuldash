@@ -114,15 +114,17 @@ internal fun TaxiDriverOnboardNavigator(
             // Изменения маршрута, способа расчёта и стоянка требуют решения водителя.
             // Держим слот первым в прокручиваемой части: срочное действие не теряется
             // за обычными сведениями о пассажире и остаётся доступно в полной шторке.
-            if (!reviewLocked && order.boardingDisputeId == null) tripControls()
+            val boardingConfirmed = !reviewLocked && order.boardingDisputeId == null
+            if (boardingConfirmed) tripControls()
             DriverNavigatorPassengerCard(
                 order = order,
+                boardingConfirmed = boardingConfirmed,
                 onChat = onChat,
                 onCall = onCall,
                 onSafety = onSafety,
             )
             DriverNavigatorDestination(order)
-            DriverNavigatorPayment(order)
+            DriverNavigatorPayment(order, showRecordedWaiting = boardingConfirmed)
             OutlinedButton(
                 onClick = onOpenExternalNavigator,
                 enabled = destination != null,
@@ -235,6 +237,7 @@ private fun DriverNavigatorHeader(order: InstantOrderDto) {
 @Composable
 private fun DriverNavigatorPassengerCard(
     order: InstantOrderDto,
+    boardingConfirmed: Boolean,
     onChat: () -> Unit,
     onCall: () -> Unit,
     onSafety: () -> Unit,
@@ -265,7 +268,7 @@ private fun DriverNavigatorPassengerCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (order.boardingDisputeId == null) {
+                if (boardingConfirmed) {
                     Text(appText("Пассажир в машине", "Пассажир машинала"), style = CanonCaption, color = CanonMuted)
                 }
             }
@@ -347,16 +350,26 @@ private fun DriverNavigatorDestination(order: InstantOrderDto) {
 }
 
 @Composable
-private fun DriverNavigatorPayment(order: InstantOrderDto) {
+private fun DriverNavigatorPayment(order: InstantOrderDto, showRecordedWaiting: Boolean) {
+    val separateWaiting = showRecordedWaiting && order.waitingFeeKop > 0
     Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(CanonSpace.md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(CanonSpace.md),
+            verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
         ) {
-            Text(appText("Пассажир платит", "Пассажир түләй"), style = CanonCaption, color = CanonMuted)
-            Spacer(Modifier.weight(1f))
-            Text(formatTaxiKop(order.passengerPayKop), style = CanonHeading, color = CanonText)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+            ) {
+                Text(
+                    if (separateWaiting) appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+                    else appText("Пассажир платит", "Пассажир түләй"),
+                    style = CanonCaption, color = CanonMuted, modifier = Modifier.weight(1f),
+                )
+                Text(formatTaxiKop(order.passengerPayKop), style = CanonHeading, color = CanonText)
+            }
+            if (separateWaiting) InstantRecordedWaiting(order)
         }
     }
 }
