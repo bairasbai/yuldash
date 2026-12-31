@@ -1330,7 +1330,7 @@ def change_destination(order_id: int, body: DestinationIn,
     if not order or order.passenger_id != user.id:
         raise herr(404, "Заказ не найден", "Заказ табылманы")
 
-    _guard_order_write(session, order, boarding_revision)
+    _guard_order_write(session, order, boarding_revision, require_revision=not body.preview)
     blocked = isv.can_change_destination(order)
     if blocked == "status":
         raise herr(409, "Сейчас адрес поменять нельзя",

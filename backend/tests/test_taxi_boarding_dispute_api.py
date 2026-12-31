@@ -210,6 +210,36 @@ def test_confirmed_ride_resumes_and_cannot_open_a_second_case(client, boarding_t
     assert finished.json()["boarding_reviewed"] is True
 
 
+@pytest.mark.parametrize("resolution", [taxi_boarding_dispute.RESTORE, taxi_boarding_dispute.KEEP])
+def test_destination_preview_after_boarding_review_is_read_only(client, boarding_trip, monkeypatch, resolution):
+    oid, passenger, _, admin, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    destination = trip + "/destination"
+    body = {"to_lat": 52.702, "to_lng": 58.683, "to_text": "Другой финиш стенда"}
+    preview = {**body, "preview": True}
+    monkeypatch.setattr(instant_service, "destination_quote",
+                        lambda *_args: {"ok": True, "price": 350, "needs_driver_ok": False})
+
+    opened = client.post(trip + "/boarding-dispute", json={"expected_boarding_revision": 0}, headers=passenger)
+    assert opened.status_code == 200, opened.text
+    case_id = opened.json()["boarding_dispute_id"]
+    assert client.post(destination, json=preview, headers=passenger).status_code == 409
+    decided = client.post(f"/admin/incidents/{case_id}/resolve", json={
+        "expected_boarding_revision": 1, "resolution": resolution, "note": "Проверили обстоятельства посадки",
+    }, headers=admin)
+    assert decided.status_code == 200, decided.text
+    assert client.post(destination + "?boarding_revision=1", json=preview, headers=passenger).status_code == 409
+
+    quoted = client.post(destination, json=preview, headers=passenger)
+    assert quoted.status_code == 200, quoted.text
+    assert quoted.json()["applied"] is False
+    assert client.post(destination, json=body, headers=passenger).status_code == 409
+    current = client.get(trip, headers=passenger).json()
+    assert current["to_text"] == "Финиш стенда"
+    assert current["destination_changes"] == 0
+    assert current["pending_destination"] is None
+
+
 def test_support_can_close_a_moving_car_without_passenger_and_without_billing(client, boarding_trip, caplog):
     oid, passenger, driver, admin, _, confirmed_wait = boarding_trip
     asked_at = utcnow()
