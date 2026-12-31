@@ -1885,10 +1885,11 @@ def destination_quote(session: Session, order: InstantOrder, new_to: tuple,
         pos = _boarding_position(order)
         start = (float(pos["lat"]), float(pos["lng"])) if pos else (order.from_lat, order.from_lng)
         driven_km = _driven_km_so_far(order, pos)
-        driven_min = _priced_minutes_on_board(session, order, now)
+        driven_min = _minutes_on_board(order, now)
+        priced_driven_min = _priced_minutes_on_board(session, order, now)
     else:
         start = (order.from_lat, order.from_lng)
-        driven_km = driven_min = 0.0
+        driven_km = driven_min = priced_driven_min = 0.0
 
     # Остановки, до которых ещё не доехали, остаются: человек едет в другое место, но
     # заехать за ребёнком ему всё ещё надо. Проеденные в остаток не считаем — они уже
@@ -1898,6 +1899,7 @@ def destination_quote(session: Session, order: InstantOrder, new_to: tuple,
     rest = route_through(start, ahead, new_to) if ahead else pricing.route_metrics(start, new_to)
     total_km = max(driven_km + rest.distance_km, 0.5)
     total_min = max(driven_min + rest.duration_min, 0.1)
+    priced_min = max(priced_driven_min + rest.duration_min, 0.1)
 
     zone = zone_for_km(total_km)
     t = active_tariff(session, zone, order.category or "standard")
@@ -1905,8 +1907,8 @@ def destination_quote(session: Session, order: InstantOrder, new_to: tuple,
         return {"ok": False, "reason": "no_tariff"}
 
     k = order_pricing_k(order)
-    price = _tariff_price(t, total_km, total_min, k)
-    base_price = _tariff_price(t, total_km, total_min, 1.0)   # та же поездка без наценки — для чека
+    price = _tariff_price(t, total_km, priced_min, k)
+    base_price = _tariff_price(t, total_km, priced_min, 1.0)   # та же поездка без наценки — для чека
     # Сравниваем ПОЕЗДКУ с поездкой. Компенсация за подачу в обеих суммах одна и та же
     # (водитель к пассажиру уже съездил), и втягивать её в проверку «цена выросла втрое»
     # значит сравнивать разное с разным.

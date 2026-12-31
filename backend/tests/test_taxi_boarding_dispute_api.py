@@ -240,7 +240,7 @@ def test_destination_preview_after_boarding_review_is_read_only(client, boarding
     assert current["pending_destination"] is None
 
 
-def _open_timed_boarding_review(client, boarding_trip, restore_first, *, travel_seconds=180):
+def _open_timed_boarding_review(client, boarding_trip, restore_first, *, travel_seconds=180, review_minutes=25):
     oid, passenger, driver, admin, _, _ = boarding_trip
     trip = f"/instant/orders/{oid}"
     body = {"expected_boarding_revision": 0}
@@ -267,17 +267,23 @@ def _open_timed_boarding_review(client, boarding_trip, restore_first, *, travel_
         onboard_at = session.get(InstantOrder, oid).onboard_at
         case = session.get(Incident, case_id)
         case.created_at = onboard_at + timedelta(seconds=travel_seconds)
-        decided_at = case.created_at + timedelta(minutes=25)
+        decided_at = case.created_at + timedelta(minutes=review_minutes)
         session.add(case)
         session.commit()
         return case_id, case.taxi_boarding_revision, onboard_at, decided_at
 
 
-@pytest.mark.parametrize("restore_first,after_review", [(False, 0), (True, 2)])
-def test_reviewed_boarding_price_excludes_only_review_time(client, boarding_trip, monkeypatch, restore_first, after_review):
+@pytest.mark.parametrize("restore_first,after_review,review_minutes,close_slack", [
+    (False, 0, 25, 10), (True, 2, 25, 10), (False, 0, 50, 45),
+])
+def test_reviewed_boarding_price_excludes_only_review_time(
+    client, boarding_trip, monkeypatch, restore_first, after_review, review_minutes, close_slack,
+):
     oid, passenger, driver, admin, _, confirmed_wait = boarding_trip
     trip = f"/instant/orders/{oid}"
-    case_id, revision, onboard_at, decided_at = _open_timed_boarding_review(client, boarding_trip, restore_first)
+    case_id, revision, onboard_at, decided_at = _open_timed_boarding_review(
+        client, boarding_trip, restore_first, review_minutes=review_minutes,
+    )
     changed = {"to_lat": 52.702, "to_lng": 58.683, "to_text": "Другой финиш стенда"}
     preview = {**changed, "preview": True}
     early_finish = {"asked_at": "", "reason": "other"}
@@ -297,7 +303,7 @@ def test_reviewed_boarding_price_excludes_only_review_time(client, boarding_trip
     now = decided_at + timedelta(minutes=after_review)
     monkeypatch.setattr(taxi_boarding_dispute, "utcnow", lambda: now)
     monkeypatch.setattr(instant_service, "utcnow", lambda: now)
-    monkeypatch.setattr(instant_service.settings, "taxi_passenger_close_slack_min", 10)
+    monkeypatch.setattr(instant_service.settings, "taxi_passenger_close_slack_min", close_slack)
     with Session(engine) as session:
         tariff = Tariff(per_min=10, active=False)
         session.add(tariff)
@@ -310,18 +316,24 @@ def test_reviewed_boarding_price_excludes_only_review_time(client, boarding_trip
     assert client.get(trip, headers=passenger).json()["passenger_can_close"] is True
 
     # Синтетический тариф 10 ₽/мин. У нового адреса ещё 4 минуты пути.
-    eta = 3 + after_review + 4
+    priced_minutes = 3 + after_review + 4
+    expected_eta = priced_minutes + review_minutes
+    previews = []
     for path, body in (("/destination", preview), ("/waypoints/preview", {"waypoints": []})):
         quoted = client.post(trip + path, json=body, headers=passenger)
         assert quoted.status_code == 200, quoted.text
-        assert quoted.json()["eta_min"] == eta
-        assert quoted.json()["total_kop"] == eta * 1000 and quoted.json()["applied"] is False
+        assert quoted.json()["total_kop"] == priced_minutes * 1000 and quoted.json()["applied"] is False
+        previews.append(quoted.json()["eta_min"])
 
     current_revision = revision + 1
     applied = client.post(trip + f"/destination?boarding_revision={current_revision}",
-                          json={**changed, "max_price_kop": eta * 1000}, headers=passenger)
+                          json={**changed, "max_price_kop": priced_minutes * 1000}, headers=passenger)
     assert applied.status_code == 200, applied.text
-    assert applied.json()["applied"] is True and applied.json()["order"]["ride_price"] == eta * 10
+    applied_order = applied.json()["order"]
+    assert applied.json()["applied"] is True and applied_order["ride_price"] == priced_minutes * 10
+    assert applied_order["passenger_can_close"] is False
+    assert previews == [expected_eta, expected_eta]
+    assert applied_order["eta_min"] == expected_eta
     finished = client.post(trip + f"/destination/decline?boarding_revision={current_revision}",
                            json=early_finish, headers=driver)
     assert finished.status_code == 200, finished.text
