@@ -240,7 +240,7 @@ def test_destination_preview_after_boarding_review_is_read_only(client, boarding
     assert current["pending_destination"] is None
 
 
-def _open_timed_boarding_review(client, boarding_trip, restore_first):
+def _open_timed_boarding_review(client, boarding_trip, restore_first, *, travel_seconds=180):
     oid, passenger, driver, admin, _, _ = boarding_trip
     trip = f"/instant/orders/{oid}"
     body = {"expected_boarding_revision": 0}
@@ -266,7 +266,7 @@ def _open_timed_boarding_review(client, boarding_trip, restore_first):
     with Session(engine) as session:
         onboard_at = session.get(InstantOrder, oid).onboard_at
         case = session.get(Incident, case_id)
-        case.created_at = onboard_at + timedelta(minutes=3)
+        case.created_at = onboard_at + timedelta(seconds=travel_seconds)
         decided_at = case.created_at + timedelta(minutes=25)
         session.add(case)
         session.commit()
@@ -335,7 +335,35 @@ def test_reviewed_boarding_price_excludes_only_review_time(client, boarding_trip
         assert session.get(Incident, case_id).resolved_at == decided_at
 
 
-def test_reviewed_boarding_price_requires_the_current_case(client, boarding_trip, monkeypatch):
+@pytest.mark.parametrize("travel_seconds,per_min,expected_rub", [(250, 6, 20), (140, 15, 40)])
+def test_reviewed_boarding_price_keeps_rounding(client, boarding_trip, monkeypatch, travel_seconds, per_min, expected_rub):
+    oid, passenger, driver, admin, _, _ = boarding_trip
+    trip = f"/instant/orders/{oid}"
+    case_id, revision, _, decided_at = _open_timed_boarding_review(
+        client, boarding_trip, False, travel_seconds=travel_seconds,
+    )
+    monkeypatch.setattr(taxi_boarding_dispute, "utcnow", lambda: decided_at)
+    monkeypatch.setattr(instant_service, "utcnow", lambda: decided_at)
+    monkeypatch.setattr(instant_service, "active_tariff", lambda *_args: Tariff(per_min=per_min))
+    monkeypatch.setattr(instant_service.pricing, "route_metrics",
+                        lambda *_args, **_kwargs: instant_service.pricing.RouteMetrics(2.0, 0.0))
+    resolved = client.post(f"/admin/incidents/{case_id}/resolve", json={
+        "expected_boarding_revision": revision, "resolution": taxi_boarding_dispute.KEEP,
+        "note": "Посадка подтверждена",
+    }, headers=admin)
+    assert resolved.status_code == 200, resolved.text
+
+    preview = {"to_lat": 52.702, "to_lng": 58.683, "preview": True}
+    quoted = client.post(trip + "/destination", json=preview, headers=passenger)
+    assert quoted.status_code == 200, quoted.text
+    finished = client.post(trip + f"/destination/decline?boarding_revision={revision + 1}",
+                           json={"asked_at": ""}, headers=driver)
+    assert finished.status_code == 200, finished.text
+    assert (quoted.json()["total_kop"], finished.json()["order"]["ride_price"]) == (expected_rub * 100, expected_rub)
+
+
+@pytest.mark.parametrize("missing_onboard_at", [False, True])
+def test_reviewed_boarding_price_requires_the_current_case(client, boarding_trip, monkeypatch, missing_onboard_at):
     oid, passenger, driver, admin, _, _ = boarding_trip
     trip = f"/instant/orders/{oid}"
     case_id, revision, _, decided_at = _open_timed_boarding_review(client, boarding_trip, False)
@@ -347,9 +375,14 @@ def test_reviewed_boarding_price_requires_the_current_case(client, boarding_trip
     }, headers=admin)
     assert resolved.status_code == 200, resolved.text
     with Session(engine) as session:
-        case = session.get(Incident, case_id)
-        case.taxi_boarding_snapshot = {**case.taxi_boarding_snapshot, "assignment": {}}
-        session.add(case)
+        if missing_onboard_at:
+            order = session.get(InstantOrder, oid)
+            order.onboard_at = None
+            session.add(order)
+        else:
+            case = session.get(Incident, case_id)
+            case.taxi_boarding_snapshot = {**case.taxi_boarding_snapshot, "assignment": {}}
+            session.add(case)
         session.commit()
 
     monkeypatch.setattr(instant_service.pricing, "route_metrics",

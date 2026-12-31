@@ -1,6 +1,6 @@
 """Спор о конкретной посадке. Дело и заказ меняются одной транзакцией."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlmodel import Session, select, update
 
@@ -98,9 +98,11 @@ def _check_case(order: InstantOrder, case: Incident | None) -> None:
         raise _changed()
 
 
-def pricing_pause_seconds(session: Session, order: InstantOrder, now: datetime) -> float:
+def pricing_pause(session: Session, order: InstantOrder, now: datetime) -> timedelta:
     if not order.boarding_reviewed:
-        return 0.0
+        return timedelta()
+    if order.onboard_at is None:
+        raise _changed()
     cases = session.exec(select(Incident).where(
         Incident.order_id == order.id,
         Incident.type == INCIDENT_TYPE,
@@ -115,10 +117,10 @@ def pricing_pause_seconds(session: Session, order: InstantOrder, now: datetime) 
     if (not isinstance(snapshot, dict)
             or snapshot.get("assignment") != _assignment(order)
             or snapshot.get("result_revision") != order.boarding_revision
-            or order.onboard_at is None or case.resolved_at is None
+            or case.resolved_at is None
             or not order.onboard_at <= case.created_at <= case.resolved_at <= now):
         raise _changed()
-    return (case.resolved_at - case.created_at).total_seconds()
+    return case.resolved_at - case.created_at
 
 
 def open_dispute(session: Session, order_id: int, actor_user_id: int, expected_revision: int,

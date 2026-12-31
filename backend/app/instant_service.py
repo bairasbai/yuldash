@@ -1800,8 +1800,11 @@ def _minutes_on_board(order: InstantOrder, now: datetime) -> float:
 
 
 def _priced_minutes_on_board(session: Session, order: InstantOrder, now: datetime) -> float:
-    pause_minutes = taxi_boarding_dispute.pricing_pause_seconds(session, order, now) / 60.0
-    return max(_minutes_on_board(order, now) - pause_minutes, 0.0)
+    pause = taxi_boarding_dispute.pricing_pause(session, order, now)
+    if order.onboard_at is None:
+        return 0.0
+    # Вычитание до перевода в минуты сохраняет округление тарифа на границе.
+    return max((now - order.onboard_at - pause).total_seconds() / 60.0, 0.0)
 
 
 def booked_for_guest(order: InstantOrder) -> bool:
