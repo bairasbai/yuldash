@@ -823,7 +823,7 @@ def close_stale_parcels(now=None) -> int:
 # случай админ по-прежнему закрывает списанием: POST /admin/debts/{id}/forgive.
 def _close_stale_onboard(order_ids, cutoff, now):
     """Заезд и комиссия сохраняются вместе. Необработанный заказ подберёт следующий проход."""
-    from sqlalchemy import or_, update
+    from sqlalchemy import func, or_, update
     from sqlmodel import Session, select
 
     from . import debt as debt_mod
@@ -838,7 +838,13 @@ def _close_stale_onboard(order_ids, cutoff, now):
                     InstantOrder.status == S.onboard,
                     InstantOrder.created_at < cutoff,
                     InstantOrder.boarding_dispute_id.is_(None),
-                    or_(InstantOrder.boarding_revision == 0, InstantOrder.onboard_at < cutoff),
+                    or_(
+                        InstantOrder.scheduled_at.is_(None)
+                        & or_(InstantOrder.boarding_revision == 0, InstantOrder.onboard_at < cutoff),
+                        InstantOrder.scheduled_at.is_not(None)
+                        & (func.coalesce(InstantOrder.onboard_at, InstantOrder.accepted_at,
+                                         InstantOrder.scheduled_at, InstantOrder.created_at) < cutoff),
+                    ),
                 )
                 order = session.exec(select(InstantOrder).where(*active_stale).with_for_update()).first()
                 if order is None:
@@ -867,13 +873,20 @@ def _close_stale_onboard(order_ids, cutoff, now):
 
 def close_stale_orders(now=None) -> int:
     """Закрыть такси-заказы, зависшие в активном состоянии. Возвращает, сколько закрыто."""
+    from sqlmodel import Session
+
+    from . import taxi_preorder
+
     now = now or utcnow()
     cut = now - timedelta(hours=settings.taxi_stale_hours)
-    closed = 0
+    with Session(engine) as session:
+        closed = len(taxi_preorder.expire_due(session, now))
     stale_before_boarding = (
         "WHERE status IN ('accepted', 'arriving') AND created_at < :cut "
-        "AND boarding_dispute_id IS NULL AND (boarding_revision = 0 "
-        "OR COALESCE(arriving_at, accepted_at, created_at) < :cut)"
+        "AND boarding_dispute_id IS NULL "
+        "AND ((scheduled_at IS NULL AND (boarding_revision = 0 "
+        "OR COALESCE(arriving_at, accepted_at, created_at) < :cut)) "
+        "OR (scheduled_at IS NOT NULL AND COALESCE(arriving_at, accepted_at, scheduled_at, created_at) < :cut))"
     )
     with engine.begin() as conn:
         # Водителю важнее всех: пока заказ висел, он не мог взять ни одного нового.
@@ -892,25 +905,18 @@ def close_stale_orders(now=None) -> int:
         stale_onboard_ids = conn.execute(text(
             "SELECT id FROM instantorder "
             "WHERE status = 'onboard' AND created_at < :cut AND boarding_dispute_id IS NULL "
-            "AND (boarding_revision = 0 OR onboard_at < :cut)"
+            "AND ((scheduled_at IS NULL AND (boarding_revision = 0 OR onboard_at < :cut)) "
+            "OR (scheduled_at IS NOT NULL AND COALESCE(onboard_at, accepted_at, scheduled_at, created_at) < :cut))"
         ), {"cut": cut}).scalars().all()
         closed += conn.execute(text(
             "UPDATE instantorder SET status = 'cancelled' " + stale_before_boarding
-        ), {"cut": cut}).rowcount or 0
-        stale_scheduled = [r[0] for r in conn.execute(text(
-            "SELECT id FROM instantorder "
-            "WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at < :cut"
-        ), {"cut": cut}).all()]
-        closed += conn.execute(text(
-            "UPDATE instantorder SET status = 'expired' "
-            "WHERE status = 'scheduled' AND scheduled_at IS NOT NULL AND scheduled_at < :cut"
         ), {"cut": cut}).rowcount or 0
     finished = _close_stale_onboard(stale_onboard_ids, cut, now)
     closed += len(finished)
     # Поездки не было → промокод возвращаем человеку (обещание в шапке `promo_ride`).
     # Закрытые как «done» сюда НЕ попадают: там поездка состоялась и скидка отработала.
     from . import promo_ride
-    promo_ride.release_ids([oid for oid, _ in cancel_victims] + stale_scheduled)
+    promo_ride.release_ids([oid for oid, _ in cancel_victims])
     _notify_closed("order", cancel_victims)
     _notify_closed("order_done", [(order_id, driver_id) for order_id, driver_id, _ in finished])
     _notify_closed("order_pax", cancel_pax)

@@ -41,7 +41,7 @@ for (const [language,waiting,closed,none,done,cancel,active,unknown,retry] of [
   ["ru","Ожидание машины","Поиск завершён","Машину не нашли","Поездка завершена","Отменена","В работе","Статус неизвестен","Повторить"],
   ["ba","Машина көтөү","Эҙләү тамамланды","Машина табылманы","Сәфәр тамамланды","Кире алынған","Эштә","Статус билдәһеҙ","Ҡабатлау"],
 ]) {
-  const History=await bundleComponent("src/screens/MyTaxiTripsScreen.tsx",{real:["/utils/format","/utils/serverTime"],mocks:{
+  const History=await bundleComponent("src/screens/MyTaxiTripsScreen.tsx",{real:["/utils/format","/utils/serverTime","/utils/taxiPreorder"],mocks:{
     "/i18n/lang":langMock(language),
     "react-router-dom":"export const useNavigate = () => (path) => globalThis.__taxiHistoryFixture.navigate.push(path);",
     "/api/instant": `export const fetchMyOrders = async (limit, signal) => {

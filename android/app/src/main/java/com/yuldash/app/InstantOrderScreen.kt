@@ -1622,7 +1622,7 @@ private fun InstantOrderContent(
         consentRevision++
         scope.launch {
             try {
-                if (!current()) return@launch
+                if (!current() || order?.needsDeadlineCheck(System.currentTimeMillis()) != false) return@launch
                 val result = confirmTaxiPrice(snapshot, generation)
                 if (!isActive || !current()) return@launch
                 result.onSuccess { order = it }.onFailure { consentError = true; pollOffline = true }
@@ -1642,7 +1642,8 @@ private fun InstantOrderContent(
                 if (!TaxiNavigationState.isScreenOwner(generation, publisher)) return@repeatOnLifecycle
                 // После назначения wait_until может остаться от очереди. У поездки уже свой итог, включая неявку.
                 val inQueue = order?.let { it.status == "expired" || (it.isSearching && it.waitUntil != null) } == true
-                ApiClient.getInstantOrder(id, expectedGeneration = generation, freshRead = inQueue)
+                val checkDeadline = order?.let { it.isSearching && it.needsDeadlineCheck(System.currentTimeMillis()) } == true
+                ApiClient.getInstantOrder(id, expectedGeneration = generation, freshRead = inQueue || checkDeadline)
                     .onSuccess { fresh ->
                         ApiClient.runIfCurrentSession(generation) {
                             if (isActive && revision == consentRevision && queueRevision == queue.revision &&
@@ -1811,6 +1812,7 @@ private fun InstantOrderContent(
                             consentEnabled = !pollOffline && !cancelling,
                             consentError = consentError,
                             onConsent = { confirmProposal(o) },
+                            onCheckOrder = { if (isCurrentOrder(o.id) && !confirming) consentRevision++ },
                             onCancel = { if (!cancelling && isCurrentOrder(o.id)) cancelQuote = o.copy(cancelFeeNowKop = 0) },
                             embedded = embedded,
                             mapContent = if (renderNativeMap) null else { modifier -> Box(modifier) },
@@ -3787,7 +3789,7 @@ internal fun InstantAlternativesBlock(order: InstantOrderDto, watchedSec: Long) 
     // сервер каждую секунду ради «а вдруг появилось» — только жечь батарею и трафик в селе.
     val ready = watchedSec >= afterSec
     LaunchedEffect(order.id, ready) {
-        if (ready && options.isEmpty() && added == null) {
+        if (ready && options.isEmpty() && added == null && !order.needsDeadlineCheck(System.currentTimeMillis())) {
             ApiClient.getInstantAlternatives(order.id).onSuccess { (sec, list) ->
                 afterSec = sec
                 options = list
@@ -3847,7 +3849,7 @@ internal fun InstantAlternativesBlock(order: InstantOrderDto, watchedSec: Long) 
                             )
                             Button(
                                 onClick = {
-                                    if (!busy) {
+                                    if (!busy && !order.needsDeadlineCheck(System.currentTimeMillis())) {
                                         busy = true
                                         scope.launch {
                                             ApiClient.addInstantAlternative(order.id, alt.category)
@@ -4557,6 +4559,18 @@ private fun InstantNoDriversCard(
     onDone: () -> Unit,
     onOrderUpdated: (InstantOrderDto?) -> Unit,
 ) {
+    if (order.isScheduledTimeout) {
+        InstantFinalCard(
+            icon = Icons.Default.AccessTime,
+            title = scheduledTimeoutTitle(),
+            subtitle = scheduledTimeoutBody(),
+            action = appText("Новый заказ", "Яңы заказ"),
+            onAction = { if (isCurrent()) onOrderUpdated(null) },
+            onSecondary = onDone,
+            tone = InstantTone.Bad,
+        )
+        return
+    }
     val scope = rememberCoroutineScope()
     val waiting = rememberTaxiQueueActive(order.waitUntil) ||
         order.waitUntil?.let { parseIsoUtcMillis(it) == null } == true

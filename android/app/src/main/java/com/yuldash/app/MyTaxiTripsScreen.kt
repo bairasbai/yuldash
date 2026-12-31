@@ -191,6 +191,7 @@ private fun TaxiTripHistoryCard(order: InstantOrderDto, generation: Long, onClic
                         when {
                             done -> appText("Поездка завершена", "Сәфәр тамамланды")
                             order.status == "cancelled" -> appText("Отменена", "Кире алынған")
+                            order.isScheduledTimeout -> scheduledTimeoutTitle()
                             waiting -> appText("Ожидание машины", "Машина көтөү")
                             systemTimeout -> appText("Поиск завершён", "Эҙләү тамамланды")
                             else -> appText("Машину не нашли", "Машина табылманы")
@@ -207,6 +208,7 @@ private fun TaxiTripHistoryCard(order: InstantOrderDto, generation: Long, onClic
             }
             TripRouteLine(appText("Откуда", "Ҡайҙан"), order.fromText)
             TripRouteLine(appText("Куда", "Ҡайҙа"), order.toText)
+            if (order.isScheduledTimeout) Text(scheduledTimeoutBody(), style = CanonBody, color = CanonText)
             if (order.status == "cancelled" && order.cancelFeeKop > 0) {
                 // Это зафиксированная плата за отмену, а не факт списания.
                 val fee = kopToRub(order.cancelFeeKop)
