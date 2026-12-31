@@ -1914,10 +1914,10 @@ export function TrackingView({
           </span>
         </div>
         <div className="info-row">
-          <span className="info-row__k">
+          <span className="info-row__k" style={hasRecordedWait ? { flex: "0 1 auto", minWidth: 0, overflowWrap: "anywhere" } : undefined}>
             {hasRecordedWait ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)") : appText("Цена", "Хаҡ")}
           </span>
-          <span className="info-row__v">
+          <span className="info-row__v" style={hasRecordedWait ? { flexShrink: 0, whiteSpace: "nowrap" } : undefined}>
             {discountedRideOnly ? kopExactLabel(order.passenger_price_kop) : priceLabel(order.price_estimate, ru)}
           </span>
         </div>
