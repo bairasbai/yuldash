@@ -20,7 +20,7 @@ globalThis.window = {
 };
 function reset() {
   Object.assign(h, {
-    generation: "synthetic-owner-A", bookingDetails: undefined,
+    generation: "synthetic-owner-A", bookingDetails: undefined, accessRefusal: undefined,
     server: [{ ...original }], gets: 0, inFlight: 0, maxConcurrent: 0,
     posts: [], deletes: [], edits: [], acknowledgements: [], enqueues: [], intervals: new Map(), timerSerial: 0, events: new Map(),
     fetch: () => clone(h.server), post: async () => { throw Error("Unexpected send"); },
@@ -34,6 +34,9 @@ const mocks = lang => ({
   "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
   "/api/client": `export class ApiError extends Error {}; globalThis.__chatHistoryLive.ApiError=ApiError;
     export const getSessionGeneration=()=>globalThis.__chatHistoryLive.generation;`,
+  "/utils/tripPassStore": `export const subscribeTripPassChanges=fn=>{
+    const h=globalThis.__chatHistoryLive;h.accessRefusal=fn;return()=>{delete h.accessRefusal;};
+  };`,
   "/api/bookings": `export const fetchBookingDetails=async()=>globalThis.__chatHistoryLive.bookingDetails ?? ({booking_id:42,status:'confirmed',role:'passenger',driver_name:'Synthetic driver',from_city:'Сибай',to_city:'Акъяр'});`,
   "/api/chatMedia": `export const newChatMediaKey=()=> 'history-media-fixture';
     export const chatMediaRetrySupported=async()=>false, uploadBookingChatMedia=async blob=>blob.text();`,
@@ -101,6 +104,39 @@ for (const lang of ["ru", "ba"]) {
       await s.settle();
       assert.equal(s.tree.props.allowWrite(), false);
     } finally { s.unmount(); }
+  });
+  await tests.test(`${lang}: same-owner 403 from another tab defeats an earlier trip response and retained send`, async () => {
+    reset();
+    const guard = mount(Screen);
+    await guard.settle();
+    const props = guard.tree.props;
+    assert.equal(props.allowWrite(), true);
+    const chat = mount(guard.tree.type, props);
+    const held = deferred();
+    try {
+      await chat.settle();
+      all(chat.tree).find(n => n.type === "input" && n.props.enterKeyHint === "send")
+        .props.onChange({ target: { value: "case for the revoked booking" } });
+      await chat.settle();
+      const sendLabel = lang === "ru" ? "Отправить" : "Ебәреү";
+      const retained = all(chat.tree).find(n => n.type === "button" && n.props["aria-label"] === sendLabel).props.onClick;
+      h.bookingDetails = held.promise;
+      const refresh = [...h.intervals.values()].find(timer => timer.ms === 12_000);
+      refresh.fn();
+      h.accessRefusal({kind: "access-refused", bookingId: 42, generation: h.generation, userId: 8, accessRevision: "denied"});
+      assert.equal(props.allowWrite(), true, "another account cannot revoke this screen");
+      h.accessRefusal({kind: "access-refused", bookingId: 42, generation: h.generation, userId: 7, accessRevision: "denied"});
+      assert.equal(props.allowWrite(), false, "cross-tab refusal is synchronous");
+      retained();
+      held.resolve({ booking_id: 42, status: "confirmed", role: "passenger", accessRevision: "previous" });
+      await chat.settle();
+      globalThis.__sh = guard.state;
+      await guard.settle();
+      assert.equal(props.allowWrite(), false);
+      assert.equal(h.enqueues.length + h.posts.length, 0);
+      assert.ok(all(guard.tree).some(node => node.props.role === "alert"));
+      assert.ok(!text(guard.tree).includes(original.text));
+    } finally { held.resolve(null); chat.unmount(); guard.unmount(); }
   });
   await tests.test(`${lang}: expired completed chat keeps history and does not start a send from a retained callback`, async () => {
     for (const role of ["passenger", "driver"]) {

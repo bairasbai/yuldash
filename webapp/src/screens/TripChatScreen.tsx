@@ -39,7 +39,9 @@ import {
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { sosPath } from "../utils/sosLink";
 import { useChatReceipts } from "../utils/useChatReceipts";
+import { SubHeader } from "./ConsentsScreen";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import { subscribeTripPassChanges } from "../utils/tripPassStore";
 import {
   NO_MARK,
   getSeen,
@@ -113,22 +115,31 @@ export default function TripChatScreen() {
   const bookingId = Number(id);
   const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
 
+  const ownerId = user?.id;
   const [header, setHeader] = useState<{ generation: string; details: BookingDetails } | null>(null);
-  const authority = useRef({ bookingId, generation, details: null as BookingDetails | null });
-  if (authority.current.bookingId !== bookingId || authority.current.generation !== generation) {
-    authority.current = { bookingId, generation, details: null };
+  const [refused, setRefused] = useState<{ bookingId: number; generation: string; ownerId?: number } | null>(null);
+  const authority = useRef({ bookingId, generation, ownerId, details: null as BookingDetails | null });
+  if (authority.current.bookingId !== bookingId || authority.current.generation !== generation || authority.current.ownerId !== ownerId) {
+    authority.current = { bookingId, generation, ownerId, details: null };
   }
   useEffect(() => {
     if (!bookingId) return;
     let stopped = false;
     let request: AbortController | null = null;
     const current = () => !stopped && generation === getSessionGeneration() &&
-      authority.current.bookingId === bookingId && authority.current.generation === generation;
+      authority.current.bookingId === bookingId && authority.current.generation === generation && authority.current.ownerId === ownerId;
     const publish = (details: BookingDetails | null) => {
       authority.current.details = details;
       setHeader(details ? { generation, details } : null);
     };
     publish(null);
+    const revoke = () => {
+      const pending = request;
+      request = null;
+      pending?.abort();
+      publish(null);
+      setRefused({ bookingId, generation, ownerId });
+    };
 
     const refresh = async () => {
       if (!current() || request) return;
@@ -136,14 +147,22 @@ export default function TripChatScreen() {
       request = controller;
       try {
         const details = await fetchBookingDetails(bookingId, controller.signal);
-        if (!current()) return;
-        publish(details.booking_id === bookingId && (details.role === "driver" || details.role === "passenger") ? details : null);
+        if (!current() || request !== controller || controller.signal.aborted) return;
+        const valid = details.booking_id === bookingId && (details.role === "driver" || details.role === "passenger");
+        publish(valid ? details : null);
+        if (valid) setRefused(null);
       } catch (error) {
-        if (current() && error instanceof ApiError && [401, 403, 404, 409].includes(error.status)) publish(null);
+        if (current() && request === controller && !controller.signal.aborted &&
+          error instanceof ApiError && [401, 403, 404, 409].includes(error.status)) revoke();
       } finally {
-        request = null;
+        if (request === controller) request = null;
       }
     };
+    const unsubscribe = subscribeTripPassChanges(refusal => {
+      if (!current() || refusal?.bookingId !== bookingId || refusal.generation !== generation ||
+        refusal.userId !== ownerId || refusal.accessRevision === authority.current.details?.accessRevision) return;
+      revoke();
+    });
     void refresh();
     const tick = () => { if (globalThis.document?.visibilityState !== "hidden") void refresh(); };
     const timer = globalThis.window?.setInterval(tick, 12_000);
@@ -152,11 +171,12 @@ export default function TripChatScreen() {
     return () => {
       stopped = true;
       request?.abort();
+      unsubscribe();
       if (timer !== undefined) globalThis.window?.clearInterval(timer);
       globalThis.window?.removeEventListener("online", tick);
       globalThis.document?.removeEventListener("visibilitychange", tick);
     };
-  }, [bookingId, generation]);
+  }, [bookingId, generation, ownerId]);
 
   const details = header?.generation === generation && header.details.booking_id === bookingId ? header.details : null;
   const peer =
@@ -171,7 +191,8 @@ export default function TripChatScreen() {
   useCompletedContactExpiry([deadline]);
   const allowWrite = () => {
     const known = authority.current;
-    if (known.bookingId !== bookingId || known.generation !== generation || generation !== getSessionGeneration()) return false;
+    if (known.bookingId !== bookingId || known.generation !== generation || known.ownerId !== ownerId ||
+      generation !== getSessionGeneration()) return false;
     const details = known.details;
     return details?.status != null && (details.status !== "done" || completedContactsVisible(details.completedContactDeadline));
   };
@@ -191,6 +212,18 @@ export default function TripChatScreen() {
     else navigate(`/trip/${bookingId}`, { replace: true });
   }
 
+  if (refused?.bookingId === bookingId && refused.generation === generation && refused.ownerId === ownerId) {
+    return (
+      <div className="tchat">
+        <SubHeader title={appText("Чат поездки", "Сәфәр чаты")} onBack={goBack} />
+        <section className="tchat__main">
+          <div className="chat__queued tchat__strip" role="alert">
+            {appText("Переписка недоступна.", "Яҙышыу мөмкин түгел.")}
+          </div>
+        </section>
+      </div>
+    );
+  }
   return (
     <TripChat
       key={`${generation}:${bookingId}`}
