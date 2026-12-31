@@ -208,6 +208,7 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
         val permissionsRead = AtomicInteger()
         val releaseDenial = CountDownLatch(1)
         val releaseTemporaryFailure = CountDownLatch(1)
+        val releaseFreshHistory = CountDownLatch(1)
         handler = { request -> when (request.path?.substringBefore('?')) {
             "/bookings/11/role" -> MockResponse().setBody(roleJson(status = "cancelled").put("cancelled_in_transit", true).toString())
             "/bookings/11/details" -> MockResponse().setBody(detailsJson(status = "cancelled").put("cancelled_in_transit", true).toString())
@@ -219,6 +220,10 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
                 2 -> {
                     check(releaseTemporaryFailure.await(30, TimeUnit.SECONDS))
                     MockResponse().setResponseCode(500).setBody("{}")
+                }
+                3 -> {
+                    check(releaseFreshHistory.await(30, TimeUnit.SECONDS))
+                    history()
                 }
                 else -> history()
             }
@@ -248,8 +253,11 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
             compose.onNodeWithText("SOS — нужна помощь").performClick()
             assertEquals(1, emergencyOpens.get())
             releaseTemporaryFailure.countDown()
-            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
-            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+            // This poll can only start after the resumed collector has processed the 500.
+            compose.waitUntil(25_000) { settle(); permissionsRead.get() == 3 }
+            awaitText("SOS — нужна помощь")
+            compose.onNodeWithText("Детали поездки").assertDoesNotExist()
+            releaseFreshHistory.countDown()
             awaitText(messageText)
             awaitText("Детали поездки")
             compose.runOnIdle { oldDetails() }
@@ -258,6 +266,7 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
         } finally {
             releaseDenial.countDown()
             releaseTemporaryFailure.countDown()
+            releaseFreshHistory.countDown()
         }
     }
 }
