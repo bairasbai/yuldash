@@ -3588,6 +3588,11 @@ def start_matching(session: Session, order: InstantOrder, notify: bool = True, *
         # Поздний ответ на создание не возобновляет уже истёкший заказ.
         expected_status = S.scheduled if scheduled_only else S.created
         matching = matching.where(InstantOrder.status == expected_status)
+        if scheduled_only:
+            # После сохранения цены другая сессия могла записать новое предложение.
+            matching = matching.where(
+                InstantOrder.fare_consent.is_(None) | (InstantOrder.fare_consent == "{}"),
+            )
     result = session.execute(matching.values(status=S.searching, searching_at=now, search_round=0))
     session.commit()
     order = session.get(InstantOrder, order.id)
