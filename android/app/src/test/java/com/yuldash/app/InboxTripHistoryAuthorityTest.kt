@@ -5,12 +5,18 @@ import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.OfflineTripSnapshots
 import com.yuldash.app.data.SnapshotWiringFixture
+import com.yuldash.app.data.TripPassStore
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import org.junit.After
@@ -58,12 +64,15 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
         }
     }
 
-    private fun mount(vm: YuldashViewModel, emergencyHelp: (() -> Unit)? = null) {
+    private fun mount(vm: YuldashViewModel, emergencyHelp: (() -> Unit)? = null, lifecycleOwner: LifecycleOwner? = null) {
         compose.mainClock.autoAdvance = true
         val session = ApiClient.queueSessionGeneration()
         mounted.value = true
         compose.setContent {
-            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+            CompositionLocalProvider(
+                LocalAppLanguage provides AppLanguage.Ru,
+                LocalLifecycleOwner provides (lifecycleOwner ?: LocalLifecycleOwner.current),
+            ) {
                 if (mounted.value) GuardedActiveTripDestination(
                     vm, session, emptyList(), null, vm.screen.value.tripChatView(),
                     onBack = { vm.screen.value = Screen.Home }, onTripEnd = {}, onSos = {}, onSupport = {},
@@ -194,25 +203,61 @@ internal class InboxTripHistoryAuthorityTest : SnapshotWiringFixture() {
         assertEquals(Screen.ActiveTrip, vm.screen.value)
     }
 
-    @Test fun archive403OffersUnverifiedEmergencyHelpWithoutOpeningPrivateDetails() {
-        ApiClient.testTimeoutMs = 5_000
+    @Test fun archive403KeepsEmergencyHelpAcrossResumeAndRejectsAnOldDetailsClick() {
+        ApiClient.testTimeoutMs = 45_000
+        val permissionsRead = AtomicInteger()
+        val releaseDenial = CountDownLatch(1)
+        val releaseTemporaryFailure = CountDownLatch(1)
         handler = { request -> when (request.path?.substringBefore('?')) {
             "/bookings/11/role" -> MockResponse().setBody(roleJson(status = "cancelled").put("cancelled_in_transit", true).toString())
             "/bookings/11/details" -> MockResponse().setBody(detailsJson(status = "cancelled").put("cancelled_in_transit", true).toString())
-            "/bookings/11/message-page" -> MockResponse().setResponseCode(403).setBody("{}")
+            "/bookings/11/message-page" -> when (permissionsRead.incrementAndGet()) {
+                1 -> {
+                    check(releaseDenial.await(30, TimeUnit.SECONDS))
+                    MockResponse().setResponseCode(403).setBody("{}")
+                }
+                2 -> {
+                    check(releaseTemporaryFailure.await(30, TimeUnit.SECONDS))
+                    MockResponse().setResponseCode(500).setBody("{}")
+                }
+                else -> history()
+            }
             else -> defaultResponse(request)
         } }
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
         val emergencyOpens = AtomicInteger()
         val vm = inbox()
-        mount(vm, emergencyHelp = { emergencyOpens.incrementAndGet() })
-        awaitText("SOS — нужна помощь")
-        compose.onNodeWithText("Чат поездки").assertIsDisplayed()
-        compose.onNodeWithText("Детали поездки").assertDoesNotExist()
-        compose.onNodeWithText(messageText).assertDoesNotExist()
-        compose.onNodeWithText("Отправить").assertDoesNotExist()
-        compose.onNodeWithText("SOS — нужна помощь").performClick()
-        assertEquals(1, emergencyOpens.get())
-        assertEquals(Screen.TripChat, vm.screen.value)
-        assertTrue(historyReads() > 0)
+        try {
+            mount(vm, emergencyHelp = { emergencyOpens.incrementAndGet() }, lifecycleOwner = owner)
+            awaitText("Детали поездки")
+            val oldDetails = requireNotNull(compose.onNodeWithText("Детали поездки").fetchSemanticsNode()
+                .config[SemanticsActions.OnClick].action)
+            releaseDenial.countDown()
+            awaitText("SOS — нужна помощь")
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+            compose.waitUntil(15_000) { settle(); permissionsRead.get() == 2 }
+            awaitText("SOS — нужна помощь")
+            compose.onNodeWithText("Детали поездки").assertDoesNotExist()
+            compose.onNodeWithText(messageText).assertDoesNotExist()
+            compose.onNodeWithText("Отправить").assertDoesNotExist()
+            compose.onNodeWithText("SOS — нужна помощь").performClick()
+            assertEquals(1, emergencyOpens.get())
+            releaseTemporaryFailure.countDown()
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.STARTED }
+            compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+            awaitText(messageText)
+            awaitText("Детали поездки")
+            compose.runOnIdle { oldDetails() }
+            assertEquals(Screen.TripChat, vm.screen.value)
+            assertTrue(historyReads() >= 3)
+        } finally {
+            releaseDenial.countDown()
+            releaseTemporaryFailure.countDown()
+        }
     }
 }

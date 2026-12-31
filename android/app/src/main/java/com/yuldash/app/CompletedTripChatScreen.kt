@@ -128,6 +128,7 @@ private fun CompletedTripChatContent(
 ) {
     val destinationCurrent by rememberUpdatedState(isDestinationCurrent)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateFlow.collectAsState()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val self = remember(generation) { ApiClient.myUserId() ?: -1 }
@@ -145,6 +146,7 @@ private fun CompletedTripChatContent(
     var draft by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<ArchivedChatFeedback?>(null) }
+    var accessDenied by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ArchivedMessageAttempt?>(null) }
 
     fun current() = bookingId > 0 && self > 0 &&
@@ -162,6 +164,7 @@ private fun CompletedTripChatContent(
 
     fun deny() {
         revision++
+        accessDenied = true
         hideAccess()
         pending = null
         draft = ""
@@ -211,6 +214,7 @@ private fun CompletedTripChatContent(
                         return@repeatOnLifecycle
                     }
                     page.onSuccess { latestPage ->
+                        accessDenied = false
                         // A shifted boundary invalidates the older slice and any request tied to it.
                         if (messages.firstOrNull()?.id != latestPage.messages.firstOrNull()?.id) {
                             historyRevision++
@@ -318,17 +322,19 @@ private fun CompletedTripChatContent(
         }
     }
 
-    val canSend = current() && access?.canSendNow() == true
+    val canSend = current() && !accessDenied && access?.canSendNow() == true
     val visible = (messages + olderMessages).distinctBy { it.id }.sortedBy { it.id }
-    val openTrip: (() -> Unit)? = onOpenTrip?.takeUnless { feedback == ArchivedChatFeedback.AccessDenied }?.let { action ->
-        { if (current() && feedback != ArchivedChatFeedback.AccessDenied) action() }
+    val visibleFeedback = if (accessDenied) ArchivedChatFeedback.AccessDenied else feedback
+    val actionRevision = revision
+    val openTrip: (() -> Unit)? = onOpenTrip?.takeUnless { accessDenied }?.let { action ->
+        { if (current() && revision == actionRevision && !accessDenied) action() }
     }
-    val emergencyHelp: (() -> Unit)? = onEmergencyHelp?.takeIf { feedback == ArchivedChatFeedback.AccessDenied }?.let { action ->
-        { if (current()) action() }
+    val emergencyHelp: (() -> Unit)? = onEmergencyHelp?.takeIf { accessDenied }?.let { action ->
+        { if (current() && revision == actionRevision && accessDenied) action() }
     }
-    TripAuthorityContent(::current) {
+    TripAuthorityContent({ lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && current() }) {
         CompletedChatLayout(
-            listState, visible, self, onBack, canSend, starting, feedback, draft, sending,
+            listState, visible, self, onBack, canSend, starting, visibleFeedback, draft, sending,
             olderCursor != null, loadingOlder, onDraftChange = {
                 if (it.codePointCount(0, it.length) <= 4_000) draft = it
             }, onSend = ::send, onLoadOlder = ::loadOlder, onRetry = { loadRequest++ },
