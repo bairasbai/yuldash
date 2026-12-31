@@ -3272,7 +3272,8 @@ QA004 изменил общие payments/ledger/debt после этой ист�
 - DESIGN066: boardingcode503/403/blank отображает error/retry, не вечныйloading; actual currentHero, а не старые unusedCards.
 - DESIGN067: типизированные system/voice/deleted/empty previews локализованыRU/BA, реальныйusertext не переводится по совпадениюстроки.
 - DESIGN068: done/cancelledInbox→history и lost-item grant→достижимый editor у обеихсторон с expiry/privacy, booking сохраняетdone.
-  - В локальной ветке добавлен отдельный вход из квитанции Android обеих ролей. Текст можно отправить в пределах серверного окна, после него открывается история. Вход из вкладки чатов и приборное подтверждение остаются открытыми.
+  - В локальной ветке добавлен отдельный вход из квитанции Android обеих ролей. Текст можно отправить в пределах серверного окна, после него открывается история. Вход Android из вкладки чатов и приборное подтверждение остаются открытыми.
+  - На синтетическом PWA-компоненте подтверждён прежний ввод после истечения срока у обеих ролей в RU и BA. Исправление проверяет статус при открытии и обновлении, закрывает ввод и правку по сроку и оставляет историю и «Скрыть у себя». Сквозное подтверждение на стенде остаётся открытым.
 - DESIGN069: кандидат saveablebusy без coroutine послеrestore; controlled heldrating/thanks/lostitem→restore→свободный/reconciledCTA, processdeath отдельно.
 - DESIGN059 расширен currentCompleted receipt.amount0/fallback0/None; backendpayment GREEN не доказывает Android правильнуюzero label.
 
