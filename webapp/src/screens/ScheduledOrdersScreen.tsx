@@ -431,7 +431,7 @@ export default function ScheduledOrdersScreen() {
                   const check = unverified.has(o.id) || checkDeadline;
                   const deadlineLabel = searching && deadline && !checkDeadline ? formatDepart(deadline) : "";
                   return (
-                    <button key={`act-${o.id}`} type="button" className="sched-live"
+                    <button key={`act-${o.id}`} type="button" className={timedOut ? "sched-live sched-live--closed" : "sched-live"}
                       onClick={() => check ? void load(false) : openOrder(o.id)}>
                       {!stale && !check && !timedOut && shouldShowActivatedScheduled(o.status, o.scheduled_at, o.wait_until)
                         && <span className="sched-live__dot" aria-hidden />}
@@ -440,7 +440,7 @@ export default function ScheduledOrdersScreen() {
                         <small>
                           {o.from_text.trim() || appText("Точка А", "А нөктәһе")} → {o.to_text.trim() || appText("Точка Б", "Б нөктәһе")}
                         </small>
-                        {timedOut && <small>{appText(...PREORDER_TIMEOUT_BODY)}</small>}
+                        {timedOut && <small className="sched-live__timeout-description">{appText(...PREORDER_TIMEOUT_BODY)}</small>}
                         {deadlineLabel && <small>{appText(`Поиск машины до ${deadlineLabel}`, `Машина эҙләү ${deadlineLabel} ваҡытына тиклем`)}</small>}
                       </span>
                       <span className="sched-live__open">{check ? appText("Повторить", "Ҡабатлау") : appText("Открыть", "Асыу")}</span>

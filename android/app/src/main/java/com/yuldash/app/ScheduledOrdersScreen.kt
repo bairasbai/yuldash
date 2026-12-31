@@ -496,15 +496,17 @@ private fun ScheduledOrderCard(
 // ---------- Карточка «Пора ехать» (уже активирован ко времени) ----------
 @Composable
 private fun ActivatedOrderCard(order: InstantOrderDto, stale: Boolean, nowMs: Long, onOpen: () -> Unit) {
+    val closed = order.isScheduledTimeout
+    val textColor = if (closed) CanonText else CanonBg
     Card(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = CanonGreen2),
+        colors = CardDefaults.cardColors(containerColor = if (closed) CanonSurface else CanonGreen2),
         shape = CanonCardShape,
         elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.raised),
     ) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!order.isScheduledTimeout) {
+            if (!closed) {
                 val a by canonBreath(label = "ready-alpha", from = 0.5f, to = 1f)
                 Box(Modifier.size(10.dp).alpha(a).background(CanonBg, CircleShape))
                 Spacer(Modifier.width(12.dp))
@@ -512,20 +514,20 @@ private fun ActivatedOrderCard(order: InstantOrderDto, stale: Boolean, nowMs: Lo
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val checking = order.isSearching && order.needsDeadlineCheck(nowMs)
                 Text(when {
-                    order.isScheduledTimeout -> scheduledTimeoutTitle()
+                    closed -> scheduledTimeoutTitle()
                     stale || checking -> appText("Проверить заказ", "Заказды тикшерергә")
                     order.priceConsent != null -> appText("Проверить новую цену", "Яңы хаҡты тикшерергә")
                     else -> activatedScheduledTitle(order)
                 },
-                    color = CanonBg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                if (order.isScheduledTimeout) Text(scheduledTimeoutBody(), style = CanonBody, color = CanonBg)
-                if (order.isSearching && !checking) ScheduledDeadline(order, CanonBg)
+                    color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (closed) Text(scheduledTimeoutBody(), style = CanonBody, color = textColor)
+                if (order.isSearching && !checking) ScheduledDeadline(order, textColor)
                 Text("${order.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${order.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}",
-                    color = CanonBg.copy(alpha = 0.9f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = if (closed) textColor else textColor.copy(alpha = 0.9f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
-            Surface(color = CanonBg.copy(alpha = 0.22f), shape = RoundedCornerShape(999.dp)) {
-                Text(appText("Открыть", "Асыу"), color = CanonBg, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            Surface(color = if (closed) CanonBg else CanonBg.copy(alpha = 0.10f), shape = RoundedCornerShape(999.dp)) {
+                Text(appText("Открыть", "Асыу"), color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             }
         }
