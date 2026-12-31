@@ -31,6 +31,7 @@ import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.CompletedBookingContact
 import com.yuldash.app.data.MessageDto
+import com.yuldash.app.data.SnapshotTerminal
 import com.yuldash.app.data.deniesCompletedContact
 import com.yuldash.app.data.getBookingChatMessagePage
 import com.yuldash.app.data.getCompletedBookingContact
@@ -60,7 +61,35 @@ internal fun TripReceiptAndChatDestination(
 }
 
 @Composable
-private fun CompletedTripChatScreen(bookingId: Int, onBack: () -> Unit, isDestinationCurrent: () -> Boolean) {
+internal fun InboxTripHistory(
+    bookingId: Int,
+    session: Long,
+    terminal: SnapshotTerminal,
+    isCurrent: () -> Boolean,
+    onBack: () -> Unit,
+    onOpenTrip: () -> Unit,
+) {
+    val cancelled = terminal.status == "cancelled"
+    val hint = ActiveTripTerminalHint(bookingId, terminal.status, terminal.role, terminal.inTransit)
+    val cancellation = rememberCancelledInTransitState(bookingId, hint, session)
+    val leave = { if (isCurrent()) onBack() }
+    // This destination never mounts the live passport; use the shared durable removal and retry.
+    ActiveTripTerminalCleanup(bookingId, terminal.status, session, terminal.role, cancellation,
+        onPassDropped = {}, onFinish = leave, keepCancelledScreen = true)
+    CompletedTripChatScreen(
+        bookingId, leave, isDestinationCurrent = isCurrent, historyOnly = cancelled,
+        onOpenTrip = onOpenTrip.takeIf { !cancelled || cancellation.keepsScreen(terminal.role) },
+    )
+}
+
+@Composable
+private fun CompletedTripChatScreen(
+    bookingId: Int,
+    onBack: () -> Unit,
+    isDestinationCurrent: () -> Boolean,
+    historyOnly: Boolean = false,
+    onOpenTrip: (() -> Unit)? = null,
+) {
     val generation by ApiClient.sessionChanges.collectAsState()
     val owner = remember(bookingId) { generation }
     val leave by rememberUpdatedState(onBack)
@@ -68,12 +97,15 @@ private fun CompletedTripChatScreen(bookingId: Int, onBack: () -> Unit, isDestin
         LaunchedEffect(owner) { if (isDestinationCurrent()) leave() }
         return
     }
-    key(bookingId, owner) { CompletedTripChatContent(bookingId, owner, onBack, isDestinationCurrent) }
+    key(bookingId, owner, historyOnly) {
+        CompletedTripChatContent(bookingId, owner, onBack, isDestinationCurrent, historyOnly, onOpenTrip)
+    }
 }
 
 @Composable
 private fun CompletedTripChatContent(
     bookingId: Int, generation: Long, onBack: () -> Unit, isDestinationCurrent: () -> Boolean,
+    historyOnly: Boolean, onOpenTrip: (() -> Unit)?,
 ) {
     val destinationCurrent by rememberUpdatedState(isDestinationCurrent)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -139,10 +171,10 @@ private fun CompletedTripChatContent(
             do {
                 if (!current() || revision != started) return@repeatOnLifecycle
                 val startedWrite = writeRevision
-                val decision = ApiClient.getCompletedBookingContact(bookingId, null, generation)
+                val decision = if (historyOnly) null else ApiClient.getCompletedBookingContact(bookingId, null, generation)
                 if (!current() || revision != started) return@repeatOnLifecycle
-                val grant = decision.getOrNull()
-                if (grant == null) {
+                val grant = decision?.getOrNull()
+                if (decision != null && grant == null) {
                     if (decision.exceptionOrNull().deniesCompletedContact()) {
                         deny()
                         return@repeatOnLifecycle
@@ -269,12 +301,15 @@ private fun CompletedTripChatContent(
 
     val canSend = current() && access?.canSendNow() == true
     val visible = (messages + olderMessages).distinctBy { it.id }.sortedBy { it.id }
+    val openTrip: (() -> Unit)? = onOpenTrip?.takeUnless { feedback == ArchivedChatFeedback.AccessDenied }?.let { action ->
+        { if (current() && feedback != ArchivedChatFeedback.AccessDenied) action() }
+    }
     TripAuthorityContent(::current) {
         CompletedChatLayout(
             listState, visible, self, onBack, canSend, starting, feedback, draft, sending,
             olderCursor != null, loadingOlder, onDraftChange = {
                 if (it.codePointCount(0, it.length) <= 4_000) draft = it
-            }, onSend = ::send, onLoadOlder = ::loadOlder, onRetry = { loadRequest++ },
+            }, onSend = ::send, onLoadOlder = ::loadOlder, onRetry = { loadRequest++ }, onOpenTrip = openTrip,
         )
     }
 }
@@ -296,6 +331,7 @@ private fun CompletedChatLayout(
     onSend: () -> Unit,
     onLoadOlder: () -> Unit,
     onRetry: () -> Unit,
+    onOpenTrip: (() -> Unit)?,
 ) {
     ChatLayout(
         listState = listState, messages = visible, myId = self,
@@ -317,6 +353,9 @@ private fun CompletedChatLayout(
                     )
                 } else if (!starting && feedback == null) {
                     Text(appText("Переписка доступна для чтения.", "Яҙышыуҙы уҡырға мөмкин."), style = CanonCaption, color = CanonMuted)
+                }
+                if (onOpenTrip != null) {
+                    AppButton(appText("Детали поездки", "Сәфәр тураһында"), onClick = onOpenTrip, style = AppButtonStyle.Secondary)
                 }
             }
         },

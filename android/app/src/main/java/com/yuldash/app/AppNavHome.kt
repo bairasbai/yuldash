@@ -225,6 +225,7 @@ internal fun HomeRoute(
                 selectedRide = Ride(id = bid.toString(), from = parts.getOrElse(0) { "" }, to = parts.getOrElse(1) { "" }, time = "", driver = peer, car = "", price = 0, seats = 1, rating = 0.0, verified = false, boosted = false, chatPeer = peer)
                 activeBookingId = bid
                 onBookingStatus("")
+                vm.markInboxTripChat(bid)
                 // Диалог открывается сразу перепиской (как в мессенджерах), а не экраном поездки.
                 screen = Screen.TripChat
                 }

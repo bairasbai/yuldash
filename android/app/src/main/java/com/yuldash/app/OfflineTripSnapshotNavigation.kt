@@ -41,9 +41,15 @@ internal suspend fun restoreBookingSnapshotNavigation(
         val state = read.live.getOrNull()
         if (state != null && (state.status !in setOf("confirmed", "onboard") || OfflineTripSnapshots.allowsLive(bookingId))) {
             vm.offlineTripSnapshot.value = null
-            val target = vm.applyBookingLink(bookingId, state.role, state.status, false, state.cancelledInTransit)
-            if (requested.contentScreen() == Screen.ActiveTrip && target == Screen.Booking && state.role == "passenger" &&
-                bookingStatusAllowsActiveTrip(state.status)) vm.screen.value = requested
+            if (requested == Screen.TripChat && vm.isInboxTripChat(bookingId, revision) &&
+                state.status in setOf("done", "cancelled") && state.role in setOf("driver", "passenger")) {
+                // Restore the destination only. Its current session must still authorize the history.
+                vm.selectedRide.value = bookingLinkStubRide(bookingId)
+            } else {
+                val target = vm.applyBookingLink(bookingId, state.role, state.status, false, state.cancelledInTransit)
+                if (requested.contentScreen() == Screen.ActiveTrip && target == Screen.Booking && state.role == "passenger" &&
+                    bookingStatusAllowsActiveTrip(state.status)) vm.screen.value = requested
+            }
             onRestored(state); restored = true
         } else read.saved?.let { saved -> vm.openOfflineTrip(saved, revision); restored = true }
     }
@@ -62,6 +68,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
     val version by OfflineTripSnapshots.version.collectAsState()
     val booking = vm.activeBookingId.value
     val revision by vm.privateNavigationRevisions.collectAsState()
+    val fromInbox = chatOpen == true && vm.isInboxTripChat(booking, revision)
     val detourReport = remember(booking, session, revision, owner) {
         booking?.takeIf { it > 0 }?.let { AgreedDetourReportState(it, session) }
     }
@@ -69,6 +76,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
     val ride = vm.selectedRide.value
     val initialTerminalContext = remember(owner, booking, session) { ride to revision }
     var confirmedTerminalContext by remember(owner, booking, session, ride, revision) { mutableStateOf(false) }
+    var inboxTerminal by remember(owner, booking, session, ride, revision) { mutableStateOf<SnapshotTerminal?>(null) }
     val scope = rememberCoroutineScope()
     val navigation = remember(owner, booking, session, revision) { TripNavigationReadGate() }
     var retry by remember(owner, booking, revision) { mutableIntStateOf(0) }
@@ -93,7 +101,7 @@ internal suspend fun restoreBookingSnapshotNavigation(
     LaunchedEffect(owner, booking, ride, revision, pending, retry) {
         val id = booking ?: return@LaunchedEffect
         if (!currentLive() || !navigation.isOpen) return@LaunchedEffect
-        loading = true; failure = null; unavailable = false
+        loading = true; failure = null; unavailable = false; inboxTerminal = null
         val read = readBookingNavigation(id, navigation)
         if (!currentLive() || !navigation.isOpen) return@LaunchedEffect
         val state = read.live.getOrNull()
@@ -111,9 +119,15 @@ internal suspend fun restoreBookingSnapshotNavigation(
             details.getOrNull()?.role?.takeIf { it.isNotBlank() }?.let { recoveryRole = it }
             failure = details.exceptionOrNull() ?: error
             if (details.getOrNull()?.status in setOf("done", "cancelled")) confirmedTerminalContext = true
+            if (fromInbox) inboxTerminal = details.getOrNull()?.let { details ->
+                OfflineTripSnapshots.terminal(id)?.takeIf {
+                    it.owner == owner && it.role == details.role && it.status == details.status
+                }
+            }
         } else failure = error
         if (read.live.isSuccess) vm.offlineTripSnapshot.value = null
         if (OfflineTripSnapshots.allowsLive(id) && !unavailable) {
+            if (fromInbox) vm.forgetInboxTripChat()
             vm.activeTrip.value = vm.selectedRide.value.currentBookingMapRide(id)
             vm.activeDriverBookingId.value = id.takeIf { state?.role == "driver" || OfflineTripSnapshots.projection(id)?.details?.role == "driver" }
         } else if (OfflineTripSnapshots.terminal(id) == null) {
@@ -138,12 +152,13 @@ internal suspend fun restoreBookingSnapshotNavigation(
     }
     val observedTerminal = booking?.let(OfflineTripSnapshots::terminal)
     val terminal = observedTerminal?.takeIf {
-        confirmedTerminalContext || initialTerminalContext == (ride to revision)
+        if (fromInbox) !loading && inboxTerminal == it
+        else confirmedTerminalContext || initialTerminalContext == (ride to revision)
     }
     // A terminal from another navigation publication needs one fresh read in THIS destination.
     var terminalProbeStarted by remember(observedTerminal, ride, revision) { mutableStateOf(false) }
     LaunchedEffect(observedTerminal, ride, revision, loading) {
-        if (observedTerminal != null && terminal == null && !terminalProbeStarted && currentLive() && !loading) {
+        if (!fromInbox && observedTerminal != null && terminal == null && !terminalProbeStarted && currentLive() && !loading) {
             terminalProbeStarted = true
             retry++
         }
@@ -179,6 +194,16 @@ internal suspend fun restoreBookingSnapshotNavigation(
     val capturedTerminal = terminal
     fun canDraw() = currentLive() && (if (capturedTerminal != null) OfflineTripSnapshots.terminal(requireNotNull(booking)) == capturedTerminal
         else booking == null || OfflineTripSnapshots.allowsLive(booking))
+    if (fromInbox && booking != null && capturedTerminal != null) {
+        fun currentInbox() = canDraw() && vm.screen.value == Screen.TripChat &&
+            vm.isInboxTripChat(booking, revision) && navigation.isOpen
+        TripAuthorityContent(::currentInbox) {
+            InboxTripHistory(booking, session, capturedTerminal, ::currentInbox, onBack) {
+                if (currentInbox()) vm.showTripChat(false)
+            }
+        }
+        return
+    }
     key("active-trip-private-saveable-v1", owner, booking, session, ride, revision) {
         // Old flat values are not reinterpreted in this versioned private namespace.
         val contentStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()

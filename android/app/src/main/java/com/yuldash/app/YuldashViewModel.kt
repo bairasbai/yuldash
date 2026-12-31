@@ -73,6 +73,23 @@ internal class YuldashViewModel(private val saved: SavedStateHandle) : ViewModel
     val hasHandledBookingIntent: Boolean get() = (saved.get<Long>(KEY_PENDING_REVISION) ?: 0L) > 0L
     val privateNavigationRevisions = saved.getStateFlow(KEY_PENDING_REVISION, 0L)
     val privateNavigationRevision: Long get() = privateNavigationRevisions.value
+    private var inboxTripChatOrigin by mutableStateOf(saved.get<LongArray>(KEY_INBOX_TRIP_CHAT))
+
+    fun markInboxTripChat(bookingId: Int) {
+        val origin = longArrayOf(bookingId.toLong(), privateNavigationRevision)
+        saved[KEY_INBOX_TRIP_CHAT] = origin
+        inboxTripChatOrigin = origin
+    }
+
+    fun isInboxTripChat(bookingId: Int?, revision: Long): Boolean =
+        bookingId != null && bookingId > 0 && bookingId == activeBookingId.value &&
+            revision == privateNavigationRevision &&
+            inboxTripChatOrigin?.getOrNull(0) == bookingId.toLong() && inboxTripChatOrigin?.getOrNull(1) == revision
+
+    fun forgetInboxTripChat() {
+        inboxTripChatOrigin = null
+        saved.remove<LongArray>(KEY_INBOX_TRIP_CHAT)
+    }
 
     // Публичное назначение принадлежит окну, получившему Intent, а не всему процессу.
     data class PendingPublicRideNavigation(val rideId: Int, val revision: Long)
@@ -291,6 +308,7 @@ internal class YuldashViewModel(private val saved: SavedStateHandle) : ViewModel
     /** Явный выбор внутри приложения отменяет прежнее ожидающее назначение, не серверную операцию. */
     fun navigateLocally(applyRoute: () -> Unit) {
         offlineTripSnapshot.value = null
+        forgetInboxTripChat()
         clearPendingPublicRide()
         pendingBookingNavigation.value?.let(::clearPendingBooking)
         pendingScreenNavigation.value?.let(::clearPendingScreen)
@@ -352,6 +370,7 @@ internal class YuldashViewModel(private val saved: SavedStateHandle) : ViewModel
     fun showTripChat(open: Boolean) {
         // Поздний тап с уходящего экрана (или второй тап за анимацию) — экран уже другой, не трогаем.
         if (screen.value != (if (open) Screen.ActiveTrip else Screen.TripChat)) return
+        forgetInboxTripChat()
         if (open) { screen.value = Screen.TripChat; return }
         if (navHistory.lastOrNull() == Screen.ActiveTrip) navHistory.removeAt(navHistory.lastIndex)
         navPopping.value = true
@@ -426,6 +445,7 @@ internal class YuldashViewModel(private val saved: SavedStateHandle) : ViewModel
         failedGuestBooking.value = null
         openGuestBooking.value = null
         offlineTripSnapshot.value = null
+        forgetInboxTripChat()
         pendingScreenNavigation.value?.let(::clearPendingScreen)
         clearScreenBridges()
         instantChatOrderId.value = 0
@@ -459,6 +479,7 @@ internal class YuldashViewModel(private val saved: SavedStateHandle) : ViewModel
         const val KEY_LANG = "yuldash_lang"
         const val KEY_TAB = "yuldash_tab"
         const val KEY_ACTIVE_BID = "yuldash_active_bid"
+        private const val KEY_INBOX_TRIP_CHAT = "yuldash_inbox_trip_chat_origin"
         const val KEY_NAV_HISTORY = "yuldash_nav_history"
         const val KEY_PENDING_COMPLETED = "yuldash_pending_completed"
         const val KEY_PENDING_OWNER = "yuldash_pending_completed_owner"
