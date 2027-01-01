@@ -39,7 +39,7 @@ class TaxiDriverCompletedGuardTest {
         assertTrue(completed.contains("selectedTags.joinToString(\",\")"))
         assertTrue(completed.contains("TaxiDriverRatingTag(\"ontime\""))
         assertTrue(completed.contains("TaxiDriverRatingTag(\"unsafe\""))
-        assertTrue(completed.contains("UnpaidReportButton(orderId = order.id)"))
+        assertTrue(completed.contains("UnpaidReportButton(orderId = order.id, forOther = order.forOther)"))
         assertTrue(completed.contains("Подтвердить наличные, маршрут и помощь"))
         assertTrue(completed.contains("ApiClient.setOnline(false, owner = generation)"))
         assertTrue(completed.contains("Вернуться на линию"))

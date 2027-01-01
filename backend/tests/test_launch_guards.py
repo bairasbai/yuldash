@@ -11,6 +11,7 @@
   некому раскатить). Ронять прод из-за этого нельзя, поэтому печатаем предупреждение.
 """
 import pytest
+from fastapi.testclient import TestClient
 
 from app.config import settings
 
@@ -35,6 +36,48 @@ def _prod_ok(monkeypatch):
     monkeypatch.setattr(settings, "app_store_url", "")
     monkeypatch.setattr(settings, "latest_app_version_code", 0)
     settings.validate_production()   # базовая конфигурация обязана проходить
+
+
+@pytest.mark.parametrize("origins", ["*", "", " , , ", "https://app.example.test, *", "*, https://app.example.test"])
+def test_production_rejects_a_parsed_cors_wildcard(monkeypatch, origins):
+    _prod_ok(monkeypatch)
+    monkeypatch.setattr(settings, "cors_origins", origins)
+    assert "*" in settings.cors_origin_list
+    with pytest.raises(RuntimeError, match="CORS_ORIGINS"):
+        settings.validate_production()
+
+
+def test_production_cors_accepts_explicit_origins_only(monkeypatch):
+    from app.main import create_app
+
+    _prod_ok(monkeypatch)
+    allowed = ["https://app.example.test", "https://partner.example.test"]
+    monkeypatch.setattr(settings, "cors_origins", f" {allowed[0]}, ,{allowed[1]}, ")
+    assert settings.cors_origin_list == allowed
+    settings.validate_production()
+    client = TestClient(create_app())
+    try:
+        for origin in allowed:
+            response = client.options("/config/login-methods", headers={
+                "Origin": origin, "Access-Control-Request-Method": "GET",
+            })
+            assert response.status_code == 200
+            assert response.headers["Access-Control-Allow-Origin"] == origin
+        denied = client.options("/config/login-methods", headers={
+            "Origin": "https://others.example.test", "Access-Control-Request-Method": "GET",
+        })
+        assert denied.status_code == 400
+        assert "Access-Control-Allow-Origin" not in denied.headers
+    finally:
+        client.close()
+
+
+def test_development_keeps_its_cors_default(monkeypatch):
+    _prod_ok(monkeypatch)
+    monkeypatch.setattr(settings, "env", "dev")
+    monkeypatch.setattr(settings, "cors_origins", ",")
+    assert settings.cors_origin_list == ["*"]
+    settings.validate_production()
 
 
 def test_taxi_without_redis_is_rejected(monkeypatch):

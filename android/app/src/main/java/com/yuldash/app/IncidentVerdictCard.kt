@@ -30,6 +30,7 @@ internal fun IncidentVerdictCard(i: IncidentDto) {
                 Spacer(Modifier.width(FairGap))
                 Text(
                     when {
+                        i.isTaxiBoarding -> incidentResolutionLabel(i.resolution)
                         i.isDriverDisruption -> driverDisruptionResolutionLabel(i.resolution)
                         i.type == AGREED_DETOUR_INCIDENT_TYPE -> detourCaseResolutionLabel(i.resolution)
                         else -> appText("Решение", "Ҡарар")

@@ -18,8 +18,9 @@
 """
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
+import pytest
 from sqlmodel import Session
 
 from app.config import settings
@@ -31,58 +32,69 @@ from app.timeutil import utcnow
 from test_api import _ride
 
 
-def _посылка(user_factory, метка: str, статус: str, дней_назад: int):
+def _посылка(user_factory, метка: str, принята_в: datetime):
     отправитель = user_factory(метка + "Отправитель")
     курьер = user_factory(метка + "Курьер", role=UserRole.driver)
     with Session(engine) as s:
         p = ParcelDelivery(sender_id=отправитель["id"], courier_id=курьер["id"],
-                           status=статус, delivery_type="courier",
-                           from_city="Акъяр", to_city="Сибай",
-                           accepted_at=utcnow() - timedelta(days=дней_назад))
+                           status="in_transit", delivery_type="courier",
+                           from_city="Акъяр", to_city="Сибай", accepted_at=принята_в)
         s.add(p)
         s.commit()
-    return отправитель, курьер
+        s.refresh(p)
+        return отправитель, курьер, p.id
 
 
-def test_заброшенный_возврат_не_запирает_человека(client, user_factory):
-    """Главное: право уйти не может зависеть от того, нажмёт ли кто-то другой кнопку."""
-    отправитель, _ = _посылка(user_factory, "Заперт", "returning",
-                              settings.account_delete_stale_days + 26)
+def _начать_возврат(client, отправитель, parcel_id):
+    ответ = client.post(f"/parcels/{parcel_id}/cancel", headers=отправитель["auth"])
+    assert ответ.status_code == 200, ответ.text
+    assert ответ.json()["status"] == "returning"
 
-    отмена = client.post("/parcels/1/cancel", headers=отправитель["auth"])
+
+def _проверить_отказ(ответ, причина: str):
+    assert ответ.status_code == 409, ответ.text
+    деталь = ответ.json()["detail"]
+    assert деталь["ru"].startswith(причина), деталь
+    assert деталь["ba"].strip() and деталь["ba"] != деталь["ru"], деталь
+
+
+@pytest.mark.parametrize("дней_после_порога", [0, 1])
+def test_граница_срока_возврата(client, user_factory, monkeypatch, дней_после_порога):
+    принятие = utcnow()
+    отправитель, _, parcel_id = _посылка(user_factory, "Граница", принятие)
+    _начать_возврат(client, отправитель, parcel_id)
+    момент = принятие + timedelta(days=settings.account_delete_stale_days + дней_после_порога)
+    monkeypatch.setattr("app.account.utcnow", lambda: момент)
+
+    повтор = client.post(f"/parcels/{parcel_id}/cancel", headers=отправитель["auth"])
+    _проверить_отказ(повтор, "Курьер уже везёт посылку обратно")
+
     удаление = client.post("/me/delete", headers=отправитель["auth"])
-
-    assert удаление.status_code == 200, (
-        f"посылка давно в возврате, курьер молчит — и человек не может уйти из сервиса "
-        f"(ответ {удаление.status_code}, отмена дала {отмена.status_code}). Право забрать "
-        "свои данные оказалось в руках у другого человека"
-    )
+    if дней_после_порога:
+        assert удаление.status_code == 200, удаление.text
+        assert удаление.json() == {"ok": True}
+        assert client.get("/me", headers=отправитель["auth"]).status_code == 401
+    else:
+        _проверить_отказ(удаление, "Твоя посылка сейчас у курьера")
 
 
 def test_живая_доставка_по_прежнему_держит(client, user_factory):
-    """Обратная сторона: вторая сторона ждёт коробку прямо сейчас — исчезать нельзя."""
-    отправитель, _ = _посылка(user_factory, "Живая", "in_transit", 1)
-
+    отправитель, _, _ = _посылка(user_factory, "Живая", utcnow() - timedelta(days=1))
     удаление = client.post("/me/delete", headers=отправитель["auth"])
-
-    assert удаление.status_code == 409, (
-        "человек ушёл, бросив курьера с посылкой в дороге: заявка исчезнет вместе с ним, "
-        "и коробка останется ничьей"
-    )
-    assert "ba" in удаление.text, "отказ не на двух языках"
+    _проверить_отказ(удаление, "Твоя посылка сейчас у курьера")
 
 
-def test_курьер_с_заброшенной_посылкой_тоже_может_уйти(client, user_factory):
-    """Симметрия: заперт был не только отправитель."""
-    _, курьер = _посылка(user_factory, "КурьерЗаперт", "returning",
-                         settings.account_delete_stale_days + 26)
+def test_курьер_с_заброшенной_посылкой_тоже_может_уйти(client, user_factory, monkeypatch):
+    принятие = utcnow()
+    отправитель, курьер, parcel_id = _посылка(user_factory, "КурьерЗаперт", принятие)
+    _начать_возврат(client, отправитель, parcel_id)
+    момент = принятие + timedelta(days=settings.account_delete_stale_days + 1)
+    monkeypatch.setattr("app.account.utcnow", lambda: момент)
 
     удаление = client.post("/me/delete", headers=курьер["auth"])
-
-    assert удаление.status_code == 200, (
-        f"курьер держит коробку сорок дней, отправитель молчит — и он тоже заперт "
-        f"(ответ {удаление.status_code})"
-    )
+    assert удаление.status_code == 200, удаление.text
+    assert удаление.json() == {"ok": True}
+    assert client.get("/me", headers=курьер["auth"]).status_code == 401
 
 
 def test_заброшенный_такси_заказ_не_запирает(client, user_factory):
@@ -103,6 +115,7 @@ def test_заброшенный_такси_заказ_не_запирает(clie
         f"заказ месячной давности никто не закрыл, и человек заперт навсегда "
         f"(ответ {удаление.status_code})"
     )
+    assert удаление.json() == {"ok": True}
 
 
 def test_свежий_такси_заказ_держит(client, user_factory):
@@ -158,12 +171,13 @@ def test_живая_бронь_попутки_держит(client, user_factory)
     водитель = user_factory("БроньВодитель174", role=UserRole.driver)
     пассажир = user_factory("БроньПассажир174")
     ride_id = _ride(client, водитель, comment="завтра в Уфу")
-    bid = client.post("/bookings", headers=пассажир["auth"],
-                      json={"ride_id": ride_id, "seats": 1}).json()["id"]
-    client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    бронь = client.post("/bookings", headers=пассажир["auth"],
+                        json={"ride_id": ride_id, "seats": 1})
+    assert бронь.status_code == 200, бронь.text
+    bid = бронь.json()["id"]
+    подтверждение = client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    assert подтверждение.status_code == 200, подтверждение.text
 
     удаление = client.post("/me/delete", headers=пассажир["auth"])
 
-    assert удаление.status_code == 409, (
-        "пассажир исчез с подтверждённой бронью: водитель приедет к назначенному месту зря"
-    )
+    _проверить_отказ(удаление, "У тебя есть бронь в попутке")

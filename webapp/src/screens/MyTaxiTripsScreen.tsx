@@ -16,10 +16,12 @@ import { useLang } from "../i18n/lang";
 import { getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
 import { fetchMyOrders, type InstantOrder } from "../api/instant";
 import { LoadingList } from "../components/States";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCar, IconChevron, IconReceipt } from "../components/Icons";
 import { kopExactLabel } from "../utils/format";
 import { serverDate } from "../utils/serverTime";
+import { preorderTimedOut, PREORDER_TIMEOUT_TITLE, PREORDER_TIMEOUT_BODY } from "../utils/taxiPreorder";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type Status = "loading" | "error" | "ready";
@@ -93,7 +95,11 @@ export default function MyTaxiTripsScreen() {
       });
   }, [ownsScreen]);
 
-  useEffect(() => { load(); }, [generation, load]);
+  const [openGuestOrderId, setOpenGuestOrderId] = useState<number>();
+  useEffect(() => {
+    setOpenGuestOrderId(undefined);
+    load();
+  }, [generation, load]);
 
   if (!ownsSession) return null;
 
@@ -143,6 +149,7 @@ export default function MyTaxiTripsScreen() {
                 if (s === "done") return appText("Поездка завершена", "Сәфәр тамамланды");
                 if (s === "cancelled") return appText("Отменена", "Кире алынған");
                 if (s === "expired") {
+                  if (preorderTimedOut(o)) return appText(...PREORDER_TIMEOUT_TITLE);
                   // An order marked expired can still be queued. An older system timeout
                   // doesn't tell us why the most recent search finished.
                   if ((serverDate(o.wait_until)?.getTime() ?? 0) > now)
@@ -157,6 +164,8 @@ export default function MyTaxiTripsScreen() {
                 return appText("Статус неизвестен", "Статус билдәһеҙ");
               }
               const done = o.status === "done";
+              const closedGuest = o.for_other && (o.status === "cancelled" ||
+                (o.status === "expired" && (serverDate(o.wait_until)?.getTime() ?? 0) <= now));
               const payKop = o.passenger_price_kop || 0;
               const card = (
                 <>
@@ -169,6 +178,7 @@ export default function MyTaxiTripsScreen() {
                     )}
                   </div>
                   <div className="money-row__date">{statusLabel(o.status)}</div>
+                  {preorderTimedOut(o) && <div className="money-row__op">{appText(...PREORDER_TIMEOUT_BODY)}</div>}
                   {/* После отмены показываем зафиксированную сумму, а не тариф «если отменить». */}
                   {o.status === "cancelled" && Number.isSafeInteger(o.cancel_fee_kop) && o.cancel_fee_kop > 0 && (
                     <div className="money-row__op">
@@ -220,6 +230,15 @@ export default function MyTaxiTripsScreen() {
               ) : (
                 <div key={o.id} className="money-row">
                   {card}
+                  {closedGuest && (
+                    <>
+                      <button type="button" className="btn-soft" aria-expanded={openGuestOrderId === o.id}
+                        onClick={() => setOpenGuestOrderId(openGuestOrderId === o.id ? undefined : o.id)}>
+                        {appText("Доступ пассажира", "Пассажирға инеү хоҡуғы")}
+                      </button>
+                      {openGuestOrderId === o.id && <TaxiGuestAccessCard orderId={o.id} closed />}
+                    </>
+                  )}
                 </div>
               );
             })}

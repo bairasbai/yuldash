@@ -409,8 +409,9 @@ def test_osrm_read_timeout_leaves_pending_consent_private_and_unchanged(
     assert booking_row() == before and not pushes
     detour = (*ANCHORS[:2], (point["lat"], point["lng"]), *ANCHORS[2:])
     assert requests == [ANCHORS, detour][:timeout_on]
-    assert any(record.name == "yuldash" and f"/bookings/{bid}/meeting-point/answer -> 409" in record.getMessage()
-               for record in caplog.records)
+    app_log = "\n".join(record.getMessage() for record in caplog.records if record.name == "yuldash")
+    assert "/bookings/{booking_id}/meeting-point/answer -> 409" in app_log
+    assert f"/bookings/{bid}/meeting-point/answer" not in app_log
     if timeout_on == 2:
         assert any(record.name == "httpx" and 'GET <osrm-url-скрыт> "HTTP/1.1 200 OK"' in record.getMessage()
                    for record in caplog.records)

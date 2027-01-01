@@ -116,7 +116,7 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
             className="btn-primary"
             disabled={busy || !askedAt}
             onClick={() =>
-              askedAt && void run(() => acceptDestination(order.id, askedAt), {
+              askedAt && void run(() => acceptDestination(order.id, askedAt, order.boarding_revision), {
                 ru: "Не получилось согласиться. Попробуй ещё раз.",
                 ba: "Риза булып булманы. Тағы ҡабатла.",
               })
@@ -129,7 +129,7 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
             className="btn-ghost"
             disabled={busy || !askedAt}
             onClick={() =>
-              askedAt && void run(() => declineDestination(order.id, "out_of_zone", askedAt), {
+              askedAt && void run(() => declineDestination(order.id, "out_of_zone", askedAt, order.boarding_revision), {
                 ru: "Не получилось отказаться. Попробуй ещё раз.",
                 ba: "Баш тартып булманы. Тағы ҡабатла.",
               })
@@ -170,7 +170,7 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
           className="btn-primary"
           disabled={busy}
           onClick={() =>
-            void run(() => ackDestination(order.id, order.destination_changes ?? 0), {
+            void run(() => ackDestination(order.id, order.destination_changes ?? 0, order.boarding_revision), {
               ru: "Не отметилось. Попробуй ещё раз.",
               ba: "Билдәләнмәне. Тағы ҡабатла.",
             })
@@ -187,7 +187,7 @@ function DestinationChanged({ order, onDone }: { order: InstantOrder; onDone: ()
         <DeclineWhySheet
           busy={busy}
           onDecline={(code) =>
-            run(() => declineDestination(order.id, code, ""), {
+            run(() => declineDestination(order.id, code, "", order.boarding_revision), {
               ru: "Не получилось. Попробуй ещё раз.",
               ba: "Килеп сыҡманы. Тағы ҡабатла.",
             })
@@ -366,7 +366,7 @@ function StandingToggle({ order, onDone }: { order: InstantOrder; onDone: () => 
     const current = () => inFlight.current === controller && isAccountSession(owner);
     const requestedStanding = !stop.standing;
     try {
-      const result = await setStop(order.id, requestedStanding, stop.revision, owner, controller.signal);
+      const result = await setStop(order.id, requestedStanding, stop.revision, owner, controller.signal, order.boarding_revision);
       const updatedOrder = result.order;
       const snapshot = stopSnapshot(updatedOrder?.standing, updatedOrder?.stop_revision);
       if (current() && result.ok === true && updatedOrder?.id === order.id &&
@@ -410,9 +410,11 @@ function StandingToggle({ order, onDone }: { order: InstantOrder; onDone: () => 
 export default function TaxiDriverTripActions({
   order,
   onChanged,
+  boardingBlocked,
 }: {
   order: InstantOrder;
   onChanged: () => void;
+  boardingBlocked?: boolean;
 }) {
   const { appText } = useLang();
   const s = order.status;
@@ -423,13 +425,13 @@ export default function TaxiDriverTripActions({
   return (
     <div className="trip-actions">
       {/* При смене адреса или предложения закрываем старый вопрос о досрочном завершении. */}
-      <DestinationChanged
-        key={JSON.stringify([order.id, order.destination_changes, order.to_text,
+      {!boardingBlocked && <DestinationChanged
+        key={JSON.stringify([order.id, order.boarding_revision, order.destination_changes, order.to_text,
           order.pending_destination?.asked_at, !!order.pending_destination, order.destination_ack])}
         order={order}
         onDone={onChanged}
-      />
-      <DriverPaymentMethod order={order} onDone={onChanged} />
+      />}
+      {!boardingBlocked && <DriverPaymentMethod order={order} onDone={onChanged} />}
 
       {/* Куда заезжаем по пути. Водитель должен видеть это списком, а не узнавать голосом. */}
       {stops.length > 0 && (
@@ -448,7 +450,7 @@ export default function TaxiDriverTripActions({
         </div>
       )}
 
-      {s === "onboard" && <StandingToggle key={order.id} order={order} onDone={onChanged} />}
+      {s === "onboard" && !boardingBlocked && <StandingToggle key={`${order.id}:${order.boarding_revision ?? 0}`} order={order} onDone={onChanged} />}
       {s === "onboard" && <RoadsideButton orderId={order.id} />}
     </div>
   );

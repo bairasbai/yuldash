@@ -4,9 +4,22 @@ import com.yuldash.app.parseIsoUtcMillis
 import java.io.IOException
 import org.json.JSONObject
 
+/** Мои предзаказы: ожидающие, активированные и закрытые по сроку. */
+data class ScheduledOrdersDto(
+    val scheduled: List<InstantOrderDto>,
+    val activated: List<InstantOrderDto>,
+    val closed: List<InstantOrderDto> = emptyList(),
+)
+
 private val passengerRecoveryStatuses = setOf(
     "scheduled", "created", "searching", "offered", "accepted", "arriving", "onboard", "done", "cancelled", "expired",
 )
+
+internal fun JSONObject.toScheduledActionResult(orderId: Int, ownerId: Int?): InstantOrderDto {
+    require(orderId > 0 && opt("id") == orderId && opt("role") == "passenger")
+    require(isNull("passenger_id") || (ownerId != null && opt("passenger_id") == ownerId))
+    return toInstantOrderDto()
+}
 
 internal fun JSONObject.toMyInstantOrders(activeFirst: Boolean, ownerId: Int?): List<InstantOrderDto> {
     val rows = optJSONArray("items") ?: run {
@@ -142,7 +155,8 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         cancelReason = optString("cancel_reason"),
         contactThenCancel = optBoolean("contact_then_cancel"),
         surgeK = optDouble("surge_k", 1.0),
-        waitingStartedAt = if (isNull("waiting_started_at")) null else optString("waiting_started_at").ifBlank { null },
+        arrivingAt = (opt("arriving_at") as? String)?.takeIf { it.isNotBlank() },
+        waitingStartedAt = (opt("waiting_started_at") as? String)?.takeIf { it.isNotBlank() },
         waitingFeeKop = optInt("waiting_fee_kop"),
         cancelFeeKop = optInt("cancel_fee_kop"),
         noShow = optBoolean("no_show"),
@@ -162,6 +176,7 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         passengerName = optString("passenger_name"),
         passengerPhone = optString("passenger_phone"),
         scheduledAt = if (isNull("scheduled_at")) null else optString("scheduled_at").ifBlank { null },
+        scheduledPickupDeadline = (opt("scheduled_pickup_deadline") as? String)?.takeIf { it.isNotBlank() },
         driverPlate = optString("driver_plate"),
         driverAvatar = optString("driver_avatar"),
         driverTrips = optInt("driver_trips"),
@@ -170,6 +185,7 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         comment = optString("comment"),
         entrance = optString("entrance"),
         forOther = optBoolean("for_other"),
+        contactIsCustomer = optBoolean("contact_is_customer"),
         lostItemUntil = if (isNull("lost_item_until")) null else optString("lost_item_until").ifBlank { null },
         thanked = optBoolean("thanked"),
         waitUntil = if (isNull("wait_until")) null else optString("wait_until").ifBlank { null },
@@ -201,6 +217,9 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         } ?: emptyList(),
         standing = optBoolean("standing", false),
         stopRevision = (opt("stop_revision") as? Int)?.takeIf { it >= 0 },
+        boardingRevision = (opt("boarding_revision") as? Int)?.takeIf { it >= 0 } ?: 0,
+        boardingDisputeId = (opt("boarding_dispute_id") as? Int)?.takeIf { it > 0 },
+        boardingReviewed = opt("boarding_reviewed") == true,
     )
 }
 

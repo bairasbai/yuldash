@@ -4987,10 +4987,25 @@ button.list-row:active {
   flex: none;
   padding: var(--space-xs) var(--space-md);
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--on-filled) 22%, transparent);
+  background: color-mix(in srgb, var(--on-filled) 10%, transparent);
   font-size: var(--font-caption);
   line-height: var(--line-caption);
   font-weight: var(--weight-bold);
+}
+.sched-live--closed {
+  background: var(--surface);
+  color: var(--text);
+}
+.sched-live--closed .sched-live__text small {
+  color: var(--muted-strong);
+}
+.sched-live--closed .sched-live__text .sched-live__timeout-description {
+  color: var(--text);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sched-live--closed .sched-live__open {
+  background: var(--surface-2);
 }
 @media (prefers-reduced-motion: reduce) {
   .sched-live__dot {
@@ -7251,6 +7266,30 @@ select.field__input {
   border-radius: var(--radius-item);
   animation: fadeUp var(--motion-normal) ease both;
 }
+.taxi-guest {
+  max-width: 36rem;
+  margin: 0 auto;
+  padding: calc(env(safe-area-inset-top) + var(--space-lg)) var(--space-lg)
+    calc(env(safe-area-inset-bottom) + var(--space-lg));
+  overflow-wrap: anywhere;
+}
+.taxi-guest h1 { font-size: var(--font-title); }
+.taxi-guest h2 { font-size: var(--font-heading); }
+.taxi-guest .act-card, .taxi-guest-access {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-md);
+  margin-bottom: var(--space-lg);
+}
+.taxi-guest .act-card > *, .taxi-guest-access > * { margin: 0; }
+.taxi-guest .act-card__actions button { min-width: var(--space-huge); }
+.taxi-guest a, .taxi-guest button, .taxi-guest-access button {
+  min-height: var(--space-huge);
+  height: auto;
+  white-space: normal;
+}
+.taxi-guest-access .field__input { width: 100%; }
+.taxi-guest-access .share-link__url { white-space: normal; overflow-wrap: anywhere; }
 .act-card--warn {
   background: var(--warn-bg);
   border-color: transparent;

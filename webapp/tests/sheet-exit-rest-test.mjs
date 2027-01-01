@@ -623,7 +623,7 @@ await test("«почему не сможешь»: сервер принял — 
 
 await test("«почему не сможешь»: в экране водителя шторка настоящая — отказ идёт через declineDestination с причиной", async () => {
   reset(async () => ({}));
-  const order = { id: 77, status: "onboard", destination_changes: 1, destination_ack: false, to_text: "Сибай", payment_method: "cash" };
+  const order = { id: 77, status: "onboard", boarding_revision: 3, destination_changes: 1, destination_ack: false, to_text: "Сибай", payment_method: "cash" };
   const dest = mount(Driver.default, { order, onChanged: () => h.calls.push(["changed"]) });
   const card = dest.tree.props.children;
   const host = flat(dest.tree).find((n) => /^DestinationChanged\d*$/.test(n.type?.name ?? ""));
@@ -635,14 +635,14 @@ await test("«почему не сможешь»: в экране водител
   const x = open(sheetEl.type, sheetEl.props);
   x.button("Смена заканчивается").props.onClick();
   await settle(d, x.s);
-  assert.deepEqual(called("decline"), [["decline", 77, "shift_end", ""]]);
+  assert.deepEqual(called("decline"), [["decline", 77, "shift_end", "", 3]]);
   assert.deepEqual(called("changed"), [["changed"]], "экран водителя обновлён");
   assert.ok(x.leaving());
 });
 
 await test("Подтверждение обычной смены адреса отправляет версию показанного адреса один раз", async () => {
   reset(async () => ({}));
-  const order = { id: 77, status: "onboard", destination_changes: 3, destination_ack: false, to_text: "Сибай" };
+  const order = { id: 77, status: "onboard", boarding_revision: 4, destination_changes: 3, destination_ack: false, to_text: "Сибай" };
   const dest = mount(Driver.default, { order, onChanged: () => h.calls.push(["changed"]) });
   const host = flat(dest.tree).find(n => /^DestinationChanged\d*$/.test(n.type?.name ?? ""));
   const card = mount(host.type, host.props);
@@ -650,14 +650,14 @@ await test("Подтверждение обычной смены адреса о
   ack.props.onClick();
   ack.props.onClick();
   await settle(card);
-  assert.deepEqual(called("ack"), [["ack", 77, 3]]);
+  assert.deepEqual(called("ack"), [["ack", 77, 3, 4]]);
   assert.deepEqual(called("changed"), [["changed"]]);
 });
 
 await test("Оба ответа на новый адрес привязаны к предложению, без времени доступно обновление", async () => {
   reset(async () => ({}));
   const pending = { to_text: "Сибай", asked_at: "2026-12-16T12:01:00", price: 400 };
-  const order = { id: 77, status: "onboard", pending_destination: pending };
+  const order = { id: 77, status: "onboard", boarding_revision: 7, pending_destination: pending };
   const dest = mount(Driver.default, { order, onChanged() { h.calls.push(["changed"]); } });
   const host = flat(dest.tree).find(n => /^DestinationChanged\d*$/.test(n.type?.name ?? ""));
   const d = mount(host.type, host.props);
@@ -665,13 +665,13 @@ await test("Оба ответа на новый адрес привязаны к
   const accept = () => flat(d.tree).find(n => n.type === "button" && /Согласен, едем/.test(text(n)));
   reject().props.onClick();
   await settle(d);
-  assert.deepEqual(called("decline"), [["decline", 77, "out_of_zone", pending.asked_at]]);
+  assert.deepEqual(called("decline"), [["decline", 77, "out_of_zone", pending.asked_at, 7]]);
   const next = { ...pending, asked_at: "2026-12-16T12:02:01.234567" };
   d.render({ ...host.props, order: { ...order, pending_destination: next } });
   accept().props.onClick();
   accept().props.onClick();
   await settle(d);
-  assert.deepEqual(called("accept"), [["accept", 77, next.asked_at]]);
+  assert.deepEqual(called("accept"), [["accept", 77, next.asked_at, 7]]);
   d.render({ ...host.props, order: { ...order, pending_destination: { ...pending, asked_at: null } } });
   assert.equal(reject().props.disabled, true);
   assert.equal(accept().props.disabled, true);

@@ -33,7 +33,7 @@ async function run(lang, scenario) {
   try {
     const screen = await bundleComponent(screenPath, {
       exportName: "ComposeView",
-      real: ["/utils/format", "/utils/taxiPickupTiming"],
+      real: ["/utils/format", "/utils/taxiPickupTiming", "/utils/taxiPreorder"],
       mocks: {
         "/i18n/lang": langMock(lang),
         "/useTaxiNearbyMap": "export const useTaxiNearbyMap = () => [];",
@@ -126,7 +126,7 @@ for (const lang of ["ru", "ba"]) {
     globalThis.window = { setTimeout, clearTimeout };
     globalThis.__consent = { owner, calls };
     const Card = await bundleComponent("src/components/TaxiPriceConsent.tsx", {
-      real: ["/utils/format"],
+      real: ["/utils/format", "/utils/serverTime", "/utils/taxiPreorder"],
       mocks: {
         "/i18n/lang": langMock(lang),
         "/api/client": `
@@ -134,7 +134,11 @@ for (const lang of ["ru", "ba"]) {
           export const getAccountSession = () => h.owner;
           export const isAccountSession = o => h.owner === o;
           export const apiGet = async path => { h.read = path; return h.active; };
-          export const apiCommand = async (...args) => { h.calls.push(args); throw Error("lost"); };
+          export const apiCommand = async (...args) => {
+            h.calls.push(args);
+            if (h.reply) return h.reply;
+            throw Error("lost");
+          };
         `,
       },
     });
@@ -179,6 +183,24 @@ for (const lang of ["ru", "ba"]) {
       assert.equal(h.read, "/instant/orders/7");
       assert.equal(opened, 1);
       assert.equal(reads, 1);
+
+      let answer;
+      h.reply = new Promise(resolve => { answer = resolve; });
+      h.read = null;
+      let terminal;
+      card.props.onTimedOut = outcome => { terminal = outcome; };
+      card.props.order = { ...order, scheduled_pickup_deadline: new Date(Date.now() + 2000).toISOString() };
+      card.render();
+      await card.settle();
+      const confirmation = button().props.onClick();
+      card.props.checkingDeadline = true;
+      card.render();
+      const expired = { ...card.props.order, status: "expired", cancel_reason: "scheduled_pickup_timeout" };
+      answer(expired);
+      await confirmation;
+      assert.equal(terminal, expired, "известный итог согласия сохраняется и после смены состояния таймера");
+      assert.equal(h.read, null, "закрытие из POST не зависит от ещё одного GET");
+      assert.equal(opened, 1, "закрытие не открывает поиск");
     } finally {
       card.unmount();
       globalThis.window = previousWindow;
@@ -190,7 +212,7 @@ for (const lang of ["ru", "ba"]) {
 await checks.test("Восстановление без точки подачи сохраняет поездку и кнопку отмены", async () => {
   const Tracking = await bundleComponent(screenPath, {
     exportName: "TrackingView",
-    real: ["/utils/format", "/utils/taxiPoints"],
+    real: ["/utils/format", "/utils/taxiPoints", "/utils/taxiPreorder", "/utils/serverTime"],
     mocks: {
       "/i18n/lang": langMock("ru"),
       "/api/instant": `
@@ -204,6 +226,7 @@ await checks.test("Восстановление без точки подачи �
       `,
       "react-router-dom": "export const useNavigate = () => () => {}, useLocation = () => ({});",
       "/components/usePassengerCancellation": "export const usePassengerCancellation = ({ enabled }) => ({ open: () => enabled, busy:false });",
+      "/components/TaxiBoardingDispute": "export const useTaxiBoardingDispute = () => ({ blocked: false, card: null }); export const isOlderBoardingSnapshot = () => false;",
     },
   });
   const base = { id: 7, role: "passenger", status: "offered", passenger_price_kop: 15000 };
@@ -211,7 +234,12 @@ await checks.test("Восстановление без точки подачи �
   const sheet = () => ofType(view.tree, "TaxiSheet")[0].props;
   const cancel = () => ofType(sheet().footer, "button")[0];
   const previousWindow = globalThis.window;
-  globalThis.window = { clearTimeout };
+  let focus;
+  globalThis.window = {
+    setTimeout, clearTimeout,
+    addEventListener(type, handler) { if (type === "focus") focus = handler; },
+    removeEventListener() { focus = undefined; },
+  };
   try {
     view.render();
     assert.equal(ofType(sheet().map, "YandexMap")[0].props.from, null);
@@ -232,6 +260,26 @@ await checks.test("Восстановление без точки подачи �
     assert.equal(ofType(sheet().body, "TaxiPriceConsent").length, 0);
     assert.doesNotMatch(text(sheet().body), /175/);
     assert.match(text(sheet().body), /150/);
+
+    const end = Date.now() + 10000;
+    view.props.order = { ...base, price_consent: { id: "proposal" }, scheduled_pickup_deadline: new Date(end).toISOString() };
+    let refreshed = 0;
+    view.props.onRefresh = async () => { refreshed++; return true; };
+    view.render();
+    await view.settle();
+    assert.match(text(sheet().body), /Новую цену можно принять до/);
+    const clock = Date.now;
+    try {
+      Date.now = () => end;
+      focus();
+      await view.settle();
+      assert.match(text(sheet().header), /Проверяем заказ/);
+      assert.equal(ofType(sheet().body, "TaxiPriceConsent")[0].props.checkingDeadline, true);
+      cancel().props.onClick();
+      assert.equal(refreshed, 1);
+    } finally {
+      Date.now = clock;
+    }
   } finally {
     view.unmount();
     globalThis.window = previousWindow;

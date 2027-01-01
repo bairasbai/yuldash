@@ -897,6 +897,7 @@ class Settings(BaseSettings):
     instant_max_offers: int = 8            # предохранитель: максимум офферов на один заказ
     # Предзаказ «на время» (MVP): горизонт бронирования вперёд. Дальше 7 суток не принимаем.
     scheduled_max_days: int = 7            # максимум на сколько вперёд можно оформить предзаказ
+    scheduled_pickup_window_min: int = 20  # общий срок подбора и согласия цены после времени подачи
     # --- Экран «Мой Юлдаш» (личная статистика попутчика) ---
     # Коэффициенты — разумная прикидка для оценки экономии и эко-эффекта.
     # ⚠️ УТОЧНИТ АЛЕКСАНДР (реальный тариф такси в Башкортостане + выброс авто).
@@ -1235,7 +1236,7 @@ class Settings(BaseSettings):
         # Telegram-бот включён, но вебхук без секрета → любой шлёт фейковые апдейты и выпускает себе код входа.
         if self.telegram_bot_token and not self.telegram_webhook_secret:
             problems.append("TELEGRAM_WEBHOOK_SECRET обязателен при заданном TELEGRAM_BOT_TOKEN")
-        if self.cors_origins.strip() == "*":
+        if "*" in self.cors_origin_list:
             problems.append("CORS_ORIGINS не должен быть '*' в проде")
         # seed_demo в проде насыпает фейковых водителей (+7000000000X) как реальные аккаунты в пустую БД.
         if self.seed_demo:

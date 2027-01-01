@@ -10,7 +10,7 @@
   2) переход со старой лесенки не роняет на человека утроившуюся ставку;
   3) дашборд честно говорит, сколько поездок осталось до следующей ступени.
 """
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlmodel import Session
 
@@ -118,10 +118,18 @@ def test_driver_who_started_after_the_switch_gets_the_new_ladder(client, user_fa
 def test_broken_switch_date_does_not_crash_money(client, user_factory, monkeypatch):
     """Опечатка в дате перехода не роняет расчёт денег — просто работает новая лесенка."""
     drv, pax = _pair(user_factory, "Опечатка")
-    _seed_trips(drv, pax, 5, done_before=utcnow() - timedelta(days=1))
-    monkeypatch.setattr(settings, "fee_trips_ladder_since", "не-дата")
+    now = datetime(2030, 1, 10, 10)
+    _seed_trips(drv, pax, settings.fee_tier1_trips, done_before=now - timedelta(days=1))
+    monkeypatch.setattr(settings, "launch_promo_until", "")
+
     with Session(engine) as s:
-        assert debt_mod.driver_fee_percent(s, drv) == settings.fee_tier1_percent
+        # При верной дате первая поездка была до перехода, поэтому действует прежняя льгота.
+        monkeypatch.setattr(settings, "fee_trips_ladder_since", local_date(now).isoformat())
+        assert debt_mod.driver_fee_percent(s, drv, now) == settings.fee_tier1_percent
+
+        # Некорректная дата выключает льготу: по числу поездок это уже вторая ступень.
+        monkeypatch.setattr(settings, "fee_trips_ladder_since", "не-дата")
+        assert debt_mod.driver_fee_percent(s, drv, now) == settings.fee_tier2_percent
 
 
 # ============================ 3. Что видит водитель ============================

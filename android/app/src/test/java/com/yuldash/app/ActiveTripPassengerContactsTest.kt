@@ -527,10 +527,11 @@ class ActiveTripPassengerContactsTest {
             .put("passenger_phone", "")
         openScreen()
         waitForDetails()
-        scrollTo("Позвонить взрослому")
+        scrollTo("Тестовый взрослый")
         compose.onNodeWithText("Тестовый взрослый").assertIsDisplayed()
+        scrollTo("Позвонить взрослому")
         compose.onAllNodesWithContentDescription("Позвонить").assertCountEquals(0)
-        compose.onNodeWithText("Позвонить взрослому").performClick()
+        compose.onNodeWithText("Позвонить взрослому").assertIsDisplayed().performClick()
         val dial = Shadows.shadowOf(context as Application).nextStartedActivity
         assertEquals(android.content.Intent.ACTION_DIAL, dial.action)
         assertEquals("tel:$guardianPhone", dial.dataString)

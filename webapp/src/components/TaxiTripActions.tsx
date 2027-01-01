@@ -240,7 +240,7 @@ export function ChangeDestination({ order, onDone }: { order: InstantOrder; onDo
     setBusy(true);
     setNote("");
     try {
-      const r = await changeDestination(order.id, preview.point, preview.quote.total_kop, generation);
+      const r = await changeDestination(order.id, preview.point, preview.quote.total_kop, generation, order.boarding_revision);
       if (generation !== getSessionGeneration()) return;
       if (r.waiting_driver) {
         setNote(
@@ -421,7 +421,7 @@ export function Stops({ order, onDone }: { order: InstantOrder; onDone: () => vo
     setNote("");
     setPreview(null);
     try {
-      await setWaypoints(order.id, preview.stops, preview.total, generation);
+      await setWaypoints(order.id, preview.stops, preview.total, generation, order.boarding_revision);
       if (generation !== getSessionGeneration()) return;
       setOpen(false);
       onDone();
@@ -850,10 +850,12 @@ export function WaitForCarCard({ order, waiting, onWaiting, onClosed, onCancelle
     try {
       if (!needsRead.current) {
         if (afterStop) {
-          const stopped = await taxiRequest(s => cancelPassengerOrder(order.id, "changed_mind", 0, generation, s),
+          const stopped = await taxiRequest(s => cancelPassengerOrder(order.id, "changed_mind", 0, generation, s,
+            order.boarding_revision),
             controller.signal).catch(() => null);
           if (!current()) return;
-          if (stopped?.status === "cancelled" && isQueueSnapshot(stopped, order.id)) {
+          if (stopped?.status === "cancelled" && isQueueSnapshot(stopped, order.id) &&
+              (stopped.boarding_revision ?? 0) >= (order.boarding_revision ?? 0)) {
             if (stopped.cancel_by === "passenger" && stopped.cancel_fee_kop === 0 && stopped.no_show === false) afterStop();
             else onClosed(stopped);
             return;
@@ -1004,9 +1006,11 @@ function useWinterCheck(order: InstantOrder): boolean {
 export default function TaxiTripActions({
   order,
   onChanged,
+  boardingBlocked,
 }: {
   order: InstantOrder;
   onChanged: () => void;
+  boardingBlocked?: boolean;
 }) {
   const { appText } = useLang();
   const s = order.status;
@@ -1014,7 +1018,7 @@ export default function TaxiTripActions({
   const onboard = s === "onboard";
   const enRoute = s === "accepted" || arriving;
   const winterAsk = useWinterCheck(order);
-  const routeKey = JSON.stringify([order.id, order.destination_changes, order.stops, order.pending_destination?.to_text]);
+  const routeKey = JSON.stringify([order.id, order.boarding_revision, order.destination_changes, order.stops, order.pending_destination?.to_text]);
 
   if (!enRoute && !onboard) return null;
 
@@ -1023,7 +1027,7 @@ export default function TaxiTripActions({
       {/* Расчётное время вышло, а поездка идёт. Один вопрос — и близкие спокойны. */}
       {winterAsk && <WinterCheckAnswer key={order.id} orderId={order.id} />}
       {/* Водитель уже у подъезда — самая нужная кнопка сейчас одна. */}
-      {arriving && <ImComing orderId={order.id} />}
+      {arriving && !boardingBlocked && <ImComing orderId={order.id} />}
 
       {/* Водитель ещё не подтвердил, что видел новый адрес. Через минуту молчания
           говорим об этом прямо: за рулём в телефон смотреть некогда, а человеку
@@ -1057,9 +1061,9 @@ export default function TaxiTripActions({
           </div>
         )}
 
-      {(onboard || enRoute) && <ChangeDestination key={"to" + routeKey} order={order} onDone={onChanged} />}
-      {(onboard || enRoute) && <Stops key={"stops" + routeKey} order={order} onDone={onChanged} />}
-      <PayMethod order={order} onDone={onChanged} />
+      {!boardingBlocked && <ChangeDestination key={"to" + routeKey} order={order} onDone={onChanged} />}
+      {!boardingBlocked && <Stops key={"stops" + routeKey} order={order} onDone={onChanged} />}
+      {!boardingBlocked && <PayMethod order={order} onDone={onChanged} />}
       {onboard && <RoadsideButton orderId={order.id} />}
     </div>
   );

@@ -125,7 +125,8 @@ function TaxiDriverCompletedState({
         {/* TaxiDriverMoneySummary: три ячейки через вертикальные разделители 1×64. */}
         <section className="tdc-money appear" style={{ "--i": 2 } as React.CSSProperties}>
           <div className="tdc-money__cell">
-            <small>{appText("Сумма для пассажира", "Пассажир өсөн сумма")}</small>
+            <small>{order.for_other ? appText("Сумма для заказчика", "Заказсы өсөн сумма")
+              : appText("Сумма для пассажира", "Пассажир өсөн сумма")}</small>
             <strong>{kopExactLabel(passengerPayKop(order))}</strong>
           </div>
           <span className="tdc-money__div" aria-hidden />
@@ -142,7 +143,11 @@ function TaxiDriverCompletedState({
 
         {order.promo_discount_kop > 0 && (
           <p className="tdc-promo appear" style={{ "--i": 3 } as React.CSSProperties}>
-            {appText("Скидку пассажира оплатил Юлдаш — твой доход не уменьшился.", "Пассажирҙың ташламаһын Юлдаш түләне — һинең килемең кәмемәне.")}
+            {order.for_other
+              ? appText("Скидку по заказу оплатил Юлдаш — твой доход не уменьшился.",
+                "Заказ буйынса ташламаны Юлдаш түләне — һинең килемең кәмемәне.")
+              : appText("Скидку пассажира оплатил Юлдаш — твой доход не уменьшился.",
+                "Пассажирҙың ташламаһын Юлдаш түләне — һинең килемең кәмемәне.")}
           </p>
         )}
 
@@ -237,7 +242,7 @@ function TaxiDriverCompletedState({
             </span>
             <span className="rcpt-act__chev" aria-hidden><IconChevron size={22} /></span>
           </button>
-          <UnpaidReportButton orderId={order.id} />
+          <UnpaidReportButton orderId={order.id} forOther={order.for_other} />
         </div>
       </div>
 
@@ -255,7 +260,7 @@ function TaxiDriverCompletedState({
 }
 
 /** «Пассажир не заплатил» (UnpaidReportButton): красная рамка 48; после отправки — мятная строка. */
-export function UnpaidReportButton({ orderId }: { orderId: number }) {
+export function UnpaidReportButton({ orderId, forOther }: { orderId: number; forOther?: boolean }) {
   const { appText } = useLang();
   const [sent, setSent] = useState(false);
   const [sending, setSending] = useState(false);
@@ -265,7 +270,9 @@ export function UnpaidReportButton({ orderId }: { orderId: number }) {
     return (
       <p className="tdc-unpaid__sent" role="status">
         <IconCheckCircle size={18} />
-        <span>{appText("Отмечено: пассажир не заплатил. Мы разберёмся.", "Билдәләнде: пассажир түләмәгән. Беҙ тикшерербеҙ.")}</span>
+        <span>{forOther
+          ? appText("Отмечено: заказчик не заплатил. Мы разберёмся.", "Билдәләнде: заказсы түләмәгән. Беҙ тикшерербеҙ.")
+          : appText("Отмечено: пассажир не заплатил. Мы разберёмся.", "Билдәләнде: пассажир түләмәгән. Беҙ тикшерербеҙ.")}</span>
       </p>
     );
   }
@@ -285,7 +292,8 @@ export function UnpaidReportButton({ orderId }: { orderId: number }) {
             .finally(() => setSending(false));
         }}
       >
-        {appText("Пассажир не заплатил", "Пассажир түләмәне")}
+        {forOther ? appText("Заказчик не заплатил", "Заказсы түләмәне")
+          : appText("Пассажир не заплатил", "Пассажир түләмәне")}
       </button>
       {note && <p className="tdc-err" role="alert">{note}</p>}
     </>

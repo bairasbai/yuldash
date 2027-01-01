@@ -177,7 +177,10 @@ internal fun TaxiDriverCompletedScreen(
                     modifier = Modifier.fillMaxWidth().appearIn(3),
                 ) {
                     Text(
-                        appText(
+                        if (order.forOther) appText(
+                            "Скидку по заказу оплатил Юлдаш — твой доход не уменьшился.",
+                            "Заказ буйынса ташламаны Юлдаш түләне — һинең килемең кәмемәне.",
+                        ) else appText(
                             "Скидку пассажира оплатил Юлдаш — твой доход не уменьшился.",
                             "Пассажирҙың ташламаһын Юлдаш түләне — һинең килемең кәмемәне.",
                         ),
@@ -244,7 +247,7 @@ internal fun TaxiDriverCompletedScreen(
                     },
                     onClick = { if (!ratingSending && !shiftEnding) actions.leave(onOpenReceipt) },
                 )
-                UnpaidReportButton(orderId = order.id)
+                UnpaidReportButton(orderId = order.id, forOther = order.forOther)
             }
         }
     }
@@ -306,7 +309,8 @@ private fun TaxiDriverMoneySummary(order: InstantOrderDto, modifier: Modifier = 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TaxiDriverMoneyCell(
-                label = appText("Сумма для пассажира", "Пассажир өсөн сумма"),
+                label = if (order.forOther) appText("Сумма для заказчика", "Заказсы өсөн сумма")
+                    else appText("Сумма для пассажира", "Пассажир өсөн сумма"),
                 value = formatTaxiKop(order.passengerPayKop),
                 modifier = Modifier.weight(1f),
             )
@@ -324,13 +328,6 @@ private fun TaxiDriverMoneySummary(order: InstantOrderDto, modifier: Modifier = 
             )
         }
     }
-}
-
-@Composable
-internal fun taxiDriverPayMethodShortLabel(method: String): String = when (method) {
-    "cash" -> appText("Наличные", "Ҡулаҡса")
-    "sbp" -> appText("СБП", "СБП")
-    else -> appText("По договору", "Килешеү буйынса")
 }
 
 @Composable

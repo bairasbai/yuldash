@@ -21,7 +21,8 @@ from app.models import TaxiApplication
 
 # Момент времени задаём в мировом; в скобках — что показывают часы в Уфе (UTC+5).
 NIGHT_AFTER = datetime(2030, 8, 14, 19, 30)    # 15 августа, 00:30 местного — полис уже истёк
-LAST_EVENING = datetime(2030, 8, 14, 18, 30)   # 14 августа, 23:30 местного — последний вечер
+LOCAL_MIDNIGHT = datetime(2030, 8, 14, 19)    # 15 августа, 00:00 местного
+BEFORE_LOCAL_MIDNIGHT = datetime(2030, 8, 14, 18, 59, 59, 999999)
 MORNING_BEFORE = datetime(2030, 8, 14, 5, 0)   # 14 августа, 10:00 местного — обычный рабочий день
 
 
@@ -33,17 +34,15 @@ def _at(monkeypatch, moment: datetime):
     monkeypatch.setattr(dc, "utcnow", lambda: moment)
 
 
-def test_ночью_после_местной_полуночи_полис_просрочен(monkeypatch):
-    _at(monkeypatch, NIGHT_AFTER)
-    overdue = dc.overdue_docs(_osago(date(2030, 8, 14)))
-    assert overdue, "в половине первого ночи водитель с истёкшим ОСАГО всё ещё допущен к такси"
+def test_ровно_в_местную_полночь_полис_просрочен(monkeypatch):
+    _at(monkeypatch, LOCAL_MIDNIGHT)
+    until = date(2030, 8, 14)
+    assert dc.overdue_docs(_osago(until)) == {"osago_until": until}
 
 
-def test_в_последний_вечер_полис_ещё_действует(monkeypatch):
-    """Обратная сторона: нельзя отбирать у человека день, который у него есть."""
-    _at(monkeypatch, LAST_EVENING)
-    assert not dc.overdue_docs(_osago(date(2030, 8, 14))), \
-        "водителя сняли с линии в его последний законный вечер"
+def test_за_микросекунду_до_местной_полуночи_полис_ещё_действует(monkeypatch):
+    _at(monkeypatch, BEFORE_LOCAL_MIDNIGHT)
+    assert dc.overdue_docs(_osago(date(2030, 8, 14))) == {}
 
 
 def test_обычный_день_не_трогаем(monkeypatch):

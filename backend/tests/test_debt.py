@@ -18,7 +18,7 @@ from app.db import engine
 from app import instant_service as isv
 from app.config import settings
 from app.models import CommissionDebt, DebtStatus, InstantOrder, InstantOrderStatus as S, User, UserRole
-from app.timeutil import utcnow
+from app.timeutil import local_date, utcnow
 
 ORIG = (52.591, 58.317)
 DEST = (52.716, 58.664)
@@ -166,7 +166,8 @@ def test_debt_accrued_on_instant_done(client, user_factory, fake_redis):
     expected = round(price_rub * 100 * settings.fee_tier1_percent / 100)
     assert row.amount_kop == expected
     assert row.amount_kop > 0
-    assert row.week.startswith(str(utcnow().year))
+    year, week, _ = local_date(row.created_at).isocalendar()
+    assert row.week == f"{year}-W{week:02d}"
 
 
 def test_debt_accrual_idempotent(client, user_factory, fake_redis):

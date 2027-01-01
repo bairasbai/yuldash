@@ -74,6 +74,7 @@ internal class TaxiPassengerQueue(private val generation: Long) {
                 }
                 else -> ApiClient.instantCancel(
                     order.id, "changed_mind", generation, maxCancelFeeKop = 0, singleAttempt = true,
+                    boardingRevision = order.boardingRevision,
                 ).getOrNull()?.takeIf { it.status == "cancelled" && valid(it, order.id) }
             }
             currentCoroutineContext().ensureActive()

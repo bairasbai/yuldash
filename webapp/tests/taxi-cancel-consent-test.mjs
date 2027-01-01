@@ -115,6 +115,35 @@ for (const result of [new ApiError(503), new Error("offline"), base, { ...free, 
 }
 console.log("✓ Ошибки, неподтверждённая отмена и чужой ответ не закрывают заказ, бесплатное подтверждение закрывает");
 
+const timedOut = { ...free, status: "expired", cancel_reason: "scheduled_pickup_timeout" };
+{
+  const { h, c } = start({ ...base, status: "searching",
+    scheduled_pickup_deadline: new Date(Date.now() - 1000).toISOString() });
+  await c.tree.sheet.onConfirm();
+  assert.deepEqual(h.posts, []);
+  assert.equal(h.refreshed, 1);
+  assert.equal(c.render().sheet, null);
+  c.unmount();
+}
+for (const transport of ["post", "read"]) {
+  const { h, c } = start({ ...base, status: "searching",
+    scheduled_pickup_deadline: new Date(Date.now() + 10000).toISOString() });
+  if (transport === "post") {
+    h.reply = async () => timedOut;
+    h.read = async () => { throw new Error("offline"); };
+  } else {
+    h.read = async () => timedOut;
+  }
+  await c.tree.sheet.onConfirm();
+  assert.equal(h.posts.length, 1);
+  assert.equal(h.gets.length, transport === "post" ? 0 : 1);
+  assert.deepEqual(h.receipts, [timedOut]);
+  assert.equal(h.closed, 0);
+  assert.equal(c.render().sheet, null);
+  c.unmount();
+}
+console.log("✓ Закрытие предзаказа сохраняется при позднем ответе отмены на экране поиска");
+
 for (const change of ["order", "session", "unmount"]) {
   const { h, c } = start();
   let release;

@@ -34,7 +34,7 @@ const react = fixtureSource + [
 const delegates = {
   "../api/instant": [
     "fetchTaxiApplication", "fetchTaxiAvailability", "applyTaxi", "updateTaxiDocuments",
-    "fetchTaxiDriverAssignment", "fetchInstantOrder", "fetchDriverOffer", "fetchWorkday", "acceptOrder", "arrivedOrder",
+    "fetchTaxiDriverAssignment", "fetchInstantOrder", "fetchDriverOffer", "fetchWorkday", "acceptOrder", "arrivedOrder", "onboardOrder",
     "declineOrder", "recordDeclineReason",
     "fetchPretrip", "fetchWorkZone", "fetchDemand",
   ],
@@ -57,6 +57,10 @@ async function loadScreen(relative) {
   delete stubs["../utils/driverActiveOrder"];
   delete stubs["../utils/privacy"];
   delete stubs["../utils/taxiRequest"];
+  delete stubs["../utils/taxiArrival"];
+  delete stubs["../utils/serverTime"];
+  delete stubs["../utils/taxiPoints"];
+  delete stubs["../components/TaxiBoardingDispute"];
   const runtime = {
     ...stubs,
     react,
@@ -74,6 +78,7 @@ async function loadScreen(relative) {
     runtime[path] = fixtureSource + (stubs[path] ?? "") + "\n" + names
       .map(name => "export const " + name + " = (...args) => f()." + name + "(...args);").join("\n");
   }
+  runtime["../api/instant"] += "\nexport function openBoardingDispute() { throw new Error('Unexpected boarding dispute'); }";
   const result = await build({
     entryPoints: [entry], bundle: true, write: false, platform: "node", format: "esm", jsx: "automatic",
     plugins: [{
@@ -491,6 +496,185 @@ const declineApi = await load('export * from "./src/api/instant";', [[/\/client$
   export const apiPost=(...args)=>globalThis.taxiAdmissionFixture.post(...args);
   export const apiGet=()=>null, apiCommand=()=>null, getAccountSession=()=>null, isAccountSession=()=>false;
 `]]);
+
+async function arrivalCase(label, run) {
+  await check(label, async f => {
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const originalNow = Date.now;
+    const now = Date.parse("2026-12-30T10:00:00Z");
+    Date.now = () => now;
+    const geo = { permissions: { query: async () => ({ state: "granted" }) } };
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: geo });
+    try {
+      let poll;
+      window.setInterval = (fn, ms) => { if (ms === 3000) poll = fn; return 1; };
+      const order = { ...accepted("accepted"), reassigns: 2, waiting_started_at: null };
+      const posts = [];
+      f.fetchTaxiDriverAssignment = async () => order.id;
+      f.fetchInstantOrder = async () => ({ ...order });
+      f.arrivedOrder = declineApi.arrivedOrder;
+      f.post = async (path, body, options) => {
+        posts.push({path, body, options});
+        order.status = "arriving";
+        return { ...order };
+      };
+      await run({ f, order, geo, posts, now, trip: () => component("DriverTrip").props, poll: () => poll() });
+    } finally {
+      Date.now = originalNow;
+      if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator);
+      else delete globalThis.navigator;
+    }
+  });
+}
+
+for (const input of ["mouse", "touch", "keyboard"]) {
+  await arrivalCase("Fast arrival does not turn a repeated " + input + " activation into boarding", async ({ f, order, posts }) => {
+    Object.assign(order, { passenger_name: "Test", driver_gross_kop: 100 });
+    f.onboardOrder = async id => {
+      posts.push({ path: "/instant/orders/" + id + "/onboard" });
+      return { ...order, status: "onboard" };
+    };
+    // Выполняем и родительские команды, и настоящую смену обработчика одной кнопки.
+    const withTrip = () => {
+      const tree = TaxiDrive();
+      const child = find(tree, node => node.type?.name === "DriverTrip");
+      return child ? child.type(child.props) : tree;
+    };
+    await settle(withTrip);
+    const detail = input === "keyboard" ? 0 : 1;
+    await button("Я на месте").props.onClick({ detail, timeStamp: 1000 });
+    await settle(withTrip);
+    const board = button("Пассажир сел").props;
+    assert.equal(board.disabled, false);
+    let prevented = false;
+    if (input === "keyboard") board.onKeyDown?.({ key: "Enter", repeat: true, preventDefault: () => { prevented = true; } });
+    if (!prevented) await board.onClick({ detail: input === "mouse" ? 2 : detail, timeStamp: input === "keyboard" ? 1800 : 1100 });
+    await settle(withTrip);
+    assert.deepEqual(posts.map(p => p.path), ["/instant/orders/91/arrived"]);
+    await button("Пассажир сел").props.onClick({ detail, timeStamp: 2300 });
+    await settle(withTrip);
+    assert.deepEqual(posts.map(p => p.path), ["/instant/orders/91/arrived", "/instant/orders/91/onboard"]);
+  });
+}
+
+for (const age of [0, 60000, 60001, -1, NaN, "denied", "prompt"]) {
+  await arrivalCase("Arrival sends only fresh trip measurements: " + age, async ({ geo, posts, trip, now }) => {
+    const timestamp = now - age;
+    let requested = 0;
+    if (age === "prompt") geo.permissions.query = async () => ({ state: "prompt" });
+    geo.geolocation = { getCurrentPosition(ok, fail, options) {
+      requested++;
+      assert.equal(options.maximumAge, 0);
+      if (age === "denied") return fail();
+      ok({ timestamp, coords: { latitude: 54, longitude: 55 } });
+    }};
+    await settle(TaxiDrive);
+    await trip().onAdvance("arrived");
+    await settle(TaxiDrive);
+    assert.equal(requested, age === "prompt" ? 0 : 1);
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].path, "/instant/orders/91/arrived");
+    assert.equal(posts[0].options.oneShot, true);
+    assert.equal(posts[0].options._generation, "original");
+    assert.deepEqual(posts[0].body, age === 0 || age === 60000
+      ? { reassigns: 2, lat: 54, lng: 55, measured_at: new Date(timestamp).toISOString() }
+      : { reassigns: 2 });
+    assert.equal(trip().order.status, "arriving");
+  });
+}
+
+for (const readFails of [false, true]) {
+  await arrivalCase("Arrival keeps the server refusal even if read fails: " + readFails, async ({ f, posts, trip }) => {
+    await settle(TaxiDrive);
+    const reason = "Ты ещё не на месте подачи";
+    f.post = async path => { posts.push(path); throw new DriverApiError(409, reason); };
+    if (readFails) f.fetchInstantOrder = async () => { throw Error("offline"); };
+    await trip().onAdvance("arrived");
+    await settle(TaxiDrive);
+    assert.equal(trip().note, reason);
+    assert.equal(trip().order.status, "accepted");
+    assert.deepEqual(posts, ["/instant/orders/91/arrived"]);
+  });
+}
+
+await arrivalCase("Silent arrival reads the server stage once and ignores late response", async ({ f, order, posts, trip }) => {
+  await settle(TaxiDrive);
+  const original = [globalThis.setTimeout, globalThis.clearTimeout];
+  const timers = new Map();
+  globalThis.setTimeout = (fn, ms) => { timers.set(fn, ms); return fn; };
+  globalThis.clearTimeout = fn => timers.delete(fn);
+  try {
+    const pending = Promise.withResolvers();
+    f.post = path => { posts.push(path); return pending.promise; };
+    const request = trip().onAdvance("arrived");
+    await settle(TaxiDrive);
+    assert.equal(trip().busy, true);
+    assert.deepEqual([...timers.values()], [12000]);
+    order.status = "arriving";
+    [...timers.keys()][0]();
+    await request;
+    pending.resolve(accepted("accepted"));
+    await settle(TaxiDrive);
+    assert.deepEqual(posts, ["/instant/orders/91/arrived"]);
+    assert.equal(trip().order.status, "arriving");
+    assert.equal(trip().busy, false);
+    assert.equal(trip().note, "");
+    assert.equal(timers.size, 0);
+  } finally {
+    [globalThis.setTimeout, globalThis.clearTimeout] = original;
+  }
+});
+
+for (const change of ["session", "assignment", "board"]) {
+  await arrivalCase("Pending location does not follow " + change, async ({ f, geo, order, posts, trip, poll, now }) => {
+    order.status = "arriving";
+    let locate;
+    geo.geolocation = { getCurrentPosition(ok) { locate = ok; } };
+    await settle(TaxiDrive);
+    const request = trip().onAdvance("arrived");
+    await settle(TaxiDrive);
+    assert.equal(trip().locating, true);
+    assert.equal(trip().busy, false);
+    if (change === "session") f.generation = "other";
+    if (change === "assignment") { order.reassigns++; poll(); }
+    if (change === "board") {
+      f.onboardOrder = async () => ({ ...order, status: "onboard" });
+      await trip().onAdvance("onboard");
+    }
+    await settle(TaxiDrive);
+    locate({ timestamp: now, coords: { latitude: 54, longitude: 55 } });
+    await request;
+    await settle(TaxiDrive);
+    assert.deepEqual(posts, []);
+    assert.equal(trip().locating, false);
+    if (change === "board") assert.equal(trip().order.status, "onboard");
+    if (change === "assignment") assert.equal(trip().order.reassigns, 3);
+  });
+}
+
+for (const read of ["success", "passenger", "other-driver", "reassigned", "other-order", "offline"]) {
+  await arrivalCase("Lost GPS confirmation: " + read, async ({ f, order, trip, posts, poll }) => {
+    order.status = "arriving";
+    await settle(TaxiDrive);
+    const verified = { ...order, waiting_started_at: "2026-12-30T10:00:00" };
+    f.post = async path => { posts.push(path); throw Error("lost"); };
+    f.fetchInstantOrder = async () => {
+      if (read === "offline") throw Error("offline");
+      return { ...verified, ...({ passenger: { role:"passenger" }, "other-driver": { driver_id:8 },
+        reassigned: { reassigns:3 }, "other-order": { id:93 } })[read] };
+    };
+    await trip().onAdvance("arrived");
+    await settle(TaxiDrive);
+    assert.equal(trip().order.waiting_started_at, read === "success" ? verified.waiting_started_at : null);
+    assert.equal(trip().note === "", read === "success");
+    f.fetchInstantOrder = async () => verified;
+    poll();
+    await settle(TaxiDrive);
+    assert.equal(trip().order.waiting_started_at, verified.waiting_started_at);
+    assert.equal(trip().note, "");
+    assert.deepEqual(posts, ["/instant/orders/91/arrived"]);
+  });
+}
 const firstOffer={id:91,offer_expires_at:"2031-01-01T00:00:10.123456Z"};
 const secondOffer={...firstOffer,offer_expires_at:"2031-01-01T00:00:30.654321Z"};
 const question=()=>component("DriverWaiting")?.props.declinePanel?.props;

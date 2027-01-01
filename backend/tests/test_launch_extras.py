@@ -3,6 +3,7 @@
 import pytest
 
 from app.config import settings
+from app.timeutil import utcnow
 
 from test_instant import _create_order, _offered_order, fake_redis  # noqa: F401 — fixture реэкспорт
 from test_taxi_polish import _accepted_order
@@ -100,7 +101,8 @@ def test_soft_update_ignores_empty_whats_new(client, monkeypatch):
 
 
 # ============================ Пуши о ходе такси-заказа (B9b-2) ============================
-def test_status_pushes_on_each_transition(client, user_factory, fake_redis, pushes):
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_status_pushes_on_each_transition(client, user_factory, fake_redis, pushes, confirmed):
     """accepted / arriving / onboard / done → пассажиру пуш на ЕГО языке +
     data type=instant_status с order_id — тап по пушу открывает заказ.
 
@@ -109,15 +111,22 @@ def test_status_pushes_on_each_transition(client, user_factory, fake_redis, push
     у пассажира в тестах язык по умолчанию русский, поэтому и ждём русский заголовок."""
     d, pax, order = _offered_order(client, user_factory, fake_redis, "PshDrv", "PshPax")
     oid = order["id"]
+    arrival_titles = ("Машина на месте!", "Машина килеп етте!") if confirmed else (
+        "Водитель отметил прибытие", "Йөрөтөүсе килеп етеүен билдәләне",
+    )
     steps = [
         ("accept", "accepted", "Водитель найден", "Водитель табылды"),
-        ("arrived", "arriving", "Машина на месте!", "Машина килеп етте!"),   # важнейший
+        ("arrived", "arriving", *arrival_titles),
         ("onboard", "onboard", "В пути", "Юлда"),
         ("done", "done", "Поездка завершена", "Сәфәр тамамланды"),
     ]
     for endpoint, status, ru, ba in steps:
         before = len(_status_pushes(pushes))
-        assert client.post(f"/instant/orders/{oid}/{endpoint}", headers=d["auth"]).status_code == 200
+        body = {
+            "lat": order["from_lat"], "lng": order["from_lng"], "reassigns": order["reassigns"],
+            "measured_at": utcnow().isoformat() + "Z",
+        } if endpoint == "arrived" and confirmed else None
+        assert client.post(f"/instant/orders/{oid}/{endpoint}", headers=d["auth"], json=body).status_code == 200
         new = _status_pushes(pushes)[before:]
         assert len(new) == 1, f"{endpoint}: ожидали ровно 1 статус-пуш, got {new}"
         p = new[0]

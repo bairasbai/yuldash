@@ -224,7 +224,7 @@ internal fun AdminIncidentsScreen(onBack: () -> Unit) {
             session = session,
             onDismiss = { resolveTarget = null },
             onReload = {
-                if (target.isDriverDisruption || target.type in setOf(AGREED_DETOUR_INCIDENT_TYPE, CONTROL_CALL_REVIEW_TYPE)) {
+                if (target.isDriverDisruption || target.isTaxiBoarding || target.type in setOf(AGREED_DETOUR_INCIDENT_TYPE, CONTROL_CALL_REVIEW_TYPE)) {
                     loading = true
                     list = emptyList()
                 }
@@ -390,7 +390,7 @@ private fun AdminIncidentCard(
                 }
 
                 val canResolve = when {
-                    controlCallReview -> inc.status == "under_review"
+                    controlCallReview || inc.isTaxiBoarding -> inc.status == "under_review"
                     detour -> detourOpen
                     else -> inc.status != "closed" && !(inc.isDriverDisruption && inc.status == "resolved")
                 }
@@ -402,7 +402,7 @@ private fun AdminIncidentCard(
                         style = if (inc.status == "resolved") AppButtonStyle.Secondary else AppButtonStyle.Primary,
                         icon = Icons.Default.CheckCircle,
                         enabled = when {
-                            controlCallReview -> actionsEnabled
+                            controlCallReview || inc.isTaxiBoarding -> actionsEnabled
                             detour -> actionsEnabled && inc.detourRevision != null
                             else -> true
                         },

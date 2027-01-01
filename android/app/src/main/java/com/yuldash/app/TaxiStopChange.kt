@@ -30,13 +30,14 @@ internal fun rememberStopChange(
     val latest by rememberUpdatedState(order)
     val parent by rememberUpdatedState(isCurrent)
     var busy by remember { mutableStateOf(false) }
-    var pending by remember(order.id, order.stops, order.passengerPayKop) { mutableStateOf<StopProposal?>(null) }
+    var pending by remember(order.id, order.stops, order.passengerPayKop, order.boardingRevision) { mutableStateOf<StopProposal?>(null) }
     var failure by remember(order.id) { mutableStateOf<String?>(null) }
     val failed = appText("Проверь маршрут и повтори, если остановки не изменились.",
         "Маршрутты тикшер. Туҡталыштар үҙгәрмәһә, ҡабатла.")
     val changed = appText("Цена изменилась. Выбери остановку ещё раз для нового расчёта.",
         "Хаҡ үҙгәрҙе. Яңынан иҫәпләү өсөн туҡталышты тағы һайла.")
     fun current() = scope.isActive && parent() && ApiClient.isCurrentSession(generation) &&
+        latest.boardingRevision == order.boardingRevision && latest.boardingDisputeId == null &&
         latest.id == order.id && latest.role == "passenger" && latest.stops == order.stops &&
         latest.passengerPayKop == order.passengerPayKop &&
         latest.status in setOf("accepted", "arriving", "onboard")
@@ -63,7 +64,7 @@ internal fun rememberStopChange(
                     }
                     total
                 } else approved.total
-                ApiClient.setWaypoints(order.id, stops, generation, limit).onFailure {
+                ApiClient.setWaypoints(order.id, stops, generation, limit, order.boardingRevision).onFailure {
                     if (current()) failure = if (it is ApiException && it.status == 409 &&
                         it.detailCode == "price_changed") changed else failed
                 }

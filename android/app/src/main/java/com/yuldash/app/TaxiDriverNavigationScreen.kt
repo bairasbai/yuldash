@@ -68,6 +68,8 @@ internal fun TaxiDriverOnboardNavigator(
     onOpenExternalNavigator: () -> Unit,
     onFinish: () -> Unit,
     tripControls: @Composable () -> Unit = {},
+    reviewLocked: Boolean = false,
+    boardingAction: @Composable () -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
 ) {
     var stop by remember(order.id) { mutableStateOf(TaxiSheetStop.Half) }
@@ -104,20 +106,25 @@ internal fun TaxiDriverOnboardNavigator(
         },
         halfBodyFraction = 0.42f,
         mapControlsTopSpace = mapControlsSpace,
-        header = { DriverNavigatorHeader(order) },
+        header = {
+            if (order.boardingDisputeId != null) TaxiBoardingStatus(order.boardingDisputeId)
+            else DriverNavigatorHeader(order)
+        },
         body = {
             // Изменения маршрута, способа расчёта и стоянка требуют решения водителя.
             // Держим слот первым в прокручиваемой части: срочное действие не теряется
             // за обычными сведениями о пассажире и остаётся доступно в полной шторке.
-            tripControls()
+            val boardingConfirmed = !reviewLocked && order.boardingDisputeId == null
+            if (boardingConfirmed) tripControls()
             DriverNavigatorPassengerCard(
                 order = order,
+                boardingConfirmed = boardingConfirmed,
                 onChat = onChat,
                 onCall = onCall,
                 onSafety = onSafety,
             )
             DriverNavigatorDestination(order)
-            DriverNavigatorPayment(order)
+            DriverNavigatorPayment(order, showRecordedWaiting = boardingConfirmed)
             OutlinedButton(
                 onClick = onOpenExternalNavigator,
                 enabled = destination != null,
@@ -133,6 +140,7 @@ internal fun TaxiDriverOnboardNavigator(
                     color = CanonGreen2,
                 )
             }
+            if (order.boardingDisputeId == null) boardingAction()
             if (!actionError.isNullOrBlank()) {
                 Text(actionError, style = CanonCaption, color = CanonRed)
             }
@@ -162,12 +170,13 @@ internal fun TaxiDriverOnboardNavigator(
                 }
             }
         },
+        hasFooter = order.boardingDisputeId == null,
         footer = {
             AppButton(
                 text = appText("Завершить поездку", "Сәфәрҙе тамамлау"),
                 onClick = onFinish,
                 loading = busy,
-                enabled = !busy,
+                enabled = !busy && !reviewLocked,
                 style = AppButtonStyle.Primary,
                 height = 54.dp,
             )
@@ -228,6 +237,7 @@ private fun DriverNavigatorHeader(order: InstantOrderDto) {
 @Composable
 private fun DriverNavigatorPassengerCard(
     order: InstantOrderDto,
+    boardingConfirmed: Boolean,
     onChat: () -> Unit,
     onCall: () -> Unit,
     onSafety: () -> Unit,
@@ -258,7 +268,9 @@ private fun DriverNavigatorPassengerCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(appText("Пассажир в машине", "Пассажир машинала"), style = CanonCaption, color = CanonMuted)
+                if (boardingConfirmed) {
+                    Text(appText("Пассажир в машине", "Пассажир машинала"), style = CanonCaption, color = CanonMuted)
+                }
             }
         }
 
@@ -275,7 +287,7 @@ private fun DriverNavigatorPassengerCard(
             if (order.passengerPhone.isNotBlank()) {
                 DriverNavigatorAction(
                     icon = Icons.Default.Phone,
-                    label = appText("Звонок", "Шылтыратыу"),
+                    label = if (order.contactIsCustomer) appText("Заказчик", "Заказсы") else appText("Звонок", "Шылтыратыу"),
                     onClick = onCall,
                     modifier = Modifier.weight(1f),
                 )
@@ -338,16 +350,27 @@ private fun DriverNavigatorDestination(order: InstantOrderDto) {
 }
 
 @Composable
-private fun DriverNavigatorPayment(order: InstantOrderDto) {
+private fun DriverNavigatorPayment(order: InstantOrderDto, showRecordedWaiting: Boolean) {
+    val separateWaiting = showRecordedWaiting && order.waitingFeeKop > 0
     Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(CanonSpace.md),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(CanonSpace.md),
+            verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
         ) {
-            Text(appText("Пассажир платит", "Пассажир түләй"), style = CanonCaption, color = CanonMuted)
-            Spacer(Modifier.weight(1f))
-            Text(formatTaxiKop(order.passengerPayKop), style = CanonHeading, color = CanonText)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+            ) {
+                Text(
+                    if (!showRecordedWaiting || separateWaiting) appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+                    else if (order.forOther) appText("Заказчик платит", "Заказсы түләй")
+                    else appText("Пассажир платит", "Пассажир түләй"),
+                    style = CanonCaption, color = CanonMuted, modifier = Modifier.weight(1f),
+                )
+                Text(formatTaxiKop(order.passengerPayKop), style = CanonHeading, color = CanonText)
+            }
+            if (separateWaiting) InstantRecordedWaiting(order)
         }
     }
 }
@@ -388,4 +411,61 @@ private fun DriverNavigatorSosButton(onClick: () -> Unit, modifier: Modifier = M
             Text("SOS", style = CanonBodyStrong, color = CanonRed)
         }
     }
+}
+
+/**
+ * Изменяемая часть активной поездки водителя. Один блок используют и обычная карточка
+ * до посадки, и полноэкранный навигатор после посадки.
+ */
+@Composable
+internal fun DriverMutableTripControls(
+    order: InstantOrderDto,
+    onDestinationAck: () -> Unit,
+    onDestinationAccept: () -> Unit,
+    onDestinationDecline: (String) -> Unit,
+    onPaymentAck: () -> Unit,
+    onStopToggle: () -> Unit,
+) {
+    DriverDestinationCard(
+        order = order,
+        onAck = onDestinationAck,
+        onAccept = onDestinationAccept,
+        onDecline = onDestinationDecline,
+    )
+    DriverPayMethodCard(order = order, onAck = onPaymentAck)
+    if (order.stops.isNotEmpty()) {
+        Surface(color = CanonMint, shape = CanonItemShape) {
+            Column(
+                Modifier.fillMaxWidth().padding(CanonSpace.md),
+                verticalArrangement = Arrangement.spacedBy(CanonSpace.xs),
+            ) {
+                Text(
+                    appText("Остановки по пути", "Юлдағы туҡталыштар"),
+                    style = CanonCaption,
+                    color = CanonMuted,
+                )
+                order.stops.forEach { stop ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(CanonSpace.sm),
+                    ) {
+                        Icon(
+                            Icons.Default.Place,
+                            contentDescription = null,
+                            tint = if (stop.done) CanonMuted else CanonGreen2,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            stop.text,
+                            style = CanonBody,
+                            color = if (stop.done) CanonMuted else CanonText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    DriverStopButton(order = order, onToggle = onStopToggle)
 }

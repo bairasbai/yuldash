@@ -71,8 +71,15 @@ internal class RidePublicationDraftStore(
 
     fun discard() = SESSION_KEYS.forEach(::erase)
 
-    fun series(owner: Owner, account: String): String? =
-        current(SERIES_KEY, owner, clock())?.data?.takeIf { it.opt("account") == account }?.getString("body")
+    fun discardEditor() {
+        erase(EDITOR_KEY)
+        erase(ATTEMPT_KEY)
+    }
+
+    fun series(owner: Owner, account: String): RideSeriesBody? =
+        current(SERIES_KEY, owner, clock())?.takeIf { it.data.opt("account") == account }?.let {
+            RideSeriesBody(it.data.getString("body"), it.created)
+        }
 
     fun saveSeries(owner: Owner, account: String, body: String, created: Long) {
         validateBody(body)

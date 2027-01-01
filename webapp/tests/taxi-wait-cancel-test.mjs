@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {transform} from 'esbuild';
-import {load} from './fake-react.mjs';
+import {JSX, LANG, load, REACT} from './fake-react.mjs';
 const actions=readFileSync(new URL('../src/components/TaxiTripActions.tsx',import.meta.url),'utf8');
 const screen=readFileSync(new URL('../src/screens/InstantOrderScreen.tsx',import.meta.url),'utf8');
 const card=actions.slice(actions.indexOf('export function isQueueSnapshot('),actions.indexOf('// ----------------------------- Зимняя проверка: когда спрашивать'));
@@ -10,8 +10,10 @@ Object.assign(h,await load(`
   export { waitForDriver, cancelPassengerOrder, isPassengerOrderSnapshot } from "./src/api/instant";
   export { taxiRequest } from "./src/utils/taxiRequest";
   export { validTaxiPoints } from "./src/utils/taxiPoints";
-`,[[/\/client$/, `
+  export { isOlderBoardingSnapshot } from "./src/components/TaxiBoardingDispute";
+`,[[/^react$/,REACT], [/^react\/jsx-runtime$/,JSX], [/\/i18n\/lang$/,LANG], [/\/client$/, `
   export const apiPost = (path,body,opts) => ({path,body,opts});
+  export const getSessionGeneration = () => globalThis.__waitCard.generation;
   export const apiGet = () => null, getAccountSession = () => null, isAccountSession = () => false, apiCommand = () => null;
 `]]));
 const signal=new AbortController().signal;
@@ -70,7 +72,7 @@ h.wait=async()=>({ok:true,wait_until:queued.wait_until,wait_minutes:20});
 // Exercise the parent's POST handler while the follow-up GET remains in flight.
 const refreshSource = screen.match(/const refreshOrder = useCallback\([\s\S]*?\}, \[order, applyRefresh, ownerGeneration\]\);/)[0];
 const refreshCode = await transform(`
-const {taxiRequest,validTaxiPoints,isQueueSnapshot}=globalThis.__waitCard;
+const {taxiRequest,validTaxiPoints,isQueueSnapshot,isOlderBoardingSnapshot}=globalThis.__waitCard;
 ${screen.match(/function canRefreshOrder\([\s\S]*?\n}/)[0]}
 export function parent(initial,fetchInstantOrder) {
   let order=initial;
@@ -184,13 +186,15 @@ console.log('✓ После потери ответа только GET, повр
 
 const helper=screen.match(/function passengerOrderIsActive\([\s\S]*?\n}/)?.[0];
 assert.ok(helper,'Восстановление включает живую очередь');
-const helperCode=await transform(prelude+`const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];`+helper+'\nexport {passengerOrderIsActive};',{loader:'ts',format:'esm'});
+const preorderSource=readFileSync(new URL("../src/utils/taxiPreorder.ts", import.meta.url), "utf8");
+const helperCode=await transform(prelude+preorderSource+`const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];`+helper+'\nexport {passengerOrderIsActive};',{loader:'ts',format:'esm'});
 const {passengerOrderIsActive}=await import('data:text/javascript;base64,'+Buffer.from(helperCode.code).toString('base64'));
 // Both the stale auto-close and a later wait deadline can have exactly the same
 // status, old cancel reason and dates. Do not claim either reason for that row.
 const expiredView=screen.slice(screen.indexOf('if (s === "expired") {'),screen.indexOf('// --- Отменён: InstantFinalCard'));
 assert.ok(expiredView.startsWith('if (s === "expired") {'));
 const expiredCode=await transform(prelude+`
+${preorderSource}
 const SubHeader='header',YuMoon='moon',WaitForCarCard='wait-controls';
 const ACTIVE_PASSENGER_STATUSES=['created','searching','offered','accepted','arriving','onboard'];
 ${helper}
@@ -220,10 +224,15 @@ for(const [appText,noCar,ended,waitingLabel] of [
     assert.equal(branch.find(n=>n.type==='wait-controls')?.props.order,order);
     assert.equal(branch.find(n=>n.type==='wait-controls')?.props.waiting,expected===waitingLabel);
   }
+  const deadlineClosed={...ordinary,cancel_reason:"scheduled_pickup_timeout",wait_until:queued.wait_until};
+  const branch=all(renderExpired(deadlineClosed,appText));
+  assert.equal(text(branch.find(n=>n.type==="h2")),appText("Время предзаказа прошло","Алдан заказдың ваҡыты үтте"));
+  assert.equal(branch.some(n=>n.type==="wait-controls"),false);
 }
 console.log('✓ Неоднозначное закрытие поиска: честный текст RU/BA, активное ожидание и обычный результат не перепутаны');
 
 assert.equal(passengerOrderIsActive(queued),true);
+assert.equal(passengerOrderIsActive({...queued,cancel_reason:"scheduled_pickup_timeout"}),false);
 assert.equal(passengerOrderIsActive({...queued,wait_until:'2020-01-01T00:00:00'}),false);
 assert.equal(passengerOrderIsActive({...queued,wait_until:null}),false);
 assert.equal(passengerOrderIsActive({status:'accepted'}),true);
@@ -269,7 +278,7 @@ for (const [lang, caption, status] of [
   ["ru", "Плата за отмену", "Отменена"],
   ["ba", "Кире алыу өсөн түләү", "Кире алынған"],
 ]) {
-  const MyTaxiTrips = await bundleComponent("src/screens/MyTaxiTripsScreen.tsx", { real: ["/utils/format"], mocks: {
+  const MyTaxiTrips = await bundleComponent("src/screens/MyTaxiTripsScreen.tsx", { real: ["/utils/format", "/utils/taxiPreorder"], mocks: {
     "/i18n/lang": langMock(lang),
     "react-router-dom": "export const useNavigate = () => () => {};",
     "/api/instant": "export const fetchMyOrders = async () => globalThis.__cancelHistoryFixture.rows;",
@@ -314,9 +323,12 @@ await historyCheck.test("Предзаказ остаётся в списке п�
   const previousWindow = globalThis.window;
   let time = 0, next = 0;
   const timers = new Map();
+  const listeners = new Map();
   globalThis.window = {
     setInterval(fn, ms) { timers.set(++next, { fn, ms, at: time + ms }); return next; },
     clearInterval(id) { timers.delete(id); },
+    addEventListener(name, callback) { listeners.set(name, callback); },
+    removeEventListener(name) { listeners.delete(name); },
     setTimeout, clearTimeout,
   };
   const advance = ms => {
@@ -335,7 +347,9 @@ await historyCheck.test("Предзаказ остаётся в списке п�
         this.details.push([path, opts._generation, opts.signal]);
         return this.detail(Number(path.split("/").pop()));
       }
-      if (path === "/instant/scheduled" && this.pending) return { scheduled: this.pending, activated: this.activated || [] };
+      if (path === "/instant/scheduled" && this.pending) {
+        return { scheduled: this.pending, activated: this.activated || [], closed: this.closed };
+      }
       if (path === "/instant/scheduled" && this.scheduleReadFailed) throw new Error("scheduled list offline");
       if (path === "/instant/scheduled" && this.cancelled) return { scheduled: [], activated: [] };
       if (path === "/instant/scheduled") return this.active
@@ -349,7 +363,7 @@ await historyCheck.test("Предзаказ остаётся в списке п�
   let view;
   try {
     const Screen = await bundleComponent("src/screens/ScheduledOrdersScreen.tsx", {
-      real: ["/api/instant", "/utils/serverTime"],
+      real: ["/api/instant", "/utils/serverTime", "/utils/taxiPreorder"],
       mocks: {
         "/i18n/lang": langMock("ru"),
         "react-router-dom": "export const useNavigate = () => (path,opts) => globalThis.__scheduled.routes.push([path,opts?.state]);",
@@ -365,12 +379,22 @@ await historyCheck.test("Предзаказ остаётся в списке п�
             if (!opts?.oneShot) throw new Error("Automatic retry of activation");
             if (path.endsWith("/cancel")) {
               if (opts._generation !== h.owner) throw new Error("Cancellation from an obsolete session");
+              if (h.lateCancel) {
+                h.pending = null;
+                h.scheduleReadFailed = true;
+                return h.lateCancel;
+              }
               h.cancelled = true;
               return { id: 21, role: "passenger", status: "cancelled" };
             }
             if (h.posts.length === 1) throw Object.assign(new ApiError("Поиск не начат"), {
               status: 409, code: "scheduled_return_unavailable"
             });
+            if (h.late) {
+              h.pending = [];
+              h.closed = [h.late];
+              return h.late;
+            }
             return h.proposal || { id:21, role:"passenger", status: h.posts.length === 2 ? "scheduled" : "searching" };
           };
         `,
@@ -569,6 +593,57 @@ await historyCheck.test("Предзаказ остаётся в списке п�
     assert.match(historyText(view.tree),/Поиск завершён/);
     assert.equal(cards().length,2);
     assert.deepEqual(h.posts.slice(posts),["/instant/scheduled/21/cancel"],"опрос не повторяет команды");
+
+    h.owner="preorder-deadline";
+    h.history=[];
+    h.activated=[];
+    h.pending=[{...row, scheduled_pickup_deadline:"2030-03-01T14:20:00Z"}];
+    await refresh();
+    assert.match(historyText(view.tree), /Поиск машины до/);
+    const routesBeforeDeadline = h.routes.length;
+    h.late={...row,status:"expired",cancel_reason:"scheduled_pickup_timeout",wait_until:null};
+    await start().props.onClick();
+    await view.settle();
+    assert.equal(h.routes.length,routesBeforeDeadline,"поздний ответ не открывает начавшуюся поездку");
+    assert.match(historyText(view.tree),/Время предзаказа прошло/);
+    assert.ok(!start());
+
+    // Новый сеанс списка подхватывает закрытие, даже если не видел исходный предзаказ.
+    view.unmount();
+    view = mount(Screen);
+    await view.settle();
+    assert.match(historyText(view.tree),/Время предзаказа прошло/);
+
+    h.owner="focus-after-deadline";
+    h.late=null;
+    h.closed=[];
+    h.pending=[{...row, scheduled_pickup_deadline:"2030-03-01T14:20:00Z"}];
+    await refresh();
+    const lateClick = start().props.onClick;
+    const clock = Date.now;
+    const postsBeforeFocus = h.posts.length;
+    try {
+      Date.now = () => Date.parse("2030-03-01T14:20:00Z");
+      listeners.get("focus")();
+      await view.settle();
+      assert.ok(!start(),"после возврата в приложение старое действие недоступно");
+      assert.match(historyText(view.tree),/Проверить заказ/);
+      lateClick();
+      await view.settle();
+      assert.equal(h.posts.length,postsBeforeFocus);
+    } finally {
+      Date.now = clock;
+    }
+    h.owner="late-cancel-reply";
+    h.pending=[row];
+    await refresh();
+    findCancel().props.onClick();
+    await view.settle();
+    h.lateCancel={...row,status:"expired",cancel_reason:"scheduled_pickup_timeout",passenger_id:5};
+    findCancelDialog().props.confirm.onClick();
+    await view.settle();
+    assert.match(historyText(view.tree),/Время предзаказа прошло/,"подтверждённый итог отмены виден без повторного GET");
+    assert.ok(!findCancel());
   } finally {
     view?.unmount();
     delete globalThis.__scheduled;

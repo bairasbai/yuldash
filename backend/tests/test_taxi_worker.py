@@ -87,7 +87,7 @@ def test_due_orders_interleave_and_stop_before_next_slow_calculation(client, use
 
 def test_failed_returns_do_not_fill_next_batch(client, user_factory):
     owner = user_factory("ReturnQueue")["id"]
-    due = utcnow() - timedelta(hours=1)
+    due = utcnow() - timedelta(minutes=10)
     with Session(engine) as session:
         orders = [M.InstantOrder(passenger_id=owner, status=S.scheduled, round_trip=True,
                                  scheduled_at=due + timedelta(seconds=i), from_lat=52.59, from_lng=58.31,
@@ -106,13 +106,13 @@ def test_failed_returns_do_not_fill_next_batch(client, user_factory):
 def test_busy_passenger_cannot_fill_entire_scheduled_batch(client, user_factory):
     busy = user_factory("BusyScheduled")["id"]
     free = user_factory("ReadyScheduled")["id"]
-    due = utcnow() - timedelta(hours=1)
+    due = utcnow() - timedelta(minutes=10)
     with Session(engine) as session:
         route = dict(from_lat=52.59, from_lng=58.31, to_lat=52.60, to_lng=58.32,
                      from_text="А", to_text="Б", price_estimate=200)
         session.add(M.InstantOrder(passenger_id=busy, status=S.onboard, **route))
         ready = M.InstantOrder(passenger_id=free, status=S.scheduled,
-                               scheduled_at=due + timedelta(minutes=30), **route)
+                               scheduled_at=due + timedelta(minutes=5), **route)
         session.add(ready)
         session.add_all([
             M.InstantOrder(passenger_id=busy, status=S.scheduled, scheduled_at=due + timedelta(seconds=i),

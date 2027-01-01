@@ -39,7 +39,7 @@ from sqlmodel import Session, select
 
 from . import declare_remind, incident_escalate, instant_service as isv, waiting_on_us
 from . import ads_expire, promo_ride, ride_booking_expiry, ride_reschedule, ride_seat_review, sos_escalate, winter_escalate
-from . import rideshare_detour_scheduler
+from . import rideshare_detour_scheduler, taxi_preorder
 from .config import settings
 from .db import engine
 from .logs import log
@@ -71,6 +71,7 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
     deadline = monotonic() + 60
     now = utcnow()
     batch_size = 200
+    taxi_preorder.expire_due(session, now, dry_run=dry_run)
     # Занятые не занимают места в пачке. При активации сервис проверит ещё раз.
     busy = isv.other_live_order(InstantOrder.passenger_id, InstantOrder.id, now)
     due = select(InstantOrder).where(
@@ -78,6 +79,7 @@ def activate_due_scheduled(session: Session, dry_run: bool = False) -> list:
         InstantOrder.status == S.scheduled,
         InstantOrder.scheduled_at.is_not(None),
         InstantOrder.scheduled_at <= now,
+        taxi_preorder.before_deadline(now),
     )
     # Предзаказ без ответа пассажира проверим снова после ещё не проверенных.
     chronological = (func.coalesce(InstantOrder.fare_reviewed_at, InstantOrder.scheduled_at), InstantOrder.id)
@@ -121,6 +123,7 @@ def close_stuck_orders(session: Session, dry_run: bool = False) -> list:
         select(InstantOrder).where(
             InstantOrder.status.in_(_ALIVE),
             InstantOrder.created_at <= cutoff,          # грубый предфильтр по индексу
+            InstantOrder.driver_id.is_not(None) | InstantOrder.scheduled_at.is_(None),
         ).limit(500)
     ).all()
     closed = []
@@ -228,6 +231,7 @@ def finish_expired_waits(session: Session, dry_run: bool = False) -> list:
             InstantOrder.wait_until != None,            # noqa: E711
             InstantOrder.wait_until <= now,
             InstantOrder.status.in_((S.expired, S.searching)),
+            taxi_preorder.before_deadline(now),
         ).limit(200)
     ).all()
     finished = []
@@ -240,6 +244,7 @@ def finish_expired_waits(session: Session, dry_run: bool = False) -> list:
                 select(InstantOrder).where(
                     InstantOrder.id == o.id, InstantOrder.wait_until <= now,
                     InstantOrder.status.in_((S.expired, S.searching)),
+                    taxi_preorder.before_deadline(utcnow()),
                 ).with_for_update().execution_options(populate_existing=True)
             ).first()
             if not fresh:

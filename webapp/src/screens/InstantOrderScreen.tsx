@@ -18,7 +18,8 @@ import { useTaxiNearbyMap } from "./useTaxiNearbyMap";
 import { useLocation, useNavigate, type NavigateFunction } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
-import { taxiCancellation } from "../utils/taxiCancellation";
+import { BOARDING_NO_TRIP_TITLE, closedWithoutBoarding, taxiCancellation } from "../utils/taxiCancellation";
+import { preorderTimedOut, PREORDER_TIMEOUT_TITLE, PREORDER_TIMEOUT_BODY } from "../utils/taxiPreorder";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
@@ -55,7 +56,9 @@ import { track } from "../analytics";
 import { SubHeader } from "./ConsentsScreen";
 import WeatherWarningCard, { useRouteWeather } from "../components/WeatherWarningCard";
 import ShareTripCard from "../components/ShareTripCard";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import TaxiTripActions, { isQueueSnapshot, WaitForCarCard } from "../components/TaxiTripActions";
+import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
 import PriceComplaint from "../components/PriceComplaint";
 import PriceFactors from "../components/PriceFactors";
 import TaxiPriceConsent from "../components/TaxiPriceConsent";
@@ -68,6 +71,7 @@ import { IconCar, IconStar, IconPhone, IconChat, IconHome, IconWork, IconPin, Ic
 import { YuMoon, YuWomenOnly } from "../components/BrandIcons";
 import { priceLabel, kopExactLabel } from "../utils/format";
 import { serverMs } from "../utils/serverTime";
+import { pickupStatus } from "../utils/taxiArrival";
 import { taxiRequest } from "../utils/taxiRequest";
 import { taxiMapPoint, validTaxiPoints } from "../utils/taxiPoints";
 import { minDateTimeNow, maxDateTimeInDays } from "../utils/dateInput";
@@ -95,6 +99,18 @@ function categoryLabel(cat: string, appText: (ru: string, ba: string) => string)
 
 type Point = { lat: number; lng: number; text: string };
 type View = "boot" | "error" | "gate" | "compose" | "tracking";
+
+function locateTaxiPickup(onPoint: (point: GeoPoint | null) => void) {
+  if (!navigator.geolocation) {
+    onPoint(null);
+    return;
+  }
+  navigator.geolocation.getCurrentPosition(
+    p => onPoint({ lat: p.coords.latitude, lng: p.coords.longitude }),
+    () => onPoint(null),
+    { timeout: 8000, maximumAge: 60000 },
+  );
+}
 
 /**
  * «Такси скоро в твоём городе» — карточка закрытого такси. Обычная функция, а не компонент:
@@ -153,6 +169,7 @@ const POLL_MS = 3500;
 const SCHEDULE_MAX_DAYS = 7;
 
 function passengerOrderIsActive(order: InstantOrder): boolean {
+  if (preorderTimedOut(order)) return false;
   return ACTIVE_PASSENGER_STATUSES.includes(order.status)
     || (order.status === "expired" && serverMs(order.wait_until) > Date.now());
 }
@@ -218,7 +235,19 @@ export default function InstantOrderScreen() {
     }
   }, [order]);
 
-  // ---------------- boot: гео → доступность → восстановление активного ----------------
+  const seedPickupPoint = useCallback((point: GeoPoint | null, current: () => boolean) => {
+    if (!point || !current() || manualPickup.current) return;
+    const origin = { lat: point.lat, lng: point.lng, text: appText("Моё место", "Урыным") };
+    setFrom(origin);
+    // Геокодер уточняет подпись только пока это всё ещё автоматически выбранная точка.
+    reverseGeocode(origin.lat, origin.lng)
+      .then(r => {
+        if (current() && r.title) setFrom(previous => previous === origin ? { ...origin, text: r.title } : previous);
+      })
+      .catch(() => {});
+  }, [appText]);
+
+  // ---------------- boot: восстановление активного заказа, затем форма нового ----------------
   const bootController = useRef<AbortController | null>(null);
   const boot = useCallback(() => {
     if (getSessionGeneration() !== ownerGeneration) return;
@@ -228,23 +257,8 @@ export default function InstantOrderScreen() {
     const current = () => !controller.signal.aborted && getSessionGeneration() === ownerGeneration;
     setView("boot");
     const bootRevision = loadTaxiRoute(ownerGeneration)?.revision ?? null;
-    const proceed = (pt: GeoPoint | null) => {
+    const restoreTrip = (locatePickup: boolean) => {
       if (!current()) return;
-      if (pt && !manualPickup.current) {
-        const origin = { lat: pt.lat, lng: pt.lng, text: appText("Моё место", "Урыным") };
-        setFrom(origin);
-        // «Моё место» — это подпись для человека, а не адрес. Без обратного геокодера
-        // ровно эта строка уходила в заказ, и водитель в списке видел безымянную точку;
-        // сам пассажир потом не мог понять в истории, откуда ехал. Ответ пустой
-        // (нет ключа, геокодер молчит) — оставляем прежнюю подпись, экран не ломается.
-        reverseGeocode(pt.lat, pt.lng)
-          .then((r) => {
-            // Ручной выбор мог произойти, пока геокодер отвечал.
-            if (current() && r.title) setFrom((point) => point === origin ? { ...origin, text: r.title } : point);
-          })
-          .catch(() => {});
-      }
-      // Сначала — есть ли уже живой заказ (восстановление экрана).
       taxiRequest(signal => fetchMyOrders(5, signal, true), controller.signal)
         .then(async (list) => {
           if (!current()) return;
@@ -277,7 +291,16 @@ export default function InstantOrderScreen() {
             }
             setTo(saved.to);
           }
-          checkAvailability(saved?.from ?? pt);
+          const openNewOrder = (pt: GeoPoint | null) => {
+            if (!current()) return;
+            seedPickupPoint(pt, current);
+            checkAvailability(saved?.from ?? pt);
+          };
+          if (locatePickup && !saved?.from) {
+            locateTaxiPickup(openNewOrder);
+          } else {
+            openNewOrder(null);
+          }
         })
         // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
         .catch(() => { if (current()) setView("error"); });
@@ -311,22 +334,14 @@ export default function InstantOrderScreen() {
           discardTaxiRoute(ownerGeneration, bootRevision);
           setOrder(restored);
           setView("tracking");
-        } else proceed(null);
+        } else restoreTrip(false);
       }).catch(() => {
         if (current()) setView("error");
       });
       return;
     }
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (p) => proceed({ lat: p.coords.latitude, lng: p.coords.longitude }),
-        () => proceed(null),
-        { timeout: 8000, maximumAge: 60000 }
-      );
-    } else {
-      proceed(null);
-    }
-  }, [appText, ownerGeneration, scheduledOrderId]);
+    restoreTrip(true);
+  }, [ownerGeneration, scheduledOrderId, seedPickupPoint]);
 
   useEffect(() => {
     boot();
@@ -344,6 +359,7 @@ export default function InstantOrderScreen() {
       if (!current || current.id !== next.id || !canRefreshOrder(current)) return current;
       if ((current.status === "expired" || current.wait_until) && !isQueueSnapshot(next, current.id)) return current;
       if ((next.reassigns ?? 0) < (current.reassigns ?? 0)) return current;
+      if (isOlderBoardingSnapshot(next, current)) return current;
       return next;
     });
   }, [ownerGeneration]);
@@ -367,11 +383,19 @@ export default function InstantOrderScreen() {
   }, [pollingId, applyRefresh, ownerGeneration]);
 
   function backToCompose() {
+    if (getSessionGeneration() !== ownerGeneration) return;
     setDraft(null);
     setActiveTaxiOrder(null);
     setOrder(null);
     setTo(null);
     setView("compose");
+    if (!from && !manualPickup.current) {
+      bootController.current?.abort();
+      const controller = new AbortController();
+      bootController.current = controller;
+      const current = () => !controller.signal.aborted && getSessionGeneration() === ownerGeneration;
+      locateTaxiPickup(point => seedPickupPoint(point, current));
+    }
   }
 
   /**
@@ -397,6 +421,7 @@ export default function InstantOrderScreen() {
         if (ownerGeneration !== getSessionGeneration() || sequence <= applied.current ||
             o?.id !== order.id || o.role !== "passenger" || !validTaxiPoints(o) ||
             (o.reassigns ?? 0) < (order.reassigns ?? 0) ||
+            isOlderBoardingSnapshot(o, order) ||
             (queue && !isQueueSnapshot(o, order.id))) return false;
         applyRefresh(o, sequence);
         return true;
@@ -455,6 +480,7 @@ export default function InstantOrderScreen() {
   if (view === "tracking" && order) {
     return (
       <TrackingView
+        key={order.id}
         order={order}
         onSafety={() => {
           const current = getSessionGeneration();
@@ -482,8 +508,10 @@ export default function InstantOrderScreen() {
         setFrom(point);
       }}
       setTo={setTo}
+      onPickupInteraction={() => bootController.current?.abort()}
       onOrdered={(o) => {
         if (getSessionGeneration() !== ownerGeneration) return;
+        bootController.current?.abort();
         setOrder(o);
         setView("tracking");
       }}
@@ -503,6 +531,7 @@ export function ComposeView({
   to,
   setFrom,
   setTo,
+  onPickupInteraction,
   onOrdered,
   onUnknown,
   ownerGeneration,
@@ -513,6 +542,7 @@ export function ComposeView({
   draft?: ReturnType<typeof loadTaxiRoute>;
   setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
+  onPickupInteraction?: () => void;
   onOrdered: (o: InstantOrder) => void;
   onUnknown?: () => void;
   ownerGeneration?: string;
@@ -560,6 +590,10 @@ export function ComposeView({
   const [returnWaitMin, setReturnWaitMin] = useState(draft?.returnWaitMin ?? 60);
   const [manual, setManual] = useState(!!draft?.from);
   const pickupEdit = useRef(0);
+  function markPickupInteraction() {
+    pickupEdit.current++;
+    onPickupInteraction?.();
+  }
   const [saving, setSaving] = useState(!!draft);
   const [saveFailed, setSaveFailed] = useState(false);
   const revision = useRef(draft?.revision ?? null);
@@ -715,6 +749,7 @@ export function ComposeView({
       entrance: entrance.trim() || undefined,
       for_name: forOther ? forName.trim() || undefined : undefined,
       for_phone: forOther ? forPhone.trim() || undefined : undefined,
+      for_other: forOther || undefined,
       women_only: womenOnly || undefined,
       payment_method: payMethod,
     };
@@ -788,12 +823,14 @@ export function ComposeView({
           origin
           value={from}
           locationNote={geoNote}
-          onPick={(p) => { pickupEdit.current++; setGeoNote(""); setManual(!!p); setFrom(p); }}
+          onEdit={markPickupInteraction}
+          onPick={(p) => { markPickupInteraction(); setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
             from
               ? undefined
               : () => {
-                  const request = ++pickupEdit.current;
+                  markPickupInteraction();
+                  const request = pickupEdit.current;
                   const reportFailure = () => {
                     if (request !== pickupEdit.current) return;
                     setGeoNote(
@@ -1218,7 +1255,7 @@ export function ComposeView({
                 <span>{appText("Заказ для другого человека", "Башҡа кеше өсөн заказ")}</span>
               </label>
               <div className="taxi-details__note">
-                {appText("Водитель будет звонить ему, а не тебе", "Йөрөтөүсе уға шылтырата, һиңә түгел")}
+                {appText("Без номера пассажира водитель свяжется с тобой.", "Пассажирҙың номеры булмаһа, йөрөтөүсе һиңә шылтыратыр.")}
               </div>
 
               {forOther && (
@@ -1233,7 +1270,7 @@ export function ComposeView({
                     />
                   </label>
                   <label className="field">
-                    <span className="field__label">{appText("Телефон", "Телефон")}</span>
+                    <span className="field__label">{appText("Телефон пассажира (необязательно)", "Пассажирҙың телефоны (мотлаҡ түгел)")}</span>
                     <input
                       className="field__input"
                       type="tel"
@@ -1318,12 +1355,14 @@ export function ComposeView({
 function PlacePicker({
   value,
   onPick,
+  onEdit,
   onUseMyLocation,
   locationNote,
   origin = false,
 }: {
   value: Point | null;
   onPick: (p: Point | null) => void;
+  onEdit?: () => void;
   onUseMyLocation?: () => void;
   locationNote?: string;
   origin?: boolean;
@@ -1432,7 +1471,10 @@ function PlacePicker({
           <input
             className="taxi-route__input"
             value={query.text}
-            onChange={(e) => setQuery({ text: e.target.value })}
+            onChange={(e) => {
+              onEdit?.();
+              setQuery({ text: e.target.value });
+            }}
             onFocus={() => setFocus(true)}
             placeholder={appText("Адрес или место", "Адрес йәки урын")}
             aria-label={origin ? appText("Откуда едем", "Ҡайҙан барабыҙ") : appText("Куда едем", "Ҡайҙа барабыҙ")}
@@ -1503,19 +1545,34 @@ export function TrackingView({
   const ru = lang !== "ba";
   const navigate = useNavigate();
   const [generation] = useState(getSessionGeneration);
+  const boarding = useTaxiBoardingDispute(order, generation, onClosed);
   // «В твоём классе никого нет» — что предложить взамен. null = предлагать нечего.
   const [alts, setAlts] = useState<FallbackOption[] | null>(null);
   const [altBusy, setAltBusy] = useState(false);
 
   const s = order.status;
-  const hasRecordedWait = s === "onboard" && order.waiting_fee_kop > 0;
+  const hasRecordedWait = !boarding.blocked && (s === "arriving" || s === "onboard") && order.waiting_fee_kop > 0;
   const discountedRideOnly = order.promo_discount_kop > 0
     && Number.isSafeInteger(order.passenger_price_kop);
   const searching = s === "searching" || s === "offered" || s === "created";
+  const deadline = searching ? serverMs(order.scheduled_pickup_deadline) : NaN;
+  const [deadlineNow, setDeadlineNow] = useState(Date.now);
+  const checkingDeadline = deadline <= deadlineNow;
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return;
+    const update = () => setDeadlineNow(Date.now());
+    update();
+    const timer = window.setTimeout(update, Math.max(0, deadline - Date.now()));
+    window.addEventListener("focus", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+    };
+  }, [deadline]);
   const approved = order.role === "passenger" && order.price_consent_approved_kop != null
     && Number.isSafeInteger(order.price_consent_approved_kop) && order.price_consent_approved_kop > 0
     ? kopExactLabel(order.price_consent_approved_kop) : null;
-  const canSuggest = searching && !order.price_consent && !approved;
+  const canSuggest = searching && !checkingDeadline && !order.price_consent && !approved;
   const enRoute = s === "accepted" || s === "arriving";
   const unlocked = isUnlocked(s);
 
@@ -1552,7 +1609,7 @@ export function TrackingView({
   }, [canSuggest, order.id]);
 
   async function pickAlternative(category: string) {
-    if (altBusy || !canSuggest) return;
+    if (altBusy || !canSuggest || deadline <= Date.now()) return;
     setAltBusy(true);
     try {
       await addAlternative(order.id, category);
@@ -1571,13 +1628,16 @@ export function TrackingView({
    * Платная отмена объясняется прямо тут — счёт постфактум люди не прощают.
    */
   const cancellation = usePassengerCancellation({
-    order, generation, enabled: order.role === "passenger" && (searching || enRoute),
+    order, generation, enabled: order.role === "passenger" && !boarding.blocked && (searching || enRoute),
     appText, onClosed, onCancelled, onRefresh,
   });
-  const cancelSheet = cancellation.sheet && <CancelSheet {...cancellation.sheet} />;
+  const cancelSheet = !checkingDeadline && cancellation.sheet && <CancelSheet {...cancellation.sheet} />;
 
   // --- Поиск машины ---
   if (searching) {
+    const deadlineLabel = Number.isFinite(deadline) && !checkingDeadline
+      ? new Date(deadline).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })
+      : "";
     return (
       <>
         {/* TaxiSearchingScreen: карта во весь экран, поверх — шторка. Шапка: «Ищем машину» + чип-секундомер;
@@ -1592,16 +1652,21 @@ export function TrackingView({
           }
           header={
             <div className="taxi-search__head">
-              <h2 className="taxi-search__title">{appText("Ищем машину", "Машина эҙләйбеҙ")}</h2>
-              <SearchElapsedChip startedAt={order.created_at} />
+              <h2 className="taxi-search__title">{checkingDeadline
+                ? appText("Проверяем заказ…", "Заказды тикшерәбеҙ…") : appText("Ищем машину", "Машина эҙләйбеҙ")}</h2>
+              {!checkingDeadline && <SearchElapsedChip startedAt={order.created_at} />}
             </div>
           }
           body={
             <div className="taxi-search">
+              {deadlineLabel && <p className="taxi-search__note">{order.price_consent
+                ? appText(`Новую цену можно принять до ${deadlineLabel}`, `Яңы хаҡты ${deadlineLabel} ваҡытына тиклем ҡабул итеп була`)
+                : appText(`Поиск машины до ${deadlineLabel}`, `Машина эҙләү ${deadlineLabel} ваҡытына тиклем`)}</p>}
               {order.price_consent ? (
                 <TaxiPriceConsent key={order.price_consent.id} order={order} generation={generation}
+                  checkingDeadline={checkingDeadline} onTimedOut={onClosed}
                   disabled={cancellation.busy || !!cancellation.sheet} refresh={onRefresh} />
-              ) : approved ? (
+              ) : checkingDeadline ? null : approved ? (
                 <p className="taxi-search__note" role="status">
                   {appText(`Подтверждено до ${approved}, ждём водителя`, `${approved} тиклем раҫланды, йөрөтөүсене көтәбеҙ`)}
                 </p>
@@ -1628,9 +1693,10 @@ export function TrackingView({
               </>}
             </div>
           }
-          extra={
-            /* Никого в выбранном классе — предлагаем соседний. Решает пассажир, цену видит заранее. */
-            canSuggest && alts && alts.length > 0 ? (
+          extra={<>
+            {order.for_other && <TaxiGuestAccessCard orderId={order.id} />}
+            {/* Никого в выбранном классе — предлагаем соседний. Решает пассажир, цену видит заранее. */}
+            {canSuggest && alts && alts.length > 0 ? (
           <div className="act-card act-card--warn">
             <div className="act-card__title">
               <IconCar size={18} /> {appText("В твоём классе пока никого", "Һайлаған класта әлегә бер кем юҡ")}
@@ -1662,8 +1728,8 @@ export function TrackingView({
               </button>
             ))}
           </div>
-            ) : null
-          }
+            ) : null}
+          </>}
           footer={
             /* Во время поиска отмена бесплатна — но «почему» спрашиваем так же:
                «долго ждать» на этой фазе и есть самый ценный ответ. */
@@ -1671,10 +1737,11 @@ export function TrackingView({
               type="button"
               className="btn-soft"
               style={{ width: "100%" }}
-              onClick={cancellation.open}
+              onClick={checkingDeadline ? () => { void onRefresh(); } : cancellation.open}
               disabled={cancellation.busy}
             >
-              {appText("Отменить поиск", "Эҙләүҙе туҡтатыу")}
+              {checkingDeadline ? appText("Проверить заказ", "Заказды тикшерергә")
+                : appText("Отменить поиск", "Эҙләүҙе туҡтатыу")}
             </button>
           }
         />
@@ -1685,16 +1752,17 @@ export function TrackingView({
 
   // --- Поиск закончился или заказ ещё ждёт в очереди ---
   if (s === "expired") {
+    const preorderClosed = preorderTimedOut(order);
     // A later wait deadline can retain a prior system timeout. Neither one proves
     // that the most recent search ended because no drivers were available.
     const ambiguousExpiry = order.cancel_by === "system" && order.cancel_reason === "stuck_timeout";
-    const waiting = passengerOrderIsActive(order);
-    const title = waiting
+    const waiting = !preorderClosed && passengerOrderIsActive(order);
+    const title = preorderClosed ? appText(...PREORDER_TIMEOUT_TITLE) : waiting
       ? appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")
       : ambiguousExpiry
         ? appText("Поиск завершён", "Эҙләү тамамланды")
         : appText("Рядом пока никого", "Яҡында әлегә бер кем юҡ");
-    const description = waiting
+    const description = preorderClosed ? appText(...PREORDER_TIMEOUT_BODY) : waiting
       ? appText("Поиск продолжается.", "Эҙләү дауам итә.")
       : ambiguousExpiry
         ? appText(
@@ -1717,10 +1785,15 @@ export function TrackingView({
           <div className="state__icon"><YuMoon size={34} /></div>
           <h2>{title}</h2>
           <p>{description}</p>
+          {order.for_other && <TaxiGuestAccessCard orderId={order.id} closed={!waiting} />}
           {/* Ждать — это ТРЕТИЙ ответ, между «попробовать снова» и «уехать попуткой».
               Ночью в райцентре машины освобождаются через десять минут, и человек
               обычно готов их дождаться, если ему не надо для этого сидеть в экране. */}
-          <WaitForCarCard key={order.id} order={order} waiting={waiting} onWaiting={onRefresh} onClosed={onClosed} onCancelled={onCancelled} onNewOrder={onNewOrder} />
+          {preorderClosed ? (
+            <button type="button" className="btn-primary" onClick={onNewOrder}>
+              {appText("Новый заказ", "Яңы заказ")}
+            </button>
+          ) : <WaitForCarCard key={order.id} order={order} waiting={waiting} onWaiting={onRefresh} onClosed={onClosed} onCancelled={onCancelled} onNewOrder={onNewOrder} />}
           {/* Машин нет — но в ту же сторону кто-то и так едет. Попутка дешевле
               и часто быстрее, чем ждать такси, которого в селе может не быть вовсе. */}
           <button type="button" className="btn-soft" onClick={() => navigate("/map")}>
@@ -1734,7 +1807,8 @@ export function TrackingView({
   // --- Отменён: InstantFinalCard (красный круг, честный текст про плату/страйки, «Новый заказ») ---
   if (s === "cancelled") {
     const { passengerNote, details } = taxiCancellation(order, appText);
-    const cancelledTitle = appText("Заказ отменён", "Заказ кире алынды");
+    const boardingNoTrip = closedWithoutBoarding(order);
+    const cancelledTitle = boardingNoTrip ? appText(...BOARDING_NO_TRIP_TITLE) : appText("Заказ отменён", "Заказ кире алынды");
     return (
       <>
         <SubHeader title={cancelledTitle} onBack={() => navigate(-1)} />
@@ -1745,8 +1819,9 @@ export function TrackingView({
           </h2>
           <p className="appear" style={{ "--i": 3 } as React.CSSProperties}>{passengerNote}</p>
           {details && <p className="ifinal__soft">{details}</p>}
+          {order.for_other && <TaxiGuestAccessCard orderId={order.id} closed />}
           {/* Телефон/чат уже открывались → мягко напоминаем завершать поездку в приложении. */}
-          {order.contact_then_cancel && (
+          {order.contact_then_cancel && !boardingNoTrip && (
             <p className="ifinal__soft appear" style={{ "--i": 4 } as React.CSSProperties}>
               {appText(
                 "Договорились ехать? Заверши поездку в приложении — так работает защита и SOS 💚",
@@ -1779,9 +1854,10 @@ export function TrackingView({
   }
 
   // --- Водитель едет / в пути ---
-  const phaseTitle = enRoute
+  const pickup = pickupStatus(order, appText);
+  const phaseTitle = pickup?.title ?? (enRoute
     ? appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
-    : appText("В пути", "Юлда");
+    : appText("В пути", "Юлда"));
 
   /* TaxiTripScreen Android: карта во весь экран, шторка с положениями. Шапка — статус и рельса;
      тело — водитель и маршрут с ценой; развёрнутая — «поделиться», ожидание, действия в пути;
@@ -1801,18 +1877,20 @@ export function TrackingView({
             </TaxiSheetOverlayButton>
           </>
         }
-        header={
+        header={order.boarding_dispute_id ? boarding.card : (
           <div className="taxi-trip-head">
             <h1 className="taxi-trip-head__title">{phaseTitle}</h1>
-            <p className="taxi-trip-head__sub">
-              {enRoute
-                ? appText(`≈ ${Math.round(order.eta_min)} мин до подачи`, `≈ ${Math.round(order.eta_min)} мин килеүгә`)
-                : appText("Хорошей дороги 🌿", "Юлың уң булһын 🌿")}
-            </p>
+            {!(pickup?.note && hasRecordedWait) && (
+              <p className="taxi-trip-head__sub">
+                {pickup ? pickup.note || appText("Можно выходить", "Сығырға була") : enRoute
+                  ? appText(`≈ ${Math.round(order.eta_min)} мин до подачи`, `≈ ${Math.round(order.eta_min)} мин килеүгә`)
+                  : appText("Хорошей дороги 🌿", "Юлың уң булһын 🌿")}
+              </p>
+            )}
             {/* Рельса прогресса — как TaxiTripProgress в шапке поездки Android. */}
             <TaxiTripProgress status={order.status} />
           </div>
-        }
+        )}
         body={
           <>
       {/* Карточка водителя */}
@@ -1871,10 +1949,10 @@ export function TrackingView({
           </span>
         </div>
         <div className="info-row">
-          <span className="info-row__k">
+          <span className="info-row__k" style={hasRecordedWait ? { flex: "0 1 auto", minWidth: 0, overflowWrap: "anywhere" } : undefined}>
             {hasRecordedWait ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)") : appText("Цена", "Хаҡ")}
           </span>
-          <span className="info-row__v">
+          <span className="info-row__v" style={hasRecordedWait ? { flexShrink: 0, whiteSpace: "nowrap" } : undefined}>
             {discountedRideOnly ? kopExactLabel(order.passenger_price_kop) : priceLabel(order.price_estimate, ru)}
           </span>
         </div>
@@ -1891,23 +1969,25 @@ export function TrackingView({
           </div>
         )}
       </div>
+      {!order.boarding_dispute_id && boarding.card}
 
           </>
         }
         extra={
           <>
+      {order.for_other && <TaxiGuestAccessCard orderId={order.id} />}
       {/* Поделиться поездкой с близким: живая карта у него в браузере, без приложения */}
       {unlocked && <ShareTripCard orderId={order.id} />}
 
       {/* Сервер хранит время начала и после посадки, когда ожидание уже закончено. */}
-      {s === "arriving" && <WaitCounter order={order} />}
+      {s === "arriving" && !boarding.blocked && <WaitCounter order={order} />}
 
       {/* Всё, что человек может сделать в пути: «уже выхожу», новый адрес, остановки,
           способ расчёта, помощь на трассе. Что именно показать — решает сам блок
           по статусу заказа. */}
-      <TaxiTripActions order={order} onChanged={onRefresh} />
+      <TaxiTripActions order={order} onChanged={onRefresh} boardingBlocked={boarding.blocked} />
 
-      {enRoute && (
+      {enRoute && !boarding.blocked && (
         <button
           type="button"
           className="btn-ghost"

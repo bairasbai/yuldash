@@ -19,23 +19,27 @@ export default function TaxiDriverOnboardNavigator({
   order,
   pos,
   busy,
+  finishBlocked,
   actionError,
   onBack,
   onChat,
   onSafety,
   onOpenExternalNavigator,
   onFinish,
+  boardingStatus,
   tripControls,
 }: {
   order: InstantOrder;
   pos: GeoPoint | null;
   busy: boolean;
+  finishBlocked?: boolean;
   actionError: string;
   onBack: () => void;
   onChat: () => void;
   onSafety: () => void;
   onOpenExternalNavigator: () => void;
   onFinish: () => void;
+  boardingStatus?: ReactNode;
   /** Смена адреса, способ расчёта, «Стоим» — первым в прокрутке, чтобы срочное не терялось. */
   tripControls?: ReactNode;
 }) {
@@ -51,6 +55,8 @@ export default function TaxiDriverOnboardNavigator({
   const name = order.passenger_name.trim() || appText("Пассажир", "Пассажир");
   const initial = order.passenger_name.trim().charAt(0).toUpperCase() || "?";
   const stops = (order.stops ?? []).filter((s) => !s.done);
+  const boardingConfirmed = !finishBlocked && !order.boarding_dispute_id;
+  const separateWaiting = boardingConfirmed && order.waiting_fee_kop > 0;
 
   return (
     <TaxiSheet
@@ -77,12 +83,12 @@ export default function TaxiDriverOnboardNavigator({
           </button>
         </>
       }
-      header={
+      header={boardingStatus ?? (
         <div className="tdn-head">
           <h1>{eta > 0 ? appText(`В пути · ${eta} мин`, `Юлда · ${eta} мин`) : appText("В пути", "Юлда")}</h1>
           <p>{arrival ? appText(`Приедем около ${arrival}`, `${arrival} тирәһендә барып етәбеҙ`) : appText("Следим за маршрутом", "Юлды күҙәтәбеҙ")}</p>
         </div>
-      }
+      )}
       body={
         <>
           {tripControls}
@@ -92,7 +98,7 @@ export default function TaxiDriverOnboardNavigator({
               <span className="tdn-who__avatar" aria-hidden>{initial}</span>
               <span className="tdn-who__text">
                 <strong>{name}</strong>
-                <small>{appText("Пассажир в машине", "Пассажир машинала")}</small>
+                {boardingConfirmed && <small>{appText("Пассажир в машине", "Пассажир машинала")}</small>}
               </span>
             </div>
             <div className="tdn-who__actions">
@@ -103,7 +109,7 @@ export default function TaxiDriverOnboardNavigator({
               {order.passenger_phone && (
                 <a className="tdn-act" href={`tel:${order.passenger_phone}`}>
                   <span className="tdn-act__circle"><IconPhone size={19} /></span>
-                  <small>{appText("Звонок", "Шылтыратыу")}</small>
+                  <small>{order.contact_is_customer ? appText("Заказчик", "Заказсы") : appText("Звонок", "Шылтыратыу")}</small>
                 </a>
               )}
               <button type="button" className="tdn-act" onClick={onSafety}>
@@ -122,9 +128,19 @@ export default function TaxiDriverOnboardNavigator({
           </div>
           {/* DriverNavigatorPayment */}
           <div className="tdn-pay">
-            <span>{appText("Пассажир платит", "Пассажир түләй")}</span>
+            <span>{!boardingConfirmed || separateWaiting
+              ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+              : order.for_other
+                ? appText("Заказчик платит", "Заказсы түләй")
+                : appText("Пассажир платит", "Пассажир түләй")}</span>
             <b>{kopExactLabel(passengerPayKop(order))}</b>
           </div>
+          {separateWaiting && (
+            <div className="tdn-pay">
+              <span>{appText("Ожидание", "Көтөү")}</span>
+              <b>{kopExactLabel(order.waiting_fee_kop)}</b>
+            </div>
+          )}
           <button type="button" className="tdn-navi" disabled={!toPt} onClick={onOpenExternalNavigator}>
             <YuRoute size={18} />
             {appText("Открыть голосовой навигатор", "Тауышлы навигаторҙы асыу")}
@@ -144,7 +160,7 @@ export default function TaxiDriverOnboardNavigator({
         </div>
       }
       footer={
-        <button type="button" className="btn-primary tdn__finish" onClick={onFinish} disabled={busy} aria-label={finishLabel}>
+        <button type="button" className="btn-primary tdn__finish" onClick={onFinish} disabled={busy || finishBlocked} aria-label={finishLabel}>
           {busy ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : finishLabel}
         </button>
       }

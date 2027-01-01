@@ -86,6 +86,20 @@ def _db_order(order_id: int) -> InstantOrder:
         return s.get(InstantOrder, order_id)
 
 
+def _confirm_arrival(client, driver, order_id):
+    order = _db_order(order_id)
+    response = client.post(f"/instant/orders/{order_id}/arrived", headers=driver["auth"], json={
+        "lat": order.from_lat,
+        "lng": order.from_lng,
+        "reassigns": order.reassigns,
+        "measured_at": utcnow().isoformat() + "Z",
+    })
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["waiting_started_at"] is not None
+    return payload
+
+
 def _seed_done_order(driver_id: int, passenger_id: int, done_days_ago: int) -> None:
     """Прошлый завершённый заказ водителя N дней назад."""
     _seed_done_trips(driver_id, passenger_id, 1, done_days_ago=done_days_ago)
@@ -400,7 +414,7 @@ def test_cancel_free_within_window(client, user_factory, fake_redis):
     d, pax, order = _offered_order(client, user_factory, "Cw1Drv", "Cw1Pax")
     oid = order["id"]
     client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
-    client.post(f"/instant/orders/{oid}/arrived", headers=d["auth"])
+    _confirm_arrival(client, d, oid)
     r = client.post(f"/instant/orders/{oid}/cancel", headers=pax["auth"], json={"reason": "передумал"})
     assert r.status_code == 200
     assert r.json()["cancel_fee_kop"] == 0 and r.json()["no_show"] is False
@@ -421,7 +435,7 @@ def test_cancel_paid_after_window_and_arrival(client, user_factory, fake_redis):
     d, pax, order = _offered_order(client, user_factory, "Cw3Drv", "Cw3Pax")
     oid = order["id"]
     client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
-    client.post(f"/instant/orders/{oid}/arrived", headers=d["auth"])
+    _confirm_arrival(client, d, oid)
     _shift(oid, accepted_at=utcnow() - timedelta(minutes=10))
     # Предупреждение ДО тапа: payload говорит, что отмена сейчас платная.
     view = client.get(f"/instant/orders/{oid}", headers=pax["auth"]).json()
@@ -444,8 +458,7 @@ def test_waiting_timer_starts_on_arrived(client, user_factory, fake_redis):
     oid = order["id"]
     client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
     assert _db_order(oid).waiting_started_at is None
-    body = client.post(f"/instant/orders/{oid}/arrived", headers=d["auth"]).json()
-    assert body["waiting_started_at"] is not None
+    body = _confirm_arrival(client, d, oid)
     assert body["wait_free_min"] == settings.wait_free_minutes
     assert body["wait_fee_rub_per_min"] == settings.wait_fee_rub_per_min
     assert body["no_show_at"] is not None      # тайминг кнопки «пассажир не вышел»
@@ -454,7 +467,9 @@ def test_waiting_timer_starts_on_arrived(client, user_factory, fake_redis):
 def test_waiting_within_free_no_fee(client, user_factory, fake_redis):
     d, pax, order = _offered_order(client, user_factory, "Wt0Drv", "Wt0Pax")
     oid = order["id"]
-    for path in ("accept", "arrived", "onboard", "done"):
+    client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
+    _confirm_arrival(client, d, oid)
+    for path in ("onboard", "done"):
         client.post(f"/instant/orders/{oid}/{path}", headers=d["auth"])
     o = _db_order(oid)
     assert o.waiting_fee_kop == 0
@@ -466,7 +481,7 @@ def test_waiting_over_free_charged_per_minute(client, user_factory, fake_redis):
     d, pax, order = _offered_order(client, user_factory, "Wt8Drv", "Wt8Pax")
     oid = order["id"]
     client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
-    client.post(f"/instant/orders/{oid}/arrived", headers=d["auth"])
+    _confirm_arrival(client, d, oid)
     _shift(oid, waiting_started_at=utcnow() - timedelta(minutes=8, seconds=30))
     client.post(f"/instant/orders/{oid}/onboard", headers=d["auth"])
     o = _db_order(oid)
@@ -484,7 +499,7 @@ def test_no_show_too_early_409(client, user_factory, fake_redis):
     d, pax, order = _offered_order(client, user_factory, "Ns1Drv", "Ns1Pax")
     oid = order["id"]
     client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
-    client.post(f"/instant/orders/{oid}/arrived", headers=d["auth"])
+    _confirm_arrival(client, d, oid)
     r = client.post(f"/instant/orders/{oid}/cancel", headers=d["auth"], json={"reason": "no_show"})
     assert r.status_code == 409
 
@@ -503,7 +518,7 @@ def test_no_show_after_timeout_ok(client, user_factory, fake_redis):
     d, pax, order = _offered_order(client, user_factory, "Ns3Drv", "Ns3Pax")
     oid = order["id"]
     client.post(f"/instant/orders/{oid}/accept", headers=d["auth"])
-    client.post(f"/instant/orders/{oid}/arrived", headers=d["auth"])
+    _confirm_arrival(client, d, oid)
     total = settings.wait_free_minutes + settings.no_show_extra_minutes
     _shift(oid, waiting_started_at=utcnow() - timedelta(minutes=total, seconds=5))
     r = client.post(f"/instant/orders/{oid}/cancel", headers=d["auth"], json={"reason": "no_show"})

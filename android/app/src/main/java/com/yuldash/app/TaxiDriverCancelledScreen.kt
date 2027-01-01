@@ -59,14 +59,6 @@ import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
 import kotlinx.coroutines.launch
-import java.time.Duration
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import kotlin.math.ceil
 
 /**
  * Закрытый без поездки заказ глазами таксиста — утверждённая связка C + A.
@@ -282,6 +274,7 @@ internal fun TaxiDriverCancelledScreen(
 private fun TaxiDriverCancelledHeader(order: InstantOrderDto, modifier: Modifier = Modifier) {
     val title = when {
         order.noShow -> appText("Пассажир не вышел", "Пассажир сыҡманы")
+        order.cancelBy == "passenger" && order.forOther -> appText("Заказчик отменил заказ", "Заказсы заказды кире алды")
         order.cancelBy == "passenger" -> appText("Пассажир отменил заказ", "Пассажир заказды кире алды")
         else -> appText("Заказ отменён", "Заказ кире алынды")
     }
@@ -342,8 +335,8 @@ private fun TaxiDriverCancelledRoute(order: InstantOrderDto, modifier: Modifier 
 
 @Composable
 private fun TaxiDriverCancelledFacts(order: InstantOrderDto, modifier: Modifier = Modifier) {
-    val arrival = taxiDriverCancelledTime(order.waitingStartedAt)
-    val waitMinutes = taxiDriverCancelledRequiredWaitMinutes(order)
+    val arrival = taxiDriverCancelledTime(order.arrivingAt) ?: taxiDriverCancelledTime(order.waitingStartedAt)
+    val waitMinutes = taxiDriverCancelledRequiredWaitMinutes(order.waitingStartedAt, order.noShowAt)
     val classInfo = InstantClasses.firstOrNull { it.category == order.category }
     val className = classInfo?.let { appText(it.titleRu, it.titleBa) } ?: appText("Эконом", "Эконом")
 
@@ -367,8 +360,9 @@ private fun TaxiDriverCancelledFacts(order: InstantOrderDto, modifier: Modifier 
                     waitMinutes?.let { appText("$it+ мин", "$it+ мин") }
                         ?: appText("Завершено", "Тамамланған")
                 } else {
-                    when (order.cancelBy) {
-                        "passenger" -> appText("Пассажир", "Пассажир")
+                    if (order.closedWithoutBoarding) appText("Поддержка", "Ярҙам хеҙмәте")
+                    else when (order.cancelBy) {
+                        "passenger" -> if (order.forOther) appText("Заказчик", "Заказсы") else appText("Пассажир", "Пассажир")
                         "driver" -> appText("Ты", "Һин")
                         else -> appText("Система", "Система")
                     }
@@ -445,6 +439,11 @@ private fun TaxiDriverCancelledMoney(order: InstantOrderDto, modifier: Modifier 
         appText("Без компенсации", "Компенсацияһыҙ")
     }
     val explanation = when {
+        order.closedWithoutBoarding -> taxiCancelReceipt(order)
+        hasFee && order.forOther -> appText(
+            "Заказчику выставлена эта сумма. Деньги не списываются автоматически.",
+            "Заказсыға был сумма ҡуйылды. Аҡса автоматик рәүештә алынмай.",
+        )
         hasFee -> appText(
             "Пассажиру выставлена эта сумма. Деньги не списываются автоматически.",
             "Пассажирға был сумма ҡуйылды. Аҡса автоматик рәүештә алынмай.",
@@ -456,6 +455,10 @@ private fun TaxiDriverCancelledMoney(order: InstantOrderDto, modifier: Modifier 
         order.cancelBy == "passenger" -> appText(
             "Отмена произошла до платного окна.",
             "Заказ түләүле ваҡыт башланғансы кире алынды.",
+        )
+        order.cancelBy == "driver" && order.forOther -> appText(
+            "Заказ отменён тобой. Плата заказчику не выставляется.",
+            "Заказды һин кире алдың. Заказсыға түләү ҡуйылмай.",
         )
         order.cancelBy == "driver" -> appText(
             "Заказ отменён тобой — плата пассажиру не выставляется.",
@@ -573,24 +576,4 @@ private fun TaxiDriverCancelledDialogChoice(
             }
         }
     }
-}
-
-private fun taxiDriverCancelledInstant(iso: String?): Instant? {
-    val value = iso?.trim().orEmpty()
-    if (value.isEmpty()) return null
-    return runCatching { Instant.parse(value) }.getOrNull()
-        ?: runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
-        ?: runCatching { LocalDateTime.parse(value.removeSuffix("Z")).toInstant(ZoneOffset.UTC) }.getOrNull()
-}
-
-private fun taxiDriverCancelledTime(iso: String?): String? = taxiDriverCancelledInstant(iso)
-    ?.atZone(ZoneId.systemDefault())
-    ?.format(DateTimeFormatter.ofPattern("HH:mm"))
-
-private fun taxiDriverCancelledRequiredWaitMinutes(order: InstantOrderDto): Int? {
-    val start = taxiDriverCancelledInstant(order.waitingStartedAt) ?: return null
-    val end = taxiDriverCancelledInstant(order.noShowAt) ?: return null
-    val seconds = Duration.between(start, end).seconds
-    if (seconds <= 0L) return null
-    return ceil(seconds / 60.0).toInt().coerceAtLeast(1)
 }

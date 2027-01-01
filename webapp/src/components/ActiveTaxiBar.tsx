@@ -6,6 +6,7 @@ import { useLang } from "../i18n/lang";
 import { getSessionGeneration } from "../api/client";
 import { getActiveOrderSnapshot, setActiveTaxiOrder, useActiveTaxiOrder } from "../navSignals";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
+import { pickupStatus } from "../utils/taxiArrival";
 import { IconCar, IconChevron } from "./Icons";
 
 const LIVE_STATUSES = new Set(["accepted", "arriving", "onboard"]);
@@ -57,13 +58,9 @@ export default function ActiveTaxiBar({ visible }: { visible: boolean }) {
 
   if (!visible || !enabled || !order) return null;
 
-  const phase =
-    order.status === "arriving"
-      ? appText("на месте", "урынында")
-      : order.status === "onboard"
-        ? appText("в пути", "юлда")
-        : appText("едет", "килә");
-  const eta = order.eta_min > 0 ? appText(`${order.eta_min} мин`, `${order.eta_min} мин`) : "";
+  const pickup = pickupStatus(order, appText);
+  const phase = pickup?.title ?? (order.status === "onboard" ? appText("в пути", "юлда") : appText("едет", "килә"));
+  const eta = !pickup && order.eta_min > 0 ? appText(`${order.eta_min} мин`, `${order.eta_min} мин`) : "";
 
   return (
     <button
@@ -76,6 +73,7 @@ export default function ActiveTaxiBar({ visible }: { visible: boolean }) {
       <span className="active-taxi-bar__main">
         <strong>{order.driver_name || appText("Водитель", "Йөрөтөүсе")}</strong>
         <small>{phase}{eta ? ` · ${eta}` : ""}</small>
+        {pickup?.note && <small>{pickup.note}</small>}
       </span>
       <span className="active-taxi-bar__open">
         {appText("Открыть", "Асырға")} <IconChevron size={18} />

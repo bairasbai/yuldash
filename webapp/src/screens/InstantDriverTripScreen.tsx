@@ -80,7 +80,10 @@ import { formatWhen, kopExactLabel, pluralRu } from "../utils/format";
 import DebtCard from "../components/DebtCard";
 import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
+import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
 import { serverMs } from "../utils/serverTime";
+import { arrivalFix, pickupPosition } from "../utils/taxiArrival";
 import { taxiRequest as assignmentRequest } from "../utils/taxiRequest";
 import { taxiMapPoint } from "../utils/taxiPoints";
 import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
@@ -307,6 +310,9 @@ export default function InstantDriverTripScreen() {
   const [tripNote, setTripNote] = useState("");
   /** Кнопка фазы уже отправлена — вторая отправка не нужна. */
   const [tripBusy, setTripBusy] = useState(false);
+  const [locating, setLocating] = useState(false);
+  const arrivalRequest = useRef<AbortController | null>(null);
+  const latestTrip = useRef<InstantOrder | null>(null);
   /** Позиция и в state: карта ожидания и навигатор перерисовываются по ней. */
   const [pos, setPos] = useState<GeoPoint | null>(null);
   /** Геолокацию не дали — «на линии» работать не будет. */
@@ -326,14 +332,31 @@ export default function InstantDriverTripScreen() {
   const unverifiedCancel = useRef<number | null>(null);
   useEffect(() => () => {
     cancelRequest.current?.abort();
+    arrivalRequest.current?.abort();
     unverifiedCancel.current = null;
   }, [active?.id]);
   const setCurrentActive = useCallback((order: InstantOrder | null, sequence?: number) => {
+    const previous = latestTrip.current;
+    if (previous && order?.id === previous.id &&
+        ((order.reassigns ?? 0) < (previous.reassigns ?? 0) || isOlderBoardingSnapshot(order, previous))) return;
+    if (previous && (previous.id !== order?.id || previous.status !== order.status ||
+        (previous.reassigns ?? 0) !== (order.reassigns ?? 0) ||
+        (previous.boarding_revision ?? 0) !== (order.boarding_revision ?? 0) ||
+        (!previous.waiting_started_at && order.waiting_started_at))) {
+      // Опрос уже подтвердил смену этапа или назначения. Старый замер больше не нужен.
+      arrivalRequest.current?.abort();
+      setTripNote("");
+    }
+    latestTrip.current = order;
     // Подтверждение действия закрывает все чтения, начатые до него.
     activeRead.current.applied = sequence ?? activeRead.current.issued;
     activeIdRef.current = order?.id ?? null;
     setActive(order);
   }, []);
+  const boarding = useTaxiBoardingDispute(active, generation, fresh => {
+    if (account && currentDriver() && activeIdRef.current === fresh.id &&
+        driverOrderState(fresh, fresh.id, account.userId) !== "unknown") setCurrentActive(fresh);
+  });
 
   // Восстановление принятой поездки не зависит от допуска к новым заказам.
   useEffect(() => {
@@ -599,6 +622,7 @@ export default function InstantDriverTripScreen() {
       fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
           if (!alive || getSessionGeneration() !== generation || !currentOrder() ||
+              (latestTrip.current && isOlderBoardingSnapshot(o, latestTrip.current)) ||
               driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
@@ -843,15 +867,72 @@ export default function InstantDriverTripScreen() {
       .catch(() => {});
   }
 
+  async function markArrival(order: InstantOrder, driverId: number) {
+    const explicit = order.status === "arriving";
+    const reassigns = order.reassigns ?? 0;
+    const boardingRevision = order.boarding_revision ?? 0;
+    if (arrivalRequest.current || (order.status !== "accepted" && !explicit) ||
+        driverOrderState(order, order.id, driverId) !== "active" ||
+        !Number.isSafeInteger(reassigns) || reassigns < 0 || Number.isFinite(serverMs(order.waiting_started_at))) return;
+    const controller = new AbortController();
+    arrivalRequest.current = controller;
+    const current = () => !controller.signal.aborted && currentDriver() &&
+      latestTrip.current?.id === order.id && latestTrip.current.status === order.status &&
+      (latestTrip.current.reassigns ?? 0) === reassigns &&
+      (latestTrip.current.boarding_revision ?? 0) === boardingRevision && !cancelRequest.current && boarding.canChange();
+    const matches = (fresh: InstantOrder) => driverOrderState(fresh, order.id, driverId) !== "unknown" &&
+      (fresh.reassigns ?? 0) === reassigns;
+    setTripNote("");
+    if (explicit) setLocating(true);
+    else setTripBusy(true);
+    let sending = false;
+    try {
+      const position = await pickupPosition(explicit, controller.signal);
+      if (!current()) return;
+      setTripBusy(true);
+      sending = true;
+      let fresh: InstantOrder;
+      let failure: unknown;
+      try {
+        fresh = await assignmentRequest(s => arrivedOrder(order.id, reassigns, arrivalFix(position), generation, s, boardingRevision), controller.signal);
+        if (!matches(fresh) || fresh.status !== "arriving") throw new Error("Invalid arrival");
+      } catch (e) {
+        if (!current()) return;
+        failure = e;
+        // Ответ мог потеряться после записи. Только чтение, без повтора команды или посадки.
+        fresh = await assignmentRequest(s => fetchInstantOrder(order.id, s, generation), controller.signal)
+          .catch(readError => { throw e instanceof ApiError && e.status === 409 ? e : readError; });
+        if (!matches(fresh) || fresh.status === "accepted" || fresh.status === "expired") throw e;
+      }
+      if (!current()) return;
+      setCurrentActive(fresh);
+      if (explicit && fresh.status === "arriving" && !Number.isFinite(serverMs(fresh.waiting_started_at))) {
+        setTripNote(failure instanceof ApiError && failure.message ? failure.message :
+          appText("Не получилось подтвердить местоположение", "Урыныңды раҫлап булманы"));
+      }
+    } catch (e) {
+      if (current()) setTripNote(e instanceof ApiError && e.message ? e.message :
+        appText("Не получилось обновить поездку. Проверь сеть и повтори.", "Сәфәрҙе яңыртып булманы. Селтәрҙе тикшереп ҡабатла."));
+    } finally {
+      arrivalRequest.current = null;
+      setLocating(false);
+      if (!explicit || sending) setTripBusy(false);
+    }
+  }
+
   async function advance(next: "arrived" | "onboard" | "done") {
-    if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id) return;
+    if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id || !boarding.canChange() ||
+        (active.boarding_revision ?? 0) !== (latestTrip.current?.boarding_revision ?? 0)) return;
     if (unverifiedCancel.current === active.id) return void cancelActive();
+    if (next === "arrived") return markArrival(active, account.userId);
+    arrivalRequest.current?.abort();
     setTripBusy(true);
     try {
-      const fn = next === "arrived" ? arrivedOrder : next === "onboard" ? onboardOrder : doneOrder;
-      const o = await fn(active.id);
+      const fn = next === "onboard" ? onboardOrder : doneOrder;
+      const o = await fn(active.id, active.boarding_revision ?? 0, generation);
       if (!currentDriver() || activeIdRef.current !== active.id) return;
       if (driverOrderState(o, active.id, account.userId) === "unknown") throw new Error("Invalid trip update");
+      if (latestTrip.current && isOlderBoardingSnapshot(o, latestTrip.current)) return;
       setCurrentActive(o);
       setTripNote("");
       // «Готово» — экран финала (доход, оценка пассажира); чек — кнопкой с него.
@@ -875,9 +956,13 @@ export default function InstantDriverTripScreen() {
   // Без причины — только сверка после потери ответа, в том числе из опроса.
   async function cancelActive(reason?: "driver_cancel" | "no_show") {
     if (!active || !account || !currentDriver() || activeIdRef.current !== active.id || cancelRequest.current ||
-        (reason && tripBusy) || driverOrderState(active, active.id, account.userId) !== "active") return;
+        (reason && (tripBusy || !boarding.canChange() ||
+          (active.boarding_revision ?? 0) !== (latestTrip.current?.boarding_revision ?? 0))) ||
+        driverOrderState(active, active.id, account.userId) !== "active") return;
     const id = active.id;
+    const boardingRevision = active.boarding_revision ?? 0;
     if (!reason && unverifiedCancel.current !== id) return;
+    arrivalRequest.current?.abort();
     const controller = new AbortController();
     cancelRequest.current = controller;
     activeRead.current.applied = activeRead.current.issued;
@@ -894,13 +979,14 @@ export default function InstantDriverTripScreen() {
       let failure = appText("Не получилось отменить. Проверь сеть и повтори.", "Кире алып булманы. Селтәрҙе тикшереп ҡабатла.");
       if (reason && unverifiedCancel.current !== id) {
         unverifiedCancel.current = id;
-        const result = await assignmentRequest(s => cancelInstantOrder(id, reason, generation, s), controller.signal)
+        const result = await assignmentRequest(s => cancelInstantOrder(id, reason, generation, s, boardingRevision), controller.signal)
           .catch(error => {
             if (error instanceof ApiError && error.message) failure = error.message;
             return null;
           });
         if (!current()) return;
-        if (result?.id === id && result.role === "driver" && result.status === "cancelled") {
+        if (result?.id === id && result.role === "driver" && result.status === "cancelled" &&
+            (latestTrip.current?.boarding_revision ?? 0) === boardingRevision) {
           if ("driver_released" in result) {
             if (result.driver_released === true && result.from_text === "" && result.to_text === "") {
               track("instant_order_cancel");
@@ -927,6 +1013,7 @@ export default function InstantDriverTripScreen() {
       });
       if (!current()) return;
       if (fresh === released) return close(null);
+      if (latestTrip.current && isOlderBoardingSnapshot(fresh, latestTrip.current)) return;
       const state = driverOrderState(fresh, id, account.userId);
       if (state === "released") return close(fresh.status === "expired" ? null : fresh);
       if (state === "active" && assigned === id) {
@@ -1044,6 +1131,9 @@ export default function InstantDriverTripScreen() {
         pos={pos}
         note={tripNote}
         busy={tripBusy}
+        boardingBlocked={boarding.blocked}
+        boardingCard={boarding.card}
+        locating={locating}
         onAdvance={advance}
         onCancel={() => void cancelActive("driver_cancel")}
         onNoShow={() => void cancelActive("no_show")}
@@ -1588,7 +1678,11 @@ function OfferOverlay({
     const sum = kopExactLabel(gross);
     notes.push(pickupUnpriced
       ? appText(`Без доплаты за подачу: ${sum} · комиссия ${fee}`, `Килеп алыу өҫтәмәһенән тыш: ${sum} · комиссия ${fee}`)
-      : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
+      : order.for_other && order.promo_discount_kop > 0
+        ? appText(`До скидки ${sum} · комиссия ${fee}`, `Ташламаға тиклем ${sum} · комиссия ${fee}`)
+      : order.for_other
+        ? appText(`Заказчик платит ${sum} · комиссия ${fee}`, `Заказсы ${sum} түләй · комиссия ${fee}`)
+        : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
   }
   if ((order.pickup_fee_kop ?? 0) > 0)
     notes.push(appText(`Подача: ${kopExactLabel(order.pickup_fee_kop ?? 0)} тебе сверху, без комиссии`, `Килеп алыу: ${kopExactLabel(order.pickup_fee_kop ?? 0)} һиңә өҫтәмә, комиссияһыҙ`));
@@ -1601,6 +1695,9 @@ function OfferOverlay({
     const pay = kopExactLabel(passengerPayKop(order));
     notes.push(pickupUnpriced
       ? appText(`Со скидкой без доплаты: ${pay}. Скидку оплачивает Юлдаш`, `Ташлама менән, өҫтәмәһеҙ: ${pay}. Ташламаны Юлдаш түләй`)
+      : order.for_other
+        ? appText(`Заказчик отдаст ${pay}: скидку оплачивает Юлдаш, твой доход не меняется`,
+          `Заказсы ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`)
       : appText(`Пассажир отдаст ${pay}: скидку оплачивает Юлдаш, твой доход не меняется`,
         `Пассажир ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`));
   }
@@ -1690,7 +1787,10 @@ function OfferOverlay({
               <b>{income}</b>
               {order.promo_discount_kop > 0 && (
                 <span>
-                  {appText(
+                  {order.for_other ? appText(
+                    `У заказчика промокод −${kopExactLabel(order.promo_discount_kop)}. Разницу платит Юлдаш.`,
+                    `Заказсыла промокод −${kopExactLabel(order.promo_discount_kop)}. Айырманы Юлдаш түләй.`
+                  ) : appText(
                     `Наличными от пассажира меньше: у него промокод −${kopExactLabel(order.promo_discount_kop)}, разницу платит Юлдаш`,
                     `Пассажирҙан наличный менән аҙыраҡ: унда промокод −${kopExactLabel(order.promo_discount_kop)}, айырманы Юлдаш түләй`
                   )}
@@ -1730,8 +1830,11 @@ function OfferOverlay({
 
           {/* Не взяли и не поняли почему — худшее, что может быть за рулём. Говорим прямо. */}
           {order.price_consent_waiting && <p className="toffer__note" role="status">
-            {appText("Ждём согласия пассажира с ценой. Когда кнопка станет доступна, нажми «Принять» ещё раз.",
-              "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Төймә асылғас, «Ҡабул итеү»гә тағы баҫ.")}
+            {order.for_other
+              ? appText("Ждём согласия заказчика с ценой. Потом нажми «Принять» ещё раз.",
+                "Заказсының хаҡҡа ризалығын көтәбеҙ. Аҙаҡ «Ҡабул итеү»гә тағы баҫ.")
+              : appText("Ждём согласия пассажира с ценой. Когда кнопка станет доступна, нажми «Принять» ещё раз.",
+                "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Төймә асылғас, «Ҡабул итеү»гә тағы баҫ.")}
           </p>}
           {note && !order.price_consent_waiting && (
             <p ref={noteRef} tabIndex={-1} className="toffer__note" role="status"
@@ -1774,6 +1877,9 @@ function DriverTrip({
   pos,
   note,
   busy,
+  boardingBlocked,
+  boardingCard,
+  locating,
   onAdvance,
   onCancel,
   onNoShow,
@@ -1789,6 +1895,9 @@ function DriverTrip({
   /** Действие не прошло — показываем прямо у кнопок, а не где-то в стороне. */
   note: string;
   busy: boolean;
+  boardingBlocked?: boolean;
+  boardingCard?: ReturnType<typeof useTaxiBoardingDispute>["card"];
+  locating: boolean;
   onAdvance: (n: "arrived" | "onboard" | "done") => void;
   onCancel: () => void;
   onNoShow: () => void;
@@ -1802,6 +1911,7 @@ function DriverTrip({
   const navigate = useNavigate();
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmNoShow, setConfirmNoShow] = useState(false);
+  const arrivalTap = useRef<{ id: number; reassigns: number; at: number } | null>(null);
   const s = order.status;
   const now = useNowMs(s === "arriving");
 
@@ -1824,13 +1934,21 @@ function DriverTrip({
         order={order}
         pos={pos}
         busy={busy}
+        finishBlocked={boardingBlocked}
         actionError={note}
         onBack={() => navigate("/driver")}
         onChat={onChat}
         onSafety={onSafety}
         onOpenExternalNavigator={() => openNavigator(order.to_lat, order.to_lng)}
         onFinish={() => onAdvance("done")}
-        tripControls={<TaxiDriverTripActions order={order} onChanged={onRefresh} />}
+        boardingStatus={order.boarding_dispute_id ? boardingCard : null}
+        tripControls={
+          <>
+            {!order.boarding_dispute_id && boardingCard}
+            {order.for_other && !boardingBlocked && <TaxiGuestAccessCard orderId={order.id} driver />}
+            <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} />
+          </>
+        }
       />
     );
   }
@@ -1844,9 +1962,10 @@ function DriverTrip({
         ? { label: appText("Пассажир сел", "Пассажир ултырҙы"), next: "onboard" as const }
         : { label: appText("Обновить", "Яңыртыу"), next: null };
   const payToDriver = kopExactLabel(passengerPayKop(order));
-  const waitKop = order.waiting_fee_kop;
+  const waiting = !boardingBlocked && s === "arriving" && Number.isFinite(serverMs(order.waiting_started_at));
+  const waitKop = !boardingBlocked && s === "arriving" ? order.waiting_fee_kop : 0;
   const noShowAt = serverMs(order.no_show_at);
-  const noShowReady = s === "arriving" && !Number.isNaN(noShowAt) && now >= noShowAt;
+  const noShowReady = waiting && !Number.isNaN(noShowAt) && now >= noShowAt;
   const hasBreakdown = (order.driver_gross_kop ?? 0) > 0;
 
   return (
@@ -1861,7 +1980,8 @@ function DriverTrip({
           <div className="ttrip__scroll">
             <TaxiTripProgress status={s} />
             {/* Смена адреса, способ расчёта, заезды — блок сам решает, что показать. */}
-            <TaxiDriverTripActions order={order} onChanged={onRefresh} />
+            {boardingCard}
+            <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} />
 
             {/* Пассажир + телефон (после accept) */}
             <div className="ttrip-who">
@@ -1872,15 +1992,16 @@ function DriverTrip({
                   {/* Заказ ДЛЯ ДРУГОГО: везём не заказчика — имя и телефон того, кого забираем. */}
                   {order.for_other && <em>{appText("заказ для другого", "икенсе кеше өсөн")}</em>}
                 </span>
+                {order.contact_is_customer && <small>{appText("Связь через заказчика", "Заказсы аша бәйләнеш")}</small>}
                 <small>
                   {order.from_text.trim() || appText("Точка А", "А нөктәһе")} → {order.to_text.trim() || appText("Точка Б", "Б нөктәһе")}
                 </small>
               </span>
-              <button type="button" className="ttrip-who__btn" onClick={onChat} aria-label={appText("Написать пассажиру", "Пассажирға яҙырға")}>
+              <button type="button" className="ttrip-who__btn" onClick={onChat} aria-label={order.for_other ? appText("Написать заказчику", "Заказсыға яҙырға") : appText("Написать пассажиру", "Пассажирға яҙырға")}>
                 <IconChat size={20} />
               </button>
               {order.passenger_phone && (
-                <a className="ttrip-who__btn ttrip-who__btn--call" href={`tel:${order.passenger_phone}`} aria-label={appText("Позвонить пассажиру", "Пассажирға шылтыратыу")}>
+                <a className="ttrip-who__btn ttrip-who__btn--call" href={`tel:${order.passenger_phone}`} aria-label={order.contact_is_customer ? appText("Позвонить заказчику", "Заказсыға шылтыратыу") : appText("Позвонить пассажиру", "Пассажирға шылтыратыу")}>
                   <IconPhone size={20} />
                 </a>
               )}
@@ -1899,8 +2020,8 @@ function DriverTrip({
 
             <p className="ttrip__pay">
               {appText(
-                `Пассажир платит: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} ожидание` : ""} · наличными/переводом`,
-                `Пассажир түләй: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} көтөү` : ""} · аҡсалата/күсереп`
+                `${order.for_other ? "Заказчик платит" : "Пассажир платит"}: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} ожидание` : ""} · наличными/переводом`,
+                `${order.for_other ? "Заказсы түләй" : "Пассажир түләй"}: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} көтөү` : ""} · аҡсалата/күсереп`
               )}
             </p>
             {/* TaxiPromoPayRow (forDriver) */}
@@ -1908,7 +2029,11 @@ function DriverTrip({
               <div className="ttrip-promo">
                 <span className="ttrip-promo__row">
                   <IconGift size={18} />
-                  <strong>{appText(`Пассажир отдаёт на руки ${payToDriver}`, `Пассажир ҡулға ${payToDriver} бирә`)}</strong>
+                  <strong>{waitKop > 0
+                    ? appText(`За поездку без ожидания: ${payToDriver}`, `Сәфәр өсөн (көтөүһеҙ): ${payToDriver}`)
+                    : order.for_other
+                      ? appText(`К оплате водителю ${payToDriver}`, `Йөрөтөүсегә түләргә ${payToDriver}`)
+                      : appText(`Пассажир отдаёт на руки ${payToDriver}`, `Пассажир ҡулға ${payToDriver} бирә`)}</strong>
                   <s>{kopExactLabel(Math.max(0, order.price_final ?? order.price_estimate) * 100)}</s>
                 </span>
                 <small>
@@ -1921,10 +2046,11 @@ function DriverTrip({
             )}
             {hasBreakdown ? (
               <p className="ttrip__net">
-                {appText(
+                {waiting ? appText(
                   `Ориентир чистыми: ${kopExactLabel(order.driver_net_kop ?? 0)} до платного ожидания`,
                   `Таҙа килем самаһы: ${kopExactLabel(order.driver_net_kop ?? 0)} түләүле көтөүгә тиклем`
-                )}
+                ) : appText(`Ориентир чистыми: ${kopExactLabel(order.driver_net_kop ?? 0)}`,
+                  `Таҙа килем самаһы: ${kopExactLabel(order.driver_net_kop ?? 0)}`)}
               </p>
             ) : (
               /* Старый сервер без разбивки: честно говорим хотя бы ставку комиссии. */
@@ -1937,8 +2063,16 @@ function DriverTrip({
               {appText("Навигатор · к пассажиру", "Навигатор · пассажирға")}
             </button>
 
-            {/* «Я на месте» → таймер ожидания: бесплатное окно и платные минуты, как у пассажира. */}
-            {s === "arriving" && <WaitingRow order={order} now={now} />}
+            {waiting && <WaitingRow order={order} now={now} />}
+            {s === "arriving" && !waiting && !boardingBlocked && (
+              <div className="ttrip-wait">
+                <span>{appText("Проверь местоположение, чтобы начать ожидание.", "Көтөү башланһын өсөн, урыныңды тикшер.")}</span>
+                <button type="button" className="ttrip-navi" disabled={busy || locating || boardingBlocked} aria-busy={locating}
+                  onClick={() => onAdvance("arrived")}>
+                  {appText("Проверить местоположение", "Урынды тикшерергә")}
+                </button>
+              </div>
+            )}
 
             {/* «Пассажир не вышел» — по честному таймингу сервера (5 бесплатных минут + 3 сверх). */}
             {noShowReady && (
@@ -1958,7 +2092,7 @@ function DriverTrip({
               <IconWarn size={18} /> {appText("SOS", "SOS")}
             </button>
 
-            <button type="button" className="ttrip-cancel" onClick={() => !busy && setConfirmCancel(true)} disabled={busy}>
+            <button type="button" className="ttrip-cancel" onClick={() => !busy && setConfirmCancel(true)} disabled={busy || boardingBlocked}>
               {appText("Отменить заказ", "Заказды кире алыу")}
             </button>
           </div>
@@ -1968,8 +2102,21 @@ function DriverTrip({
             <button
               type="button"
               className="btn-primary ttrip__primary"
-              onClick={() => primary.next && !busy && onAdvance(primary.next)}
-              disabled={busy || !primary.next}
+              onKeyDown={event => {
+                if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+              }}
+              onClick={event => {
+                if (!primary.next || busy || boardingBlocked) return;
+                const reassigns = order.reassigns ?? 0;
+                const first = arrivalTap.current;
+                // После быстрого ответа та же кнопка уже означает посадку. Двойной тап
+                // может прийти как два одиночных клика, поэтому отсчитываем от первого.
+                if (primary.next === "onboard" && first?.id === order.id && first.reassigns === reassigns &&
+                    (event.detail > 1 || event.timeStamp - first.at < 500)) return;
+                if (primary.next === "arrived") arrivalTap.current = { id: order.id, reassigns, at: event.timeStamp };
+                onAdvance(primary.next);
+              }}
+              disabled={busy || boardingBlocked || !primary.next}
             >
               {busy ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : primary.label}
             </button>
@@ -1977,10 +2124,13 @@ function DriverTrip({
         </div>
       </div>
 
-      {confirmCancel && (
+      {confirmCancel && !boardingBlocked && (
         <AlertDialog
           title={appText("Отменить поездку?", "Сәфәрҙе кире алаһыңмы?")}
-          text={appText(
+          text={order.for_other ? appText(
+            "Заказ закроется у тебя. Заказчик увидит отмену или продолжение поиска. Если отменять принятые заказы часто, новые предложения могут на время приостановиться.",
+            "Заказ һиндә ябыла. Заказсы заказдың кире алыныуын йәки машина эҙләүҙең дауам итеүен күрер. Ҡабул ителгән заказҙарҙы йыш кире алһаң, яңы тәҡдимдәр бер аҙға килмәй торорға мөмкин."
+          ) : appText(
             "Заказ закроется у тебя. Пассажир увидит отмену или продолжение поиска. Если отменять принятые заказы часто, новые предложения могут на время приостановиться.",
             "Заказ һиндә ябыла. Пассажир заказдың кире алыныуын йәки машина эҙләүҙең дауам итеүен күрер. Ҡабул ителгән заказҙарҙы йыш кире алһаң, яңы тәҡдимдәр бер аҙға килмәй торорға мөмкин."
           )}
@@ -1997,10 +2147,13 @@ function DriverTrip({
           dismiss={{ label: appText("Продолжить поездку", "Сәфәрҙе дауам итеү"), onClick: () => setConfirmCancel(false), disabled: busy }}
         />
       )}
-      {confirmNoShow && (
+      {confirmNoShow && noShowReady && (
         <AlertDialog
           title={appText("Пассажир не вышел?", "Пассажир сыҡманымы?")}
-          text={appText(
+          text={order.for_other ? appText(
+            "Заказ закроется. Заказчику зафиксируется плата за подачу. Уточни, успевает ли пассажир.",
+            "Заказ ябыла. Заказсыға килеү хаҡы яҙыла. Пассажир өлгөрәме — шуны асыҡла.",
+          ) : appText(
             "Заказ закроется, пассажиру зафиксируется плата за подачу. Позвони ему перед этим — вдруг уже бежит.",
             "Заказ ябыла, пассажирға килеү хаҡы яҙыла. Тәүҙә шылтыратып ҡара — бәлки, йүгереп килә лә."
           )}

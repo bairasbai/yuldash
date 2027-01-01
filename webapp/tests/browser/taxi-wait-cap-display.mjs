@@ -14,6 +14,12 @@ const words = {
   ru: { expand: "Развернуть панель", free: /^Бесплатное ожидание/, fee: "Платное ожидание · +7 ₽/мин", neutral: "Ожидание" },
   ba: { expand: "Панелде йәйеү", free: /^Бушлай көтөү/, fee: "Түләүле көтөү · +7 ₽/мин", neutral: "Көтөү" },
 };
+const arrivalWords = {
+  ru: { arrive: "Я на месте", board: "Пассажир сел", verify: "Проверить местоположение", absent: "Пассажир не вышел",
+    reported: "Водитель отметил прибытие", note: "Ожидание пока бесплатно", confirmed: "Машина на месте" },
+  ba: { arrive: "Мин урында", board: "Пассажир ултырҙы", verify: "Урынды тикшерергә", absent: "Пассажир сыҡманы",
+    reported: "Йөрөтөүсе килеп етеүен билдәләне", note: "Көтөү әлегә бушлай", confirmed: "Машина урынында" },
+};
 const active = {
   id: 42, driver_id: 19, status: "arriving", category: "standard", from_text: "Точка теста А", to_text: "Точка теста Б",
   price_estimate: 300, passenger_price_kop: 30000, eta_min: 20, distance_km: 7,
@@ -44,7 +50,9 @@ async function run(browser, role, lang, theme) {
   });
   const page = await context.newPage();
   const token = "e30." + Buffer.from(JSON.stringify({ sub: "19" })).toString("base64url") + ".fixture";
-  let order = { ...active, role };
+  let order = { ...active, role, reassigns: 2, status: driver ? "accepted" : "arriving",
+    waiting_started_at: null, no_show_at: "2026-12-12T23:59:00" };
+  const arrivals = [];
   const writes = [];
   try {
     await context.addInitScript(({ lang, theme, token, driver }) => {
@@ -57,7 +65,7 @@ async function run(browser, role, lang, theme) {
       if (driver) localStorage.setItem("yuldash.taxi.activeOrder", "42");
     }, { lang, theme, token, driver });
     await context.routeWebSocket("**/*", socket => socket.close());
-    await context.route("**/*", route => {
+    await context.route("**/*", async route => {
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin !== origin) return route.abort();
@@ -72,6 +80,14 @@ async function run(browser, role, lang, theme) {
       if (method === "GET" && path === "/instant/orders/42") return route.fulfill({ json: order });
       if (method === "GET" && Object.hasOwn(driverReads, path)) return route.fulfill({ json: driverReads[path] });
       if (method === "POST" && path === "/instant/presence") return route.fulfill({ json: { ok: true } });
+      if (driver && method === "POST" && path === "/instant/orders/42/arrived") {
+        const body = request.postDataJSON();
+        arrivals.push(body);
+        order = { ...order, status: "arriving", arriving_at: "2026-12-13T00:02:48" };
+        if (!body.measured_at) return route.fulfill({ json: order });
+        order = { ...order, waiting_started_at: new Date(await page.evaluate(() => Date.now())).toISOString(), no_show_at: null };
+        return route.abort(); // Запись состоялась. До клиента дошло только следующее чтение.
+      }
       if (method !== "GET") { writes.push(path); return route.abort(); }
       return route.fulfill({ json: [] });
     });
@@ -81,11 +97,46 @@ async function run(browser, role, lang, theme) {
     await page.locator("html").evaluate(node => { node.style.fontSize = "130%"; });
     assert.equal(await page.locator("html").getAttribute("data-theme"), theme);
     const label = words[lang];
-    if (!driver) await page.getByRole("button", { name: label.expand, exact: true }).press("Enter");
     const wait = page.locator(driver ? ".ttrip-wait__row strong" : ".wait-counter__row b");
+    const phase = arrivalWords[lang];
+    const button = name => page.getByRole("button", { name, exact: true });
+    if (driver) {
+      if (theme === "light") await button(phase.arrive).dblclick();
+      else await button(phase.arrive).press("Enter");
+      await button(phase.verify).waitFor();
+      assert.deepEqual(arrivals, [{ reassigns: 2 }]);
+      assert.deepEqual(writes, [], "Повторное нажатие не должно отправлять посадку");
+      assert.equal(await button(phase.absent).count(), 0);
+      assert.equal(await button(phase.board).isEnabled(), true);
+    } else {
+      assert.equal(await page.locator(".taxi-trip-head__title").innerText(), phase.reported);
+      assert.equal(await page.locator(".taxi-trip-head__sub").innerText(), phase.note);
+      await button(label.expand).press("Enter");
+    }
+    assert.equal(await wait.count(), 0);
+    if (driver) {
+      const measured = await page.evaluate(() => {
+        const timestamp = Date.now() - 8000;
+        Object.defineProperty(navigator, "geolocation", { configurable: true, value: {
+          getCurrentPosition: ok => ok({ timestamp, coords: { latitude: 54, longitude: 55 } }),
+        } });
+        return new Date(timestamp).toISOString();
+      });
+      await button(phase.verify).press("Enter");
+      await wait.waitFor();
+      assert.deepEqual(arrivals, [{ reassigns: 2 }, { reassigns: 2, lat: 54, lng: 55, measured_at: measured }]);
+      assert.equal(await page.locator(".ttrip__err").count(), 0);
+      assert.equal(await button(phase.verify).count(), 0);
+      assert.equal(await button(phase.board).isEnabled(), true);
+    } else {
+      order = { ...order, waiting_started_at: new Date(await page.evaluate(() => Date.now())).toISOString() };
+      await page.clock.fastForward(4000);
+      await wait.waitFor();
+      assert.equal(await page.locator(".taxi-trip-head__title").innerText(), phase.confirmed);
+    }
     assert.match(await wait.innerText(), label.free);
 
-    await page.clock.fastForward(2593000); // Just past 46:00; old local arithmetic shows 301 ₽.
+    await page.clock.fastForward(2761000); // Just past 46:00; old local arithmetic shows 301 ₽.
     assert.equal(await wait.innerText(), label.fee);
     await page.clock.fastForward(60000);
     assert.equal(await wait.innerText(), label.fee);

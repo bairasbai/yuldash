@@ -183,7 +183,7 @@ class AuditDelta08ScheduledPayloadTest {
             .performScrollTo().performClick()
         composeRule.onNodeWithText("Кого везём (имя)")
             .performScrollTo().performTextInput("Айгуль")
-        composeRule.onNodeWithText("Его телефон")
+        composeRule.onNodeWithText("Телефон пассажира (необязательно)")
             .performScrollTo().performTextInput("+79991234567")
 
         val roundTripSwitch = composeRule.onAllNodes(isToggleable())[0]
@@ -236,6 +236,7 @@ class AuditDelta08ScheduledPayloadTest {
         }
         expect("comment", "Синие ворота за магазином")
         expect("entrance", "Подъезд 3, этаж 2")
+        expect("for_other", true)
         expect("for_name", "Айгуль")
         expect("for_phone", "+79991234567")
         expect("max_price_kop", 90000)

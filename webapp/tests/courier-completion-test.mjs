@@ -535,6 +535,11 @@ for (const [lang, tripLabel, deliveryLabel, unknown, delivered, returning, retur
   }
   await test(lang + ' taxi progress names the current step and shows a neutral unknown status', () => {
     const ride = mount(TaxiTripProgress, { status: 'onboard' });
+    const arrival = progress(ride, 'arriving');
+    const step = lang === 'ru' ? 'Прибытие' : 'Килеү';
+    assert.equal(arrival.props['aria-valuenow'], 1);
+    assert.equal(arrival.props['aria-valuetext'], step);
+    assert.ok(text(arrival).includes(step));
     assert.equal(progress(ride, 'onboard').props['aria-label'], tripLabel);
     assert.equal(progress(ride, 'onboard').props['aria-valuenow'], 2);
     assert.equal(progress(ride, 'unexpected'), undefined);

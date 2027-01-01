@@ -12,6 +12,7 @@ import com.yuldash.app.data.ApiClient
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
 import org.junit.*
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -38,7 +39,7 @@ class TaxiExpiredOrderCopyTest {
     @Volatile private var waitStatus = 200
     @Volatile private var orderReadStatus = 200
     @Volatile private var cancelReply: (() -> MockResponse)? = null
-    private val cancellations = CopyOnWriteArrayList<String>()
+    private val cancellations = CopyOnWriteArrayList<RecordedRequest>()
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -56,7 +57,7 @@ class TaxiExpiredOrderCopyTest {
                         "/instant/orders/76" -> order.let { reads.add(it); json(it, orderReadStatus) }
                         "/instant/orders/76/wait" -> json(waitResponse, waitStatus)
                         "/instant/orders/76/cancel" -> {
-                            cancellations.add(request.body.readUtf8())
+                            cancellations.add(request)
                             cancelReply?.invoke() ?: json("{}", 503)
                         }
                         "/places/saved" -> json("""{"items":[{"id":10,"kind":"home","label":"Дом","address":"Тестовая улица","lat":54.751,"lng":56.001}]}""")
@@ -101,22 +102,25 @@ class TaxiExpiredOrderCopyTest {
     @Test fun acknowledgementExpiresWithoutFreshOrder() =
         serverEndsWait(AppLanguage.Ru, waitReply = WaitReply.CURRENT, expireLocally = true)
 
-    private fun queued() = """{"id":76,"role":"passenger","passenger_id":9,"status":"expired","wait_until":"${Instant.now().plusSeconds(600)}"}"""
+    private fun queued(boardingRevision: Int = 0) =
+        """{"id":76,"role":"passenger","passenger_id":9,"status":"expired","boarding_revision":$boardingRevision,"wait_until":"${Instant.now().plusSeconds(600)}"}"""
     private val stopped = """{"id":76,"role":"passenger","passenger_id":9,"status":"cancelled","cancel_by":"passenger","cancel_fee_kop":0,"no_show":false,"wait_until":null}"""
 
     private fun visible(text: String) {
         waitUntil { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private fun openQueue() {
-        order = queued()
+    private fun openQueue(boardingRevision: Int = 0) {
+        order = queued(boardingRevision)
         mount(AppLanguage.Ru)
         visible("Заказать заново")
     }
 
-    private fun checkOneCancellation() {
+    private fun checkOneCancellation(boardingRevision: Int? = null) {
         assertTrue(writes.toList() == listOf("/instant/orders/76/cancel"))
-        val body = JSONObject(cancellations.single())
+        val request = cancellations.single()
+        assertEquals(boardingRevision?.toString(), request.requestUrl?.queryParameter("boarding_revision"))
+        val body = JSONObject(request.body.clone().readUtf8())
         assertTrue(body.getString("reason") == "changed_mind")
         assertTrue(body.getInt("max_cancel_fee_kop") == 0)
     }
@@ -129,7 +133,7 @@ class TaxiExpiredOrderCopyTest {
             order = stopped
             json(stopped)
         }
-        openQueue()
+        openQueue(boardingRevision = 2)
         try {
             compose.onNodeWithText("Заказать заново").performScrollTo().performClick()
             waitUntil { cancellations.isNotEmpty() || compose.onAllNodesWithText("Заказать заново").fetchSemanticsNodes().isEmpty() }
@@ -140,7 +144,7 @@ class TaxiExpiredOrderCopyTest {
             gate.countDown()
         }
         visible("Дом")
-        checkOneCancellation()
+        checkOneCancellation(boardingRevision = 2)
     }
 
     @Test fun queueStopLostResponseOnlyReadsUntilConfirmed() {
@@ -148,7 +152,7 @@ class TaxiExpiredOrderCopyTest {
             orderReadStatus = 503
             MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
         }
-        openQueue()
+        openQueue(boardingRevision = 2)
         compose.onNodeWithText("Не ждать машину").performScrollTo().performClick()
         visible("Проверить заказ")
         compose.onNodeWithText("Заказать заново").assertIsNotEnabled()
@@ -157,7 +161,7 @@ class TaxiExpiredOrderCopyTest {
         orderReadStatus = 200
         compose.onNodeWithText("Проверить заказ").performScrollTo().performClick()
         visible("Заказ отменён")
-        checkOneCancellation()
+        checkOneCancellation(boardingRevision = 2)
     }
 
     @Test fun queueReorderRejectsForeignAndPartialConfirmations() {
@@ -247,6 +251,7 @@ class TaxiExpiredOrderCopyTest {
 
     @Test fun queueDeadlineOnAnAssignedRideDoesNotHideOwnFinalResult() {
         order = JSONObject(queued()).put("status", "arriving").put("driver_id", 10)
+            .put("waiting_started_at", "2026-12-13T00:00:00Z")
             .put("driver_name", "Тестовый водитель").toString()
         mount(AppLanguage.Ru)
         visible("Машина на месте")

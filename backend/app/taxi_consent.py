@@ -5,7 +5,7 @@ from uuid import uuid4
 from sqlalchemy import update
 from sqlmodel import Session
 
-from . import promo_ride
+from . import promo_ride, taxi_preorder
 from .errors import herr
 from .models import InstantOrder, InstantOrderStatus as S
 from .timeutil import utcnow
@@ -47,6 +47,8 @@ def current(order: InstantOrder) -> dict | None:
     item = json.loads(order.fare_consent)
     if not item or item.get("discount_released") or item["previous_kop"] != promo_ride.payable_kop(order):
         return None
+    if not taxi_preorder.time_left(order, utcnow()):
+        return None
     if item["reason"] == "scheduled":
         return item if order.status == S.scheduled else None
     if (order.status == S.offered and order.pickup_pending and item["offer"] == _offer(order)
@@ -69,10 +71,12 @@ def payload(order, role):
 def _write(session, order, item, recipient):
     from .services import stage_notification, send_recorded_notification, _notify_storm
 
+    now = utcnow()
     claim = update(InstantOrder).where(
         InstantOrder.id == order.id, InstantOrder.status == order.status,
         InstantOrder.fare_consent == order.fare_consent,
         InstantOrder.price_estimate == order.price_estimate,
+        taxi_preorder.before_deadline(now),
     )
     if order.status == S.offered:
         claim = claim.where(InstantOrder.current_offer_driver_id == order.current_offer_driver_id,
@@ -81,6 +85,13 @@ def _write(session, order, item, recipient):
                             InstantOrder.offer_expires_at > utcnow())
     if session.execute(claim.values(fare_consent=json.dumps(item))).rowcount != 1:
         session.rollback()
+        order = taxi_preorder.expire_if_due(session, order)
+        if taxi_preorder.is_closed(order):
+            raise taxi_preorder.closed_error()
+        raise changed()
+    if (late := taxi_preorder.rollback_expired_write(session, order)) is not None:
+        if taxi_preorder.is_closed(late):
+            raise taxi_preorder.closed_error()
         raise changed()
     if item.get("approved"):
         title = ("Цена подтверждена", "Хаҡ раҫланды")
@@ -117,6 +128,9 @@ def requires_approval(session, order, total, reason, approved_limit=None):
 def approve(session, order, proposal_id, limit):
     from .instant_service import activate_scheduled
 
+    order = taxi_preorder.expire_if_due(session, order)
+    if taxi_preorder.is_closed(order):
+        return order
     item = current(order)
     if not item or item["id"] != proposal_id or item["total_kop"] != limit:
         raise changed()

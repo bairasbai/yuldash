@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from sqlmodel import Session, select
 
-from app import instant_service as isv, pricing, taxi_worker
+from app import instant_service as isv, pricing, taxi_consent, taxi_worker
 from app.config import settings
 from app.db import engine
 from app.models import InstantOrder, InstantOrderStatus as S, TaxiOrderAttempt, UserRole
@@ -117,12 +117,13 @@ def test_scheduled_price_change_preserves_lower_price_and_legacy_behavior(
         assert activated["price_estimate"] > scheduled["price_estimate"]
 
 
+@pytest.mark.parametrize("for_other", [False, True], ids=["direct", "guest"])
 def test_scheduled_increase_stays_scheduled_until_current_price_is_confirmed(
-    client, user_factory, scheduled_market,
+    client, user_factory, scheduled_market, for_other,
 ):
     passenger = user_factory("ScheduledOwner")
     stranger = user_factory("ScheduledStranger")
-    body = _order_body(scheduled_at=(utcnow() + timedelta(hours=1)).isoformat())
+    body = _order_body(scheduled_at=(utcnow() + timedelta(hours=1)).isoformat(), for_other=for_other)
     estimate = client.post("/instant/estimate", headers=passenger["auth"], json=body)
     assert estimate.status_code == 200, estimate.text
     ceiling = estimate.json()["price"] * 100
@@ -132,6 +133,12 @@ def test_scheduled_increase_stays_scheduled_until_current_price_is_confirmed(
     retry = client.post(SCHEDULE, headers=passenger["auth"], json={**body, "max_price_kop": ceiling})
     assert retry.status_code == 200 and retry.json()["id"] == order["id"]
     path = f"/instant/orders/{order['id']}"
+    guest_key = None
+    if for_other:
+        access = client.post(path + "/guest-access", headers=passenger["auth"],
+                             json={"revision": 0, "key": "b" * 64})
+        assert access.status_code == 200, access.text
+        guest_key = access.json()["url"].split("#")[1]
     scheduled_market["demand"] = 1.3
     client.post(f"/instant/scheduled/{order['id']}/activate", headers=passenger["auth"])
     held = _passenger_order(client, passenger, path)
@@ -141,6 +148,10 @@ def test_scheduled_increase_stays_scheduled_until_current_price_is_confirmed(
     proposal = held["price_consent"]
     assert proposal["id"] and proposal["reason"] == "scheduled"
     assert proposal["previous_kop"] == ceiling < proposal["total_kop"]
+    if guest_key:
+        guest = client.post("/instant/guest/view", json={"key": guest_key}).json()
+        assert guest["status"] == "scheduled" and guest["price_consent_waiting"] is True
+        assert "price_consent" not in guest and not guest["from_text"]
     assert _consent(client, stranger, path, proposal).status_code in (403, 404)
     assert _consent(client, passenger, path, proposal, max_price_kop=proposal["total_kop"] + 1).status_code == 409
     scheduled_market["routes"][(ORIG, (body["to_lat"], body["to_lng"]))] = (65.0, 52.0)
@@ -156,6 +167,52 @@ def test_scheduled_increase_stays_scheduled_until_current_price_is_confirmed(
     assert activated["status"] != "scheduled" and activated.get("price_consent") is None
     assert activated["price_estimate"] * 100 == fresh["total_kop"]
     assert scheduled_market["matches"] == [order["id"]]
+    if guest_key:
+        guest = client.post("/instant/guest/view", json={"key": guest_key}).json()
+        assert guest["price_consent_waiting"] is False
+
+
+def test_scheduled_start_waits_for_the_proposal_written_by_another_request(
+    client, user_factory, scheduled_market, monkeypatch,
+):
+    passenger = user_factory("ScheduledConcurrentReprice")
+    body = _order_body(scheduled_at=(utcnow() + timedelta(hours=1)).isoformat())
+    estimate = client.post("/instant/estimate", headers=passenger["auth"], json=body)
+    assert estimate.status_code == 200, estimate.text
+    ceiling = estimate.json()["price"] * 100
+    booked = client.post(SCHEDULE, headers=passenger["auth"], json={**body, "max_price_kop": ceiling})
+    assert booked.status_code == 200, booked.text
+    order_id = booked.json()["id"]
+    with Session(engine) as session:
+        session.get(InstantOrder, order_id).scheduled_at = utcnow() - timedelta(seconds=5)
+        session.commit()
+
+    start = isv.start_matching
+    proposals = []
+
+    def start_after_reprice(session, order, *args, **kwargs):
+        if order.id == order_id and not proposals:
+            # Первый запрос уже сохранил расчёт, но ещё не перевёл предзаказ в поиск.
+            scheduled_market["demand"] = 1.3
+            with Session(engine) as competing:
+                latest = isv.activate_scheduled(competing, competing.get(InstantOrder, order_id))
+                proposal = taxi_consent.current(latest)
+                assert latest.status == S.scheduled
+                assert proposal and proposal["total_kop"] > ceiling
+                proposals.append(proposal)
+        return start(session, order, *args, **kwargs)
+
+    monkeypatch.setattr(isv, "start_matching", start_after_reprice)
+    response = client.post(f"/instant/scheduled/{order_id}/activate", headers=passenger["auth"])
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "scheduled"
+    assert response.json()["price_consent"]["id"] == proposals[0]["id"]
+    assert scheduled_market["matches"] == []
+
+    approved = _consent(client, passenger, f"/instant/orders/{order_id}", proposals[0])
+    assert approved.status_code == 200, approved.text
+    assert approved.json().get("price_consent") is None
+    assert scheduled_market["matches"] == [order_id]
 
 
 @pytest.mark.parametrize("replace_driver", [False, True], ids=["same-offer", "new-offer"])

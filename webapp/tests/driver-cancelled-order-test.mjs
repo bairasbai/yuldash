@@ -114,6 +114,26 @@ check(
 );
 
 for (const [lang, finishName] of [["ru", "Завершить поездку"], ["ba", "Сәфәрҙе тамамлау"]]) {
+  const Cancelled = await bundleComponent("src/screens/TaxiDriverCancelledScreen.tsx", {
+    mocks: {
+      "../i18n/lang": langMock(lang),
+      "../utils/serverTime": "export const serverDate = iso => iso ? new Date(iso) : null, serverMs = iso => Date.parse(iso);",
+      "../utils/format": "export const hhmm = date => date.toISOString().slice(11,16), kopExactLabel = () => '';",
+    },
+  });
+  for (const [extra, expected] of [
+    [{ arriving_at: "2026-12-30T10:00:00Z" }, "10:00"],
+    [{}, "10:05"],
+  ]) {
+    const view = mount(Cancelled, { order: { id: 17, no_show: true, waiting_started_at: "2026-12-30T10:05:00Z",
+      no_show_at: "2026-12-30T10:13:00Z", ...extra } });
+    try {
+      const facts = all(view.render()).filter(node => node.type?.name === "Fact");
+      check(facts[0]?.props.label === (lang === "ru" ? "Прибыл" : "Килде") &&
+        facts[0]?.props.value === expected && facts[1]?.props.value === "8+ мин",
+        lang + ": отметка прибытия " + expected + ", время ожидания считается от подтверждения");
+    } finally { view.unmount(); }
+  }
   const Navigator = await bundleComponent("src/screens/TaxiDriverNavigationScreen.tsx", {
     mocks: {
       "../i18n/lang": langMock(lang),
@@ -140,6 +160,16 @@ for (const [lang, finishName] of [["ru", "Завершить поездку"], [
     check(submitted === 1 && !all(idle.body).some(node => node.props?.role === "alert"),
       "штатное нажатие вызывает переданный обработчик один раз без предупреждения: " + lang);
 
+    const phone = "+70000000000";
+    for (const [viaCustomer, expected] of [
+      [true, lang === "ru" ? "Заказчик" : "Заказсы"],
+      [false, lang === "ru" ? "Звонок" : "Шылтыратыу"],
+    ]) {
+      view.props = { ...props, order: { ...props.order, passenger_phone: phone, contact_is_customer: viaCustomer } };
+      const call = all(view.render().props.body).find(node => node.props?.href === `tel:${phone}`);
+      check(call?.type === "a" && text(call) === expected, "видно, кому звонит водитель: " + lang);
+    }
+
     view.props = { ...props, busy: true };
     const pending = view.render().props.footer;
     check(pending.type === "button" && pending.props.disabled && pending.props.onClick === onFinish &&
@@ -148,6 +178,12 @@ for (const [lang, finishName] of [["ru", "Завершить поездку"], [
       "при ожидании остаётся заблокированная кнопка с прежним индикатором: " + lang);
     check(pending.props["aria-label"] === finishName,
       "кнопка сохраняет доступное имя при ожидании: " + lang);
+
+    const boardingStatus = { type: "div", props: { role: "status" } };
+    view.props = { ...props, boardingStatus, finishBlocked: true };
+    const disputed = view.render().props;
+    check(disputed.header === boardingStatus && !all(disputed.body).includes(boardingStatus) && disputed.footer.props.disabled,
+      "разбор посадки заменяет шапку без дублирования и блокирует завершение: " + lang);
 
     const actionError = "Учебный ответ об ошибке";
     view.props = { ...props, actionError };

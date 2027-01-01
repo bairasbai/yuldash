@@ -115,7 +115,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
             val already = recent?.getOrNull()
             shownPending.addAll(loaded.scheduled.map { it.id })
             shownPending.addAll(data.activated.filterNot { it.isTerminal && !it.isWaitingQueue }.map { it.id })
-            val listed = loaded.scheduled + loaded.activated + already.orEmpty()
+            val listed = loaded.scheduled + loaded.activated + already.orEmpty() +
+                loaded.closed.filter { it.isOwnScheduledTimeout(ApiClient.myUserId()) }
             val missing = shownPending - listed.mapTo(mutableSetOf()) { it.id }
             val found = coroutineScope {
                 missing.take(5).map { id ->
@@ -169,13 +170,16 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
         }
     }
 
-    // «Часы» для обратного отсчёта: обновляются раз в 30с (перерисовка меток «через …»).
+    // Метки обновляются раз в 30с или раньше, если наступает срок проверки заказа.
     // В фоне стоят: считать метки для невидимого экрана незачем, а при возврате время
     // берётся заново из системных часов — отсчёт сразу правильный.
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner, data) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (isActive) { nowMs = System.currentTimeMillis(); delay(30_000) }
+            while (isActive) {
+                nowMs = System.currentTimeMillis()
+                delay(data.nextScheduleTick(nowMs))
+            }
         }
     }
 
@@ -188,6 +192,11 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
 
     val pendingNote = appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған.")
     val checkConsent = taxiConsentCheckMessage()
+    fun showResult(updated: InstantOrderDto) {
+        if (!updated.isScheduledTimeout) return onActivated(updated.id)
+        shownPending.remove(updated.id)
+        data = data.withScheduledTimeout(updated)
+    }
     fun confirm(snapshot: InstantOrderDto) {
         fun current() = canChangeSchedule(snapshot.id) && snapshot.priceConsent != null &&
             data.scheduled.any { it.id == snapshot.id && it.priceConsent == snapshot.priceConsent }
@@ -196,13 +205,13 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
         busyId = snapshot.id
         scope.launch {
             try {
-                if (!current()) return@launch
+                if (!current() || snapshot.needsDeadlineCheck(System.currentTimeMillis())) return@launch
                 val result = confirmTaxiPrice(snapshot, session)
                 if (!isActive || !current()) return@launch
                 result.onSuccess { updated ->
                     if (updated.status == "scheduled") {
                         data = data.copy(scheduled = data.scheduled.map { if (it.id == updated.id) updated else it })
-                    } else if (updated.id == snapshot.id) onActivated(updated.id)
+                    } else if (updated.id == snapshot.id) showResult(updated)
                 }.onFailure {
                     stale = true
                     actionNote = snapshot.id to checkConsent
@@ -216,7 +225,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
     }
     fun activate(id: Int) {
         if (busyId != 0 || !canChangeSchedule(id)) return
-        if (data.scheduled.none { it.id == id && it.priceConsent == null }) return
+        val snapshot = data.scheduled.firstOrNull { it.id == id && it.priceConsent == null } ?: return
+        if (snapshot.needsDeadlineCheck(System.currentTimeMillis())) return refreshNow()
         actionNote = null
         busyId = id
         scope.launch {
@@ -233,30 +243,28 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
                     data = data.copy(scheduled = data.scheduled.map { row -> if (row.id == id) it else row })
                     resumePollAt = 0L
                 } else if (it.status == "scheduled") actionNote = id to pendingNote
-                else if (it.id == id) onActivated(it.id)
+                else if (it.id == id) showResult(it)
             }.onFailure { actionNote = id to serverSaid(it, actionError) }
         }
     }
     fun cancel(id: Int) {
         if (busyId != 0 || !canChangeSchedule(id)) return
+        if (data.scheduled.first { it.id == id }.needsDeadlineCheck(System.currentTimeMillis())) return refreshNow()
         actionNote = null
         busyId = id
         scope.launch {
             val generation = session
             val result = ApiClient.cancelScheduledOrder(id, generation).mapCatching { cancelled ->
-                check(cancelled.status == "cancelled")
+                check(cancelled.status == "cancelled" || cancelled.isScheduledTimeout)
                 cancelled
             }
             if (!isActive || !ApiClient.isCurrentSession(generation)) return@launch
             resumePollAt = 0L
-            result
-                .onSuccess {
-                    shownPending.remove(id)
-                    data = data.copy(scheduled = data.scheduled.filterNot { it.id == id })
-                }
-                .onFailure {
-                    actionNote = id to serverSaid(it, actionError)
-                }
+            result.onSuccess { updated ->
+                if (updated.isScheduledTimeout) return@onSuccess showResult(updated)
+                shownPending.remove(id)
+                data = data.copy(scheduled = data.scheduled.filterNot { it.id == id })
+            }.onFailure { actionNote = id to serverSaid(it, actionError) }
             busyId = 0
         }
     }
@@ -332,7 +340,7 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
                             Text(title, color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
                         items(data.activated, key = { "act-${it.id}" }) { order ->
-                            ActivatedOrderCard(order = order, stale = stale, onOpen = { onActivated(order.id) })
+                            ActivatedOrderCard(order, stale || order.id in unverified, nowMs) { onActivated(order.id) }
                         }
                     }
                     if (data.scheduled.isNotEmpty()) {
@@ -343,13 +351,15 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
                         items(data.scheduled, key = { it.id }) { order ->
                             ScheduledOrderCard(
                                 order = order,
+                                generation = session,
+                                isCurrent = { canChangeSchedule(order.id) && busyId == 0 },
                                 nowMs = nowMs,
                                 busy = busyId == order.id,
                                 actionNote = actionNote?.takeIf { it.first == order.id }?.second,
                                 anyBusy = busyId != 0,
                                 onActivate = { activate(order.id) },
                                 consentEnabled = !stale,
-                                verify = if (!canChangeSchedule(order.id)) ::refreshNow else null,
+                                verify = if (!canChangeSchedule(order.id) || order.needsDeadlineCheck(nowMs)) ::refreshNow else null,
                                 onConsent = { confirm(order) },
                                 onCancel = { cancelTarget = order },
                             )
@@ -417,6 +427,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
 @Composable
 private fun ScheduledOrderCard(
     order: InstantOrderDto,
+    generation: Long,
+    isCurrent: () -> Boolean,
     nowMs: Long,
     busy: Boolean,
     actionNote: String?,
@@ -449,6 +461,7 @@ private fun ScheduledOrderCard(
             } else if (minutes == 0L && order.priceConsent == null) {
                 Text(appText("Поиск машины пока не подтверждён.", "Машина эҙләү әлегә раҫланмаған."), color = CanonMuted)
             }
+            if (!order.needsDeadlineCheck(nowMs)) ScheduledDeadline(order, CanonMuted)
             if (verify != null) {
                 AppButton(text = appText("Проверить заказ", "Заказды тикшерергә"),
                     onClick = verify, enabled = !anyBusy, style = AppButtonStyle.Secondary)
@@ -460,6 +473,9 @@ private fun ScheduledOrderCard(
                 val total = formatTaxiKop(order.passengerPayKop)
                 Text(appText("К оплате $total", "Түләүгә $total"),
                     color = CanonMuted, fontSize = 14.sp)
+            }
+            if (order.forOther && !anyBusy) {
+                TaxiGuestAccess(order.id, generation, driver = false, isCurrent = isCurrent)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (order.priceConsent == null) AppButton(
@@ -486,38 +502,54 @@ private fun ScheduledOrderCard(
 
 // ---------- Карточка «Пора ехать» (уже активирован ко времени) ----------
 @Composable
-private fun ActivatedOrderCard(order: InstantOrderDto, stale: Boolean, onOpen: () -> Unit) {
-    // Общий темп дыхания (CanonMotion.PULSE). При выключенных анимациях точка просто горит —
-    // карточка «пора ехать» остаётся заметной.
-    val a by canonBreath(label = "ready-alpha", from = 0.5f, to = 1f)
+private fun ActivatedOrderCard(order: InstantOrderDto, stale: Boolean, nowMs: Long, onOpen: () -> Unit) {
+    val closed = order.isScheduledTimeout
+    val textColor = if (closed) CanonText else CanonBg
     Card(
         onClick = onOpen,
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = CanonGreen2),
+        colors = CardDefaults.cardColors(containerColor = if (closed) CanonSurface else CanonGreen2),
         shape = CanonCardShape,
         elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.raised),
     ) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(10.dp).alpha(a).background(CanonBg, CircleShape))
-            Spacer(Modifier.width(12.dp))
+            if (!closed) {
+                val a by canonBreath(label = "ready-alpha", from = 0.5f, to = 1f)
+                Box(Modifier.size(10.dp).alpha(a).background(CanonBg, CircleShape))
+                Spacer(Modifier.width(12.dp))
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val checking = order.isSearching && order.needsDeadlineCheck(nowMs)
                 Text(when {
-                    stale -> appText("Проверить заказ", "Заказды тикшерергә")
+                    closed -> scheduledTimeoutTitle()
+                    stale || checking -> appText("Проверить заказ", "Заказды тикшерергә")
                     order.priceConsent != null -> appText("Проверить новую цену", "Яңы хаҡты тикшерергә")
                     else -> activatedScheduledTitle(order)
                 },
-                    color = CanonBg, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    color = textColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (closed) Text(scheduledTimeoutBody(), style = CanonBody, color = textColor)
+                if (order.isSearching && !checking) ScheduledDeadline(order, textColor)
                 Text("${order.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${order.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}",
-                    color = CanonBg.copy(alpha = 0.9f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    color = if (closed) textColor else textColor.copy(alpha = 0.9f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
-            Surface(color = CanonBg.copy(alpha = 0.22f), shape = RoundedCornerShape(999.dp)) {
-                Text(appText("Открыть", "Асыу"), color = CanonBg, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+            Surface(color = if (closed) CanonBg else CanonBg.copy(alpha = 0.10f), shape = RoundedCornerShape(999.dp)) {
+                Text(appText("Открыть", "Асыу"), color = textColor, fontSize = 14.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             }
         }
     }
 }
+
+@Composable
+internal fun scheduledTimeoutTitle() =
+    appText("Время предзаказа прошло", "Алдан заказдың ваҡыты үтте")
+
+@Composable
+internal fun scheduledTimeoutBody() = appText(
+    "Машина не назначена. Предзаказ закрыт без сбора.",
+    "Машина тәғәйенләнмәне. Алдан заказ түләүһеҙ ябылды.",
+)
 
 @Composable
 private fun RouteLine(order: InstantOrderDto) {
@@ -530,7 +562,8 @@ private fun RouteLine(order: InstantOrderDto) {
 
 @Composable
 private fun activatedScheduledTitle(order: InstantOrderDto): String = when (order.status) {
-    "accepted", "arriving" -> appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
+    "accepted" -> appText("Водитель едет к тебе", "Йөрөтөүсе һиңә килә")
+    "arriving" -> taxiArrivalTitle(order)
     "onboard" -> appText("Поездка началась", "Сәфәр башланды")
     "expired" -> if (order.isWaitingQueue) {
         appText("Ищем машину дальше", "Машинаны эҙләүҙе дауам итәбеҙ")

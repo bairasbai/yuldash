@@ -16,7 +16,7 @@ from datetime import timedelta
 import pytest
 from sqlmodel import Session, select
 
-from app import rate_reminder
+from app import rate_reminder, services
 from app.config import settings
 from app.db import engine
 from app.models import (
@@ -44,8 +44,8 @@ def pushes(monkeypatch):
     ровно та дыра, что была в волне 193."""
     sent: list = []
     monkeypatch.setattr(
-        rate_reminder, "push_notification",
-        lambda session, uid, ntype, title_ru, title_ba, body_ru, body_ba, **kw:
+        services, "_send_notification_push",
+        lambda session, uid, ntype, title_ru, title_ba, body_ru, body_ba, *_ref, **kw:
             sent.append((uid, title_ru, title_ba, body_ru, body_ba)))
     return sent
 
@@ -133,7 +133,7 @@ def test_taxi_both_sides_get_reminded(client, user_factory, reminder_on, pushes)
     )
 
 
-def test_guest_booking_reminds_only_the_buyer(client, user_factory, reminder_on, pushes):
+def test_guest_booking_does_not_remind_buyer_or_driver(client, user_factory, reminder_on, pushes):
     drv = user_factory("GuestRemDrv", role=UserRole.driver)
     pax = user_factory("GuestRemPax")
     with Session(engine) as s:
@@ -141,7 +141,7 @@ def test_guest_booking_reminds_only_the_buyer(client, user_factory, reminder_on,
         order.for_name = "Guest"
         s.commit()
         reminded = rate_reminder.rate_reminder_once(s)
-    assert _reminded_users(reminded, drv, pax) == {pax["id"]}
+    assert not _reminded_users(reminded, drv, pax)
 
 
 def test_taxi_person_who_already_rated_is_not_bothered(client, user_factory, reminder_on, pushes):

@@ -3,6 +3,16 @@ import { kopExactLabel } from "./format";
 
 type AppText = (ru: string, ba: string) => string;
 
+export const BOARDING_NO_TRIP_TITLE = ["Поездка не состоялась", "Сәфәр булманы"] as const;
+export const BOARDING_NO_TRIP_NOTE = [
+  "Поездка не состоялась. За отмену не начислено.", "Сәфәр булманы. Кире алған өсөн түләү иҫәпләнмәне.",
+] as const;
+
+export function closedWithoutBoarding(order: InstantOrder): boolean {
+  return order.status === "cancelled" && order.cancel_by === "support" &&
+    order.cancel_reason === "boarding_dispute_no_trip" && order.cancel_fee_kop === 0 && !order.no_show;
+}
+
 export function cancelFeeDetails(order: Pick<InstantOrder, "cancel_fee_parts">, amountKop: number, appText: AppText): string {
   const parts = order.cancel_fee_parts;
   if (!parts || !(amountKop > 0) || parts.total_kop !== amountKop) return "";
@@ -26,6 +36,10 @@ export function taxiCancellation(order: InstantOrder, appText: AppText) {
   const label = hasFee
     ? appText("Плата за отмену", "Кире алыу өсөн түләү")
     : appText("Без компенсации", "Компенсацияһыҙ");
+  if (closedWithoutBoarding(order)) {
+    const note = appText(...BOARDING_NO_TRIP_NOTE);
+    return { hasFee, amount, label, details, driverNote: note, passengerNote: note };
+  }
   const driverNote = hasFee
     ? appText("Пассажиру выставлена эта сумма. Деньги не списываются автоматически.", "Пассажирға был сумма ҡуйылды. Аҡса автоматик рәүештә алынмай.")
     : order.no_show

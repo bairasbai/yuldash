@@ -387,6 +387,14 @@ def test_pickup_notice_opened_late_anchors_free_cancel_to_assignment(
     assert on_way.status_code == 200 and on_way.json()["cancel_fee_now_kop"] == 0
     arrived = client.post(f"{path}/arrived", headers=d["auth"])
     assert arrived.status_code == 200, arrived.text
+    assert arrived.json()["cancel_fee_now_kop"] == 0
+    assert arrived.json()["waiting_started_at"] is None
+    confirmed = client.post(f"{path}/arrived", headers=d["auth"], json={
+        "lat": assigned["from_lat"], "lng": assigned["from_lng"], "reassigns": assigned["reassigns"],
+        "measured_at": later.isoformat() + "Z",
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["waiting_started_at"] == later.isoformat()
     current = client.get(path, headers=pax["auth"])
     assert current.status_code == 200 and current.json()["cancel_fee_now_kop"] > 0
     assert current.json()["price_estimate"] == assigned["price_estimate"]

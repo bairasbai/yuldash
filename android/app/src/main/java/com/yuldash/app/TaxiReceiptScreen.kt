@@ -25,13 +25,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
@@ -39,7 +36,6 @@ import androidx.compose.material.icons.filled.IosShare
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -47,33 +43,28 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.outlined.ReportProblem
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -141,10 +132,16 @@ private fun TaxiReceiptContent(
     var loading by remember(matchingInitial) { mutableStateOf(matchingInitial == null && loadRemote && orderId > 0) }
     var errorStatus by remember { mutableStateOf<Int?>(if (orderId > 0) null else -1) }
     var reload by remember { mutableIntStateOf(0) }
+    var sharePreview by remember { mutableStateOf<TaxiReceiptSharePreview?>(null) }
+    var shareError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(reload, loadRemote) {
         if (!loadRemote || orderId <= 0 || !isCurrent()) return@LaunchedEffect
-        commit { loading = true; errorStatus = null }
+        commit {
+            sharePreview = null
+            loading = true
+            errorStatus = null
+        }
         ApiClient.getInstantReceipt(orderId, expectedGeneration = generation)
             .onSuccess { value -> commit {
                 if (value.orderId == orderId) { receipt = value; errorStatus = null }
@@ -158,38 +155,54 @@ private fun TaxiReceiptContent(
         errorStatus == null && receipt == shown && shown.orderId == orderId
     // Чек не гасим, когда он перестал быть текущим: экран ещё уезжает анимацией (было: вспышка фона); действия режет commit.
 
-    val context = LocalContext.current
     val shareChooser = appText("Поделиться чеком", "Чек менән бүлешеү")
-    val shareTitle = appText("Юлдаш · Чек за поездку", "Юлдаш · Сәфәр чегы")
-    val shareAmount = appText("Сумма", "Сумма")
-    val shareDriver = appText("Водитель", "Йөрөтөүсе")
-    val sharePayment = receipt?.let { taxiPayMethodLabel(it.paymentMethod) }.orEmpty()
-    val shareOrder = receipt?.let { appText("Заказ № ${it.orderId}", "Заказ № ${it.orderId}") }.orEmpty()
-    val shareText = receipt?.let { r ->
-        remember(r, shareTitle, shareAmount, shareDriver, shareOrder, sharePayment) {
-            buildString {
-                appendLine(shareTitle)
-                appendLine(shareOrder)
-                appendLine("${r.fromText.ifBlank { "—" }} → ${r.toText.ifBlank { "—" }}")
-                appendLine(formatDepart(r.doneAt))
-                appendLine("$shareAmount: ${kopToRub(r.amountKop)} · $sharePayment")
-                if (r.driverName.isNotBlank()) appendLine("$shareDriver: ${r.driverName}")
+    val shareText = rememberTaxiReceiptShareText(receipt)
+    val shownReceipt = receipt
+    val latestReceipt by rememberUpdatedState(shownReceipt)
+    val latestShareText by rememberUpdatedState(shareText)
+    fun canShare(shown: InstantReceiptDto, text: String) =
+        isCurrentReceipt(shown) && latestReceipt == shown && latestShareText == text
+
+    val shareAvailable = shownReceipt != null && shareText != null && canShare(shownReceipt, shareText)
+    val onShare = {
+        commit {
+            if (sharePreview == null && shownReceipt != null && shareText != null && canShare(shownReceipt, shareText)) {
+                shareError = null
+                sharePreview = TaxiReceiptSharePreview(shownReceipt, shareText)
             }
         }
     }
-    val shownReceipt = receipt
-    val onShare = {
-        commit {
-            if (shownReceipt != null && isCurrentReceipt(shownReceipt))
-                shareText?.let { shareRide(context, it, shareChooser) }
-        }
-        Unit
+    fun closeShare(preview: TaxiReceiptSharePreview) {
+        if (sharePreview === preview) sharePreview = null
     }
-    val onBackOwned = { commit { closed = true; onBack() } }
+    fun confirmShare(preview: TaxiReceiptSharePreview, failure: String, action: (String) -> Unit) {
+        commit {
+            if (sharePreview !== preview || !canShare(preview.receipt, preview.text)) return@commit
+            try {
+                action(preview.text)
+                closeShare(preview)
+            } catch (_: RuntimeException) {
+                shareError = failure
+            }
+        }
+    }
+
+    val preview = sharePreview
+    val showPreview = preview != null && canShare(preview.receipt, preview.text)
+    LaunchedEffect(preview, showPreview) {
+        if (preview != null && !showPreview) closeShare(preview)
+    }
+    val onBackOwned = {
+        commit {
+            sharePreview = null
+            closed = true
+            onBack()
+        }
+    }
 
     Scaffold(
         containerColor = CanonBg,
-        topBar = { TaxiReceiptTopBar(onBack = onBackOwned, onShare = onShare.takeIf { shareText != null }) },
+        topBar = { TaxiReceiptTopBar(onBack = onBackOwned, onShare = onShare.takeIf { shareAvailable }) },
     ) { padding ->
         Column(
             Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState())
@@ -216,40 +229,26 @@ private fun TaxiReceiptContent(
                         paymentOwner = generation,
                         isCurrentParent = { isCurrentReceipt(r) },
                         onOpenChat = { id -> commit { if (isCurrentReceipt(r) && id == orderId) onOpenChat(id) } },
-                        onPaidLocally = { commit { if (isCurrentReceipt(r)) { loading = loadRemote; reload++ } } },
+                        onPaidLocally = {
+                            commit {
+                                if (isCurrentReceipt(r)) {
+                                    sharePreview = null
+                                    loading = loadRemote
+                                    reload++
+                                }
+                            }
+                        },
                         onShare = onShare,
                     )
                 }
             }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TaxiReceiptTopBar(onBack: () -> Unit, onShare: (() -> Unit)?) {
-    TopAppBar(
-        title = {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(appText("Детали поездки", "Сәфәр ентеклектәре"), style = CanonHeading, color = CanonText)
-            }
-        },
-        navigationIcon = {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBackIosNew, contentDescription = appText("Назад", "Артҡа"), tint = CanonText)
-            }
-        },
-        actions = {
-            IconButton(onClick = { onShare?.invoke() }, enabled = onShare != null) {
-                Icon(
-                    Icons.Default.IosShare,
-                    contentDescription = appText("Поделиться чеком", "Чек менән бүлешеү"),
-                    tint = if (onShare != null) CanonText else CanonMuted,
-                )
-            }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = CanonBg),
-    )
+    if (preview != null && showPreview) {
+        TaxiReceiptShareDialog(preview, shareError, shareChooser, onClose = { closeShare(preview) }) { failure, action ->
+            confirmShare(preview, failure, action)
+        }
+    }
 }
 
 @Composable
@@ -626,7 +625,7 @@ private fun TaxiReceiptBreakdown(r: InstantReceiptDto) {
             else String.format(java.util.Locale.US, "%.1f", r.driverFeePercent)
             Box(Modifier.fillMaxWidth().height(1.dp).background(CanonBorder))
             TaxiReceiptLine(
-                appText("Всего от пассажира", "Пассажирҙан барлығы"),
+                appText("До вычета комиссии", "Комиссия тотолғанға тиклем"),
                 kopToRub(r.driverGrossKop),
             )
             TaxiReceiptLine(

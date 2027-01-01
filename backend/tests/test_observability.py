@@ -1,5 +1,12 @@
 """Тесты наблюдаемости: /health компоненты, /health/ready гейт,
 Sentry no-op без DSN, алерт при всплеске 5xx."""
+import logging
+
+import pytest
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+
 import app.routers.health as health_mod
 from app import services
 from app.observability import init_sentry, sentry_enabled
@@ -97,29 +104,68 @@ def test_error_alert_silent_below_threshold(monkeypatch):
         services.reset_error_counter()
 
 
-# ------------------- утечка токена live-ссылки в алерт -------------------
-def test_error_alert_does_not_leak_live_link_token(monkeypatch):
-    """Регресс: путь /t/{token} — секрет. Всплеск 5xx шлётся админу в Telegram
-    с «последним путём»; если туда попадёт сырой путь, ссылка на живую поездку
-    утечёт третьей стороне. Обработчик обязан отдавать замаскированный путь."""
-    import asyncio
-    from types import SimpleNamespace
+@pytest.mark.parametrize(
+    ("status", "route", "prefix", "alerts"),
+    [
+        (200, "/t/{token}", "registered", 0),
+        (404, "<unmatched>", "unmatched", 0),
+        (404, "/t/{token}", "registered", 0),
+        (503, "/t/{token}", "registered", 1),
+        (500, "/t/{token}", "registered", 1),
+        (503, "/health/ready", "health", 0),
+    ],
+)
+def test_http_diagnostics_use_the_route_template(caplog, monkeypatch, status, route, prefix, alerts):
+    from app import observability
     from app.config import settings
-    from app.middleware import unhandled_exception_handler
+    from app.middleware import AccessLogMiddleware, unhandled_exception_handler
 
-    sent: list[str] = []
-    monkeypatch.setattr(services, "notify_admin_telegram", lambda text, *a, **k: sent.append(text))
-    saved_thr = settings.error_alert_threshold
-    settings.error_alert_threshold = 1          # первый же 5xx → алерт
+    app = FastAPI()
+    app.add_middleware(AccessLogMiddleware)
+    app.add_exception_handler(Exception, unhandled_exception_handler)
+
+    @app.get("/t/{token}")
+    def registered(token: str):
+        if status == 500:
+            raise RuntimeError("fixture failure")
+        return JSONResponse({}, status_code=status)
+
+    @app.get("/health/ready")
+    def readiness():
+        return JSONResponse({}, status_code=503)
+
+    received = []
+    monkeypatch.setattr(observability, "capture", lambda exc: None)
+    monkeypatch.setattr(services, "notify_admin_telegram", lambda text, *args, **kwargs: received.append(text))
+    monkeypatch.setattr(settings, "error_alert_threshold", 1)
+    monkeypatch.setattr(settings, "error_alert_cooldown_sec", 0)
+    private_path = "fixture-private-path"
+    private_query = "fixture-private-query"
+    request_path = {
+        "registered": f"/t/{private_path}",
+        "unmatched": f"/not-registered/{private_path}",
+        "health": "/health/ready",
+    }[prefix]
+
     services.reset_error_counter()
     try:
-        secret = "s3cr3t-live-token"
-        request = SimpleNamespace(method="GET", url=SimpleNamespace(path=f"/t/{secret}"))
-        asyncio.run(unhandled_exception_handler(request, RuntimeError("boom")))
+        with caplog.at_level(logging.INFO, logger="yuldash"):
+            with TestClient(app, raise_server_exceptions=False) as client:
+                response = client.get(request_path, params={"note": private_query})
 
-        assert sent, "алерт о всплеске 5xx не ушёл — тест бессмысленен"
-        assert secret not in sent[0], f"токен live-ссылки утёк в Telegram: {sent[0]}"
-        assert "/t/***" in sent[0], f"путь должен быть замаскирован, а пришло: {sent[0]}"
+        assert response.status_code == status
+        recorded = [
+            record.getMessage() for record in caplog.records
+            if record.getMessage().startswith(("[REQ]", "[ERR]"))
+        ]
+        assert len(recorded) == 1
+        if status == 500:
+            assert recorded[0].startswith(f"[ERR] GET {route}: RuntimeError")
+        else:
+            assert recorded[0].startswith(f"[REQ] GET {route} -> {status} ")
+        assert len(received) == alerts
+        if received:
+            assert f"Последний путь: {route}." in received[0]
+        assert all(private_path not in line and private_query not in line for line in recorded + received)
     finally:
-        settings.error_alert_threshold = saved_thr
         services.reset_error_counter()
