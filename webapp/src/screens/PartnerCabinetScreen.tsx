@@ -528,7 +528,11 @@ function PartnerDashboard({
 
       {couponErr && <div className="auth__error" role="alert">{couponErr}</div>}
       {loadingC && (coupons.length === 0 ? <RideCardSkeleton /> : <ListedLoading />)}
-      {errorC && <ListedError message={errorC} onRetry={reloadCoupons} />}
+      {errorC && (
+        <div className="pcab__coupon-retry">
+          <ListedError message={errorC} onRetry={reloadCoupons} />
+        </div>
+      )}
       {!loadingC && !errorC && coupons.length === 0 && (
         <ListedEmpty
           title={appText("Купонов пока нет", "Купондар әлегә юҡ")}

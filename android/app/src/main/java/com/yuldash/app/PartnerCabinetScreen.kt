@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -300,6 +301,7 @@ private fun ActivePartnerCabinet(partner: PartnerDto, statement: com.yuldash.app
 
 private data class CouponEditTarget(val coupon: PartnerCouponDto?)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PartnerDashboard(
     partner: PartnerDto,
@@ -430,7 +432,7 @@ private fun PartnerDashboard(
             }
         }
         errorC?.let { message ->
-            item { ListedError(message, onRetry = ::retryCoupons) }
+            stickyHeader(key = "coupon-load-error") { ListedError(message, onRetry = ::retryCoupons) }
         }
         if (!loadingC && errorC == null && coupons.isEmpty()) {
             item {
