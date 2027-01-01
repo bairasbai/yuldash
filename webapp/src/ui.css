@@ -16885,6 +16885,9 @@ button.settings-row:active {
   inset-block-start: env(safe-area-inset-top);
   z-index: 2;
 }
+.pcab__coupon-retry .abtn {
+  min-height: 48px;
+}
 .pcab__create {
   flex: none;
   min-height: 40px;
