@@ -1,7 +1,7 @@
 "use client";
 
+import { usePrefersReducedMotion } from "./useIsMobile";
 import { useEffect, useRef, useState } from "react";
-import { useReducedMotion } from "framer-motion";
 import { useRevealOnce } from "./useRevealOnce";
 import { useLang } from "./lang";
 import { Reveal } from "./Reveal";
@@ -13,7 +13,7 @@ type Stat = { value: string; ru: string; ba: string };
 function AnimatedValue({ raw }: { raw: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const inView = useRevealOnce(ref, { margin: "-40px" });
-  const reduce = useReducedMotion();
+  const reduce = usePrefersReducedMotion();
   const [val, setVal] = useState(0);
 
   const m = raw.match(/^(\d[\d\s]*)(.*)$/);
