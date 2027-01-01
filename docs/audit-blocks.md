@@ -1,5 +1,11 @@
 ## Очередь исправлений Neon
 
+### 02.01.2027 — N640–N642 закрыты в GitHub main
+
+- [№887](https://github.com/bairasbai/yuldash/pull/887) слит с отдельного согласия Александра на паре `f3d1e7ba62dbd7d96c19ef8a2ae7ba20d851763e` → `0e843c3a1057ff58cc74ed11bbb52b1d38f41df4`. GitHub main принят на `7d2a80e50f9b469a08b0f9a724611d5012746b13`. Сверены родитель и дерево слияния.
+- Три тестовых фикстуры GPS теперь очищаются при ошибке установки и восстанавливают подменённые свойства. Astra приняла перенос. Прошли 112 профильных проверок, полный PWA 4 297 проверок в 208 наборах и сборка. [CI 9 из 9](https://github.com/bairasbai/yuldash/actions/runs/53197418202). Резерв перед слиянием `BACKUP_OK 2027-01-02_01-27-16_588327`.
+- Сверены 3 записи, новых локальных правок в шаге слияния 0, в main вошли 3 ранее проверенных исправления. Открыто **456 из 665** (`665 − 163 закрытых − 41 исключённая − 5 дублей`).
+
 ### 02.01.2027 — обязательный CI, контрольный звонок и нижняя карточка купона
 
 - Для кандидатов с базой GitHub main `f3d1e7ba62dbd7d96c19ef8a2ae7ba20d851763e` прошли все девять обязательных заданий [№887](https://github.com/bairasbai/yuldash/actions/runs/53197418202), [№890](https://github.com/bairasbai/yuldash/actions/runs/53197442127), [№894](https://github.com/bairasbai/yuldash/actions/runs/53197535145), [№881](https://github.com/bairasbai/yuldash/actions/runs/53199127801), [№882](https://github.com/bairasbai/yuldash/actions/runs/53198041301), [№892](https://github.com/bairasbai/yuldash/actions/runs/53198477390), [№893](https://github.com/bairasbai/yuldash/actions/runs/53199148077) и [№895](https://github.com/bairasbai/yuldash/actions/runs/53199277367). Для слияния №887 запрошено согласие на новую точную пару. №895 остаётся отдельной проверкой теста цены и не меняет счётчик.
