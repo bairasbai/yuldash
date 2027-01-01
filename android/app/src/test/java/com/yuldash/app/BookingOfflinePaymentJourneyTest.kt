@@ -31,6 +31,7 @@ import com.yuldash.app.data.SnapshotWiringCleanupGuard
 import com.yuldash.app.data.TripPassAuthorityFixture
 import com.yuldash.app.data.awaitOfflineWriteSnapshotReset02
 import com.yuldash.app.data.finishOfflineWriteFixture02
+import com.yuldash.app.data.offlineSnapshotDiskForTest
 import com.yuldash.app.data.poisonOfflinePassportFixture03
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -359,8 +360,7 @@ class BookingOfflinePaymentJourneyTest {
         assertSame(secure, ApiClient::class.java.getDeclaredField("prefs").apply { isAccessible = true }.get(ApiClient))
     }
     private fun assertCanonicalEncryptedBacking() {
-        val repository = requireNotNull(OfflineTripSnapshots::class.java.getDeclaredField("repository")
-            .apply { isAccessible = true }.get(OfflineTripSnapshots))
+        val repository = requireNotNull(offlineSnapshotDiskForTest().opened)
         val disk = repository.javaClass.getDeclaredField("disk").apply { isAccessible = true }.get(repository)
         assertTrue(disk is com.yuldash.app.data.SnapshotPreferencesDisk)
         val secure = requireNotNull(disk.javaClass.getDeclaredField("secure").apply { isAccessible = true }.get(disk))
@@ -411,8 +411,7 @@ class BookingOfflinePaymentJourneyTest {
         val persistenceBefore = OfflineTripSnapshots.persistence.value
         val clockAvailable = OfflineTripSnapshots.clock() != null
         val secureBacking = runCatching {
-            val repository = OfflineTripSnapshots.javaClass.getDeclaredField("repository")
-                .apply { isAccessible = true }.get(OfflineTripSnapshots) ?: return@runCatching "UNKNOWN"
+            val repository = offlineSnapshotDiskForTest().opened ?: return@runCatching "UNKNOWN"
             val disk = repository.javaClass.getDeclaredField("disk").apply { isAccessible = true }.get(repository)
             if (disk !is com.yuldash.app.data.SnapshotPreferencesDisk) "UNKNOWN"
             else if (disk.javaClass.getDeclaredField("secure").apply { isAccessible = true }.get(disk) == null) "ABSENT"
