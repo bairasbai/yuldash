@@ -28,7 +28,9 @@ import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.InstantReceiptDto
 import com.yuldash.app.data.TaxiAvailabilityDto
 import com.yuldash.app.data.TaxiBreakdownReason
+import com.yuldash.app.data.TaxiDraftStore
 import com.yuldash.app.data.TaxiOrderAttempt
+import com.yuldash.app.data.TaxiRouteDraft
 import com.yuldash.app.data.TaxiStop
 import com.yuldash.app.data.draftPoint
 import com.yuldash.app.data.draftStop
@@ -243,9 +245,23 @@ internal class TaxiBreakdownScheduleReview(
 }
 
 @Composable
-internal fun rememberTaxiBreakdownScheduleReview(rebook: TaxiBreakdownRebook?, generation: Long): TaxiBreakdownScheduleReview {
+internal fun rememberTaxiOrderDraft(
+    draft: TaxiDraftStore?, rebook: TaxiBreakdownRebook?, generation: Long,
+): Pair<TaxiRouteDraft?, Int?> {
     val context = LocalContext.current
-    val sourceId = rebook?.sourceOrderId
+    val saved = remember(draft, rebook, generation) {
+        if (rebook == null) draft?.ordinaryInitial(context) else null
+    }
+    // При новом входе скрываем черновик с незавершённой попыткой. Открытая форма хранит его источник для сверки.
+    val sourceId by rememberSaveable(draft?.revision, rebook?.sourceOrderId, generation) {
+        mutableStateOf(rebook?.sourceOrderId ?: saved?.breakdownSourceId)
+    }
+    return saved to sourceId
+}
+
+@Composable
+internal fun rememberTaxiBreakdownScheduleReview(sourceId: Int?, generation: Long): TaxiBreakdownScheduleReview {
+    val context = LocalContext.current
     return remember(generation, sourceId) {
         val pending = sourceId != null && TaxiOrderAttempt.breakdownSchedulePending(context, generation, sourceId)
         TaxiBreakdownScheduleReview(pending, { sourceId != null && TaxiOrderAttempt.instantPending(context, generation) }) { value ->

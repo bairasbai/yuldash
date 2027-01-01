@@ -2186,7 +2186,7 @@ private fun InstantDestinationPicker(
     val myPoint = myLocationFix?.point
 
     // Подача: сейчас (null) или «на время» (epoch ms выбранного времени). ≤7 суток, не в прошлом.
-    val saved = if (breakdownRebook == null) draft?.ordinaryInitial(ctx) else null
+    val (saved, linkedSourceId) = rememberTaxiOrderDraft(draft, breakdownRebook, generation)
     var keepDraft by remember { mutableStateOf(saved != null) }
     var scheduledAtMs by rememberSaveable { mutableStateOf<Long?>(saved?.scheduled) }
 
@@ -2220,7 +2220,7 @@ private fun InstantDestinationPicker(
     var estimateTick by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     var replacementSubmitted by rememberSaveable { mutableStateOf(false) }
-    val scheduleReview = rememberTaxiBreakdownScheduleReview(breakdownRebook, generation)
+    val scheduleReview = rememberTaxiBreakdownScheduleReview(linkedSourceId, generation)
     var errorText by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableStateOf(saved?.category ?: "standard") }   // standard | comfort | business | minivan
     // Класс, который человек хотел, но в его городе ещё не набралось водителей. Держим, чтобы
@@ -2255,7 +2255,7 @@ private fun InstantDestinationPicker(
     val expiredTime = taxiDraftTimeExpired(scheduledAtMs)
     val route = com.yuldash.app.data.TaxiRouteDraft(
         fromPoint?.takeIf { fromManual }?.draftStop(fromText), toPoint?.draftStop(toText), stops,
-        category, orderOptionsCsv, womenOnly, roundTrip, returnWaitMin, scheduledAtMs, breakdownRebook?.sourceOrderId,
+        category, orderOptionsCsv, womenOnly, roundTrip, returnWaitMin, scheduledAtMs, linkedSourceId,
     )
     androidx.compose.runtime.SideEffect { if (keepDraft) draft?.save(route) }
     fun toggleDraft(enabled: Boolean) {
@@ -3100,7 +3100,7 @@ private fun InstantDestinationPicker(
                             priceChanged = false
                             val f = effFrom ?: return@Button
                             val t = toPoint ?: return@Button
-                            if (scheduled && breakdownRebook != null && !scheduleReview.update(true)) { errorText = createFailMsg; return@Button }
+                            if (scheduled && linkedSourceId != null && !scheduleReview.update(true)) { errorText = createFailMsg; return@Button }
                             creating = true; errorText = null
                             if (breakdownRebook != null) replacementSubmitted = true
                             val fText = fromText.ifBlank { myPosText }

@@ -12,6 +12,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -19,6 +20,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.TaxiOrderAttempt
 import com.yuldash.app.data.TaxiRouteDraft
 import com.yuldash.app.data.TaxiStop
 import okhttp3.mockwebserver.*
@@ -630,6 +632,45 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithText("Мои предзаказы").performClick()
         compose.runOnIdle { assertTrue(openedHistory) }
         assertEquals(1, scheduledReplacements.toSet().size)
+    }
+
+    @Test fun lostPreorderFromRestoredBreakdownDraftKeepsItsSourceAndReview() {
+        val session = ApiClient.queueSessionGeneration()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val draft = TaxiRouteDraft(
+            pickup = TaxiStop(54.744, 55.979, "Остановка"),
+            destination = TaxiStop(54.751, 56.001, "Уфа, Ленина 10"),
+            stops = emptyList(), category = "standard", options = "", womenOnly = false,
+            roundTrip = false, waitMinutes = 60, scheduled = System.currentTimeMillis() + 24 * 60 * 60 * 1000L,
+            breakdownSourceId = 71,
+        )
+        assertTrue(checkNotNull(ApiClient.taxiDraft(session)).save(draft))
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                InstantOrderScreen(onBack = {}, onLoginRequired = {}, renderNativeMap = false)
+            }
+        }
+        val preorder = hasText("Заказать на", substring = true)
+        compose.waitUntil(15000) {
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodes(preorder and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        loseScheduledReply = true
+        compose.onNode(preorder).performClick()
+        waitForText("Не удалось проверить заказ")
+        assertTrue(TaxiOrderAttempt.breakdownSchedulePending(context, session, 71))
+        assertEquals(71, ApiClient.taxiDraft(session)?.initial?.breakdownSourceId)
+
+        restoration.emulateSavedInstanceStateRestore()
+        waitForText("Мои предзаказы")
+        compose.onNode(preorder).assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Детали заказа").performClick()
+        compose.onNodeWithText("Сейчас").performScrollTo().performClick()
+        waitForText("Заказать")
+        compose.onNodeWithText("Заказать").assertIsNotEnabled()
+        assertEquals(1, scheduledReplacements.toSet().size)
+        assertTrue(creates.isEmpty())
     }
 
     private fun completeBreakdownTrip(onOpenScheduled: () -> Unit = {}) {

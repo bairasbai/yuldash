@@ -3591,8 +3591,6 @@ object ApiClient {
             }
         }
 
-    /** Сводка смены таксиста (волна 2, §8 Отдых): сколько на линии, осталось, блок отдыха,
-     *  когда разблокировка, использован ли «один попутчик домой». */
     /** Свободные машины «на линии» рядом (анонимные точки + ≈ETA) — для карты такси. Без личности. */
     suspend fun getNearbyDrivers(lat: Double, lng: Double, generation: Long? = null): Result<List<NearbyDriverDto>> =
         call("GET", "/instant/nearby-drivers?lat=$lat&lng=$lng", null, auth = true,
@@ -3607,6 +3605,7 @@ object ApiClient {
             }
         }
 
+    /** Сводка смены: время на линии, остаток лимита, отдых и право на «попутку домой». */
     suspend fun getTaxiWorkday(): Result<TaxiWorkdayDto> =
         call("GET", "/instant/workday", null, auth = true).map { o ->
             TaxiWorkdayDto(

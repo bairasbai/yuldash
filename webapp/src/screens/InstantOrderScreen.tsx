@@ -969,10 +969,8 @@ export function ComposeView({
         await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, preorderKey !== null ? () => {
           checkPendingPreorderBeforePost();
           requireNoPendingTaxiAttempt(ownerGeneration);
-          if (afterBreakdown) {
-            storageOperation(() => localStorage.setItem(preorderKey, "1"));
-            scheduledSent = true;
-          }
+          storageOperation(() => localStorage.setItem(preorderKey, "1"));
+          scheduledSent = true;
         } : undefined);
         if (scheduledSent) clearPendingBreakdownPreorder(preorderKey);
         ended.current = true;
