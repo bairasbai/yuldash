@@ -1,9 +1,12 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -12,8 +15,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.yuldash.app.data.MessageDto
 import com.yuldash.app.data.RequestFeedDto
+import com.yuldash.app.data.RequestWheelchairType
+import com.yuldash.app.data.ResponseDto
 import com.yuldash.app.data.RideDto
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -366,6 +372,60 @@ class RidesRequestsChatDeep3ContentTest {
     // =====================================================================================
     // RequestsFeedContent — чипы условий пассажира (prefs). RidesFeedContentTest их не задавал.
     // =====================================================================================
+
+    @Test
+    fun requestsFeed_blockedWheelchairCardsKeepHelpAndExistingWithdrawal() {
+        var withdrawalId: Int? = null
+        var supportOpened = false
+        val legacy = feedRequest(prefs = listOf("wheelchair"))
+        val typed = legacy.copy(id = 2, responded = true, myResponseId = 39, wheelchairType = RequestWheelchairType.Seated)
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                RequestsFeedContent(
+                    loading = false, error = false, feed = listOf(legacy, typed), onRetry = {},
+                    onRespond = { error("Предложение закрыто") },
+                    onWithdraw = { withdrawalId = it.myResponseId }, onSupport = { supportOpened = true },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Коляска").assertIsDisplayed()
+        composeRule.onNodeWithText("Еду в коляске").assertIsDisplayed()
+        composeRule.onAllNodes(hasText("Предложить поездку")).assertCountEquals(0)
+        composeRule.onAllNodes(hasText("Подходящая машина пока не подтверждена")).assertCountEquals(2)
+        composeRule.onAllNodes(hasText("Помощь"))[0].performClick()
+        assertTrue(supportOpened)
+        composeRule.onNodeWithText("Отозвать").performClick()
+        assertEquals(39, withdrawalId)
+    }
+
+    @Test
+    fun blockedWheelchairOfferKeepsHistoryWithoutLiveOfferStatusForBothRoles() {
+        val driver = mutableStateOf(false)
+        val offer = ResponseDto(
+            id = 5, driverId = 2, driverName = "Айдар", driverRating = null, price = 500,
+            comment = "", status = "countered", currentPrice = 400, bargainRounds = 1,
+            bargainHistory = "d:500,p:400", wheelchairVehicleUnconfirmed = true,
+        )
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                if (driver.value) {
+                    DriverResponsesContent(false, false, listOf(offer), false, {}, {}, onSupport = {})
+                } else {
+                    ResponsesContent(false, false, listOf(offer), false, {}, {}, onSupport = {})
+                }
+            }
+        }
+        listOf(false, true).forEach { isDriver ->
+            composeRule.runOnIdle { driver.value = isDriver }
+            composeRule.onNodeWithContentDescription("Ход торга: 500 ₽  →  400 ₽").assertIsDisplayed()
+            composeRule.onNodeWithText("Подходящая машина пока не подтверждена").assertIsDisplayed()
+            composeRule.onNodeWithText("Помощь").assertIsEnabled()
+            composeRule.onNodeWithText("Ждём ответа второй стороны").assertDoesNotExist()
+            composeRule.onNodeWithText("Идёт торг").assertDoesNotExist()
+            composeRule.onNodeWithText("Поехать с ним").assertDoesNotExist()
+            composeRule.onNodeWithText(if (isDriver) "Отказаться от торга" else "Отказаться").assertIsEnabled()
+        }
+    }
 
     @Test
     fun requestsFeed_prefsChips_showConditions_ru() {

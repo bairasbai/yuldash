@@ -188,6 +188,16 @@ class BookingLinkLoginTest {
         compose.runOnIdle { assertEquals(Screen.Notifications, vm.screen.value); assertNull(vm.activeBookingId.value) }
     }
 
+    @Test fun unavailableActiveBookingOffersGeneralSosWithoutOpeningTheBooking() {
+        roleCode.set(503)
+        mount(false)
+        login()
+        awaitFailure()
+        compose.onNodeWithText("SOS — нужна помощь").assertIsDisplayed().performClick()
+        awaitState { vm.screen.value == Screen.Sos }
+        compose.runOnIdle { assertNull(vm.activeBookingId.value) }
+    }
+
     @Test fun temporaryBookingFailureCanRetryAfterLogin() {
         roleCode.set(503)
         mount(true)

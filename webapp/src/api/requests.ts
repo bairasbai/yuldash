@@ -8,6 +8,8 @@ import { readListItems, type ListPayload } from "./listPayload";
 import type { Ride, RideCategory } from "./rides";
 import type { ChildRestraintCount } from "./bookings";
 
+export type RequestWheelchairType = "folded" | "seated";
+
 /** Тело создания заявки. Совпадает 1:1 с RequestIn (только нужные поля). */
 export interface RequestInput {
   child_restraint_request?: ChildRestraintCount;
@@ -23,6 +25,7 @@ export interface RequestInput {
   child_seat?: boolean;
   pets?: boolean;
   wheelchair?: boolean;
+  wheelchair_type?: RequestWheelchairType | null;
   non_smoking?: boolean;
   air_conditioner?: boolean;
   only_trusted?: boolean;
@@ -53,6 +56,8 @@ export interface RideRequestRow {
   baggage: boolean;
   child_seat: boolean;
   pets: boolean;
+  wheelchair?: boolean;
+  wheelchair_type?: RequestWheelchairType | null;
   only_trusted: boolean;
   comment: string;
   status: string; // active | matched | cancelled
@@ -61,6 +66,8 @@ export interface RideRequestRow {
 
 /** Элемент ленты заявок для водителя (GET /requests/feed). */
 export interface RequestFeedItem {
+  wheelchair_type?: RequestWheelchairType | null;
+  wheelchair_vehicle_unconfirmed?: boolean;
   child_seat?: boolean;
   child_restraint_request?: ChildRestraintCount | null;
   id: number;
@@ -99,6 +106,7 @@ export interface RequestFeedItem {
 /** Отклик водителя на мою заявку (GET /requests/{id}/responses).
  *  Поля торга аддитивны: сервер считает, чей сейчас ход, — клиент только рисует. */
 export interface ResponseItem {
+  wheelchair_vehicle_unconfirmed?: boolean;
   child_seat?: boolean;
   child_restraint_request?: ChildRestraintCount | null;
   child_restraint_confirmed?: boolean;
@@ -264,6 +272,7 @@ export interface RequestTravelerSelection {
   for_another: boolean;
   traveler_name?: string;
   minor_passenger: boolean;
+  minor_accompanied?: true;
   minor_guardian_name?: string;
   minor_guardian_phone?: string;
 }

@@ -317,5 +317,33 @@ await test("в карточке видны оба водителя после с
   }
 });
 
+await test("карточка на карте различает условие поездки и отметку водителя", () => {
+  const ride = {
+    id: 1, from_city: "Баймак", to_city: "Сибай", depart_at: "2027-01-02T09:00:00Z",
+    driver_name: "Водитель стенда", price: 641,
+  };
+  for (const [lang, condition, driver] of [
+    ["ru", "Только женщины", "За рулём женщина"],
+    ["ba", "Тик ҡатын-ҡыҙ", "Рулдә ҡатын-ҡыҙ"],
+  ]) {
+    const render = (womenOnly, verifiedWoman) => html(lang, m.h(m.NearbyRideCard, {
+      ride: { ...ride, women_only: womenOnly, driver_is_woman: verifiedWoman }, onOpen: noop,
+    }));
+    for (const verifiedWoman of [true, false]) {
+      const marked = render(true, verifiedWoman);
+      assert.ok(marked.includes(condition), lang + ": на карточке пропало правило посадки");
+      assert.ok(!marked.includes(driver), lang + ": условие дублируется соседней плашкой");
+      assert.match(marked, /class="nrc nrc--women-only"/);
+    }
+    const ordinary = render(false, true);
+    assert.ok(!ordinary.includes(condition));
+    assert.ok(ordinary.includes(driver));
+    assert.doesNotMatch(ordinary, /nrc--women-only/);
+    const revoked = render(false, false);
+    assert.ok(!revoked.includes(condition));
+    assert.ok(!revoked.includes(driver));
+  }
+});
+
 console.log(bad === 0 ? "\nВСЁ СОШЛОСЬ" : `\nПРОВАЛЕНО: ${bad}`);
 process.exit(bad === 0 ? 0 : 1);

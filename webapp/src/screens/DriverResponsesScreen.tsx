@@ -32,6 +32,8 @@ import BargainTrail from "../components/BargainTrail";
 import { ResponseRestraintPromise } from "../components/RequestChildRestraint";
 import ResponseRouteNote from "../components/ResponseRouteNote";
 import { track } from "../analytics";
+import RequestWheelchairNotice from "../components/RequestWheelchairNotice";
+import { wheelchairUnavailableText } from "../utils/requestWheelchair";
 
 type Status = "loading" | "error" | "soon" | "ready";
 type ActionError = { message: string; pending?: { responseId: number; status: "accepted" | "declined" } };
@@ -96,10 +98,10 @@ export default function DriverResponsesScreen() {
     };
   }, [load]);
 
-  const myTurn = rows.filter((r) => r.can_accept || r.can_counter).length;
+  const myTurn = rows.filter((r) => !r.wheelchair_vehicle_unconfirmed && (r.can_accept || r.can_counter)).length;
 
   async function accept(r: ResponseItem) {
-    if (r.child_seat || r.child_restraint_request != null) return;
+    if (r.wheelchair_vehicle_unconfirmed || r.child_seat || r.child_restraint_request != null) return;
     if (busyId || inFlight.current || !current()) return;
     inFlight.current = true;
     const ac = new AbortController(); acting.current = ac;
@@ -119,6 +121,12 @@ export default function DriverResponsesScreen() {
       navigate(`/trip/${booking_id}`);
     } catch (e) {
       if (!current()) return;
+      if (e instanceof ApiError && e.code === "request_wheelchair_vehicle_unconfirmed") {
+        setTravelerOffer(null);
+        setErr({ message: appText(...wheelchairUnavailableText) });
+        load();
+        return;
+      }
       if (e instanceof ApiError && e.code === "request_traveler_confirmation_required") {
         try {
           const offer = await getRequestTravelerOffer(r.id, generation, ac.signal);
@@ -149,7 +157,7 @@ export default function DriverResponsesScreen() {
 
   async function sendCounter(r: ResponseItem) {
     const value = Number(price);
-    if (!Number.isFinite(value) || value <= 0 || !current() || inFlight.current) return;
+    if (r.wheelchair_vehicle_unconfirmed || !Number.isFinite(value) || value <= 0 || !current() || inFlight.current) return;
     inFlight.current = true;
     const ac = new AbortController(); acting.current = ac;
     setBusyId(r.id);
@@ -174,7 +182,8 @@ export default function DriverResponsesScreen() {
   }
 
   async function refuse(r: ResponseItem) {
-    if (r.status !== "offered" || inFlight.current || !current()) return;
+    const live = r.status === "offered" || (r.wheelchair_vehicle_unconfirmed && r.status === "countered");
+    if (!live || inFlight.current || !current()) return;
     inFlight.current = true;
     const ac = new AbortController(); acting.current = ac;
     setBusyId(r.id);
@@ -205,6 +214,8 @@ export default function DriverResponsesScreen() {
       return { text: appText("Договорились", "Килештек"), cls: "badge--mint" };
     if (r.status === "declined" || r.status === "expired")
       return { text: appText("Не договорились", "Килешмәнек"), cls: "badge--muted" };
+    if (r.wheelchair_vehicle_unconfirmed)
+      return { text: appText("Отклик отправлен", "Яуап ебәрелде"), cls: "badge--muted" };
     if (r.can_accept || r.can_counter)
       return { text: appText("Твой ход", "Һинең сират"), cls: "badge--gold" };
     return { text: appText("Ждём пассажира", "Юлаусыны көтәбеҙ"), cls: "badge--muted" };
@@ -272,7 +283,8 @@ export default function DriverResponsesScreen() {
           <div className="list" style={{ marginTop: 12 }}>
             {rows.map((r) => {
               const pill = statusPill(r);
-              const live = r.status === "offered";
+              const wheelchairBlocked = r.wheelchair_vehicle_unconfirmed === true;
+              const live = r.status === "offered" || (wheelchairBlocked && r.status === "countered");
               const bookingId = r.accepted_booking_id;
               const canOpenBooking = r.status === "accepted" && isResponseBookingId(bookingId);
               const onTable = r.current_price > 0 ? r.current_price : r.price;
@@ -312,7 +324,7 @@ export default function DriverResponsesScreen() {
                   <BargainTrail
                     history={parseBargainHistory(r.bargain_history)}
                     mine="driver"
-                    rounds={r.bargain_rounds}
+                    rounds={wheelchairBlocked ? undefined : r.bargain_rounds}
                   />
 
                   {canOpenBooking && (
@@ -320,10 +332,11 @@ export default function DriverResponsesScreen() {
                       {appText("Открыть бронь", "Бронде асыу")}
                     </button>
                   )}
-                  {travelerOffer?.responseId === r.id && (
+                  {live && wheelchairBlocked && <RequestWheelchairNotice />}
+                  {!wheelchairBlocked && travelerOffer?.responseId === r.id && (
                     <p role="status">{appText("Подтверди встречную цену", "Ҡаршы хаҡты раҫла")} · {priceLabel(travelerOffer.price, ru)}</p>
                   )}
-                  {r.traveler_waiting_for_owner && (
+                  {!wheelchairBlocked && r.traveler_waiting_for_owner && (
                     <div>
                       <p role="status">{appText("Ждём подтверждения владельца заявки.", "Ғариза хужаһының раҫлауын көтәбеҙ.")}</p>
                       <button type="button" className="btn-soft" disabled={busyId !== null} onClick={() => { if (!inFlight.current) load(); }}>
@@ -331,18 +344,18 @@ export default function DriverResponsesScreen() {
                       </button>
                     </div>
                   )}
-                  {live && !r.traveler_waiting_for_owner && (r.can_accept || r.can_counter) && (
+                  {live && !wheelchairBlocked && !r.traveler_waiting_for_owner && (r.can_accept || r.can_counter) && (
                     <span className="bargain-turn bargain-turn--mine">
                       <IconBolt size={14} /> {appText("Сейчас твой ход", "Хәҙер һинең сират")}
                     </span>
                   )}
-                  {live && !r.traveler_waiting_for_owner && !r.can_accept && !r.can_counter && (
+                  {live && !wheelchairBlocked && !r.traveler_waiting_for_owner && !r.can_accept && !r.can_counter && (
                     <span className="bargain-turn">
                       {appText("Ход пассажира — ждём ответа", "Юлаусы сираты — яуап көтәбеҙ")}
                     </span>
                   )}
 
-                  {live && r.can_counter && counterFor === r.id ? (
+                  {live && !wheelchairBlocked && r.can_counter && counterFor === r.id ? (
                     <div style={{ marginTop: 12 }}>
                       <label className="field">
                         <span className="field__label">{appText("Твоя цена, ₽", "Һинең хаҡ, һ")}</span>
@@ -384,7 +397,7 @@ export default function DriverResponsesScreen() {
                   ) : (
                     live && (
                       <div className="act-card__actions" style={{ marginTop: 12 }}>
-                        {r.can_accept && (
+                        {!wheelchairBlocked && r.can_accept && (
                           <button
                             type="button"
                             className="btn-primary"
@@ -397,7 +410,7 @@ export default function DriverResponsesScreen() {
                               : appText(`Согласиться на ${amount} ₽`, `${amount} һ менән килешеү`)}
                           </button>
                         )}
-                        {r.can_counter && (
+                        {!wheelchairBlocked && r.can_counter && (
                           <button
                             type="button"
                             className="btn-soft"

@@ -46,7 +46,7 @@ export default function LegalScreen({ doc }: { doc: LegalDoc }) {
             <h2 className="legal__h">{s.h}</h2>
             {s.p.map((p, j) => (
               <p key={`p-${i}-${j}`} className="legal__p">
-                {p}
+                {typeof p === "string" ? p : appText(p[0], p[1])}
               </p>
             ))}
           </section>

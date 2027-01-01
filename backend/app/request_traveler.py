@@ -7,7 +7,7 @@ import json
 from datetime import timedelta
 
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from . import request_segments
 from .config import settings
@@ -16,6 +16,18 @@ from .security import normalize_guardian_phone
 
 
 CONFIRMATION_REQUIRED = "request_traveler_confirmation_required"
+MINOR_ACCOMPANIMENT_REQUIRED = "booking_minor_accompaniment_required"
+MINOR_ACCOMPANIMENT_REFUSAL = (
+    409, "Для поездки подростка подтверди, что взрослый едет вместе с ним, и укажи минимум два пассажирских места.",
+    "Үҫмер менән оло кеше бергә барғанын раҫла һәм кәм тигәндә ике юлсы урынын күрһәт.",
+)
+TRAVELER_NO_MINORS = (409, "В эту поездку можно только с 18 лет.",
+                     "Был сәфәргә 18 йәштән генә барырға мөмкин.")
+
+
+def require_minor_accompaniment(accompanied: bool, passenger_count: int) -> None:
+    if not accompanied or passenger_count < 2:
+        raise herr(*MINOR_ACCOMPANIMENT_REFUSAL, code=MINOR_ACCOMPANIMENT_REQUIRED)
 
 
 def traveler_confirmation_required():
@@ -42,6 +54,7 @@ class TravelerConfirmationIn(BaseModel):
     for_another: bool
     traveler_name: str | None = Field(default=None, max_length=120)
     minor_passenger: bool = False
+    minor_accompanied: StrictBool = False
     minor_guardian_name: str | None = Field(default=None, max_length=120)
     minor_guardian_phone: str | None = Field(default=None, max_length=32)
 
@@ -72,7 +85,9 @@ def traveler_offer_version(request, response, ride) -> str:
 
 
 def traveler_acceptance_hash(response_id: int, body: TravelerConfirmationIn) -> str:
-    return _sign("request-traveler-accept-v1", (response_id, body.model_dump()))
+    # Старый повтор должен сохранить прежнюю подпись, если сопровождение не подтверждали.
+    payload = body.model_dump(exclude=set() if body.minor_accompanied else {"minor_accompanied"})
+    return _sign("request-traveler-accept-v1", (response_id, payload))
 
 
 def traveler_booking_fields(request, ride, body: TravelerConfirmationIn) -> dict:
@@ -84,8 +99,9 @@ def traveler_booking_fields(request, ride, body: TravelerConfirmationIn) -> dict
         raise herr(409, "В поездку «Только женщины» можно бронировать место только для себя.",
                    "«Тик ҡатын-ҡыҙ» сәфәренә урынды үҙең өсөн генә бронларға була.", code="booking_traveler_women_only")
     if body.minor_passenger and ride and ride.no_minors:
-        raise herr(409, "Водитель не берёт пассажиров младше 18 без сопровождения взрослого.",
-                   "Йөрөтөүсе 18-ҙән кесе юлсыларҙы оло кеше оҙатыуынан башҡа алмай.", code="booking_traveler_no_minors")
+        raise herr(*TRAVELER_NO_MINORS, code="booking_traveler_no_minors")
+    if body.minor_passenger:
+        require_minor_accompaniment(body.minor_accompanied, request.seats)
     guardian_name = (body.minor_guardian_name or "").strip() if body.minor_passenger else ""
     guardian_phone = normalize_guardian_phone(body.minor_guardian_phone or "") if body.minor_passenger else ""
     if body.minor_passenger and (not guardian_name or not guardian_phone):

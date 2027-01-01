@@ -43,6 +43,7 @@ const L = (lang, ru, ba) => (lang === "ba" ? ba : ru);
 const IN_TRANSIT = {
   status: "cancelled", contact_unlocked: false, driver_phone: "", cancelled_in_transit: true,
   cancelled_in_transit_at: new Date().toISOString(),
+  cancelled_car_remaining_ms: 60_000,
   driver_car: "Лада Веста", driver_car_color: "серая", driver_plate: "М555ОР102",
 };
 const TRIP_IN_TRANSIT = { status: "cancelled", cancelled_in_transit: true,
@@ -103,6 +104,26 @@ await t.test("экран открыт «в пути» — отмена приш�
   const stored = await readTripFixture(tripStorage);
   assert.equal(stored.status, "terminal");
   assert.equal(stored.pass, undefined, "офлайн-паспорт с телефоном удаляется, как при любой отмене");
+});
+
+await t.test("отменённая бронь без данных машины не возвращает старый госномер", async () => {
+  session.clear();
+  const { h, at, tripStorage } = await openActiveTrip({ status: "onboard",
+    details: { driver_car: "Лада Веста", driver_car_color: "серая", driver_plate: "М555ОР102" } });
+  Object.assign(at.trip, TRIP_IN_TRANSIT);
+  Object.assign(at.details, IN_TRANSIT, { driver_car: "", driver_car_color: "", driver_plate: "" });
+  await tick(h);
+  assert.ok(card(h.tree), "помощь остаётся доступна");
+  assert.equal(card(h.tree).props.car, "");
+  assert.equal(card(h.tree).props.plate, "");
+  assert.ok(!JSON.stringify(h.tree).includes("М555ОР102"));
+  h.unmount();
+
+  const reopened = await openActiveTrip({ intercept: NO_NET, tripStorage });
+  assert.ok(ofType(reopened.h.tree, "OfflineCancellationHelp").length);
+  assert.ok(!JSON.stringify(reopened.h.tree).includes("Лада Веста"));
+  assert.ok(!JSON.stringify(reopened.h.tree).includes("М555ОР102"));
+  reopened.h.unmount();
 });
 
 await t.test("обычная отмена — как раньше: карточки нет, машина и номер стёрты", async () => {
@@ -190,6 +211,42 @@ await t.test("признак только в /role, а машины в дета�
   await tick(never.h);
   assert.equal(detailsGets(never.at), 2, "детали брони переспрашиваются на каждом опросе");
   assert.ok(card(never.h.tree), "экран помощи есть и без машины");
+});
+
+await t.test("срок машины истекает на открытом экране без сети, помощь остаётся", async () => {
+  const originalNow = Date.now;
+  let offline = false;
+  const { h } = await openActiveTrip({
+    status: "cancelled", details: IN_TRANSIT, trip: TRIP_IN_TRANSIT,
+    intercept: () => { if (offline) return NO_NET(); },
+  });
+  try {
+    assert.equal(card(h.tree)?.props.plate, "М555ОР102");
+    offline = true;
+    Date.now = () => originalNow() + IN_TRANSIT.cancelled_car_remaining_ms;
+    globalThis.window.dispatchEvent(new Event("focus"));
+    await h.settle();
+    assert.equal(card(h.tree)?.props.plate, "");
+    assert.equal(card(h.tree)?.props.car, "");
+    Date.now = originalNow;
+    await tick(h);
+    assert.equal(card(h.tree)?.props.plate, "", "возврат часов не возвращает истёкший номер");
+  } finally {
+    Date.now = originalNow;
+    h.unmount();
+  }
+});
+
+await t.test("ответ без срока оставляет помощь без сведений о машине", async () => {
+  const { h } = await openActiveTrip({
+    status: "cancelled", details: { ...IN_TRANSIT, cancelled_car_remaining_ms: undefined }, trip: TRIP_IN_TRANSIT,
+  });
+  try {
+    assert.equal(card(h.tree)?.props.plate, "");
+    assert.equal(card(h.tree)?.props.car, "");
+  } finally {
+    h.unmount();
+  }
 });
 
 // ---------------------------------------------------------------- №3: вкладка помнит отмену в пути
@@ -301,7 +358,7 @@ await t.test("окно разбора закрыто или водитель н�
 
 await t.test("водитель не указал машину — так и пишем, а не пустое место", async () => {
   const h = await openCard("ru", { car: "", plate: "" });
-  assert.ok(text(h.tree).includes("Водитель не указал машину и госномер"));
+  assert.ok(text(h.tree).includes("Машина и госномер недоступны"));
   assert.ok(button(h.tree, "SOS — нужна помощь"), "SOS есть и без машины");
 });
 

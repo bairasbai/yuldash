@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ChildRestraintCount
+import com.yuldash.app.data.RequestWheelchairType
+import com.yuldash.app.data.isPassengerRequestCategory
 import kotlinx.coroutines.launch
 
 @Composable
@@ -38,7 +40,7 @@ internal fun CreatePassengerRequestScreen(
     var childSeat by remember(submitOwner) { mutableStateOf(false) }
     var childRestraintCount by remember(submitOwner) { mutableStateOf(ChildRestraintCount.Empty) }
     var pets by remember { mutableStateOf(false) }
-    var wheelchair by remember { mutableStateOf(false) }
+    var wheelchairType by remember(submitOwner) { mutableStateOf<RequestWheelchairType?>(null) }
     var baggage by remember { mutableStateOf(false) }
     var nonSmoking by remember { mutableStateOf(false) }
     var airConditioner by remember { mutableStateOf(false) }
@@ -47,6 +49,7 @@ internal fun CreatePassengerRequestScreen(
     val categories = requestCategories(features)
     val restraintCapability = rememberRequestRestraintCapability(submitOwner)
     val childRestraintCategory = category == "regular" || category == "kids"
+    val offeredWheelchairType = wheelchairType.takeIf { isPassengerRequestCategory(category) }
     val canRequestChildRestraint = restraintCapability.state == RequestRestraintState.Enabled && childRestraintCategory
     val requestTravelers = seats.toIntOrNull() ?: 1
     val childRestraintReady = !canRequestChildRestraint || !childSeat || childRestraintCount.validForRequest(requestTravelers)
@@ -75,7 +78,7 @@ internal fun CreatePassengerRequestScreen(
         CreatePassengerRequestContent(
             from = from, to = to, time = time, seats = seats, category = category, price = price,
             comment = comment, categories = categories, selectedCategoryText = selectedCategoryText,
-            womenOnly = womenOnly, childSeat = childSeat, pets = pets, wheelchair = wheelchair,
+            womenOnly = womenOnly, childSeat = childSeat, pets = pets,
             baggage = baggage, nonSmoking = nonSmoking, airConditioner = airConditioner,
             onlyTrusted = onlyTrusted,
             pickupLabel = pickupLabel,
@@ -88,10 +91,13 @@ internal fun CreatePassengerRequestScreen(
             }) else null,
             showLegacyChildSeat = false,
             childRestraintReady = childRestraintReady,
+            wheelchairFields = if (isPassengerRequestCategory(category)) ({
+                RequestWheelchairFields(wheelchairType, !submitting, { wheelchairType = it })
+            }) else null,
             onCategoryChange = { category = it }, onSeatsChange = { seats = it }, onPriceChange = { price = it },
             onCommentChange = { comment = it }, onTimeChange = { time = it },
             onWomenOnlyChange = { womenOnly = it }, onChildSeatChange = { childSeat = it },
-            onPetsChange = { pets = it }, onWheelchairChange = { wheelchair = it },
+            onPetsChange = { pets = it },
             onBaggageChange = { baggage = it }, onNonSmokingChange = { nonSmoking = it },
             onAirConditionerChange = { airConditioner = it },
             onOnlyTrustedChange = { onlyTrusted = it },
@@ -126,7 +132,8 @@ internal fun CreatePassengerRequestScreen(
                         apiCat, withKids, commentWithPickup, priceVal,
                         desiredAt = desiredIso,
                         womenOnly = womenOnly, pets = pets,
-                        wheelchair = wheelchair, nonSmoking = nonSmoking,
+                        nonSmoking = nonSmoking,
+                        wheelchairType = offeredWheelchairType,
                         airConditioner = airConditioner, baggage = baggage,
                         onlyTrusted = onlyTrusted,
                         pickupPointId = pickupPointId,
@@ -149,6 +156,9 @@ internal fun CreatePassengerRequestScreen(
                                     canRequestChildRestraint = apiCat == "regular",
                                     childSeat = requestedRestraints != null,
                                     childRestraintRequest = requestedRestraints,
+                                    wheelchairType = offeredWheelchairType,
+                                    wheelchair = offeredWheelchairType != null,
+                                    wheelchairVehicleUnconfirmed = offeredWheelchairType != null,
                                 )
                             )
                         }

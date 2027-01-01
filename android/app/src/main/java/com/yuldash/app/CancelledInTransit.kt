@@ -1,5 +1,6 @@
 package com.yuldash.app
 
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -22,8 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -38,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +53,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.OfflineTripSnapshots
@@ -77,12 +80,17 @@ import kotlinx.coroutines.withContext
 // об отмене в пути на этот вход ([InTransitCancels]): человек на трассе часто без сети.
 
 /** Машина, в которой человек ехал: «серая Лада Веста» и госномер. Телефона водителя здесь нет. */
-internal data class InTransitCar(val car: String, val plate: String) {
+internal data class InTransitCar(val car: String, val plate: String, val untilElapsedMs: Long? = null) {
     val known: Boolean get() = car.isNotBlank() || plate.isNotBlank()
+
+    fun visible(): Boolean = known && untilElapsedMs?.let { SystemClock.elapsedRealtime() < it } == true
+
+    fun withinWindow(): InTransitCar = if (visible()) this else InTransitCar("", "")
 }
 
 internal fun inTransitCarOf(d: BookingDetailsDto): InTransitCar =
-    InTransitCar(listOf(d.driverCarColor, d.driverCar).filter { it.isNotBlank() }.joinToString(" "), d.driverPlate)
+    InTransitCar(listOf(d.driverCarColor, d.driverCar).filter { it.isNotBlank() }.joinToString(" "),
+        d.driverPlate, d.cancelledCarUntilElapsedMs).withinWindow()
 
 /** «Детали поездки» показывают экран отмены в пути: только пассажиру и только по слову сервера. */
 internal fun showsCancelledInTransit(d: BookingDetailsDto): Boolean =
@@ -93,7 +101,7 @@ internal fun showsCancelledInTransit(d: BookingDetailsDto): Boolean =
  * и /details); неизвестно или старый сервер — `false`, и обычная отмена закрывает экран, как раньше.
  */
 @Stable
-internal class CancelledInTransitState(initial: Boolean) {
+internal class CancelledInTransitState(initial: Boolean, val access: InTransitCancels.Access? = null) {
     var cancelled by mutableStateOf(initial)
         private set
     /** Водитель брони — для «Сообщить о проблеме»; 0 — ещё не знаем или старый сервер. */
@@ -104,7 +112,7 @@ internal class CancelledInTransitState(initial: Boolean) {
         private set
     var driverName by mutableStateOf("")
         private set
-    /** null — машину ещё не знаем: экран сам дочитает детали брони. */
+    /** null — данные ещё не прочитаны. Пустая машина означает, что сервер её не выдал. */
     var car by mutableStateOf<InTransitCar?>(null)
         private set
     /**
@@ -131,7 +139,9 @@ internal class CancelledInTransitState(initial: Boolean) {
     fun accept(d: BookingDetailsDto) {
         if (d.status == "cancelled" && d.cancelledInTransit) cancelled = true
         if (d.driverName.isNotBlank()) driverName = d.driverName
-        inTransitCarOf(d).takeIf { it.known }?.let { car = it }
+        if (d.status == "cancelled" && d.role == "passenger") {
+            car = inTransitCarOf(d)
+        }
         if (d.status == "cancelled") { canRate = d.canRate; if (d.myStars in 1..5) myStars = d.myStars }
     }
 
@@ -140,10 +150,9 @@ internal class CancelledInTransitState(initial: Boolean) {
         if (stars in 1..5) myStars = stars
     }
 
-    /** Перед удалением офлайн-паспорта: машина и номер из него остаются на экране, телефон — нет. */
+    /** Перед удалением офлайн-паспорта: имя для помощи. Срок машины выдаёт только сервер после отмены. */
     fun keep(pass: TripPass?) {
         if (pass == null) return
-        if (car == null) InTransitCar(pass.driverCar, pass.driverPlate).takeIf { it.known }?.let { car = it }
         if (driverName.isBlank()) driverName = pass.driverName
     }
 
@@ -153,7 +162,7 @@ internal class CancelledInTransitState(initial: Boolean) {
     /** Эта отмена уже была видна этому входу ([InTransitCancels]): экран помощи — сразу, без сети. */
     fun restore(knownCar: InTransitCar?, knownDriver: String) {
         cancelled = true
-        if (car == null) car = knownCar
+        if (car == null) car = knownCar?.withinWindow()
         if (driverName.isBlank()) driverName = knownDriver
     }
 
@@ -161,14 +170,26 @@ internal class CancelledInTransitState(initial: Boolean) {
     fun expireReport() {
         reportSec = 0
     }
+
+    fun expireCar(deadline: Long) {
+        car?.takeIf { it.untilElapsedMs == deadline }?.let { car = it.withinWindow() }
+    }
+}
+
+@Composable
+private fun cancellationAccess(bookingId: Int?, owner: Long): InTransitCancels.Access? {
+    val revision by OfflineTripSnapshots.version.collectAsState()
+    return revision.let { InTransitCancels.access(bookingId, owner) }
 }
 
 /** Состояние экрана поездки: признак из подсказки или из [InTransitCancels] — отмена уже была видна. */
 @Composable
-internal fun rememberCancelledInTransitState(bookingId: Int?, hint: ActiveTripTerminalHint?, owner: Long): CancelledInTransitState =
-    remember(bookingId) {
-        CancelledInTransitState(hint?.inTransit == true).also { InTransitCancels.restoreInto(bookingId, owner, it) }
+internal fun rememberCancelledInTransitState(bookingId: Int?, hint: ActiveTripTerminalHint?, owner: Long): CancelledInTransitState {
+    val access = cancellationAccess(bookingId, owner)
+    return remember(bookingId, owner, access) {
+        CancelledInTransitState(hint?.inTransit == true, access).also { InTransitCancels.restoreInto(bookingId, owner, it) }
     }
+}
 
 /**
  * Конец поездки на экране поездки (`done` / `cancelled`). Офлайн-паспорт с телефоном водителя
@@ -288,12 +309,16 @@ internal fun CancelledInTransitScreen(
     detourReport: AgreedDetourReportState? = null,
 ) {
     val owner = remember(details.bookingId) { ApiClient.queueSessionGeneration() }
-    val state = remember(details.bookingId) { CancelledInTransitState(true).apply { accept(details) } }
+    val access = cancellationAccess(details.bookingId, owner)
+    val state = remember(details.bookingId, access) { CancelledInTransitState(true, access) }
+    LaunchedEffect(state, details) {
+        if (ApiClient.isCurrentSession(owner) && OfflineTripSnapshots.freshDetails(details)) state.accept(details)
+    }
     val passengerStatus: (@Composable () -> Unit)? = if (details.role == "passenger") { {
         CancelledPassengerStatusRecoveryCard(details.bookingId, owner) { ApiClient.isCurrentSession(owner) }
     } } else null
     CancelledInTransitScreen(details.bookingId, state, owner, onSos, onClose, loadRole = true,
-        passengerStatus = passengerStatus, detourReport = detourReport)
+        passengerStatus = passengerStatus, detourReport = detourReport, currentDetails = details)
 }
 
 /**
@@ -315,26 +340,30 @@ internal fun CancelledInTransitScreen(
     rateDriver: suspend (Int, Int) -> Result<Unit> = { id, stars -> ApiClient.rateBooking(id, stars) },
     passengerStatus: (@Composable () -> Unit)? = null,
     detourReport: AgreedDetourReportState? = null,
+    currentDetails: BookingDetailsDto? = null,
 ) {
     fun isCurrent() = ownerGeneration == ApiClient.queueSessionGeneration()
-    var carLoading by remember(bookingId) { mutableStateOf(state.car == null) }
-    var carFailed by remember(bookingId) { mutableStateOf(false) }
+    val access = cancellationAccess(bookingId, ownerGeneration)
+    val observed = state.access
+    fun allowsPrivateFields() = observed != null && observed == InTransitCancels.access(bookingId, ownerGeneration) &&
+        (currentDetails == null || OfflineTripSnapshots.freshDetails(currentDetails))
+    var carLoading by remember(bookingId, state) { mutableStateOf(state.car == null && currentDetails == null) }
+    var carFailed by remember(bookingId, state) { mutableStateOf(false) }
     var retry by remember(bookingId) { mutableIntStateOf(0) }
-    // Детали брони дочитываем, если не знаем машину — или можно ли оценить водителя (машина бывает известна
-    // из паспорта, а оценка — только из деталей отменённой брони). Сбой ради оценки экран помощи не трогает.
-    LaunchedEffect(bookingId, retry) {
-        if ((state.car != null && state.canRate != null) || !isCurrent()) { carLoading = false; return@LaunchedEffect }
+    // Детали дочитываем, если ещё не знаем разрешение на показ машины или состояние оценки.
+    LaunchedEffect(bookingId, state, retry) {
+        if (currentDetails != null || (state.car != null && state.canRate != null) || !isCurrent()) { carLoading = false; return@LaunchedEffect }
         carLoading = true; carFailed = false
         val result = fetchDetails(bookingId)
         if (!isCurrent()) return@LaunchedEffect
         result.onSuccess { d ->
-            if (d.bookingId == bookingId && OfflineTripSnapshots.currentAcceptedDetails(d)) state.accept(d)
+            if (d.bookingId == bookingId && allowsPrivateFields() && OfflineTripSnapshots.currentAcceptedDetails(d)) state.accept(d)
             else carFailed = true
         }
             .onFailure { e -> if (e is CancellationException) throw e; carFailed = true }
         carLoading = false
     }
-    if (loadRole) LaunchedEffect(bookingId, retry) {
+    if (loadRole) LaunchedEffect(bookingId, state, retry) {
         val st = fetchRole(bookingId).getOrNull() ?: return@LaunchedEffect
         if (isCurrent()) state.accept(st)
     }
@@ -343,8 +372,23 @@ internal fun CancelledInTransitScreen(
     // Запомнить на этот вход: вернулся с SOS или повернул экран без сети — экран помощи на месте.
     // SideEffect, а не LaunchedEffect: запись — в том же кадре, что экран помощи. Корутина эффекта стартует
     // кадром позже, и SOS, нажатый сразу, уводил с экрана раньше записи (CI PR207).
+    val showPrivateFields = access == observed && allowsPrivateFields()
+    val observedCar = if (showPrivateFields) currentDetails?.let(::inTransitCarOf) ?: state.car else null
+    val carDeadline = observedCar?.untilElapsedMs
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var carExpired by remember(carDeadline) { mutableStateOf(false) }
+    LaunchedEffect(lifecycle, carDeadline) {
+        val deadline = carDeadline ?: return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+            carExpired = true
+            state.expireCar(deadline)
+        }
+    }
+    val car = if (carExpired) InTransitCar("", "") else observedCar?.withinWindow()
+    val driverName = if (showPrivateFields) currentDetails?.driverName ?: state.driverName else ""
     SideEffect {
-        if (isCurrent()) InTransitCancels.record(bookingId, ownerGeneration, state.car, state.driverName)
+        if (showPrivateFields && allowsPrivateFields()) InTransitCancels.record(bookingId, ownerGeneration, car, driverName, observed)
     }
     LaunchedEffect(state.reportSec) {
         val left = state.reportSec
@@ -361,7 +405,8 @@ internal fun CancelledInTransitScreen(
             verticalArrangement = Arrangement.spacedBy(CanonSpace.md),
         ) {
             CancelledInTransitHeader(Modifier.appearIn(0))
-            InTransitCarCard(state.car, carLoading, carFailed, onRetry = { if (!carLoading) retry++ }, modifier = Modifier.appearIn(1))
+            InTransitCarCard(car, carLoading, carFailed, onRetry = { if (!carLoading) retry++ },
+                modifier = Modifier.appearIn(1).tripAuthorityDraw { car == null || !car.known || allowsPrivateFields() && car.visible() })
             AppButton(
                 appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"), onClick = onSos,
                 style = AppButtonStyle.Danger, icon = Icons.Default.Shield, modifier = Modifier.appearIn(2),
@@ -372,7 +417,7 @@ internal fun CancelledInTransitScreen(
                 ApiClient.roadsideHelp(bookingId, lat, lng, "", expectedGeneration = generation)
             }
             if (state.reportSec > 0 && state.driverId > 0) {
-                InTransitProblemReport(bookingId, state.driverId, state.driverName, ownerGeneration, Modifier.appearIn(3))
+                InTransitProblemReport(bookingId, state.driverId, driverName, ownerGeneration, Modifier.appearIn(3))
             }
             AgreedDetourReportButton(detourReport)
             // Оценка — ниже помощи и разбора (проверка плана 24.10.2026): сначала безопасность, потом звёзды.
@@ -403,51 +448,6 @@ private fun CancelledInTransitHeader(modifier: Modifier = Modifier) {
                 ),
                 style = CanonBody, color = CanonText,
             )
-        }
-    }
-}
-
-private enum class CarView { Loading, Failed, Empty, Known }
-
-@Composable
-private fun InTransitCarCard(car: InTransitCar?, loading: Boolean, failed: Boolean, onRetry: () -> Unit, modifier: Modifier) {
-    val view = when {
-        car?.known == true -> CarView.Known
-        loading -> CarView.Loading
-        failed -> CarView.Failed
-        else -> CarView.Empty
-    }
-    AppCard(modifier) {
-        Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(CanonSpace.sm))
-                Text(appText("Машина и госномер", "Машина һәм дәүләт номеры"), style = CanonCaption, color = CanonMuted)
-            }
-            AnimatedContent(view, transitionSpec = {
-                fadeIn(tween(CanonMotion.QUICK)) togetherWith fadeOut(tween(CanonMotion.QUICK))
-            }, label = "in-transit-car") { shown ->
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-                    when (shown) {
-                        CarView.Known -> {
-                            car?.car?.takeIf { it.isNotBlank() }?.let { Text(it, style = CanonBodyStrong, color = CanonText) }
-                            car?.plate?.takeIf { it.isNotBlank() }?.let { Text(it, style = CanonTitle, color = CanonText) }
-                        }
-                        CarView.Loading -> {
-                            Text(appText("Загружаем машину и госномер", "Машина һәм дәүләт номерын йөкләйбеҙ"), style = CanonCaption, color = CanonMuted)
-                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = CanonGreen2)
-                        }
-                        CarView.Failed -> {
-                            Text(appText("Не удалось загрузить машину и госномер", "Машина һәм дәүләт номерын йөкләп булманы"), style = CanonCaption, color = CanonMuted)
-                            AppButton(appText("Повторить", "Ҡабатлау"), onClick = onRetry, style = AppButtonStyle.Secondary, icon = Icons.Default.Refresh)
-                        }
-                        CarView.Empty -> Text(
-                            appText("Водитель не указал машину и госномер", "Йөрөтөүсе машинаһын һәм дәүләт номерын күрһәтмәгән"),
-                            style = CanonCaption, color = CanonMuted,
-                        )
-                    }
-                }
-            }
         }
     }
 }

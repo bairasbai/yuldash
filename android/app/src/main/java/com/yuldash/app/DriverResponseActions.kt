@@ -21,7 +21,7 @@ internal fun DriverResponseActions(
     onCounter: (ResponseDto) -> Unit,
     onDecline: (ResponseDto) -> Unit,
 ) {
-    if (r.status != "offered") return
+    if (r.status != "offered" && !r.wheelchairVehicleUnconfirmed) return
     Column(verticalArrangement = Arrangement.spacedBy(BargainGapTight)) {
         if (r.canAccept) {
             val amount = fmtRub(r.onTable).replace(' ', '\u00A0')
