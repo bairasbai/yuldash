@@ -491,4 +491,110 @@ await checks.test("нестроковая подпись поддержки да
   }
 });
 
+async function withIncident301(lang, fields, verify) {
+  const oldHarness = globalThis.__sh;
+  const oldFetch = globalThis.fetch;
+  const initial = {
+    id: 30101, type: "regular", my_role: "reporter", status: "under_review",
+    other_name: "Синтетический участник", evidence_urls: [], respondent_evidence_urls: [],
+    description: "Синтетический разбор", created_at: "2026-12-28T10:00:00Z", ...fields,
+  };
+  const writes = [];
+  const f = {
+    error: FixtureError,
+    async read() { return initial; },
+    async appeal(id, note) {
+      writes.push(["appeal", id, note]);
+      return { ...initial, status: "appealed", appeal_text: note };
+    },
+    withdraw(id) {
+      writes.push(["withdraw", id]);
+      return f.withdrawResult.promise;
+    },
+  };
+  globalThis.__incident301 = f;
+  globalThis.fetch = () => { throw new Error("Unexpected network request"); };
+  let view;
+  try {
+    const Screen = await bundleComponent("src/screens/IncidentDetailScreen.tsx", { mocks: {
+      "/i18n/lang": langMock(lang),
+      "react-router-dom": 'export const useNavigate=()=>()=>{}; export const useParams=()=>({id:"30101"});',
+      "/api/client": 'export const ApiError=globalThis.__incident301.error, API_BASE="/synthetic-api"; export const isOwnApiUrl=()=>false;',
+      "/api/incidents": [
+        "export const fetchIncident=(...args)=>globalThis.__incident301.read(...args);",
+        "export const appealIncident=(...args)=>globalThis.__incident301.appeal(...args);",
+        "export const withdrawIncident=(...args)=>globalThis.__incident301.withdraw(...args);",
+        "export function respondIncident(){throw new Error('Unexpected response command');}",
+      ].join("\n"),
+      "./FairnessCenterScreen": "export const incidentStatusLabel=status=>status;",
+    }, real: ["/utils/detourIncident", "/utils/lateDisruption", "/utils/childRestraint"] });
+    view = mount(Screen);
+    await view.settle();
+    await verify(view, f, writes);
+  } finally {
+    view?.unmount();
+    delete globalThis.__incident301;
+    globalThis.__sh = oldHarness;
+    globalThis.fetch = oldFetch;
+  }
+}
+
+const decision301 = "Предыдущее синтетическое решение";
+const appeal301 = "Синтетические доводы апелляции";
+
+for (const [lang, labels] of [
+  ["ru", { openAppeal: "Подать апелляцию", submitAppeal: "Подать", verdict: "Решение",
+    peace: "Мы решили миром", approve: "Да, решили миром", cancel: "Отмена" }],
+  ["ba", { openAppeal: "Ялыу бирергә", submitAppeal: "Бирергә", verdict: "Ҡарар",
+    peace: "Тыныслыҡ менән хәл иттек", approve: "Эйе, килештек", cancel: "Баш тартыу" }],
+]) {
+  await checks.test(lang + ": подача апелляции сохраняет прежнее решение на экране", async () => {
+    await withIncident301(lang, {
+      my_role: "respondent", status: "resolved", resolution: "warning", resolution_note: decision301,
+    }, async (view, _fixture, writes) => {
+      assert.ok(text(view.tree).includes(decision301));
+      button(view.tree, labels.openAppeal).props.onClick();
+      await view.settle();
+      ofType(view.tree, "textarea")[0].props.onChange({ target: { value: appeal301 } });
+      await view.settle();
+      button(view.tree, labels.submitAppeal).props.onClick();
+      await view.settle();
+      assert.deepEqual(writes, [["appeal", 30101, appeal301]]);
+      assert.ok(text(view.tree).includes(decision301));
+      assert.ok(text(view.tree).includes(appeal301));
+    });
+  });
+
+  await checks.test(lang + ": отмена закрытия убирает старую ошибку без новой команды", async () => {
+    await withIncident301(lang, {}, async (view, fixture, writes) => {
+      const pending = deferred();
+      fixture.withdrawResult = pending;
+      button(view.tree, labels.peace).props.onClick();
+      await view.settle();
+      button(view.tree, labels.approve).props.onClick();
+      await view.settle();
+      assert.equal(button(view.tree, labels.cancel).props.disabled, true);
+      const failure = new FixtureError(503);
+      pending.reject(failure);
+      await view.settle();
+      assert.ok(all(view.tree).some(node => node.props?.role === "alert" && text(node) === failure.message));
+      button(view.tree, labels.cancel).props.onClick();
+      await view.settle();
+      button(view.tree, labels.peace).props.onClick();
+      await view.settle();
+      assert.ok(!text(view.tree).includes(failure.message));
+      assert.deepEqual(writes, [["withdraw", 30101]]);
+    });
+  });
+}
+
+await checks.test("апелляция без сохранённого решения не создаёт карточку решения", async () => {
+  await withIncident301("ru", {
+    my_role: "respondent", status: "appealed", resolution: "   ", resolution_note: decision301, appeal_text: appeal301,
+  }, async view => {
+    assert.ok(text(view.tree).includes(appeal301));
+    assert.ok(!text(view.tree).includes(decision301));
+  });
+});
+
 checks.done();

@@ -10,7 +10,7 @@
 ПОПУТКА (плановые Ride/Booking) этими гейтами НЕ затрагивается — отдельный поток.
 Приватность: координаты не логируем.
 """
-from datetime import date
+from datetime import date, datetime
 from typing import Optional
 
 from sqlmodel import Session, select
@@ -362,3 +362,13 @@ def taxi_docs_expired(session: Session, user_id: int) -> bool:
     app = my_application(session, user_id)
     return (app is not None and app.status == TaxiApplicationStatus.approved
             and _docs_expired_now(app))
+
+
+def expired_document_driver_ids(session: Session, driver_ids: list[int], now: datetime) -> set[int]:
+    if not driver_ids:
+        return set()
+
+    applications = session.exec(select(TaxiApplication).where(
+        TaxiApplication.user_id.in_(driver_ids), TaxiApplication.status == TaxiApplicationStatus.approved,
+    ))
+    return {app.user_id for app in applications if _docs_expired_now(app, now)}

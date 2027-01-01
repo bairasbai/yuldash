@@ -24,18 +24,19 @@ type Status = "loading" | "error" | "soon" | "ready";
 /** Подпись состояния комиссии по поездке (пара цвет/текст — как в приложении). */
 function feeBadge(
   status: string,
+  unpaidConfirmed: boolean | undefined,
   appText: (ru: string, ba: string) => string
 ): { text: string; cls: string } | null {
   switch (status) {
     case "unpaid":
-    case "pending":
       return { text: appText("Комиссия не оплачена", "Комиссия түләнмәгән"), cls: "ride-tag--warn" };
+    case "pending":
     case "declared":
       return { text: appText("Оплату проверяем", "Түләүҙе тикшерәбеҙ"), cls: "ride-tag--warn" };
     case "paid":
-      return { text: appText("Комиссия оплачена", "Комиссия түләнгән"), cls: "ride-tag--mint" };
+      return { text: appText("Комиссия оплачена", "Комиссия түләнгән"), cls: unpaidConfirmed ? "" : "ride-tag--mint" };
     case "void":
-      return { text: appText("Комиссия списана", "Комиссия һүндерелгән"), cls: "ride-tag--mint" };
+      return { text: appText("Комиссия списана", "Комиссия һүндерелгән"), cls: "" };
     default:
       return null;
   }
@@ -129,14 +130,14 @@ export default function DriverTaxiRidesScreen() {
 
             <div className="money-days">
               {data.rides.map((r) => {
-                const badge = feeBadge(r.fee_status, appText);
+                const badge = feeBadge(r.fee_status, r.unpaid_confirmed, appText);
                 return (
                   <button
                     key={r.order_id}
                     type="button"
                     className="taxi-ride-row"
                     onClick={() => navigate(`/taxi-receipt/${r.order_id}`)}
-                    aria-label={appText("Открыть чек поездки", "Сәфәр чеген асыу")}
+                    aria-label={appText(`Открыть чек поездки №${r.order_id}`, `№${r.order_id} сәфәренең чеген асыу`)}
                   >
                     <div className="taxi-ride-row__head">
                       <span className="taxi-ride-row__main">
@@ -182,7 +183,11 @@ export default function DriverTaxiRidesScreen() {
                             ? appText("Оплачено", "Түләнгән")
                             : appText("Не отмечено", "Билдәләнмәгән")}
                       </span>
-                      {r.payment_method && <span className="ride-tag ride-tag--mint">{payMethodLabel(r.payment_method, ru)}</span>}
+                      {r.payment_method && (
+                        <span className={r.unpaid_confirmed ? "ride-tag" : "ride-tag ride-tag--mint"}>
+                          {payMethodLabel(r.payment_method, ru)}
+                        </span>
+                      )}
                       {badge && <span className={"ride-tag " + badge.cls}>{badge.text}</span>}
                     </div>
                   </button>
