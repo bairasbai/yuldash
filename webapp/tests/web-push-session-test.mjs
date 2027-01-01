@@ -774,6 +774,29 @@ await check("an old account's binding only blocks reuse of its own endpoint", as
   assert.deepEqual(env.calls.map(call => call.path), ["/push/web/subscribe", "/push/web/subscribe"]);
 });
 
+
+await check("scoped pending recovery requires the IndexedDB record for the active endpoint", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  await env.api.setSession(null, null);
+  await env.api.setSession(scopedAccess(idB), "refresh-B");
+  env.registration.pushManager.getSubscription = async () => null;
+  const next = { ...env.subscription, endpoint: "https://push.invalid/pending-proof" };
+  env.registration.pushManager.subscribe = async () => next;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  env.registration.pushManager.getSubscription = async () => next;
+  const existing = await env.reload();
+  assert.equal(await existing.restoreWebPushEnabled(), true);
+  const generation = existing.getSessionGeneration();
+  const proof = await existing.readLocalWebPushMarker(generation);
+  assert.ok(proof);
+  assert.equal(await existing.replaceLocalWebPushMarker(generation, next.endpoint, proof, undefined), true);
+  assert.equal(await existing.readLocalWebPushMarker(generation), undefined);
+  assert.notEqual(await (await env.reload()).restoreWebPushEnabled(), true);
+});
+
 await check("unavailable proof storage cannot report a verified local subscription", async env => {
   await env.api.setSession(scopedAccess(idA), "refresh-A");
   env.registration.pushManager.getSubscription = async () => null;
@@ -1117,6 +1140,244 @@ await check("replacing the browser binding during auth refresh blocks the second
   await assert.rejects(() => env.api.rateBookingFromNotification(draft, new AbortController().signal),
     { code: "command_scope_changed" });
   assert.equal(env.calls.filter(call => call.path === "/bookings/17/rate").length, 1);
+});
+
+await check("two tabs without Web Locks never confirm a removed browser subscription", async env => {
+  assert.equal(navigator.locks, undefined);
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  const first = env.api;
+  const second = await env.reload();
+  const started = deferred(), unblock = deferred();
+  let active = env.subscription;
+  let attempts = 0;
+  active.unsubscribe = async () => {
+    if (++attempts > 1) return false;
+    started.resolve();
+    await unblock.promise;
+    env.browserUnsubscribes++;
+    active = null;
+    return true;
+  };
+  env.registration.pushManager.getSubscription = async () => active;
+  env.registration.pushManager.subscribe = async () => {
+    active = { ...env.subscription, endpoint: "https://push.invalid/new-subscription" };
+    return active;
+  };
+  const disabling = first.disableWebPush();
+  await started.promise;
+  env.reply = async () => bindingReply(bindA);
+  const resultBeforeRemoval = await second.enableWebPush();
+  unblock.resolve();
+  const removed = await disabling;
+  const enabled = await second.enableWebPush();
+  const binding = await second.readWebPushBinding();
+  assert.equal(resultBeforeRemoval, "error", "The second tab declines an endpoint still being removed");
+  assert.equal(removed, true);
+  assert.equal(enabled, "ok");
+  assert.equal(active?.endpoint, "https://push.invalid/new-subscription");
+  assert.equal(binding?.endpoint, active?.endpoint);
+});
+
+
+await check("interrupted removal cannot confirm the old endpoint from another tab", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.registration.pushManager.getSubscription = async () => null;
+  env.reply = async () => new Response(null, { status: 404 });
+  assert.equal(await env.api.enableWebPush(), "ok-pending-server");
+  const first = env.api;
+  const second = await env.reload();
+  const started = deferred();
+  const browserCompletion = deferred();
+  const response = deferred();
+  let active = env.subscription;
+  let attempts = 0;
+  active.unsubscribe = () => {
+    void browserCompletion.promise.then(() => { active = null; });
+    if (++attempts > 1) return false;
+    started.resolve();
+    return response.promise;
+  };
+  env.registration.pushManager.getSubscription = async () => active;
+  env.registration.pushManager.subscribe = async () => {
+    active = { ...env.subscription, endpoint: "https://push.invalid/after-interruption" };
+    return active;
+  };
+
+  const disabling = first.disableWebPush();
+  await started.promise;
+  response.reject(new DOMException("Synthetic interruption", "AbortError"));
+  const failedDisable = await disabling;
+  env.reply = async () => bindingReply(bindA);
+  const previousCalls = env.calls.length;
+  const resultBeforeRemoval = await second.enableWebPush();
+  const newRequests = env.calls.length - previousCalls;
+  browserCompletion.resolve();
+  await browserCompletion.promise;
+  assert.equal(failedDisable, false);
+  assert.equal(resultBeforeRemoval, "error");
+  assert.equal(newRequests, 0);
+  assert.equal(await second.enableWebPush(), "ok");
+  assert.equal((await second.readWebPushBinding())?.endpoint, active?.endpoint);
+  assert.equal(active?.endpoint, "https://push.invalid/after-interruption");
+});
+
+
+await check("a different account cannot reuse a browser endpoint undergoing logout cleanup", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  await env.api.setSession(null, null);
+  const guest = env.api.getSessionGeneration();
+  const started = deferred();
+  const response = deferred();
+  const browserCompletion = deferred();
+  let active = env.subscription;
+  let attempts = 0;
+  active.unsubscribe = () => {
+    void browserCompletion.promise.then(() => { active = null; });
+    if (++attempts > 1) return false;
+    started.resolve();
+    return response.promise;
+  };
+  env.registration.pushManager.getSubscription = async () => active;
+  env.registration.pushManager.subscribe = async () => {
+    active = { ...env.subscription, endpoint: "https://push.invalid/next-account" };
+    return active;
+  };
+
+  const cleaning = env.api.disableLocalPushAfterLogout(guest);
+  await started.promise;
+  const second = await env.reload();
+  await second.setSession(scopedAccess(idB), "refresh-B");
+  env.reply = async () => bindingReply(bindB);
+  const previousCalls = env.calls.length;
+  const resultBeforeRemoval = await second.enableWebPush();
+  const newRequests = env.calls.length - previousCalls;
+  response.reject(new DOMException("Synthetic interruption", "AbortError"));
+  await cleaning;
+  browserCompletion.resolve();
+  await browserCompletion.promise;
+  assert.equal(resultBeforeRemoval, "error");
+  assert.equal(newRequests, 0);
+  assert.equal(await second.enableWebPush(), "ok");
+  assert.equal((await second.readWebPushBinding())?.endpoint, "https://push.invalid/next-account");
+});
+
+await check("a late registration answer cannot confirm an endpoint removed while waiting", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  const first = env.api;
+  const second = await env.reload();
+  const requested = deferred();
+  const late = deferred();
+  let active = env.subscription;
+  active.unsubscribe = async () => { active = null; return true; };
+  env.registration.pushManager.getSubscription = async () => active;
+  env.reply = async call => {
+    if (call.path.endsWith("/unsubscribe")) return ok();
+    requested.resolve();
+    return late.promise;
+  };
+
+  const enabling = second.enableWebPush();
+  await requested.promise;
+  const removed = await first.disableWebPush();
+  late.resolve(bindingReply(bindA));
+  assert.equal(removed, true);
+  assert.equal(await enabling, "error");
+  assert.equal(active, null);
+  assert.equal(await second.readWebPushBinding(), undefined);
+});
+
+
+await check("explicit enable recovers an unfinished logout removal before acquiring a fresh endpoint", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  await env.api.setSession(null, null);
+  let active = env.subscription;
+  active.unsubscribe = async () => false;
+  env.registration.pushManager.getSubscription = async () => active;
+  await env.api.disableLocalPushAfterLogout(env.api.getSessionGeneration());
+
+  const second = await env.reload();
+  await second.setSession(scopedAccess(idB), "refresh-B");
+  env.registration.pushManager.subscribe = async () => {
+    assert.equal(active, null);
+    active = { ...env.subscription, endpoint: "https://push.invalid/recovered" };
+    return active;
+  };
+  env.reply = async () => bindingReply(bindB);
+  const previousCalls = env.calls.length;
+  assert.equal(await second.enableWebPush(), "error");
+  assert.equal(env.calls.length, previousCalls);
+  active.unsubscribe = async () => { active = null; return true; };
+  assert.equal(await second.enableWebPush(), "ok");
+  assert.equal((await second.readWebPushBinding())?.endpoint, "https://push.invalid/recovered");
+});
+
+await check("a pending removal hides an enabled flag restored by another tab", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  env.reply = async () => ok();
+  const started = deferred();
+  const completed = deferred();
+  env.subscription.unsubscribe = async () => { started.resolve(); return completed.promise; };
+  const disabling = env.api.disableWebPush();
+  await started.promise;
+  const second = await env.reload();
+  const restored = await second.restoreWebPushEnabled();
+  completed.resolve(true);
+  assert.equal(await disabling, true);
+  assert.equal(restored, false);
+});
+
+
+await check("a stale binding cannot restore enabled after registration of a fresh endpoint fails", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+
+  let active = env.subscription;
+  active.unsubscribe = async () => false;
+  env.registration.pushManager.getSubscription = async () => active;
+  env.reply = async () => ok();
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(await (await env.reload()).restoreWebPushEnabled(), false);
+
+  active.unsubscribe = async () => { active = null; return true; };
+  env.registration.pushManager.subscribe = async () => {
+    active = { ...env.subscription, endpoint: "https://push.invalid/fresh-after-remove" };
+    return active;
+  };
+  env.reply = async () => new Response(null, { status: 503 });
+  assert.equal(await env.api.enableWebPush(), "error");
+  const restored = await env.reload();
+  assert.equal((await restored.readWebPushBinding())?.endpoint, env.subscription.endpoint);
+  assert.equal(await restored.restoreWebPushEnabled(), false);
+});
+
+await check("an unavailable fallback gate leaves the browser subscription in place", async env => {
+  await env.api.setSession(scopedAccess(idA), "refresh-A");
+  env.reply = async () => bindingReply(bindA);
+  assert.equal(await env.api.enableWebPush(), "ok");
+  const open = indexedDB.open.bind(indexedDB);
+  indexedDB.open = (...args) => {
+    if (args[0] === "yuldash-web-push-order") throw new DOMException("Synthetic gate unavailable", "SecurityError");
+    return open(...args);
+  };
+  env.reply = async () => ok();
+  assert.equal(await env.api.disableWebPush(), false);
+  assert.equal(env.browserUnsubscribes, 0);
+  assert.equal(await env.registration.pushManager.getSubscription(), env.subscription);
+  indexedDB.open = open;
+  assert.equal(await env.api.disableWebPush(), true);
+  assert.equal(env.browserUnsubscribes, 1);
 });
 
 console.log(`Web Push session cases: ${passed} passed, ${failed} failed`);
