@@ -40,6 +40,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -219,7 +221,12 @@ private fun TaxiRidesTotalsCard(d: DriverTaxiRidesDto, modifier: Modifier = Modi
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TaxiRideRow(r: DriverTaxiRideDto, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    AppCard(modifier = modifier, onClick = onClick, shape = CanonItemShape) {
+    val receiptLabel = appText("Открыть чек поездки №${r.orderId}", "№${r.orderId} сәфәренең чеген асыу")
+    AppCard(
+        modifier = modifier.semantics { this.onClick(label = receiptLabel, action = null) },
+        onClick = onClick,
+        shape = CanonItemShape,
+    ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -316,9 +323,13 @@ private fun TaxiRideRow(r: DriverTaxiRideDto, modifier: Modifier = Modifier, onC
                     )
                 }
                 if (r.paymentMethod.isNotBlank()) {
-                    TaxiRideTag(taxiPayMethodLabel(r.paymentMethod), CanonMint, CanonGreen2)
+                    TaxiRideTag(
+                        taxiPayMethodLabel(r.paymentMethod),
+                        if (r.unpaidConfirmed) CanonSurface else CanonMint,
+                        if (r.unpaidConfirmed) CanonMutedStrong else CanonGreen2,
+                    )
                 }
-                feeStatusTag(r.feeStatus)?.let { (label, bg, tint) ->
+                feeStatusTag(r.feeStatus, r.unpaidConfirmed)?.let { (label, bg, tint) ->
                     TaxiRideTag(label, bg, tint)
                 }
             }
@@ -352,10 +363,14 @@ private fun TaxiRideTag(label: String, bg: Color, tint: Color) {
 
 /** Статус комиссии по поездке. none = долга нет (промо 0% / грошовый заказ) → метку не рисуем. */
 @Composable
-private fun feeStatusTag(status: String): Triple<String, Color, Color>? = when (status) {
-    "pending" -> Triple(appText("Комиссия не оплачена", "Комиссия түләнмәгән"), CanonWarnBg, CanonWarn)
-    "declared" -> Triple(appText("Оплату проверяем", "Түләүҙе тикшерәбеҙ"), CanonWarnBg, CanonWarn)
-    "paid" -> Triple(appText("Комиссия оплачена", "Комиссия түләнгән"), CanonMint, CanonGreen2)
-    "void" -> Triple(appText("Комиссия списана", "Комиссия һүндерелгән"), CanonMint, CanonGreen2)
+private fun feeStatusTag(status: String, unpaidConfirmed: Boolean): Triple<String, Color, Color>? = when (status) {
+    "unpaid" -> Triple(appText("Комиссия не оплачена", "Комиссия түләнмәгән"), CanonWarnBg, CanonWarn)
+    "pending", "declared" -> Triple(appText("Оплату проверяем", "Түләүҙе тикшерәбеҙ"), CanonWarnBg, CanonWarn)
+    "paid" -> Triple(
+        appText("Комиссия оплачена", "Комиссия түләнгән"),
+        if (unpaidConfirmed) CanonSurface else CanonMint,
+        if (unpaidConfirmed) CanonMutedStrong else CanonGreen2,
+    )
+    "void" -> Triple(appText("Комиссия списана", "Комиссия һүндерелгән"), CanonSurface, CanonMutedStrong)
     else -> null
 }

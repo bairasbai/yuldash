@@ -6,13 +6,19 @@
 - S3-режим реально дёргает клиент (put/get/head/delete) и отдаёт подписанный URL;
 - фабрика выбирает S3, когда задан бакет+ключи.
 """
+import asyncio
 import io
 import uuid
 
 import pytest
+from sqlmodel import Session
+from starlette.requests import ClientDisconnect
 
 from app import storage as storage_mod
 from app.config import Settings
+from app.db import engine
+from app.models import Incident, UserRole
+from app.private_images import _PrivateImageStream
 from app.services import public_media_url, secure_docs_url
 from app.storage import (
     LocalStorage, S3Storage, Storage, _build_storage, get_storage, reset_storage,
@@ -57,11 +63,108 @@ class FakeS3Client:
         return f"https://s3.example/{Params['Bucket']}/{Params['Key']}?sig=abc&exp={ExpiresIn}"
 
 
+class PhotoBody(io.BytesIO):
+    def read(self, size=-1):
+        assert 0 < size <= 64 * 1024
+        return super().read(min(size, 4) if size <= 12 else size)
+
+
+class PhotoClient(FakeS3Client):
+    def get_object(self, Bucket, Key):
+        response = super().get_object(Bucket, Key)
+        with response["Body"] as original:
+            self.body = PhotoBody(original.read())
+        return {"Body": self.body}
+
+
 @pytest.fixture(autouse=True)
 def _restore_singleton():
     """Каждый тест не должен утаскивать за собой подменённый синглтон хранилища."""
     yield
     reset_storage(None)
+
+
+@pytest.mark.parametrize("area", ["carphoto", "evidence"])
+def test_private_s3_photos_use_the_authenticated_app_origin(client, user_factory, area):
+    owner = user_factory("PhotoOwner")
+    respondent = user_factory("PhotoRespondent")
+    admin = user_factory("PhotoAdmin", role=UserRole.admin)
+    stranger = user_factory("PhotoStranger")
+    name = f"{owner['id']}_{uuid.uuid4().hex}.jpg"
+    path = f"/secure/{area}/{name}"
+    if area == "evidence":
+        with Session(engine) as session:
+            session.add(Incident(
+                reporter_id=owner["id"], respondent_id=respondent["id"], type="rude",
+                evidence_urls=path,
+            ))
+            session.commit()
+
+    fake = PhotoClient()
+    photo = b"\xff\xd8\xff" + b"\0" * 160_000
+    fake.objects[("bkt", f"{area}/{name}")] = photo
+    reset_storage(S3Storage(bucket="bkt", client=fake))
+
+    assert client.get(path, follow_redirects=False).status_code == 401
+    assert client.get(path, headers=stranger["auth"], follow_redirects=False).status_code == 403
+    assert fake.calls == []
+
+    allowed = [owner, admin]
+    if area == "evidence":
+        allowed.append(respondent)
+    for viewer in allowed:
+        response = client.get(path, headers=viewer["auth"], follow_redirects=False)
+        assert response.status_code == 200
+        assert response.content == photo
+        assert response.headers["content-type"] == "image/jpeg"
+        assert response.headers["cache-control"] == "private, no-store"
+        assert "location" not in response.headers
+        assert fake.body.closed
+    assert fake.calls == [("get", "bkt", f"{area}/{name}")] * len(allowed)
+
+    fake.objects.clear()
+    missing = client.get(path, headers=admin["auth"], follow_redirects=False)
+    assert missing.status_code == 404
+
+
+def test_private_s3_photo_checks_content_and_maps_provider_failure(client, user_factory, monkeypatch):
+    owner = user_factory("PhotoReader")
+    name = f"{owner['id']}_{uuid.uuid4().hex}.jpg"
+    path = f"/secure/carphoto/{name}"
+    fake = PhotoClient()
+    fake.objects[("bkt", f"carphoto/{name}")] = b"not an image"
+    reset_storage(S3Storage(bucket="bkt", client=fake))
+
+    unsupported = client.get(path, headers=owner["auth"], follow_redirects=False)
+    assert unsupported.status_code == 415
+    assert fake.body.closed
+
+    def unavailable(**_):
+        raise OSError("synthetic provider failure")
+
+    monkeypatch.setattr(fake, "get_object", unavailable)
+    failed = client.get(path, headers=owner["auth"], follow_redirects=False)
+    assert failed.status_code == 503
+    assert "synthetic provider failure" not in failed.text
+
+
+@pytest.mark.parametrize("disconnect_on_message", [1, 3])
+def test_private_photo_closes_storage_if_client_disconnects(disconnect_on_message):
+    body = io.BytesIO(b"rest of the image")
+    stream = _PrivateImageStream(body, b"image header", "image/jpeg")
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+        if len(messages) == disconnect_on_message:
+            raise BrokenPipeError
+
+    async def receive():
+        pytest.fail("ASGI spec 2.4 reports disconnects through send")
+
+    with pytest.raises(ClientDisconnect):
+        asyncio.run(stream({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send))
+    assert body.closed
 
 
 # ----------------------------- Выбор бэкенда (фолбэк) -----------------------------

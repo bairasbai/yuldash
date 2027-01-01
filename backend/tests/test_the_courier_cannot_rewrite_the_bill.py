@@ -20,14 +20,17 @@
 from __future__ import annotations
 
 import pytest
+from fastapi import HTTPException
 from sqlmodel import Session, select
 
 from app.config import settings
 from app.db import engine
-from app.models import ParcelDelivery, Payment, UserRole
+from app.models import ParcelDelivery, Payment, User, UserRole
+from app.routers import courier as courier_router
 from app.routers.courier import (COURIER_GOODS_OVERRUN_MIN_KOP, COURIER_GOODS_OVERRUN_PERCENT,
                                  goods_limit_kop)
 from app.timeutil import utcnow
+from test_neon_concurrent_writes_postgres import _commit_while_request_waits
 
 
 @pytest.fixture
@@ -155,17 +158,77 @@ def test_курьер_не_поднимает_сумму_себе(client, user_f
     )
 
 
-def test_сумму_нельзя_опустить_задним_числом(client, user_factory, доставка_включена):
-    """Только вверх: иначе заказчик после покупки срезал бы сумму и не заплатил."""
-    заказчик, _, oid = _заказ_на_покупку(client, user_factory, "Вниз", 100_000)
+@pytest.mark.parametrize("сумма, код", [
+    (99_999, 422),
+    (100_000, 422),
+    (100_001, 200),
+    (500_001, 422),
+])
+def test_бюджет_только_растёт_в_пределах_лимита(
+    client, user_factory, доставка_включена, monkeypatch, сумма, код,
+):
+    заказчик, _, oid = _заказ_на_покупку(client, user_factory, "Предел", 100_000)
+    уведомления = []
+    monkeypatch.setattr(courier_router, "push_notification", lambda *args, **kw: уведомления.append(kw["ref_id"]))
 
     ответ = client.post(f"/courier/orders/{oid}/raise-budget", headers=заказчик["auth"],
-                        json={"cod_amount_kop": 10_000})
+                        json={"cod_amount_kop": сумма})
+    assert ответ.status_code == код, ответ.text
+    if код == 200:
+        assert ответ.json() == {"id": oid, "cod_amount_kop": сумма, "goods_limit_kop": goods_limit_kop(сумма)}
+        assert уведомления == [oid]
+    else:
+        assert set(ответ.json()["detail"]) >= {"ru", "ba"}
+        assert уведомления == []
+    with Session(engine) as session:
+        assert session.get(ParcelDelivery, oid).cod_amount_kop == (сумма if код == 200 else 100_000)
 
-    assert ответ.status_code == 422, (
-        f"согласованную сумму урезали задним числом (ответ {ответ.status_code}): курьер уже "
-        "потратил свои деньги"
-    )
+
+@pytest.mark.parametrize("новое_состояние, код", [
+    ({"cod_amount_kop": 150_000}, 422),
+    ({"status": "delivered"}, 409),
+    ({"status": "canceled"}, 409),
+    ({"status": "returned"}, 409),
+    ({"delivery_type": "courier"}, 409),
+])
+def test_повышение_сверяется_с_сохранённым_состоянием(
+    client, user_factory, доставка_включена, monkeypatch, новое_состояние, код,
+):
+    заказчик, курьер, oid = _заказ_на_покупку(client, user_factory, "СвежийБюджет", 100_000)
+    уведомления = []
+    monkeypatch.setattr(courier_router, "push_notification", lambda *args, **kw: уведомления.append(kw["ref_id"]))
+
+    with Session(engine, expire_on_commit=False) as окно:
+        заказ = окно.get(ParcelDelivery, oid)
+        пользователь = окно.get(User, заказчик["id"])
+        окно.commit()  # Сохраняем прочитанное состояние, освобождая соединение.
+        if "cod_amount_kop" in новое_состояние:
+            with Session(engine) as свежая:
+                результат = courier_router.courier_raise_budget(
+                    oid, courier_router.RaiseBudgetIn(cod_amount_kop=150_000), пользователь, свежая,
+                )
+            assert результат["cod_amount_kop"] == 150_000
+        else:
+            with Session(engine) as свежая:
+                актуальный = свежая.get(ParcelDelivery, oid)
+                актуальный.sqlmodel_update(новое_состояние)
+                свежая.commit()
+
+        assert заказ.cod_amount_kop == 100_000 and заказ.status == "accepted"
+        assert заказ.courier_id == курьер["id"]
+        with pytest.raises(HTTPException) as отказ:
+            courier_router.courier_raise_budget(
+                oid, courier_router.RaiseBudgetIn(cod_amount_kop=125_000), пользователь, окно,
+            )
+        assert отказ.value.status_code == код
+        assert set(отказ.value.detail) >= {"ru", "ba"}
+
+    with Session(engine) as проверка:
+        сохранённый = проверка.get(ParcelDelivery, oid)
+        for поле, значение in новое_состояние.items():
+            assert getattr(сохранённый, поле) == значение
+        assert сохранённый.cod_amount_kop == новое_состояние.get("cod_amount_kop", 100_000)
+    assert уведомления == ([oid] if код == 422 else [])
 
 
 def _доставка(session, отправитель_id: int, курьер_id: int, тип: str, комиссия: int) -> int:
@@ -203,3 +266,40 @@ def test_оплата_комиссии_не_гасит_попутные_дост
         assert s.get(ParcelDelivery, курьерская).commission_paid is True, (
             "свой долг курьер оплатил, а он не погасился — теперь платит второй раз"
         )
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires PostgreSQL row locks")
+@pytest.mark.parametrize("case, expected_status, expected_budget, expected_order_status", [
+    ("higher_budget", 422, 150_000, "accepted"),
+    ("delivered", 409, 100_000, "delivered"),
+])
+def test_budget_does_not_replace_a_concurrent_change(
+    client, user_factory, доставка_включена, monkeypatch,
+    case, expected_status, expected_budget, expected_order_status,
+):
+    sender, _, order_id = _заказ_на_покупку(client, user_factory, "Бюджет и блокировка", 100_000)
+    notifications = []
+    monkeypatch.setattr(courier_router, "push_notification", lambda *args, **kwargs: notifications.append(kwargs["ref_id"]))
+
+    def smaller_raise(session):
+        return courier_router.courier_raise_budget(
+            order_id, courier_router.RaiseBudgetIn(cod_amount_kop=125_000), session.get(User, sender["id"]), session,
+        )
+
+    with Session(engine) as holder:
+        parcel = holder.get(ParcelDelivery, order_id)
+        if case == "higher_budget":
+            parcel.cod_amount_kop = expected_budget
+        else:
+            parcel.status = expected_order_status
+        holder.flush()
+        with pytest.raises(HTTPException) as refusal:
+            _commit_while_request_waits(holder, smaller_raise)
+
+    assert refusal.value.status_code == expected_status
+    assert set(refusal.value.detail) >= {"ru", "ba"}
+    assert notifications == []
+    with Session(engine) as reader:
+        parcel = reader.get(ParcelDelivery, order_id)
+        assert parcel.cod_amount_kop == expected_budget
+        assert parcel.status == expected_order_status

@@ -25,6 +25,8 @@ from datetime import date as date_type, datetime, time as time_type, timedelta
 from typing import Optional
 
 from .errors import herr
+from itertools import chain
+from sqlalchemy import func, or_
 from sqlmodel import Session, select
 
 from .config import settings
@@ -175,20 +177,29 @@ def _work_seconds_by_day(session: Session, driver_id: int, с_дня: date_type,
     """
     начало = datetime.combine(с_дня, time_type()) - _tz()
     конец = datetime.combine(по_день + timedelta(days=1), time_type()) - _tz()
-    интервалы = _work_intervals(session, driver_id, начало, конец, now)
-    по_дням: dict = {}
-    for a, b in интервалы:
-        день = local_day(a)
-        while день <= по_день:
-            граница_с = datetime.combine(день, time_type()) - _tz()
-            граница_по = граница_с + timedelta(days=1)
-            кусок = (max(a, граница_с), min(b, граница_по))
-            if кусок[1] > кусок[0]:
-                по_дням.setdefault(день, []).append(кусок)
-            if b <= граница_по:
+    intervals = _work_intervals(session, driver_id, начало, конец, now)
+    return {
+        day: _union_seconds(parts)
+        for day, parts in _split_intervals_by_day(intervals, по_день).items()
+    }
+
+
+def _split_intervals_by_day(
+    intervals: list[tuple[datetime, datetime]], last_day: date_type,
+) -> dict[date_type, list[tuple[datetime, datetime]]]:
+    by_day: dict[date_type, list[tuple[datetime, datetime]]] = {}
+    for start, end in intervals:
+        day = local_day(start)
+        while day <= last_day:
+            day_start = datetime.combine(day, time_type()) - _tz()
+            day_end = day_start + timedelta(days=1)
+            span = (max(start, day_start), min(end, day_end))
+            if span[1] > span[0]:
+                by_day.setdefault(day, []).append(span)
+            if end <= day_end:
                 break
-            день += timedelta(days=1)
-    return {д: _union_seconds(куски) for д, куски in по_дням.items()}
+            day += timedelta(days=1)
+    return by_day
 
 
 def week_limit_sec() -> int:
@@ -245,6 +256,13 @@ def guard_rested(session: Session, driver_id: int, now: Optional[datetime] = Non
     raise herr(403, *rest_block_message())
 
 
+def _unmarked_shift_at_limit(session: Session, driver_id: int, now: datetime) -> bool:
+    day = _get_day(session, driver_id, local_day(now))
+    if day is not None and day.limit_reached_at is not None:
+        return False
+    return shift_seconds(session, driver_id, day, now) >= shift_limit_sec()
+
+
 def _stamp_limit_if_reached(session: Session, driver_id: int, now: datetime) -> None:
     """Отметить выработанную смену, если её ещё никто не отметил (волна 212).
 
@@ -267,7 +285,7 @@ def _stamp_limit_if_reached(session: Session, driver_id: int, now: datetime) -> 
         # и выйти на линию он не смог бы уже никогда. Поймано соседним тестом про неполный
         # отдых: в 06:30 отказ, в 07:35 обязан быть допуск.
         return
-    if shift_seconds(session, driver_id, None, now) < shift_limit_sec():
+    if not _unmarked_shift_at_limit(session, driver_id, now):
         return
     wd = _get_or_create_today(session, driver_id, now)
     if wd.limit_reached_at is not None:
@@ -348,6 +366,12 @@ def carried_over_seconds(session: Session, driver_id: int, now: Optional[datetim
     prev = _get_day(session, driver_id, вчера)
     интервалы = _work_intervals(session, driver_id, начало, начало + timedelta(days=1), now)
 
+    return _carried_seconds(prev, интервалы, now)
+
+
+def _carried_seconds(
+    prev: Optional[TaxiWorkDay], интервалы: list[tuple[datetime, datetime]], now: datetime,
+) -> int:
     # Хвост мерим ТЕМ ЖЕ прибором, что и текущий день: большее из присутствия и фактических
     # рейсов (волна 211). Раньше тут стояло только присутствие, а у него потолок на редкий
     # пинг — и три часа ночной трассы Сибай–Акъяр без сотовой сети переносились через
@@ -396,6 +420,44 @@ def resting_driver_ids(session: Session, driver_ids: list, now: Optional[datetim
     return {did for did, wd in latest.items() if now < unlock_at(wd)}
 
 
+def rest_blocked_driver_ids(session: Session, driver_ids: list[int], now: datetime) -> set[int]:
+    """Проверить дневной и недельный отдых группы. Не ставит отметки и не отправляет пуши."""
+    blocked = resting_driver_ids(session, driver_ids, now)
+    enabled = [driver_id for driver_id in driver_ids if driver_id not in blocked]
+    if not enabled:
+        return blocked
+
+    today = local_day(now)
+    yesterday = today - timedelta(days=1)
+    check_week = settings.taxi_week_limit_hours > 0
+    start_day = today - timedelta(days=6) if check_week else yesterday
+    days_by_driver: dict[int, dict[date_type, TaxiWorkDay]] = {}
+    rows = session.exec(select(TaxiWorkDay).where(
+        TaxiWorkDay.driver_id.in_(enabled), TaxiWorkDay.day.between(start_day, today),
+    ))
+    for day in rows:
+        days_by_driver.setdefault(day.driver_id, {})[day.day] = day
+    start = datetime.combine(start_day, time_type()) - _tz()
+    end = datetime.combine(today + timedelta(days=1), time_type()) - _tz()
+    work = _work_intervals_for(session, enabled, start, end, now)
+    for driver_id in enabled:
+        days = days_by_driver.get(driver_id, {})
+        actual = _split_intervals_by_day(work.get(driver_id, []), today)
+        seconds = {
+            day: max(_union_seconds(actual.get(day, [])), int(days[day].seconds_online or 0) if day in days else 0)
+            for day in days.keys() | actual.keys()
+        }
+        today_record = days.get(today)
+        if today_record is None or today_record.limit_reached_at is None:
+            shift = seconds.get(today, 0) + _carried_seconds(days.get(yesterday), actual.get(yesterday, []), now)
+            if shift >= shift_limit_sec():
+                blocked.add(driver_id)
+                continue
+        if check_week and sum(seconds.values()) >= week_limit_sec():
+            blocked.add(driver_id)
+    return blocked
+
+
 def last_online_at(session: Session, driver_id: int, now: Optional[datetime] = None):
     """Когда водитель последний раз был на линии (наивный UTC) или None, если ни разу.
 
@@ -440,35 +502,6 @@ def _union_seconds(интервалы) -> int:
     return всего
 
 
-def _courier_intervals_today(session: Session, courier_id: int, начало_дня, конец_дня, now):
-    """Отрезки, когда человек вёз ПОСЫЛКИ, обрезанные границами местного дня.
-
-    Доставка — такая же работа за рулём, как поездка с пассажиром: те же километры, та же
-    ночная трасса, та же усталость. До 29.08 она не считалась никуда, и водитель, упёршийся
-    в восьмичасовой лимит такси, мог весь вечер возить коробки — формально отдыхая.
-    """
-    from .models import ParcelDelivery
-    строки = session.exec(
-        select(ParcelDelivery).where(
-            ParcelDelivery.courier_id == courier_id,
-            ParcelDelivery.accepted_at.is_not(None),
-            ParcelDelivery.accepted_at < конец_дня,
-        )
-    ).all()
-    интервалы = []
-    for p in строки:
-        if p.accepted_at is None:
-            continue                # см. про кэш ORM в `_work_intervals`
-        # Конец работы: вручил, вернул отправителю — или он всё ещё в пути.
-        конец = p.delivered_at or getattr(p, "returned_at", None)
-        if конец is None:
-            if p.status in ("delivered", "canceled", "returned"):
-                continue        # дело закрыто, а метки нет — честно посчитать нечем
-            конец = now
-        интервалы.append((max(p.accepted_at, начало_дня), min(конец, конец_дня, now)))
-    return интервалы
-
-
 def work_seconds_today(session: Session, driver_id: int,
                        now: Optional[datetime] = None,
                        день: Optional[date_type] = None) -> int:
@@ -503,36 +536,48 @@ def work_seconds_today(session: Session, driver_id: int,
 
 
 def _work_intervals(session: Session, driver_id: int, начало, конец, now):
-    """Отрезки работы за рулём в окне [начало, конец): такси-заказы и доставки одним списком.
+    return _work_intervals_for(session, [driver_id], начало, конец, now).get(driver_id, [])
 
-    Час с пассажиром и час с посылкой — это два часа за рулём; если он вёз их одновременно —
-    один. Объединение отрезков отвечает верно в обоих случаях, а сумма или максимум ошиблись
-    бы в одном из них.
-    """
-    from .models import InstantOrder, InstantOrderStatus
-    заказы = session.exec(
-        select(InstantOrder).where(
-            InstantOrder.driver_id == driver_id,
-            InstantOrder.accepted_at.is_not(None),
-            InstantOrder.accepted_at < конец,
-            InstantOrder.status.in_([InstantOrderStatus.accepted, InstantOrderStatus.arriving,
-                                     InstantOrderStatus.onboard, InstantOrderStatus.done]),
-        )
-    ).all()
-    интервалы = []
-    for o in заказы:
-        # Фильтр в запросе говорит «время приёма есть», а объект может прийти БЕЗ него: если
-        # эту же строку сессия уже читала раньше (до того, как заказ приняли), ORM отдаст её
-        # из своего кэша — со старым, пустым значением. Ловится только на гонке двух потоков
-        # за один заказ, и роняло приём заказа целиком (TypeError на сравнении с None).
-        # Нет отметки времени — считать нечего: пропускаем, следующий вызов уже посчитает.
-        # Так же ведёт себя и половина про доставки ниже.
-        if o.accepted_at is None:
+
+def _work_intervals_for(
+    session: Session, driver_ids: list[int], start: datetime, end: datetime, now: datetime,
+) -> dict[int, list[tuple[datetime, datetime]]]:
+    """Отрезки такси и доставки в заданном окне, сгруппированные по водителям."""
+    from .models import InstantOrder, InstantOrderStatus, ParcelDelivery
+
+    taxi_rows = session.exec(select(
+        InstantOrder.driver_id, InstantOrder.accepted_at, InstantOrder.done_at,
+    ).where(
+        InstantOrder.driver_id.in_(driver_ids),
+        InstantOrder.accepted_at < end,
+        or_(InstantOrder.done_at.is_(None), InstantOrder.done_at > start),
+        InstantOrder.status.in_((
+            InstantOrderStatus.accepted, InstantOrderStatus.arriving, InstantOrderStatus.onboard,
+            InstantOrderStatus.done,
+        )),
+    )).all()
+    parcel_end = func.coalesce(ParcelDelivery.delivered_at, ParcelDelivery.returned_at)
+    parcel_rows = session.exec(select(
+        ParcelDelivery.courier_id, ParcelDelivery.accepted_at, parcel_end,
+    ).where(
+        ParcelDelivery.courier_id.in_(driver_ids),
+        ParcelDelivery.accepted_at < end,
+        or_(
+            parcel_end > start,
+            parcel_end.is_(None) & or_(
+                ParcelDelivery.status.is_(None),
+                ParcelDelivery.status.not_in(("delivered", "canceled", "returned")),
+            ),
+        ),
+    )).all()
+    by_driver: dict[int, list[tuple[datetime, datetime]]] = {}
+    for driver_id, accepted_at, finished_at in chain(taxi_rows, parcel_rows):
+        if driver_id is None or accepted_at is None:
             continue
-        конец_рейса = o.done_at or now           # заказ ещё идёт — считаем до сих пор
-        интервалы.append((max(o.accepted_at, начало), min(конец_рейса, конец, now)))
-    интервалы += _courier_intervals_today(session, driver_id, начало, конец, now)
-    return [(a, b) for a, b in интервалы if b > a]
+        interval = (max(accepted_at, start), min(finished_at or now, end, now))
+        if interval[1] > interval[0]:
+            by_driver.setdefault(driver_id, []).append(interval)
+    return by_driver
 
 
 def shift_seconds(session: Session, driver_id: int, wd: Optional[TaxiWorkDay] = None,

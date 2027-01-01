@@ -4,7 +4,7 @@
 кладёт параметры запроса прямо в текст `IntegrityError`, а лог сервера читает не только
 разработчик (диск, выгрузки, разбор инцидента).
 
-`incident_escalate.escalate_silent_incidents` ловит сбой `push_notification` и раньше писал
+`incident_escalate.escalate_silent_incidents` ловит сбой отправки push и раньше писал
 `{e}` напрямую. push_notification умеет падать не только из-за БД (у её собственного try/except
 на запись в БД нет защиты на втором шаге — отправку пуша/чтение User — то есть исключение
 снаружи того try вполне реально), и его текст — чужой, непроверенный.
@@ -98,12 +98,12 @@ def _молчащее_дело(client, user_factory) -> int:
 
 
 def test_сбой_push_при_эскалации_не_пишет_телефон_в_лог(client, user_factory, monkeypatch):
-    iid = _молчащее_дело(client, user_factory)
+    _молчащее_дело(client, user_factory)
 
     def _падает(*args, **kwargs):
         raise RuntimeError(f"FCM отказал для абонента {ТЕЛЕФОН}")
 
-    monkeypatch.setattr("app.services.push_notification", _падает)
+    monkeypatch.setattr("app.services._send_notification_push", _падает)
 
     with _поймать_лог_yuldash() as тексты:
         with Session(engine) as s:
@@ -112,7 +112,7 @@ def test_сбой_push_при_эскалации_не_пишет_телефон_
     текст_лога = "\n".join(тексты)
     assert тексты, "лог вообще ничего не поймал — тест ничего не проверил"
     assert ТЕЛЕФОН not in текст_лога, f"телефон попал в лог сервера: {текст_лога!r}"
-    assert "push failed" in текст_лога, (
+    assert "Delivery failed" in текст_лога, (
         "сам факт сбоя должен остаться виден — не ошибка должна исчезнуть, а только номер"
     )
 
@@ -120,13 +120,28 @@ def test_сбой_push_при_эскалации_не_пишет_телефон_
 def test_дело_всё_равно_переходит_на_разбор_даже_если_push_упал(client, user_factory, monkeypatch):
     """Уведомление вторично: сбой push не должен держать дело в «ждём объяснения» навсегда."""
     iid = _молчащее_дело(client, user_factory)
-    monkeypatch.setattr("app.services.push_notification",
-                        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("boom")))
+    attempts = []
+    completed = []
+
+    def fail_first(session, user_id, kind, title_ru, title_ba, body_ru, body_ba, ref_kind, ref_id, **kwargs):
+        if ref_kind != "incident" or ref_id != iid:
+            return
+        attempts.append(user_id)
+        if len(attempts) == 1:
+            if engine.dialect.name == "postgresql":
+                from sqlalchemy import text
+                session.execute(text("SELECT 1 / 0"))
+            raise RuntimeError("synthetic failure")
+        completed.append((user_id, session.get(Incident, iid).status))
+
+    monkeypatch.setattr("app.services._send_notification_push", fail_first)
 
     with Session(engine) as s:
         incident_escalate.escalate_silent_incidents(s)
         inc = s.get(Incident, iid)
         assert inc.status == "under_review", "сбой уведомления не должен хоронить переход дела"
+        assert attempts == [inc.reporter_id, inc.respondent_id]
+        assert completed == [(inc.respondent_id, "under_review")]
 
 
 def test_повторный_прогон_эскалации_не_дублирует_уведомления(client, user_factory, monkeypatch):
@@ -136,7 +151,7 @@ def test_повторный_прогон_эскалации_не_дублиру�
     есть защита; без него второй прогон нашёл бы то же дело снова."""
     iid = _молчащее_дело(client, user_factory)
     уведомлений = []
-    monkeypatch.setattr("app.services.push_notification",
+    monkeypatch.setattr("app.services._send_notification_push",
                         lambda *a, **kw: уведомлений.append(1))
 
     with Session(engine) as s:

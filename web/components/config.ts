@@ -61,9 +61,13 @@ export const LEGAL = {
   // Google Play требует ссылку на удаление аккаунта, доступную БЕЗ установки приложения.
   // Она же указывается в форме Data safety при подаче.
   deleteAccount: "/delete-account",
-};
+} as const;
 
-// Яндекс.Метрика — вставь ID счётчика (число), и аналитика включится сама.
+export function legalHref(path: (typeof LEGAL)[keyof typeof LEGAL], lang: "ru" | "ba") {
+  return lang === "ba" ? `/ba${path}` : path;
+}
+
+// Яндекс.Метрика: ID счётчика. Подключается после согласия посетителя.
 // Пусто = метрика отключена (на dev/без ID скрипт не грузится).
 export const METRIKA_ID = "110209427";
 
