@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -28,6 +29,33 @@ class ManualRideBookingDeviceTest {
     @Test fun ruDark() = verify(AppLanguage.Ru, true)
     @Test fun baLight() = verify(AppLanguage.Ba, false)
     @Test fun baDark() = verify(AppLanguage.Ba, true)
+
+    @Test fun youthRuLight() = verifyYouthToggle(AppLanguage.Ru, false)
+    @Test fun youthRuDark() = verifyYouthToggle(AppLanguage.Ru, true)
+    @Test fun youthBaLight() = verifyYouthToggle(AppLanguage.Ba, false)
+    @Test fun youthBaDark() = verifyYouthToggle(AppLanguage.Ba, true)
+
+    private fun verifyYouthToggle(language: AppLanguage, dark: Boolean) {
+        val ru = language == AppLanguage.Ru
+        var checked by mutableStateOf(false)
+        compose.setContent {
+            YuldashTheme(darkTheme = dark) {
+                CompositionLocalProvider(LocalAppLanguage provides language) {
+                    MinorPassengerBlock(checked, "", "", { checked = it }, {}, {})
+                }
+            }
+        }
+        val youth = compose.onNodeWithText(if (ru) "Едет пассажир младше 18" else "18-ҙән кесе юлсы бара")
+        val adult = compose.onNodeWithText(
+            if (ru) "Взрослый едет вместе с подростком" else "Оло кеше үҫмер менән бергә бара",
+        )
+        youth.assertIsOff()
+        adult.assertDoesNotExist()
+        youth.performClick().assertIsOn()
+        adult.assertIsDisplayed()
+        youth.performClick().assertIsOff()
+        adult.assertDoesNotExist()
+    }
 
     @Test
     fun manualRequestWithoutHeldSeatsStillLocksTheTimetable() {

@@ -163,7 +163,7 @@ def test_guardian_phone_refusal_does_not_reserve_seats_and_can_be_corrected(clie
     path = "/bookings/commands/v1" if keyed else "/bookings"
     key = f"cmd1_{KEY}"
     headers = {**passenger["auth"], "Idempotency-Key": key} if keyed else passenger["auth"]
-    body = {"ride_id": ride_id, "seats": 1, "minor_passenger": True, "minor_guardian_name": "Мама",
+    body = {"ride_id": ride_id, "seats": 2, "minor_passenger": True, "minor_accompanied": True, "minor_guardian_name": "Мама",
             "minor_guardian_phone": "нет номера"}
     refused = client.post(path, headers=headers, json=body)
     assert refused.status_code == 400
@@ -189,18 +189,38 @@ def test_guardian_phone_refusal_does_not_reserve_seats_and_can_be_corrected(clie
     again = client.post(path, headers=headers, json=corrected)
     assert again.status_code == 200 and again.json()["id"] == booking_id
     rows, notices = _snapshot(ride_id)
-    assert len(rows) == notices == 1 and _seats_left(ride_id) == 3
+    assert len(rows) == notices == 1 and _seats_left(ride_id) == 2
 
 
 @pytest.mark.parametrize("phone", ["123456789", "89990180336 (не звонить)", "1234567890123456", "++79990180336"])
 def test_guardian_phone_rejects_invalid_format(client, case, phone):
     _, passenger, ride_id = case
     response = client.post("/bookings", headers=passenger["auth"], json={
-        "ride_id": ride_id, "seats": 1, "minor_passenger": True,
+        "ride_id": ride_id, "seats": 2, "minor_passenger": True, "minor_accompanied": True,
         "minor_guardian_name": "Мама", "minor_guardian_phone": phone,
     })
     assert response.status_code == 400
     assert response.json()["detail"]["code"] == "guardian_phone_invalid"
+    assert _snapshot(ride_id) == ([], 0) and _seats_left(ride_id) == 4
+
+
+def test_minor_without_accompaniment_writes_only_the_refusal(client, case):
+    _, passenger, ride_id = case
+    key = f"cmd1_{KEY}"
+    path = "/bookings/commands/v1"
+    headers = {**passenger["auth"], "Idempotency-Key": key}
+    body = {"ride_id": ride_id, "seats": 2, "minor_passenger": True, "minor_guardian_name": "Мама",
+            "minor_guardian_phone": "+79990180336"}
+    assert client.post(path, headers=headers, json={**body, "minor_accompanied": "true"}).status_code == 422
+    refused = client.post(path, headers=headers, json=body)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "booking_minor_accompaniment_required"
+    intent = _get(client, passenger, key).json()
+    assert intent["state"] == "rejected" and intent["result_code"] == "booking_minor_accompaniment_required"
+    replay = client.post(path, headers=headers, json=body)
+    assert replay.status_code == 409 and replay.json() == refused.json()
+    changed = client.post(path, headers=headers, json={**body, "minor_accompanied": True})
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "idempotency_key_reused"
     assert _snapshot(ride_id) == ([], 0) and _seats_left(ride_id) == 4
 
 

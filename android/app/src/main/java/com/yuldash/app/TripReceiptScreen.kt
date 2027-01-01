@@ -46,11 +46,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.compose.ui.Alignment
@@ -63,9 +65,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.TripReceiptDto
+import com.yuldash.app.data.deniesCompletedContact
+import com.yuldash.app.data.getCompletedBookingContact
+import com.yuldash.app.data.lostItemDisplayDeadline
 
 /*
  * ════════════════════════════════════════════════════════════════════════════
@@ -79,7 +87,11 @@ import com.yuldash.app.data.TripReceiptDto
 private data class ReceiptOwner(val generation: Long, val bookingId: Int)
 
 @Composable
-internal fun TripReceiptScreen(bookingId: Int, onBack: () -> Unit) {
+internal fun TripReceiptScreen(
+    bookingId: Int,
+    onBack: () -> Unit,
+    onOpenCompletedChat: ((Int) -> Unit)? = null,
+) {
     val generation by ApiClient.sessionChanges.collectAsState()
     val authorityRevision by com.yuldash.app.data.OfflineTripSnapshots.version.collectAsState()
     val owner = remember(generation, bookingId) { ReceiptOwner(generation, bookingId) }
@@ -118,7 +130,9 @@ internal fun TripReceiptScreen(bookingId: Int, onBack: () -> Unit) {
                 else -> {
                     val value = requireNotNull(receipt)
                     TripAuthorityContent({ current() && com.yuldash.app.data.OfflineTripSnapshots.allowsHistory(value) }) {
-                        ReceiptCard(value, owner.generation) { current() && com.yuldash.app.data.OfflineTripSnapshots.allowsHistory(value) }
+                        ReceiptCard(value, owner.generation, onOpenCompletedChat) {
+                            current() && com.yuldash.app.data.OfflineTripSnapshots.allowsHistory(value)
+                        }
                     }
                 }
             }
@@ -129,14 +143,23 @@ internal fun TripReceiptScreen(bookingId: Int, onBack: () -> Unit) {
 // ─────────────────── Карточка квитанции ───────────────────
 
 @Composable
-private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () -> Boolean) {
+private fun ReceiptCard(
+    r: TripReceiptDto,
+    expectedGeneration: Long,
+    onOpenCompletedChat: ((Int) -> Unit)?,
+    canAct: () -> Boolean,
+) {
     val mounted = remember(r, expectedGeneration) { AtomicBoolean(true) }
     DisposableEffect(mounted) { onDispose { mounted.set(false) } }
     fun current() = mounted.get() && canAct() && ApiClient.isCurrentSession(expectedGeneration)
     val ctx = LocalContext.current
     val lostScope = rememberCoroutineScope()
-    var lostOpened by remember(r.bookingId, expectedGeneration) { mutableStateOf(false) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var lostUntil by remember(r.bookingId, expectedGeneration) { mutableStateOf<Long?>(null) }
     var lostBusy by remember(r.bookingId, expectedGeneration) { mutableStateOf(false) }
+    var directContactDenied by remember(r.bookingId, expectedGeneration) { mutableStateOf(false) }
+    var contactRevision by remember(r.bookingId, expectedGeneration) { mutableIntStateOf(0) }
+    val lostOpened = (lostUntil ?: 0L) > SystemClock.elapsedRealtime()
     val isDriver = r.role == "driver"
     var thanked by remember(r.bookingId, expectedGeneration) { mutableStateOf(false) }
     var thanksBusy by remember(r.bookingId, expectedGeneration) { mutableStateOf(false) }
@@ -145,6 +168,53 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
         if (!isDriver && current()) ApiClient.getBookingTipInfo(r.bookingId, expectedGeneration).onSuccess { if (current()) thanked = it.alreadyThanked }
     }
     val lostErr = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
+    DisposableEffect(lifecycle, r.bookingId, expectedGeneration) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && (lostUntil ?: 0L) <= SystemClock.elapsedRealtime()) lostUntil = null
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(lostUntil) {
+        val deadline = lostUntil ?: return@LaunchedEffect
+        delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        if (lostUntil == deadline) lostUntil = null
+    }
+
+    fun denyDirectContact() {
+        contactRevision++
+        directContactDenied = true
+        lostUntil = null
+    }
+
+    fun reportLostItem() {
+        if (lostBusy || !current()) return
+        lostBusy = true
+        lostScope.launch {
+            try {
+                val result = ApiClient.bookingLostItem(r.bookingId, expectedGeneration)
+                if (!current()) return@launch
+                val openUntil = result.getOrNull()
+                if (openUntil == null) {
+                    val failure = result.exceptionOrNull()
+                    if (failure.deniesCompletedContact()) denyDirectContact()
+                    Toast.makeText(ctx, failure?.let { serverSaid(it, lostErr) } ?: lostErr, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                val fresh = ApiClient.getCompletedBookingContact(r.bookingId, r.role, expectedGeneration)
+                if (!current()) return@launch
+                val contact = fresh.getOrNull()
+                if (fresh.exceptionOrNull().deniesCompletedContact() || contact?.canSendMessage == false) denyDirectContact()
+                lostUntil = contact?.takeIf { it.canSendMessage }?.deadlineElapsedMs?.let { deadline ->
+                    lostItemDisplayDeadline(openUntil, deadline, SystemClock.elapsedRealtime(), System.currentTimeMillis())
+                }
+                if (lostUntil != null) directContactDenied = false
+                else Toast.makeText(ctx, lostErr, Toast.LENGTH_LONG).show()
+            } finally {
+                if (current()) lostBusy = false
+            }
+        }
+    }
     // Оценка позже — прямо в квитанции (приёмка 18.10, п.7): ушла — строка «Твоя оценка» сразу на месте.
     var ratedStars by remember(r.bookingId, expectedGeneration) { mutableIntStateOf(0) }
     var rateBusy by remember(r.bookingId, expectedGeneration) { mutableStateOf(false) }
@@ -267,33 +337,40 @@ private fun ReceiptCard(r: TripReceiptDto, expectedGeneration: Long, canAct: () 
                             color = CanonText, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         Text(
                             if (lostOpened)
-                                appText("Чат снова открыт на 48 часов — напиши, что искать.",
-                                    "Чат 48 сәғәткә кире асыҡ — нимә эҙләргә, яҙ.")
+                                appText("Чат открыт. Напиши о забытой вещи.",
+                                    "Чат асыҡ. Онотолған әйбер тураһында яҙ.")
                             else
-                                appText("Откроем чат этой поездки на 48 часов, чтобы вы связались.",
-                                    "Бәйләнешер өсөн был сәфәр чатын 48 сәғәткә асабыҙ."),
+                                appText("Запрос открывает чат на 48 часов. Если номер доступен, его можно увидеть в это же время.",
+                                    "Һорау чатты 48 сәғәткә аса. Номерға рөхсәт булһа, уны ошо ваҡытта ҡарап була."),
                             color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp,
                         )
                     }
                 }
                 if (!lostOpened) {
                     AppButton(
-                        text = appText("Я забыл вещь в машине", "Машинала әйбер ҡалдырҙым"),
-                        onClick = {
-                            if (lostBusy || !current()) return@AppButton
-                            lostBusy = true
-                            lostScope.launch {
-                                if (!current()) return@launch
-                                ApiClient.bookingLostItem(r.bookingId, expectedGeneration)
-                                    .onSuccess { if (current()) lostOpened = true }
-                                    .onFailure { if (current()) Toast.makeText(ctx, serverSaid(it, lostErr), Toast.LENGTH_LONG).show() }
-                                if (current()) lostBusy = false
-                            }
-                        },
+                        text = if (isDriver) appText("Пассажир оставил вещь в машине", "Юлсы машинала әйбер ҡалдырҙы")
+                            else appText("Я забыл вещь в машине", "Машинала әйбер ҡалдырҙым"),
+                        onClick = ::reportLostItem,
                         style = AppButtonStyle.Secondary,
                         icon = Icons.Default.Search,
                         loading = lostBusy,
                     )
+                }
+                if (onOpenCompletedChat != null) {
+                    AppButton(
+                        text = appText("Открыть чат поездки", "Сәфәр чатын асыу"),
+                        onClick = { if (current()) onOpenCompletedChat(r.bookingId) },
+                        style = AppButtonStyle.Secondary,
+                    )
+                }
+                val observedContactRevision = contactRevision
+                if (directContactDenied) {
+                    Text(appText("Связь по телефону сейчас недоступна.", "Әле телефон аша бәйләнеп булмай."),
+                        style = CanonCaption, color = CanonMuted)
+                } else key(observedContactRevision) {
+                    CompletedRidePhoneAction(r.bookingId, r.role, expectedGeneration, canUse = {
+                        current() && !directContactDenied && contactRevision == observedContactRevision
+                    })
                 }
             }
         }

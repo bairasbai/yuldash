@@ -71,7 +71,8 @@ def _booking_with_minor(client, user_factory, tag):
         "depart_at": depart,
     }).json()
     b = client.post("/bookings", headers=pax["auth"], json={
-        "ride_id": ride["id"], "seats": 1, "minor_passenger": True,
+        "ride_id": ride["id"], "seats": 2, "minor_passenger": True,
+        "minor_accompanied": True,
         "minor_guardian_name": GUARDIAN_NAME, "minor_guardian_phone": GUARDIAN_PHONE,
     })
     assert b.status_code == 200, b.text

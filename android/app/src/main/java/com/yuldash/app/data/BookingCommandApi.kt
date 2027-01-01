@@ -353,11 +353,12 @@ internal suspend fun ApiClient.bookWithStatus(
     baggageSeats: Int? = null, publishedRoute: List<String>? = null, expectedBookingMode: String? = null,
     expectedCodriverVersion: Long? = null,
     childRestraintMode: BookingChildRestraintMode? = null, childRestraintRequest: ChildRestraintCount? = null,
+    minorAccompanied: Boolean = false,
 ): Result<BookingCreatedDto> = BookingCommandApi.book(rideId,
     bookingPayload(rideId, seats, payMethod, payAmount, minorPassenger, guardianName, guardianPhone,
         frontSeat, pickupStop, dropoffStop, expectedPrice, expectedTermsVersion, meeting, alighting, travelerName,
         largeBaggage, routeDetour, boardingAssistance, baggageSeats, expectedBookingMode, expectedCodriverVersion,
-        childRestraintMode, childRestraintRequest),
+        childRestraintMode, childRestraintRequest, minorAccompanied),
     expectedGeneration, previousKey, retry, onPrepared, publishedRoute)
 
 internal fun bookingPayload(
@@ -370,6 +371,7 @@ internal fun bookingPayload(
     expectedCodriverVersion: Long? = null,
     childRestraintMode: BookingChildRestraintMode? = null,
     childRestraintRequest: ChildRestraintCount? = null,
+    minorAccompanied: Boolean = false,
 ): JSONObject = JSONObject().put("ride_id", rideId).put("seats", seats)
         .put("pay_method", payMethod)
         .put("pay_amount", payAmount ?: JSONObject.NULL)
@@ -395,6 +397,7 @@ internal fun bookingPayload(
             if (alighting != null && !alighting.isEmpty) put("alighting", alighting.toJson())
             if (minorPassenger) {
                 put("minor_passenger", true)
+                if (minorAccompanied) put("minor_accompanied", true)
                 put("minor_guardian_name", guardianName)
                 put("minor_guardian_phone", guardianPhone)
             }

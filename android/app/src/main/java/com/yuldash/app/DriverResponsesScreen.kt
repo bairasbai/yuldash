@@ -68,7 +68,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit = {}) {
+internal fun DriverResponsesScreen(
+    onBack: () -> Unit, onOpenTrip: (Int) -> Unit = {}, onSupport: (() -> Unit)? = null,
+) {
     val session by ApiClient.sessionChanges.collectAsState()
     val ownerRole by ApiClient.roleChanges.collectAsState()
     var mounted by remember(session, ownerRole) { mutableStateOf(true) }
@@ -119,6 +121,7 @@ internal fun DriverResponsesScreen(onBack: () -> Unit, onOpenTrip: (Int) -> Unit
             responses = rows,
             busy = busy,
             onRetry = { tick++ },
+            onSupport = onSupport,
             onAccept = { r ->
                 if (busy || !current()) return@DriverResponsesContent
                 if (r.status == "accepted") {
@@ -207,6 +210,7 @@ internal fun DriverResponsesContent(
     onCounter: (ResponseDto) -> Unit = {},
     onDecline: (ResponseDto) -> Unit = {},
     modifier: Modifier = Modifier,
+    onSupport: (() -> Unit)? = null,
 ) {
     // Сколько откликов ждут именно тебя — ради этого числа сюда и заходят. Считаем один раз
     // на список, а не на каждую перерисовку.
@@ -261,7 +265,7 @@ internal fun DriverResponsesContent(
             else -> {
                 // Каскад появления ограничен: на длинном списке ждать полсекунды нижнюю карточку незачем.
                 itemsIndexed(responses, key = { _, r -> r.id }) { i, r ->
-                    DriverResponseCard(r, i.coerceAtMost(6), busy, onAccept, onCounter, onDecline)
+                    DriverResponseCard(r, i.coerceAtMost(6), busy, onAccept, onCounter, onDecline, onSupport)
                 }
             }
         }
@@ -365,6 +369,7 @@ private fun DriverResponseCard(
     onAccept: (ResponseDto) -> Unit,
     onCounter: (ResponseDto) -> Unit,
     onDecline: (ResponseDto) -> Unit,
+    onSupport: (() -> Unit)?,
 ) {
     AppCard(modifier = Modifier.appearIn(index)) {
         Column(
@@ -396,11 +401,10 @@ private fun DriverResponseCard(
                         // Подпись честная в каждом состоянии: «на столе» только пока торг живой,
                         // иначе это цена поездки или последняя названная — врать над цифрой нельзя.
                         Text(
-                            when (r.status) {
-                                "accepted" -> appText("Цена поездки", "Сәфәр хаҡы")
-                                "declined" -> appText("Последняя цена", "Һуңғы хаҡ")
-                                // Заявка закрылась по времени — цена уже ни к чему не ведёт.
-                                "expired" -> appText("Последняя цена", "Һуңғы хаҡ")
+                            when {
+                                r.status == "accepted" -> appText("Цена поездки", "Сәфәр хаҡы")
+                                r.wheelchairVehicleUnconfirmed || r.status in listOf("declined", "expired") ->
+                                    appText("Последняя цена", "Һуңғы хаҡ")
                                 else -> appText("Сейчас на столе", "Хәҙер өҫтәлдә")
                             },
                             color = CanonMuted,
@@ -437,9 +441,12 @@ private fun DriverResponseCard(
                 Text(r.comment, color = CanonText, fontSize = BargainBody, lineHeight = BargainBodyLine)
             }
             // Ход торга — на утопленной подложке: это «квитанция» разговора, а не сам разговор.
-            Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
-                Box(Modifier.padding(BargainRowPad)) { BargainSummary(r) }
+            if (!r.wheelchairVehicleUnconfirmed || r.haggled) {
+                Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
+                    Box(Modifier.padding(BargainRowPad)) { BargainSummary(r) }
+                }
             }
+            if (r.wheelchairVehicleUnconfirmed) RequestWheelchairNotice(onSupport, enabled = !busy)
             if (r.status == "accepted" && r.acceptedBookingId != null) {
                 AppButton(appText("Открыть бронь", "Бронде асыу"), { onAccept(r) }, enabled = !busy,
                     style = AppButtonStyle.Secondary)
@@ -457,11 +464,12 @@ private fun DriverResponseCard(
 private fun DealPill(r: ResponseDto) {
     val agreed = r.status == "accepted"
     val failed = r.status == "declined" || r.status == "expired"
+    val liveBargain = r.haggled && !r.wheelchairVehicleUnconfirmed
     val bg by animateColorAsState(
         when {
             agreed -> CanonMint
             failed -> CanonDangerBg
-            r.haggled -> CanonWarnBg
+            liveBargain -> CanonWarnBg
             else -> CanonBg
         },
         tween(CanonMotion.SLOW),
@@ -471,7 +479,7 @@ private fun DealPill(r: ResponseDto) {
         when {
             agreed -> CanonGreen2
             failed -> CanonRed
-            r.haggled -> CanonWarn
+            liveBargain -> CanonWarn
             else -> CanonMutedStrong
         },
         tween(CanonMotion.SLOW),
@@ -479,22 +487,23 @@ private fun DealPill(r: ResponseDto) {
     )
     val icon: ImageVector = when {
         agreed -> Icons.Default.CheckCircle
-        failed -> Icons.Default.Cancel
-        r.haggled -> Icons.Default.SwapHoriz
+        failed || r.wheelchairVehicleUnconfirmed -> Icons.Default.Cancel
+        liveBargain -> Icons.Default.SwapHoriz
         else -> Icons.Default.Handshake
     }
     val label = when {
         agreed -> appText("Договорились", "Килештек")
         failed -> appText("Не договорились", "Килешмәнек")
+        r.wheelchairVehicleUnconfirmed -> appText("Отклик закрыт", "Яуап ябылған")
         r.travelerWaitingForOwner -> appText("Ждём владельца заявки", "Ғариза хужаһын көтәбеҙ")
-        r.haggled -> appText("Идёт торг", "Һатыулашыу бара")
+        liveBargain -> appText("Идёт торг", "Һатыулашыу бара")
         else -> appText("Твой отклик", "Һинең яуабың")
     }
     Surface(
         color = bg,
         shape = CircleShape,
         // Спокойное состояние почти сливается с карточкой — держим его волоском рамки.
-        border = if (agreed || failed || r.haggled) null else BorderStroke(1.dp, CanonBorder),
+        border = if (agreed || failed || liveBargain) null else BorderStroke(1.dp, CanonBorder),
     ) {
         Row(
             Modifier.padding(horizontal = BargainGap, vertical = BargainGapTight),

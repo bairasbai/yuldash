@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.acceptResponse
 import com.yuldash.app.data.ApiException
+import com.yuldash.app.data.RequestDto
 import com.yuldash.app.data.RequestTravelerApi
 import com.yuldash.app.data.ResponseDto
 import kotlinx.coroutines.isActive
@@ -27,6 +28,8 @@ private data class UnconfirmedResponseAction(val id: Int, val status: String, va
         row.id == id && row.status == status && (status != "accepted" || row.acceptedBookingId != null)
 }
 
+private enum class ResponsesReadError { Responses, Request }
+
 // Экран откликов на заявку пассажира вынесен из RidesRequestsChatScreens.kt: обёртка выросла на
 // защите границы входа и роли (поздний ответ чужому аккаунту не применяется), а общий файл расти
 // не должен. Чистый рендер — по-прежнему [ResponsesContent] там же.
@@ -35,7 +38,9 @@ private data class UnconfirmedResponseAction(val id: Int, val status: String, va
  *  Умная обёртка: держит стейт, грузит отклики, ходит в ApiClient.
  *  Рендер вынесен в чистый [ResponsesContent] → его покрывают Robolectric-тесты. */
 @Composable
-internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (Int) -> Unit) {
+internal fun ResponsesScreen(
+    requestId: Int, onBack: () -> Unit, onAccepted: (Int) -> Unit, onSupport: (() -> Unit)? = null,
+) {
     val session by ApiClient.sessionChanges.collectAsState()
     val ownerRole by ApiClient.roleChanges.collectAsState()
     var mounted by remember(requestId, session, ownerRole) { mutableStateOf(true) }
@@ -45,7 +50,7 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
     val ctx = LocalContext.current
     var resps by remember(requestId, session, ownerRole) { mutableStateOf<List<com.yuldash.app.data.ResponseDto>>(emptyList()) }
     var loading by remember(requestId, session, ownerRole) { mutableStateOf(true) }
-    var error by remember(requestId, session, ownerRole) { mutableStateOf(false) }
+    var readError by remember(requestId, session, ownerRole) { mutableStateOf<ResponsesReadError?>(null) }
     var accepting by remember(requestId, session, ownerRole) { mutableStateOf(false) }
     var travelerFor by remember(requestId, session, ownerRole) { mutableStateOf<Int?>(null) }
     var reloadTick by remember(requestId, session, ownerRole) { mutableStateOf(0) }
@@ -54,16 +59,7 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
     var counterFor by remember(requestId, session, ownerRole) { mutableStateOf<com.yuldash.app.data.ResponseDto?>(null) }
     val failMsg = appText("Не получилось принять", "Ҡабул итеп булманы")
     val declineFail = appText("Не получилось отказаться.", "Баш тартып булманы.")
-    // Своя цена нужна только пустому экрану — но узнать её можно лишь из списка заявок.
-    // Молчит сервер — кнопка «Поднять цену» просто не появится, врать цифрой нельзя.
-    var myRequest by remember(requestId, session, ownerRole) { mutableStateOf<com.yuldash.app.data.RequestDto?>(null) }
-    LaunchedEffect(requestId, session, ownerRole, loading, error, resps.isEmpty()) {
-        // Только когда отклики ЗАГРУЗИЛИСЬ и их правда нет: цена нужна одной кнопке на
-        // пустом экране, а тянуть весь список заявок при каждом открытии — лишняя работа.
-        if (!loading && !error && resps.isEmpty() && myRequest == null) {
-            ApiClient.getMyRequests().onSuccess { list -> if (current()) myRequest = list.firstOrNull { it.id == requestId } }
-        }
-    }
+    var myRequest by remember(requestId, session, ownerRole) { mutableStateOf<RequestDto?>(null) }
     val raiseOk = appText("Цену подняли — водители увидят новую",
                           "Хаҡ күтәрелде — йөрөтөүселәр яңыһын күрәсәк")
     val raiseFail = appText("Не получилось поднять цену. Проверь связь.",
@@ -71,11 +67,24 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
     // Сбой загрузки откликов больше не выглядит как «откликов нет» — ошибка + «Повторить».
     LaunchedEffect(requestId, reloadTick, session, ownerRole) {
         loading = true
-        error = false
+        readError = null
         val failure = pendingFailure
         val result = ApiClient.getRequestResponses(requestId)
         if (!isActive || !current()) return@LaunchedEffect
-        result.onSuccess { resps = it }.onFailure { error = true }
+        val rows = result.getOrNull()
+        if (rows == null) {
+            readError = ResponsesReadError.Responses
+        } else {
+            resps = rows
+            // Закрытая история не содержит текущего ограничения заявки.
+            val hasLiveOrAcceptedOffer = rows.any { it.status == "offered" || it.status == "countered" || it.status == "accepted" }
+            if (!hasLiveOrAcceptedOffer && myRequest == null) {
+                val ownRequest = ApiClient.getMyRequests().getOrNull()?.firstOrNull { it.id == requestId }
+                if (!isActive || !current()) return@LaunchedEffect
+                myRequest = ownRequest
+                if (ownRequest == null) readError = ResponsesReadError.Request
+            }
+        }
         loading = false
         if (failure != null && pendingFailure == failure) {
             val saved = result.getOrNull()?.any(failure::isConfirmed) == true
@@ -87,15 +96,18 @@ internal fun ResponsesScreen(requestId: Int, onBack: () -> Unit, onAccepted: (In
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Отклики на заявку", "Заявкаға яуаптар"), onBack) }) { padding ->
         ResponsesContent(
             loading = loading,
-            error = error,
+            error = readError == ResponsesReadError.Responses,
+            requestReadError = readError == ResponsesReadError.Request,
             responses = resps,
             accepting = accepting,
             acceptingId = acceptingId,
+            wheelchairVehicleUnconfirmed = myRequest?.wheelchairVehicleUnconfirmed == true,
+            onSupport = onSupport,
             onRetry = { reloadTick++ },
             maxPrice = myRequest?.maxPrice ?: 0,
             // Поднять цену прямо отсюда: заявка редактируется той же ручкой, что и на экране
             // правки, — новая цифра сразу уходит в ленту водителей.
-            onRaisePrice = if (myRequest == null) null else { newPrice ->
+            onRaisePrice = if (myRequest == null || myRequest?.wheelchairVehicleUnconfirmed == true) null else { newPrice ->
                 scope.launch {
                     if (!current()) return@launch
                     ApiClient.editRequest(requestId, maxPrice = newPrice)

@@ -283,6 +283,38 @@ for (const [body, expectedPath] of [
   assert.deepEqual(form.sent.at(-1).child_restraint_request, { seats: 1, boosters: 1 });
   assert.equal(form.sent.at(-1).expected_price, 500);
   withRestraint.unmount();
+  const accompanied = mount(Sheet, { ride: form.freshRide, onClose() {}, initialSeats: 2,
+    initialGuestOptions: { minor: true, largeBaggage: true, baggageSeats: 1 } });
+  const accompaniedNode = match => all(accompanied.tree).find(match);
+  const accompaniedRestraint = () => accompaniedNode(node => node.type === "BookingChildRestraintChoice");
+  const accompaniedSubmit = () => accompaniedNode(node => node.props.className === "btn-primary sheet__cta");
+  await accompanied.settle();
+  accompaniedNode(node => node.props.autoComplete === "name").props.onChange({ target: { value: "Алия" } });
+  accompaniedNode(node => node.props.autoComplete === "tel").props.onChange({ target: { value: "+79990000000" } });
+  accompaniedNode(node => node.type === "label" && text(node).includes("Взрослый едет вместе с подростком"))
+    .props.children[1].props.onChange({ currentTarget: { checked: true } });
+  accompaniedRestraint().props.onChange("driver");
+  accompaniedRestraint().props.onRequestChange({ seats: 1, boosters: 0 });
+  await accompanied.settle();
+  assert.equal(accompaniedSubmit().props.disabled, true);
+  const beforeAccompanied = form.sent.length;
+  await accompaniedSubmit().props.onClick();
+  assert.equal(form.sent.length, beforeAccompanied);
+  accompaniedNode(node => node.type === "BookingCompositionChoice").props.onChange(0);
+  accompaniedRestraint().props.onRequestChange({ seats: 1, boosters: 1 });
+  await accompanied.settle();
+  assert.equal(accompaniedSubmit().props.disabled, true);
+  await accompaniedSubmit().props.onClick();
+  assert.equal(form.sent.length, beforeAccompanied);
+  accompaniedRestraint().props.onRequestChange({ seats: 1, boosters: 0 });
+  await accompanied.settle();
+  assert.equal(accompaniedSubmit().props.disabled, false);
+  await accompaniedSubmit().props.onClick();
+  assert.equal(form.sent.at(-1).minor_accompanied, true);
+  assert.equal(form.sent.at(-1).traveler_count, 2);
+  assert.deepEqual(form.sent.at(-1).child_restraint_request, { seats: 1, boosters: 0 });
+  accompanied.unmount();
+  console.log("PASS accompanied minor needs two actual passenger seats and one seat without a child restraint");
   globalThis.document = priorDocument;
   console.log("PASS mixed equipment blocks booking until the group chooses one provider, driver stock requires manual consent");
   delete globalThis.__bookingPartyForm;

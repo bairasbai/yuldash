@@ -157,11 +157,11 @@ function winterDueAt(d: BookingDetails): number {
 
 /**
  * Отмена закрывает контакт сразу, даже если полные детали больше не загрузятся.
- * Отменили, когда пассажир был в машине (`cancelled_in_transit`, 23.10.2026), — машина и госномер
- * пассажиру остаются: по ним родные и полиция ищут машину. Телефон водителя закрывается и тут.
+ * После отмены в пути данные машины доступны пассажиру до срока из ответа деталей.
  */
 function cancelledDetails(d: BookingDetails, inTransit = false): BookingDetails {
-  const keepCar = inTransit && d.role === "passenger";
+  const keepCar = inTransit && d.role === "passenger" && d.status === "cancelled" &&
+    completedContactsVisible(d.cancelledCarDeadline);
   return {
     ...d, status: "cancelled", contact_unlocked: false,
     driver_phone: "",
@@ -241,8 +241,7 @@ export default function ActiveTripScreen() {
   const boardingSeqRef = useRef(0);
   /**
    * Отмена в пути (`cancelled_in_transit`) — признак из ЛЮБОЙ ручки: /role или /details, что пришло
-   * первым (приёмка PR207, №4). Последние детали с сервера держим нестёртыми: признак мог прийти из
-   * /role уже после того, как показанные детали стёрли как обычную отмену, — машину и номер берём отсюда.
+   * первым. Признак включает помощь. Для машины и номера нужен срок от /details.
    */
   const inTransitRef = useRef(false);
   const rawDetailsRef = useRef<BookingDetails | null>(null);
@@ -288,7 +287,7 @@ export default function ActiveTripScreen() {
     clearBookingAccess();
   }), [bookingId, clearBookingAccess, sessionGeneration, user?.id]);
 
-  /** `inTransit` — сервер сказал `cancelled_in_transit`: машина и госномер на экране остаются. */
+  /** Признак отмены включает помощь по этой поездке. */
   const applyCancelledState = useCallback((inTransit = false) => {
     if (tripRef.current?.role === "driver" || rawDetailsRef.current?.role === "driver") rideShareTerminal(bookingId);
     if (inTransit) inTransitRef.current = true;
@@ -464,7 +463,8 @@ export default function ActiveTripScreen() {
           if (fresh.status === "cancelled") applyCancelledState(inTransitRef.current);
           // Признак пришёл из /role, а машины и номера у экрана нет — один раз дочитать детали брони.
           const needCar = inTransitRef.current && !inTransitDetailsAskedRef.current &&
-            !(rawDetailsRef.current?.driver_plate || rawDetailsRef.current?.driver_car);
+            !(rawDetailsRef.current?.status === "cancelled" &&
+              (rawDetailsRef.current.driver_plate || rawDetailsRef.current.driver_car));
           if (needCar) inTransitDetailsAskedRef.current = true;
           if (previousStatus !== fresh.status || needCar ||
             (fresh.status === "done" && (rawDetailsRef.current?.status !== "done" || rawDetailsRef.current?.traveler_name))) void syncBookingDetails();
@@ -568,7 +568,8 @@ export default function ActiveTripScreen() {
   const [restraintBlocked, setRestraintBlocked] = useState(false);
   const driverStageBlocked = !driverStages.ready || driverStages.busy || driverStages.pending.length > 0 || restraintBlocked;
   const completedDeadline = st === "done" && details?.status === "done" ? details.completedContactDeadline : undefined;
-  useCompletedContactExpiry([completedDeadline]);
+  const cancelledCarDeadline = st === "cancelled" ? details?.cancelledCarDeadline : undefined;
+  useCompletedContactExpiry([completedDeadline, cancelledCarDeadline]);
   const completedAccess = st !== "done" || completedContactsVisible(completedDeadline);
   const contactUnlocked = details?.contact_unlocked && completedAccess;
   const driverSegmentHidden = details?.role === "driver" && !completedAccess;
@@ -584,8 +585,9 @@ export default function ActiveTripScreen() {
   // показывает ничего от живой поездки — ни чата с водителем, ни карты (приёмка PR207, №1).
   const inTransitCancel = details?.role === "passenger" && st === "cancelled" &&
     (trip?.cancelled_in_transit === true || details?.cancelled_in_transit === true || inTransitRef.current);
-  const inTransitCar = details ? [details.driver_car_color, details.driver_car].filter(Boolean).join(" ") : "";
-  const inTransitPlate = details?.driver_plate ?? "";
+  const inTransitCarVisible = inTransitCancel && completedContactsVisible(cancelledCarDeadline);
+  const inTransitCar = inTransitCarVisible ? [details?.driver_car_color, details?.driver_car].filter(Boolean).join(" ") : "";
+  const inTransitPlate = inTransitCarVisible ? details?.driver_plate ?? "" : "";
   const savedInTransit = status !== "ready" && savedTrip?.cancelledInTransit === true;
 
   // ---- Код нужен пассажиру до посадки, не после неё ----

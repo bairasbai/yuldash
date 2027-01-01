@@ -1177,6 +1177,7 @@ object ApiClient {
         pickupPointId: Int? = null,   // F14: выбрана точка сбора из подсказок (пополняет справочник)
         expectedGeneration: Long? = null,
         childRestraintRequest: ChildRestraintCount? = null,
+        wheelchairType: RequestWheelchairType? = null,
     ): Result<Int> {
         val owner = expectedGeneration ?: queueSessionGeneration()
         val forAnother = !relativeName.isNullOrBlank()
@@ -1193,7 +1194,7 @@ object ApiClient {
                 .put("women_only", womenOnly)
                 .put("child_seat", childSeat)
                 .put("pets", pets)
-                .put("wheelchair", wheelchair)
+                .put("wheelchair", wheelchair || wheelchairType != null)
                 .put("non_smoking", nonSmoking)
                 .put("air_conditioner", airConditioner)
                 .put("max_price", maxPrice)
@@ -1207,6 +1208,7 @@ object ApiClient {
                     relativeName?.takeIf { it.isNotBlank() }?.let { put("for_relative_name", it) }
                     desiredAt?.takeIf { it.isNotBlank() }?.let { put("desired_at", it) }
                     childRestraintRequest?.let { put("child_restraint_request", it.toJson()) }
+                    wheelchairType?.let { put("wheelchair_type", it.wireValue) }
                 },
             auth = true,
             expectedGeneration = owner,
@@ -1303,10 +1305,10 @@ object ApiClient {
      */
     internal suspend fun authorized(method: String, path: String, body: JSONObject?, owner: Long, oneShot: Boolean = false,
         idempotencyKey: String? = null, arrayResponse: Boolean = false, freshRead: Boolean = false,
-        retryOnNetwork: Boolean = true, withoutAuthReplay: Boolean = false): Result<JSONObject> =
+        retryOnNetwork: Boolean = true, withoutAuthReplay: Boolean = false, admitWire: (() -> Boolean)? = null): Result<JSONObject> =
         call(method, path, body, auth = true, expectedGeneration = owner, idempotencyKey = idempotencyKey,
             singleAttemptMutation = oneShot, arrayResponse = arrayResponse, freshRead = freshRead,
-            retryOnNetwork = retryOnNetwork, withoutAuthReplay = withoutAuthReplay)
+            retryOnNetwork = retryOnNetwork, withoutAuthReplay = withoutAuthReplay, admitWire = admitWire)
 
     /** Ключ повтора SOS/«застрял» ([SafetyApi]) — только во входе [owner]; null — вход сменился или его нет. */
     internal fun prepareSafetyIntent(owner: Long, body: JSONObject, scope: String): String? =
@@ -1733,8 +1735,8 @@ object ApiClient {
         call("POST", "/bookings/$bookingId/messages/$messageId/edit", JSONObject().put("text", text), auth = true).map { }
 
     /** scope: "all" — удалить у всех (только своё), "me" — скрыть у себя. */
-    suspend fun deleteMessage(bookingId: Int, messageId: Int, scope: String): Result<Unit> =
-        call("DELETE", "/bookings/$bookingId/messages/$messageId?scope=$scope", null, auth = true).map { }
+    suspend fun deleteMessage(bookingId: Int, messageId: Int, scope: String, expectedGeneration: Long? = null): Result<Unit> =
+        call("DELETE", "/bookings/$bookingId/messages/$messageId?scope=$scope", null, auth = true, expectedGeneration = expectedGeneration).map { }
 
     /** Код посадки брони (виден только участникам) — пассажир называет, водитель сверяет. */
     suspend fun getBoardingCode(bookingId: Int): Result<String> =
@@ -1833,7 +1835,7 @@ object ApiClient {
         call("POST", "/bookings/$bookingId/messages", JSONObject().put("voice_url", voiceUrl), auth = true,
             idempotencyKey = requestKey, singleAttemptMutation = true).mapCatching { parseBookingSendReceipt(it, requestKey) }
 
-    private fun parseBookingSendReceipt(body: JSONObject, key: String?): MessageDto {
+    internal fun parseBookingSendReceipt(body: JSONObject, key: String?): MessageDto {
         val message = parseMessageDto(body)
         if (body.has("hidden_for_me")) check(body.opt("hidden_for_me") == true &&
             body.opt("id") is Number && body.optDouble("id") == message.id.toDouble() && message.id > 0 &&

@@ -71,8 +71,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.filled.EditNote
@@ -246,7 +244,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
-import androidx.compose.ui.platform.testTag
 
 /**
  * Погасить ВСЮ живую трансляцию позиции — одной строкой на всех, кто уходит из аккаунта.
@@ -628,6 +625,13 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
     }
     var failedRideLink by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int?>("failedRideLink", screenStateOwner)) { mutableStateOf<Int?>(null) }
     var rideLinkUnavailable by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Boolean>("rideLinkUnavailable", screenStateOwner)) { mutableStateOf(false) }
+    fun openSos(orderId: Int = 0, bookingId: Int = 0, note: String = "") {
+        sosOrderId = orderId       // контекст такси-заказа (0 = обычный SOS) — не даём протечь старому
+        sosBookingId = bookingId   // контекст попутки (0 = обычный SOS)
+        sosContextNote = note      // подпись дежурному (курьер: маршрут доставки)
+        screen = Screen.Sos
+    }
+
     // null: публичная поездка; false: чат брони; true: завершённая бронь.
     var failedBookingDestination by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Boolean?>("failedBookingDestination", screenStateOwner)) { mutableStateOf<Boolean?>(null) }
     var failedCompletedOwner by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int?>("failedCompletedOwner", screenStateOwner)) { mutableStateOf<Int?>(null) }
@@ -742,83 +746,60 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         }
         val tagPrefix = if (failedKind == null) "rideLink" else "bookingLink"
         CompositionLocalProvider(LocalAppLanguage provides language) {
-        AlertDialog(
-            modifier = Modifier.testTag("${tagPrefix}Failure"),
-            onDismissRequest = { closeDisplayedFailure() },
-            shape = CanonCardShape,
-            containerColor = CanonSurface,
-            titleContentColor = CanonText,
-            textContentColor = CanonMuted,
-            title = { Text(if (rideLinkUnavailable)
-                appText("Поездка недоступна", "Сәфәрҙе асып булмай")
-            else appText("Не получилось открыть поездку", "Сәфәрҙе асып булманы")) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-                    Text(if (rideLinkUnavailable)
-                        appText("Поездка удалена или доступ к ней закрыт.", "Сәфәр юйылған йәки уға инеү рөхсәте юҡ.")
-                    else appText("Проверь сеть и попробуй снова.", "Селтәрҙе тикшереп ҡабатла."))
-                    if (linkRecovery?.slot != null || linkRecovery?.problem != null) {
-                        BookingRecoveryActions(checkNotNull(linkRecovery), busy = bookingInFlight,
-                            isCurrent = ::isPublicRecoveryCurrent, onOpen = { booking ->
-                                if (isPublicRecoveryCurrent()) {
-                                    closeDisplayedFailure()
-                                    vm.requestBookingDestination(booking.id, ApiClient.myUserId(), completed = booking.status == "done")
-                                }
-                            })
+            RideLinkFailureDialog(tagPrefix, rideLinkUnavailable, ::closeDisplayedFailure, onRetry = retry@{
+                if (failedRideLink != rideId || failedBookingDestination != failedKind ||
+                    (failedKind != null && failedCompletedRevision != failedRevision)) return@retry
+                if (failedKind != null) {
+                    val currentSession = ApiClient.queueSessionGeneration()
+                    ApiClient.runIfCurrentSession(currentSession) {
+                        // Старый callback не привязывает поездку к другому аккаунту.
+                        // Refresh того же владельца допускает осознанный ручной повтор.
+                        if (failedOwner != null && ApiClient.myUserId() != failedOwner) return@runIfCurrentSession
+                        if (failedOwner == null && currentSession != failedSession) return@runIfCurrentSession
+                        if (vm.privateNavigationRevision != failedRevision || vm.pendingScreenNavigation.value != null) return@runIfCurrentSession
+                        if (vm.pendingBookingNavigation.value == null) vm.requestBookingDestination(rideId, failedOwner, failedKind)
+                        failedRideLink = null
                     }
+                    return@retry
                 }
-            },
-            confirmButton = {
-                if (rideLinkUnavailable) {
-                    TextButton(modifier = Modifier.testTag("${tagPrefix}Close"), onClick = { closeDisplayedFailure() }) {
-                        Text(appText("Закрыть", "Ябыу"), color = CanonGreen2)
+                ApiClient.runIfUnchangedSession(failedSession) {
+                    if (!isDisplayedFailureCurrent() || vm.pendingPublicRideNavigation.value != null ||
+                        vm.pendingBookingNavigation.value != null || vm.pendingScreenNavigation.value != null) return@runIfUnchangedSession
+                    publicLinkAttempt++
+                    val guestRetry = failedGuestBooking?.takeIf {
+                        it.draft.rideId == rideId && it.generation == failedSession &&
+                            it.revision == failedRevision && it.screen == failedScreen &&
+                            ApiClient.isCurrentSession(failedSession)
                     }
-                } else {
-                    TextButton(modifier = Modifier.testTag("${tagPrefix}Retry"), onClick = retry@{
-                        if (failedRideLink != rideId || failedBookingDestination != failedKind ||
-                            (failedKind != null && failedCompletedRevision != failedRevision)) return@retry
-                        if (failedKind != null) {
-                            val currentSession = ApiClient.queueSessionGeneration()
-                            ApiClient.runIfCurrentSession(currentSession) {
-                                // Старый callback не привязывает поездку к другому аккаунту.
-                                // Refresh того же владельца допускает осознанный ручной повтор.
-                                if (failedOwner != null && ApiClient.myUserId() != failedOwner) return@runIfCurrentSession
-                                if (failedOwner == null && currentSession != failedSession) return@runIfCurrentSession
-                                if (vm.privateNavigationRevision != failedRevision || vm.pendingScreenNavigation.value != null) return@runIfCurrentSession
-                                if (vm.pendingBookingNavigation.value == null) vm.requestBookingDestination(rideId, failedOwner, failedKind)
-                                failedRideLink = null
-                            }
-                            return@retry
+                    vm.requestPublicRide(rideId)
+                    if (guestRetry != null) {
+                        pendingGuestBooking = PendingGuestBooking(
+                            guestRetry.draft, failedSession, checkNotNull(vm.pendingPublicRideNavigation.value),
+                        )
+                    }
+                    failedGuestBooking = null
+                    failedRideLink = null
+                }
+            }) {
+                if (failedKind == false && !rideLinkUnavailable) {
+                    AppButton(appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"), onClick = {
+                        if (isDisplayedFailureCurrent() && ApiClient.isCurrentSession(failedSession) &&
+                            failedOwner == ApiClient.myUserId()) {
+                            closeDisplayedFailure()
+                            openSos()
                         }
-                        ApiClient.runIfUnchangedSession(failedSession) {
-                            if (!isDisplayedFailureCurrent() || vm.pendingPublicRideNavigation.value != null ||
-                                vm.pendingBookingNavigation.value != null || vm.pendingScreenNavigation.value != null) return@runIfUnchangedSession
-                            publicLinkAttempt++
-                            val guestRetry = failedGuestBooking?.takeIf {
-                                it.draft.rideId == rideId && it.generation == failedSession &&
-                                    it.revision == failedRevision && it.screen == failedScreen &&
-                                    ApiClient.isCurrentSession(failedSession)
-                            }
-                            vm.requestPublicRide(rideId)
-                            if (guestRetry != null) {
-                                pendingGuestBooking = PendingGuestBooking(
-                                    guestRetry.draft, failedSession, checkNotNull(vm.pendingPublicRideNavigation.value),
-                                )
-                            }
-                            failedGuestBooking = null
-                            failedRideLink = null
-                        }
-                    }) { Text(appText("Повторить", "Ҡабатлау"), color = CanonGreen2) }
+                    }, style = AppButtonStyle.Danger)
                 }
-            },
-            dismissButton = {
-                if (!rideLinkUnavailable) {
-                    TextButton(modifier = Modifier.testTag("${tagPrefix}Close"), onClick = { closeDisplayedFailure() }) {
-                        Text(appText("Закрыть", "Ябыу"), color = CanonMuted)
-                    }
+                if (linkRecovery?.slot != null || linkRecovery?.problem != null) {
+                    BookingRecoveryActions(checkNotNull(linkRecovery), busy = bookingInFlight,
+                        isCurrent = ::isPublicRecoveryCurrent, onOpen = { booking ->
+                            if (isPublicRecoveryCurrent()) {
+                                closeDisplayedFailure()
+                                vm.requestBookingDestination(booking.id, ApiClient.myUserId(), completed = booking.status == "done")
+                            }
+                        })
                 }
-            },
-        )
+            }
         }
     }
     // Кнопка «Написать» из карточки посылки → чат с второй стороной доставки.
@@ -952,12 +933,6 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         if (ApiClient.isLoggedIn()) { navHistory.clear(); navPopping = true; screen = Screen.Home } else screen = Screen.Login
     }
 
-    fun openSos(orderId: Int = 0, bookingId: Int = 0, note: String = "") {
-        sosOrderId = orderId       // контекст такси-заказа (0 = обычный SOS) — не даём протечь старому
-        sosBookingId = bookingId   // контекст попутки (0 = обычный SOS)
-        sosContextNote = note      // подпись дежурному (курьер: маршрут доставки)
-        screen = Screen.Sos
-    }
     fun openHome(tab: HomeTab = HomeTab.Map) {
         navHistory.clear()          // Home = корень: сбрасываем трейл, чтобы «Назад» не возвращал в завершённые под-потоки
         navPopping = true           // сам переход-на-Home в историю не пишем
@@ -1069,7 +1044,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
     LaunchedEffect(language) { ApiClient.setUiLanguageBashkir(language == AppLanguage.Ba) }
     // Не монтируем экран с утраченным root-контекстом: его загрузчик успел бы отправить GET /0.
     fun missingRootDestinations(): Set<Screen> = buildSet {
-        if (receiptBookingId <= 0) add(Screen.TripReceipt)
+        if (receiptBookingId <= 0) addAll(listOf(Screen.TripReceipt, Screen.CompletedTripChat))
         if (taxiReceiptOrderId <= 0) add(Screen.TaxiReceipt)
         if (parcelChatId <= 0) add(Screen.ParcelChat)
         if (instantTripOrderId <= 0) add(Screen.InstantDriverTrip)
@@ -1125,6 +1100,9 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             canRequestChildRestraint = r.canRequestChildRestraint,
                             childSeat = r.childSeat,
                             childRestraintRequest = r.childRestraintRequest,
+                            wheelchairType = r.wheelchairType,
+                            wheelchair = r.wheelchair,
+                            wheelchairVehicleUnconfirmed = r.wheelchairVehicleUnconfirmed,
                         )
                     }
                 )
@@ -1461,8 +1439,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                     }
                 }
                 val bookingFormKey = if (displayedBookingId == null) displayedRide?.id else displayedRide
-                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?, RoadwayBookingConsent?) -> Unit =
-                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge, roadwayPin ->
+                val submitBooking: (String, Int?, Boolean, String, String, String?, String?, BookingBaggageConsent?, RoadwayBookingConsent?, Boolean) -> Unit =
+                    submitBooking@{ payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, baggageSurcharge, roadwayPin, minorAccompanied ->
                         val (pickupStop, dropoffStop) = meetingDraft.pickup to meetingDraft.dropoff
                         val (meetPickup, meetDropoff) = meetingDraft.meeting to meetingDraft.alighting
                         fun canSubmitShownTerms() = isDisplayedBookingCurrent() && baggageSurcharge?.matches(displayedRide,
@@ -1500,6 +1478,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                                             roadwayPin, ::canSubmitShownTerms,
                                             childRestraintMode = childRestraint.mode.takeUnless { recovery.retry },
                                             childRestraintRequest = childRestraint.request.takeUnless { recovery.retry },
+                                            minorAccompanied = minorAccompanied,
                                         ) { key, body -> prepared = PreparedBookingRequest(rid, key, body) }
                                         if (!isDisplayedBookingCurrent()) return@launch
                                         ApiClient.runIfCurrentSession(displayedSession) {
@@ -1578,12 +1557,13 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                             vm.openGuestBookingLogin(draft, displayedSession) { destinationAfterLogin = null }
                         }
                     } else null,
-                    onConfirmBaggageRide = { consent, minor, guardianName, guardianPhone ->
-                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone, null, "manual", consent, null)
+                    onConfirmBaggageRide = { consent, minor, guardianName, guardianPhone, minorAccompanied ->
+                        submitBooking(consent.terms.payMethod, null, minor, guardianName, guardianPhone,
+                            null, "manual", consent, null, minorAccompanied)
                     },
-                    onConfirmRoadwayRide = { consent -> submitBooking(consent.payMethod, null, false, "", "", null, consent.mode, null, consent) },
-                    onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode ->
-                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null, null)
+                    onConfirmRoadwayRide = { consent -> submitBooking(consent.payMethod, null, false, "", "", null, consent.mode, null, consent, false) },
+                    onConfirmRide = { payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, minorAccompanied ->
+                        submitBooking(payMethod, payAmount, minor, guardianName, guardianPhone, travelerName, expectedMode, null, null, minorAccompanied)
                     },
                 )
                 }
@@ -1596,6 +1576,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 onBack = { if (screen.contentScreen() == Screen.ActiveTrip) goBack() }, onTripEnd = { vm.endTripScreen(activeBookingId) { openHome(HomeTab.Map) } },
                 // Дежурный должен узнать из сигнала, с кем и куда человек уехал (аудит 2026-08-06).
                 onSos = { openSos(bookingId = activeBookingId ?: 0) },
+                onUnverifiedSos = { openSos() },
                 onSupport = { screen = Screen.Support },
                 onTrustedContacts = { openTrustedContacts(returnScreen = Screen.ActiveTrip) },
                 // Отменили в пути: экран помощи остаётся, а живое гео и маршрут на карте гаснут сразу.
@@ -1762,9 +1743,12 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 ticketId = supportTicketId,
                 onBack = { goBack() }
             )
-            Screen.RequestsFeed -> FeatureGate({ it.isOn(Feature.Rides) || it.isOn(Feature.Parcels) }, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) { RequestsFeedScreen(onBack = { goBack() }) }
+            Screen.RequestsFeed -> FeatureGate({ it.isOn(Feature.Rides) || it.isOn(Feature.Parcels) }, ComingSoonKind.Rides, { goBack() }, { openHome(HomeTab.Rides) }) {
+                RequestsFeedScreen(onBack = { goBack() }, onSupport = { screen = Screen.Help })
+            }
             Screen.DriverResponses -> DriverResponsesScreen(
                 onBack = { goBack() },
+                onSupport = { screen = Screen.Help },
                 // Согласился на встречную цену → сразу в поездку, как при обычном accept у пассажира.
                 // Через ту же точку, что «Едут с тобой»: без заглушки поездки восстановление искало бронь
                 // в «Моих бронях» пассажира (водительской там нет) и уводило на главную (приёмка волны 1).
@@ -1777,6 +1761,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 ResponsesScreen(
                 requestId = displayedRequestId,
                 onBack = { goBack() },
+                onSupport = { screen = Screen.Help },
                 onAccepted = { bid ->
                     ApiClient.runIfCurrentSession(responseSession) {
                         if (bid > 0 && screen == Screen.RequestResponses && responsesRequestId == displayedRequestId &&
@@ -1885,7 +1870,10 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             Screen.Wallet -> WalletScreen(onBack = { goBack() })
             Screen.DriverEarnings -> DriverEarningsScreen(onBack = { goBack() })
             Screen.SavedPlaces -> SavedPlacesScreen(onBack = { goBack() })
-            Screen.TripReceipt -> TripReceiptScreen(bookingId = receiptBookingId, onBack = { goBack() })
+            Screen.TripReceipt, Screen.CompletedTripChat -> TripReceiptAndChatDestination(
+                scr, receiptBookingId, { goBack() }, { screen == scr && receiptBookingId == it },
+                { screen = Screen.CompletedTripChat },
+            )
             Screen.FairnessCenter -> FairnessCenterScreen(
                 onBack = { goBack() },
                 onOpenIncident = { id -> incidentId = id; screen = Screen.IncidentDetail },
@@ -2667,6 +2655,7 @@ internal fun HomeScreen(
                     loading = requestsLoading,
                     error = requestsError,
                     onRetry = onRetryRequests,
+                    onSupport = gate.guard(onHelp),
                     onEditRequest = onEditRequest,
                     onOpenRide = { dto -> gate.guard { onBookRide(dto.toUiRide()) }() }   // авто-подбор → открыть бронь поездки
                 )
