@@ -1133,8 +1133,7 @@ def delete_message(booking_id: int, message_id: int, scope: str = "all",
                    user: User = Depends(current_user), session: Session = Depends(get_session)):
     """scope=all — удалить у всех (только своё; текст очищается, видна пометка).
     scope=me — скрыть только у себя (на сервере остаётся)."""
-    get_booking = booking_and_ride_for_user if scope == "me" else _lock_booking_chat_write
-    booking, ride = get_booking(session, booking_id, user)
+    booking, ride = _lock_booking_chat_write(session, booking_id, user)
     msg = _msg_in_booking(session, booking_id, message_id)
     if scope == "me":
         ids = _hidden_ids(msg)

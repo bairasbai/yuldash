@@ -18,13 +18,15 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Event
+from time import monotonic, sleep
 
 import pytest
+from sqlalchemy import text
 from sqlmodel import Session
 
 from app.config import settings
 from app.db import engine
-from app.models import Booking, BookingStatus, UserRole
+from app.models import Booking, BookingStatus, Message, User, UserRole
 from app.routers import chat
 from app.timeutil import utcnow
 
@@ -164,6 +166,67 @@ def test_cancelled_chat_immediately_becomes_an_archive(client, user_factory, in_
     peer_history = client.get(messages, headers=peer["auth"])
     assert peer_history.status_code == 200
     assert [(row["id"], row["text"]) for row in peer_history.json()] == [(mid, original["text"])]
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires isolated PostgreSQL")
+def test_concurrent_personal_hides_keep_both_readers_hidden(client, user_factory, monkeypatch):
+    driver, passenger, bid = _trip(client, user_factory, "ConcurrentArchiveHides")
+    booking = f"/bookings/{bid}"
+    messages = f"{booking}/messages"
+    sent = client.post(messages, headers=driver["auth"], json={"text": "saved"})
+    assert sent.status_code == 200
+    mid = sent.json()["id"]
+    assert client.post(f"{booking}/cancel", headers=driver["auth"],
+                       json={"reason": "other"}).status_code == 200
+
+    first_read, release_first, second_ready = Event(), Event(), Event()
+    real_hidden_ids = chat._hidden_ids
+    second_pid = None
+    notifications = []
+
+    def hold_first_read(message):
+        ids = real_hidden_ids(message)
+        if not first_read.is_set():
+            first_read.set()
+            assert release_first.wait(timeout=10)
+        return ids
+
+    def hide(account):
+        nonlocal second_pid
+        with Session(engine) as session:
+            user = session.get(User, account["id"])
+            if account is passenger:
+                second_pid = session.execute(text("SELECT pg_backend_pid()")).scalar_one()
+                second_ready.set()
+            return chat.delete_message(bid, mid, scope="me", user=user, session=session).id
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chat, "_hidden_ids", hold_first_read)
+        patch.setattr(chat, "notify_chat_message", lambda *event: notifications.append(event))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(hide, driver)
+            try:
+                assert first_read.wait(timeout=5)
+                second = pool.submit(hide, passenger)
+                assert second_ready.wait(timeout=5)
+                deadline = monotonic() + 5
+                with Session(engine) as observer:
+                    while not second.done():
+                        if observer.execute(text("SELECT pg_blocking_pids(:pid)"), {"pid": second_pid}).scalar_one():
+                            break
+                        assert monotonic() < deadline, "Second hide neither committed nor reached the database lock"
+                        sleep(0.02)
+            finally:
+                release_first.set()
+            assert first.result(timeout=5) == second.result(timeout=5) == mid
+
+    assert notifications == []
+    assert client.get(messages, headers=driver["auth"]).json() == []
+    assert client.get(messages, headers=passenger["auth"]).json() == []
+    with Session(engine) as session:
+        saved = session.get(Message, mid)
+        assert saved.text == "saved" and not saved.deleted
+        assert chat._hidden_ids(saved) == {driver["id"], passenger["id"]}
 
 
 def test_message_started_before_cancellation_rechecks_booking_at_write(client, user_factory, monkeypatch):
