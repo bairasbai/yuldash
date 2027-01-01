@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,7 +49,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,6 +71,7 @@ import com.yuldash.app.data.PartnerDto
 import com.yuldash.app.data.PartnerMeDto
 import com.yuldash.app.data.PartnerPlanDto
 import com.yuldash.app.data.PartnerSubscribeDto
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 // Категории заведения для выбора при регистрации.
@@ -300,6 +301,7 @@ private fun ActivePartnerCabinet(partner: PartnerDto, statement: com.yuldash.app
 
 private data class CouponEditTarget(val coupon: PartnerCouponDto?)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PartnerDashboard(
     partner: PartnerDto,
@@ -315,19 +317,71 @@ private fun PartnerDashboard(
     var coupons by remember { mutableStateOf<List<PartnerCouponDto>>(emptyList()) }
     var loadingC by remember { mutableStateOf(true) }
     var errorC by remember { mutableStateOf<String?>(null) }
-    var busyCoupon by remember { mutableStateOf(0) }
+    var savingCoupon by remember { mutableStateOf(false) }
+    var unconfirmedCoupon by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    val owner = remember { ApiClient.queueSessionGeneration() }
     val loadErr = appText("Не удалось загрузить купоны.", "Купондарҙы йөкләп булманы.")
-    val actionErr = appText("Не получилось. Повтори.", "Булманы. Ҡабатла.")
+    val unconfirmedErr = appText("Изменение не подтверждено. Проверь статус купона.",
+                                 "Үҙгәреш раҫланманы. Купондың торошон тикшер.")
+    val actionErr = appText("Изменение отклонено.", "Үҙгәреш кире ҡағылды.")
 
-    fun reloadCoupons() {
-        loadingC = true; errorC = null
-        scope.launch {
-            ApiClient.getPartnerCoupons()
-                .onSuccess { coupons = it }
-                .onFailure { errorC = (it as? com.yuldash.app.data.ApiException)?.message ?: loadErr }
-            loadingC = false
+    fun ownsCoupons(): Boolean = scope.isActive && ApiClient.isCurrentSession(owner)
+
+    fun couponActionsLocked(): Boolean = !ownsCoupons() || loadingC || savingCoupon || errorC != null
+
+    fun canActOnCoupon(coupon: PartnerCouponDto): Boolean =
+        !couponActionsLocked() && coupons.any { it === coupon }
+
+    suspend fun reloadCoupons() {
+        if (!ownsCoupons()) return
+        loadingC = true
+        errorC = null
+        try {
+            val result = ApiClient.getPartnerCoupons()
+            if (!ownsCoupons()) return
+            result.onSuccess { list ->
+                coupons = list
+                val pending = unconfirmedCoupon
+                unconfirmedCoupon = null
+                if (pending != null && list.none { it.id == pending.first && it.status == pending.second }) {
+                    Toast.makeText(ctx, unconfirmedErr, Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure { errorC = (it as? com.yuldash.app.data.ApiException)?.message ?: loadErr }
+        } finally {
+            if (ownsCoupons()) loadingC = false
         }
     }
+
+    fun retryCoupons() {
+        scope.launch {
+            if (!loadingC && !savingCoupon && errorC != null) reloadCoupons()
+        }
+    }
+
+    fun changeCouponStatus(coupon: PartnerCouponDto, newStatus: String) {
+        if (!canActOnCoupon(coupon)) return
+        savingCoupon = true
+        scope.launch {
+            try {
+                if (!ownsCoupons()) return@launch
+                ApiClient.setPartnerCouponStatus(coupon.id, newStatus).onFailure {
+                    if (ownsCoupons()) {
+                        val failure = it as? com.yuldash.app.data.ApiException
+                        if (failure != null && failure.status in 400..499 && failure.status != 408) {
+                            Toast.makeText(ctx, failure.message ?: actionErr, Toast.LENGTH_SHORT).show()
+                        } else {
+                            unconfirmedCoupon = coupon.id to newStatus
+                        }
+                    }
+                }
+                // Запись могла сохраниться, даже если ответ потерялся.
+                reloadCoupons()
+            } finally {
+                if (ownsCoupons()) savingCoupon = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) { reloadCoupons() }
 
     LazyColumn(
@@ -372,33 +426,30 @@ private fun PartnerDashboard(
                 }
             }
         }
-        when {
-            loadingC && coupons.isEmpty() -> item { SkeletonCard(lines = 2) }
-            errorC != null && coupons.isEmpty() -> item { ListedError(errorC ?: "") { reloadCoupons() } }
-            coupons.isEmpty() -> item {
+        if (loadingC) {
+            item {
+                if (coupons.isEmpty()) SkeletonCard(lines = 2) else AppLoading()
+            }
+        }
+        errorC?.let { message ->
+            stickyHeader(key = "coupon-load-error") { ListedError(message, onRetry = ::retryCoupons) }
+        }
+        if (!loadingC && errorC == null && coupons.isEmpty()) {
+            item {
                 ListedEmpty(
                     appText("Купонов пока нет", "Купондар әлегә юҡ"),
                     appText("Создай первый купон — попутчики увидят его на витрине «Скидки по пути».", "Беренсе купонды булдыр — юлдаштар уны «Юл буйынса ташламалар» витринаһында күрер."),
                 )
             }
-            else -> items(coupons.size, key = { "pc-" + coupons[it].id }) { i ->
-                val c = coupons[i]
-                PartnerCouponRow(
-                    c = c,
-                    busy = busyCoupon == c.id,
-                    onEdit = { onEditCoupon(c) },
-                    onToggleStatus = { newStatus ->
-                        if (busyCoupon != 0) return@PartnerCouponRow
-                        busyCoupon = c.id
-                        scope.launch {
-                            ApiClient.setPartnerCouponStatus(c.id, newStatus)
-                                .onSuccess { reloadCoupons() }
-                                .onFailure { Toast.makeText(ctx, (it as? com.yuldash.app.data.ApiException)?.message ?: actionErr, Toast.LENGTH_SHORT).show() }
-                            busyCoupon = 0
-                        }
-                    },
-                )
-            }
+        }
+        items(coupons.size, key = { "pc-" + coupons[it].id }) { i ->
+            val c = coupons[i]
+            PartnerCouponRow(
+                c = c,
+                busy = couponActionsLocked(),
+                onEdit = { if (canActOnCoupon(c)) onEditCoupon(c) },
+                onToggleStatus = { newStatus -> changeCouponStatus(c, newStatus) },
+            )
         }
     }
 }
@@ -750,69 +801,4 @@ private fun PlanCard(plan: PartnerPlanDto, current: Boolean, busy: Boolean, onSe
             }
         }
     }
-}
-
-// ─────────────────────────── Погашение кода клиента ───────────────────────────
-
-@Composable
-internal fun RedeemDialog(onDismiss: () -> Unit, owner: BenefitOwner? = null) {
-    val scope = rememberCoroutineScope()
-    var code by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var result by remember { mutableStateOf<com.yuldash.app.data.RedeemResultDto?>(null) }
-    var err by remember { mutableStateOf<String?>(null) }
-    val errDefault = appText("Не получилось. Проверь код.", "Булманы. Кодты тикшер.")
-
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CanonSurface,
-        title = { Text(if (result == null) appText("Погасить код клиента", "Клиент кодын һүндереү") else appText("Скидка подтверждена", "Ташлама раҫланды"), color = CanonText, fontWeight = FontWeight.Bold) },
-        text = {
-            if (result != null) {
-                val r = result!!
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(28.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(r.discountText, color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 24.sp)
-                    }
-                    Text(r.couponTitle, color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    Text(appText("Клиент: ${r.customerName}", "Клиент: ${r.customerName}"), color = CanonMuted, fontSize = 14.sp)
-                    Text(appText("Дай скидку клиенту.", "Клиентҡа ташлама бир."), color = CanonMuted, fontSize = 14.sp)
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(appText("Введи код, который показал клиент.", "Клиент күрһәткән кодты индер."), color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp)
-                    OutlinedTextField(
-                        value = code, onValueChange = { code = it.uppercase() },
-                        label = { Text(appText("Код купона", "Купон коды")) },
-                        singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
-                    )
-                    if (err != null) Text(err ?: "", color = CanonRed, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        },
-        confirmButton = {
-            if (result != null) {
-                TextButton(onClick = onDismiss) { Text(appText("Готово", "Әҙер"), color = CanonGreen2, fontWeight = FontWeight.Bold) }
-            } else {
-                TextButton(
-                    onClick = {
-                        if (busy || code.isBlank() || owner?.isCurrent() == false) return@TextButton
-                        busy = true; err = null
-                        launchBenefitOperation(scope, owner, { ApiClient.redeemCoupon(code.trim()) }) { reply ->
-                            reply
-                                .onSuccess { result = it }
-                                .onFailure { err = (it as? com.yuldash.app.data.ApiException)?.message ?: errDefault }
-                            busy = false
-                        }
-                    },
-                    enabled = !busy && code.isNotBlank(),
-                ) { Text(appText("Погасить", "Һүндереү"), color = CanonGreen2, fontWeight = FontWeight.Bold) }
-            }
-        },
-        dismissButton = {
-            if (result == null) TextButton(onClick = onDismiss) { Text(appText("Отмена", "Баш тартыу"), color = CanonMuted) }
-        },
-    )
 }

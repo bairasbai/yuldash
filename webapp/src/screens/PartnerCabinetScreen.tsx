@@ -11,10 +11,13 @@
 //  Premium-показ купона — только при has_premium (премиум-подписка).
 //  Появится на проде после мержа release → мягкая деградация 404/405.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { useAuth } from "../auth/AuthProvider";
+import { useBenefitOwner } from "../benefitOwner";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import {
   fetchPartnerMe,
   registerPartner,
@@ -37,7 +40,7 @@ import {
 } from "../api/coupons";
 import { kopExactLabel } from "../utils/format";
 import { RideCardSkeleton } from "../components/States";
-import { ListedEmpty, ListedError } from "../components/adminUi";
+import { ListedEmpty, ListedError, ListedLoading } from "../components/adminUi";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCheck, IconClock, IconStar, IconStore, IconTicket } from "../components/Icons";
 import { track } from "../analytics";
@@ -94,6 +97,12 @@ function shortDate(iso: string | null | undefined): string {
 const EMPTY_BIZ: PartnerIn = { name: "", category: "cafe", city: "", address: "", phone: "", description: "" };
 
 export default function PartnerCabinetScreen() {
+  const { user } = useAuth();
+  const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <PartnerCabinetForSession key={JSON.stringify([generation, user?.id])} />;
+}
+
+function PartnerCabinetForSession() {
   const { appText } = useLang();
   const navigate = useNavigate();
 
@@ -225,6 +234,7 @@ export default function PartnerCabinetScreen() {
 
         {partner && partner.status !== "pending" && partner.status !== "rejected" && (
           <PartnerDashboard
+            key={partner.id}
             partner={partner}
             statement={me?.statement}
             onCreateCoupon={() => {
@@ -363,45 +373,82 @@ function PartnerDashboard({
   onEditBiz: () => void;
 }) {
   const { appText } = useLang();
+  const { generation, isCurrent } = useBenefitOwner();
   const [coupons, setCoupons] = useState<PartnerCoupon[]>([]);
   const [loadingC, setLoadingC] = useState(true);
   const [errorC, setErrorC] = useState<string | null>(null);
-  const [busyCoupon, setBusyCoupon] = useState<number>(0);
+  const [savingCoupon, setSavingCoupon] = useState(false);
   const [couponErr, setCouponErr] = useState<string | null>(null);
   const [showRedeem, setShowRedeem] = useState(false);
+  const mounted = useRef(false);
+  const activeRead = useRef<AbortController | null>(null);
+  const confirmedCoupons = useRef<PartnerCoupon[] | null>(null);
+  const writeInFlight = useRef(false);
+  const unconfirmedCoupon = useRef<{ id: number; status: string } | null>(null);
 
-  const reloadCoupons = useCallback((signal?: AbortSignal) => {
+  const ownsCabinet = useCallback(() => mounted.current && isCurrent(), [isCurrent]);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeRead.current?.abort();
+    };
+  }, []);
+
+  const reloadCoupons = useCallback(async () => {
+    if (!ownsCabinet()) return;
+    const request = new AbortController();
+    activeRead.current?.abort();
+    activeRead.current = request;
+    confirmedCoupons.current = null;
     setLoadingC(true);
     setErrorC(null);
-    fetchPartnerCoupons(signal)
-      .then((list) => {
-        setCoupons(list);
-        setLoadingC(false);
-      })
-      .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
-        setErrorC(e instanceof ApiError && e.message ? e.message : appText("Не удалось загрузить купоны.", "Купондарҙы йөкләп булманы."));
-        setLoadingC(false);
-      });
-  }, [appText]);
+    try {
+      const list = await fetchPartnerCoupons(generation, request.signal);
+      if (request.signal.aborted || !ownsCabinet()) return;
+      confirmedCoupons.current = list;
+      setCoupons(list);
+      const pending = unconfirmedCoupon.current;
+      if (pending) {
+        unconfirmedCoupon.current = null;
+        if (!list.some(coupon => coupon.id === pending.id && coupon.status === pending.status)) {
+          setCouponErr(appText("Изменение не подтверждено. Проверь статус купона.", "Үҙгәреш раҫланманы. Купондың торошон тикшер."));
+        }
+      }
+    } catch (e) {
+      if (request.signal.aborted || !ownsCabinet()) return;
+      setErrorC(e instanceof ApiError && e.message ? e.message : appText("Не удалось загрузить купоны.", "Купондарҙы йөкләп булманы."));
+    } finally {
+      if (activeRead.current === request) {
+        activeRead.current = null;
+        if (ownsCabinet()) setLoadingC(false);
+      }
+    }
+  }, [appText, generation, ownsCabinet]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    reloadCoupons(ac.signal);
-    return () => ac.abort();
-  }, [reloadCoupons]);
+  useEffect(() => { void reloadCoupons(); }, [reloadCoupons]);
 
   async function toggleStatus(c: PartnerCoupon, next: string) {
-    if (busyCoupon) return;
-    setBusyCoupon(c.id);
+    if (writeInFlight.current || !confirmedCoupons.current?.includes(c) || !ownsCabinet()) return;
+    writeInFlight.current = true;
+    setSavingCoupon(true);
     setCouponErr(null);
     try {
-      await setPartnerCouponStatus(c.id, next);
-      reloadCoupons();
+      await setPartnerCouponStatus(c.id, next, generation);
     } catch (e) {
-      setCouponErr(e instanceof ApiError && e.message ? e.message : appText("Не получилось. Повтори.", "Булманы. Ҡабатла."));
+      if (ownsCabinet()) {
+        if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408) {
+          setCouponErr(e.message || appText("Изменение отклонено.", "Үҙгәреш кире ҡағылды."));
+        } else {
+          unconfirmedCoupon.current = { id: c.id, status: next };
+        }
+      }
     } finally {
-      setBusyCoupon(0);
+      // Даже при потере ответа следующее действие требует свежего серверного списка.
+      await reloadCoupons();
+      writeInFlight.current = false;
+      if (ownsCabinet()) setSavingCoupon(false);
     }
   }
 
@@ -432,7 +479,7 @@ function PartnerDashboard({
           <IconTicket size={20} /> {appText("Погасить код клиента", "Клиент кодын һүндереү")}
         </button>
       )}
-      {showRedeem && <RedeemCard onDismiss={() => setShowRedeem(false)} onRedeemed={() => reloadCoupons()} />}
+      {showRedeem && <RedeemCard onDismiss={() => setShowRedeem(false)} onRedeemed={reloadCoupons} isCurrent={ownsCabinet} />}
 
       {/* Подписка */}
       <div className="pcard">
@@ -479,9 +526,13 @@ function PartnerDashboard({
         </button>
       </div>
 
-      {couponErr && <div className="auth__error">{couponErr}</div>}
-      {loadingC && coupons.length === 0 && <RideCardSkeleton />}
-      {errorC && coupons.length === 0 && <ListedError message={errorC} onRetry={() => reloadCoupons()} />}
+      {loadingC && (coupons.length === 0 ? <RideCardSkeleton /> : <ListedLoading />)}
+      {(couponErr || errorC) && (
+        <div className="pcab__coupon-retry">
+          {couponErr && <div className="auth__error" role="alert">{couponErr}</div>}
+          {errorC && <ListedError message={errorC} onRetry={reloadCoupons} />}
+        </div>
+      )}
       {!loadingC && !errorC && coupons.length === 0 && (
         <ListedEmpty
           title={appText("Купонов пока нет", "Купондар әлегә юҡ")}
@@ -492,7 +543,7 @@ function PartnerDashboard({
         />
       )}
       {coupons.map((c) => (
-        <PartnerCouponRow key={c.id} c={c} busy={busyCoupon === c.id} onEdit={() => onEditCoupon(c)} onToggleStatus={(next) => toggleStatus(c, next)} />
+        <PartnerCouponRow key={c.id} c={c} busy={savingCoupon || loadingC || errorC !== null} onEdit={() => onEditCoupon(c)} onToggleStatus={(next) => toggleStatus(c, next)} />
       ))}
     </>
   );
