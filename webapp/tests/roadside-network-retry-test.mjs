@@ -358,26 +358,32 @@ await check('parcel help with unresolved location permission sends without a poi
   assert.deepEqual(calls, [{ note: '' }]);
 });
 
-for (const target of [carrying, taxi]) await check('help uses current permission and coordinates on an authenticated retry (' + target.kind + ')', async ({ api, owner }) => {
-  const calls = [];
-  const permission = { state: 'granted' };
-  let deliverPosition;
-  navigator.permissions = { query: async () => permission };
-  navigator.geolocation = { getCurrentPosition: handler => { deliverPosition = handler; } };
-  api.setRefreshHandler(async () => {
-    permission.state = 'denied';
-    return api.rotateSession('access-A-new', 'refresh-A-new', owner);
-  });
-  globalThis.fetch = async (_url, init) => {
-    calls.push(JSON.parse(init.body));
-    return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(parcelAck);
-  };
-  confirm(api, target)();
-  await tick();
-  deliverPosition({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now });
-  await until(() => nodes(render(api, target)).some(n => n.props.role === 'status'));
-  assert.deepEqual(calls, [{ note: '', lat: 1, lng: 2 }, { note: '' }]);
-});
+for (const target of [carrying, taxi]) {
+  for (const permissionOnRetry of ['granted', 'denied']) {
+    await check(target.kind + ' help uses ' + permissionOnRetry + ' location permission after 401', async ({ api, owner }) => {
+      const calls = [];
+      const permission = { state: 'granted' };
+      let deliverPosition;
+      navigator.permissions = { query: async () => permission };
+      navigator.geolocation = { getCurrentPosition: handler => { deliverPosition = handler; } };
+      api.setRefreshHandler(async () => {
+        permission.state = permissionOnRetry;
+        return api.rotateSession('access-A-new', 'refresh-A-new', owner);
+      });
+      globalThis.fetch = async (_url, init) => {
+        calls.push({ body: JSON.parse(init.body), key: new Headers(init.headers).get('Idempotency-Key') });
+        return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(parcelAck);
+      };
+      confirm(api, target)();
+      await tick();
+      deliverPosition({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now });
+      await until(() => nodes(render(api, target)).some(n => n.props.role === 'status'));
+      const withLocation = { note: '', lat: 1, lng: 2 };
+      const retryBody = permissionOnRetry === 'granted' ? withLocation : { note: '' };
+      assert.deepEqual(calls, [{ body: withLocation, key: null }, { body: retryBody, key: null }]);
+    });
+  }
+}
 
 for (const target of [{ kind: 'booking', id: 73 }, carrying, taxi]) {
   await check(`roadside help omits a fresh fix without a confirmed permission before and after refresh (${target.kind})`, async ({ api, owner }) => {
