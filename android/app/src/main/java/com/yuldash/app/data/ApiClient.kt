@@ -6087,13 +6087,6 @@ data class InstantOrderDto(
     val isActive: Boolean get() = status == "accepted" || status == "arriving" || status == "onboard"
 }
 
-/** Мои предзаказы: ожидающие, активированные и закрытые по сроку. */
-data class ScheduledOrdersDto(
-    val scheduled: List<InstantOrderDto>,
-    val activated: List<InstantOrderDto>,
-    val closed: List<InstantOrderDto> = emptyList(),
-)
-
 /** Доступность такси в точке (гейт пассажира). reason: ok | global_off | city_off.
  *  city — ближайший известный город (для предзаполнения листа ожидания); пусто = не определён. */
 data class TaxiAvailabilityDto(

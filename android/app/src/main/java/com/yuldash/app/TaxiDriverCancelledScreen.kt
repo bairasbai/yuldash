@@ -59,14 +59,6 @@ import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
 import kotlinx.coroutines.launch
-import java.time.Duration
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.OffsetDateTime
-import java.time.ZoneId
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import kotlin.math.ceil
 
 /**
  * Закрытый без поездки заказ глазами таксиста — утверждённая связка C + A.
@@ -344,7 +336,7 @@ private fun TaxiDriverCancelledRoute(order: InstantOrderDto, modifier: Modifier 
 @Composable
 private fun TaxiDriverCancelledFacts(order: InstantOrderDto, modifier: Modifier = Modifier) {
     val arrival = taxiDriverCancelledTime(order.arrivingAt) ?: taxiDriverCancelledTime(order.waitingStartedAt)
-    val waitMinutes = taxiDriverCancelledRequiredWaitMinutes(order)
+    val waitMinutes = taxiDriverCancelledRequiredWaitMinutes(order.waitingStartedAt, order.noShowAt)
     val classInfo = InstantClasses.firstOrNull { it.category == order.category }
     val className = classInfo?.let { appText(it.titleRu, it.titleBa) } ?: appText("Эконом", "Эконом")
 
@@ -584,24 +576,4 @@ private fun TaxiDriverCancelledDialogChoice(
             }
         }
     }
-}
-
-private fun taxiDriverCancelledInstant(iso: String?): Instant? {
-    val value = iso?.trim().orEmpty()
-    if (value.isEmpty()) return null
-    return runCatching { Instant.parse(value) }.getOrNull()
-        ?: runCatching { OffsetDateTime.parse(value).toInstant() }.getOrNull()
-        ?: runCatching { LocalDateTime.parse(value.removeSuffix("Z")).toInstant(ZoneOffset.UTC) }.getOrNull()
-}
-
-private fun taxiDriverCancelledTime(iso: String?): String? = taxiDriverCancelledInstant(iso)
-    ?.atZone(ZoneId.systemDefault())
-    ?.format(DateTimeFormatter.ofPattern("HH:mm"))
-
-private fun taxiDriverCancelledRequiredWaitMinutes(order: InstantOrderDto): Int? {
-    val start = taxiDriverCancelledInstant(order.waitingStartedAt) ?: return null
-    val end = taxiDriverCancelledInstant(order.noShowAt) ?: return null
-    val seconds = Duration.between(start, end).seconds
-    if (seconds <= 0L) return null
-    return ceil(seconds / 60.0).toInt().coerceAtLeast(1)
 }

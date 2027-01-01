@@ -552,17 +552,6 @@ internal fun scheduledTimeoutBody() = appText(
 )
 
 @Composable
-internal fun ScheduledDeadline(order: InstantOrderDto, color: androidx.compose.ui.graphics.Color) {
-    val deadline = order.scheduledPickupDeadline ?: return
-    if (scheduledOrderTime(deadline) == null) return
-    val time = formatDepart(deadline)
-    val label = if (order.priceConsent != null) {
-        appText("Новую цену можно принять до $time", "Яңы хаҡты $time ваҡытына тиклем ҡабул итеп була")
-    } else appText("Поиск машины до $time", "Машина эҙләү $time ваҡытына тиклем")
-    Text(label, style = CanonBody, color = color)
-}
-
-@Composable
 private fun RouteLine(order: InstantOrderDto) {
     MobilityRouteTimeline(
         from = order.fromText.ifBlank { appText("Точка А", "А нөктәһе") },

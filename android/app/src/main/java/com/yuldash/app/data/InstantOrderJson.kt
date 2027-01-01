@@ -4,6 +4,13 @@ import com.yuldash.app.parseIsoUtcMillis
 import java.io.IOException
 import org.json.JSONObject
 
+/** Мои предзаказы: ожидающие, активированные и закрытые по сроку. */
+data class ScheduledOrdersDto(
+    val scheduled: List<InstantOrderDto>,
+    val activated: List<InstantOrderDto>,
+    val closed: List<InstantOrderDto> = emptyList(),
+)
+
 private val passengerRecoveryStatuses = setOf(
     "scheduled", "created", "searching", "offered", "accepted", "arriving", "onboard", "done", "cancelled", "expired",
 )

@@ -331,13 +331,6 @@ private fun TaxiDriverMoneySummary(order: InstantOrderDto, modifier: Modifier = 
 }
 
 @Composable
-internal fun taxiDriverPayMethodShortLabel(method: String): String = when (method) {
-    "cash" -> appText("Наличные", "Ҡулаҡса")
-    "sbp" -> appText("СБП", "СБП")
-    else -> appText("По договору", "Килешеү буйынса")
-}
-
-@Composable
 private fun TaxiDriverMoneyCell(label: String, value: String, modifier: Modifier = Modifier) {
     Column(
         modifier.padding(horizontal = CanonSpace.xs),
