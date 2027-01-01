@@ -105,6 +105,31 @@ for (const lang of ["ru", "ba"]) {
       assert.equal(s.tree.props.allowWrite(), false);
     } finally { s.unmount(); }
   });
+  await tests.test(`${lang}: cancellation closes the editor and preserves history on reopening`, async () => {
+    for (const role of ["passenger", "driver"]) {
+      reset();
+      h.bookingDetails = { booking_id: 42, status: "confirmed", role };
+      const guard = mount(Screen);
+      await guard.settle();
+      const originalProps = guard.tree.props;
+      assert.equal(originalProps.allowWrite(), true);
+      const refresh = [...h.intervals.values()].find(timer => timer.ms === 12_000);
+      try {
+        h.bookingDetails = { booking_id: 42, status: "cancelled", role };
+        refresh.fn();
+        await guard.settle();
+        assert.equal(originalProps.allowWrite(), false);
+      } finally { guard.unmount(); }
+
+      const reopened = await open();
+      try {
+        assert.deepEqual(bodies(reopened), [original.text]);
+        assert.equal(all(reopened.tree).some(node => node.type === "input" && node.props.enterKeyHint === "send"), false);
+        assert.match(text(reopened.tree), lang === "ru" ? /Переписка доступна для чтения/ : /Яҙышыуҙы уҡырға мөмкин/);
+        assert.equal(h.enqueues.length + h.posts.length, 0);
+      } finally { reopened.unmount(); }
+    }
+  });
   await tests.test(`${lang}: same-owner 403 from another tab defeats an earlier trip response and retained send`, async () => {
     reset();
     const guard = mount(Screen);

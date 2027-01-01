@@ -1735,8 +1735,8 @@ object ApiClient {
         call("POST", "/bookings/$bookingId/messages/$messageId/edit", JSONObject().put("text", text), auth = true).map { }
 
     /** scope: "all" — удалить у всех (только своё), "me" — скрыть у себя. */
-    suspend fun deleteMessage(bookingId: Int, messageId: Int, scope: String): Result<Unit> =
-        call("DELETE", "/bookings/$bookingId/messages/$messageId?scope=$scope", null, auth = true).map { }
+    suspend fun deleteMessage(bookingId: Int, messageId: Int, scope: String, expectedGeneration: Long? = null): Result<Unit> =
+        call("DELETE", "/bookings/$bookingId/messages/$messageId?scope=$scope", null, auth = true, expectedGeneration = expectedGeneration).map { }
 
     /** Код посадки брони (виден только участникам) — пассажир называет, водитель сверяет. */
     suspend fun getBoardingCode(bookingId: Int): Result<String> =

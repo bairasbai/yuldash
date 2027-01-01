@@ -148,6 +148,8 @@ private fun CompletedTripChatContent(
     var feedback by remember { mutableStateOf<ArchivedChatFeedback?>(null) }
     var accessDenied by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<ArchivedMessageAttempt?>(null) }
+    var hiddenByViewer by remember { mutableStateOf(emptySet<Int>()) }
+    var hidingMessage by remember { mutableStateOf(false) }
 
     fun current() = bookingId > 0 && self > 0 &&
         lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
@@ -160,6 +162,7 @@ private fun CompletedTripChatContent(
         olderCursor = null
         loadedOlder = false
         loadingOlder = false
+        hidingMessage = false
     }
 
     fun deny() {
@@ -322,8 +325,27 @@ private fun CompletedTripChatContent(
         }
     }
 
+    fun hideMessage(messageId: Int) {
+        if (!historyOnly || !current() || accessDenied || hidingMessage || messageId in hiddenByViewer) return
+        val started = revision
+        hidingMessage = true
+        scope.launch {
+            val result = ApiClient.deleteMessage(bookingId, messageId, "me", expectedGeneration = generation)
+            if (!current() || revision != started) return@launch
+            hidingMessage = false
+            when {
+                result.exceptionOrNull().deniesCompletedContact() -> deny()
+                result.isSuccess -> {
+                    hiddenByViewer = hiddenByViewer + messageId
+                    loadRequest++
+                }
+                else -> feedback = ArchivedChatFeedback.Failed
+            }
+        }
+    }
+
     val canSend = current() && !accessDenied && access?.canSendNow() == true
-    val visible = (messages + olderMessages).distinctBy { it.id }.sortedBy { it.id }
+    val visible = (messages + olderMessages).filterNot { it.id in hiddenByViewer }.distinctBy { it.id }.sortedBy { it.id }
     val visibleFeedback = if (accessDenied) ArchivedChatFeedback.AccessDenied else feedback
     val actionRevision = revision
     val openTrip: (() -> Unit)? = onOpenTrip?.takeUnless { accessDenied }?.let { action ->
@@ -339,6 +361,7 @@ private fun CompletedTripChatContent(
                 if (it.codePointCount(0, it.length) <= 4_000) draft = it
             }, onSend = ::send, onLoadOlder = ::loadOlder, onRetry = { loadRequest++ },
             onOpenTrip = openTrip, onEmergencyHelp = emergencyHelp,
+            onHideMessage = (::hideMessage).takeIf { historyOnly && !accessDenied && !hidingMessage },
         )
     }
 }
@@ -362,6 +385,7 @@ private fun CompletedChatLayout(
     onRetry: () -> Unit,
     onOpenTrip: (() -> Unit)?,
     onEmergencyHelp: (() -> Unit)?,
+    onHideMessage: ((Int) -> Unit)?,
 ) {
     ChatLayout(
         listState = listState, messages = visible, myId = self,
@@ -396,6 +420,8 @@ private fun CompletedChatLayout(
                 text = message.text, voiceUrl = message.voiceUrl, mine = message.senderId == self,
                 deleted = message.deleted, edited = message.edited, flag = message.flag,
                 fromAdmin = message.fromAdmin, rideshare = true,
+                canDeleteMine = onHideMessage != null,
+                onDelete = { scope -> if (scope == "me") onHideMessage?.invoke(message.id) },
             )
         }
         if (hasOlder) item(key = "older-messages") {

@@ -194,7 +194,8 @@ export default function TripChatScreen() {
     if (known.bookingId !== bookingId || known.generation !== generation || known.ownerId !== ownerId ||
       generation !== getSessionGeneration()) return false;
     const details = known.details;
-    return details?.status != null && (details.status !== "done" || completedContactsVisible(details.completedContactDeadline));
+    return details?.status != null && details.status !== "cancelled" &&
+      (details.status !== "done" || completedContactsVisible(details.completedContactDeadline));
   };
   const route = details ? `${details.from_city} → ${details.to_city}` : "";
 

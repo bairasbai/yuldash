@@ -15,21 +15,25 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
 
+import pytest
 from sqlmodel import Session
 
 from app.config import settings
 from app.db import engine
 from app.models import Booking, BookingStatus, UserRole
+from app.routers import chat
 from app.timeutil import utcnow
 
 from test_api import _ride
 
 
-def _trip(client, user_factory, tag):
+def _trip(client, user_factory, tag, **ride_fields):
     driver = user_factory(f"{tag}Drv", role=UserRole.driver)
-    ride_id = _ride(client, driver, seats=3)
+    ride_id = _ride(client, driver, seats=3, **ride_fields)
     pax = user_factory(f"{tag}Pax")
     bid = client.post("/bookings", headers=pax["auth"],
                       json={"ride_id": ride_id, "seats": 1}).json()["id"]
@@ -119,6 +123,76 @@ def test_после_отменённой_поездки_тоже_нельзя_п
     r = client.post(f"/bookings/{bid}/messages", headers=driver["auth"],
                     json={"text": "ну и зря отменила"})
     assert r.status_code != 200, "по отменённой месяц назад поездке всё ещё можно писать"
+
+
+@pytest.mark.parametrize("in_transit", [False, True], ids=["before-pickup", "in-transit"])
+@pytest.mark.parametrize("writer_role", ["driver", "passenger"])
+def test_cancelled_chat_immediately_becomes_an_archive(client, user_factory, in_transit, writer_role):
+    departing_soon = (utcnow() + timedelta(minutes=12)).isoformat() + "+00:00"
+    driver, passenger, bid = _trip(client, user_factory, "CancelledArchive", depart_at=departing_soon)
+    writer, peer = (driver, passenger) if writer_role == "driver" else (passenger, driver)
+    booking = f"/bookings/{bid}"
+    messages = f"{booking}/messages"
+    if in_transit:
+        assert client.post(f"{booking}/driver-status", headers=driver["auth"],
+                           json={"status": "boarded"}).status_code == 200
+    with client.websocket_connect(f"/ws/bookings/{bid}") as ws:
+        ws.send_json({"type": "auth", "token": writer["token"]})
+        original = {"type": "message", "request_id": "archive-original", "text": "saved before cancellation"}
+        ws.send_json(original)
+        message = ws.receive_json()
+        assert message["type"] == "message" and message["text"] == original["text"]
+        mid = message["id"]
+
+        cancelled = client.post(f"{booking}/cancel", headers=driver["auth"], json={"reason": "other"})
+        assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+        details = client.get(f"{booking}/details", headers=passenger["auth"])
+        assert details.status_code == 200 and details.json()["cancelled_in_transit"] == in_transit
+
+        assert client.post(messages, headers=writer["auth"], json={"text": "late REST message"}).status_code == 409
+        ws.send_json({"type": "message", "request_id": "archive-late", "text": "late WS message"})
+        rejection = ws.receive_json()
+        assert rejection["type"] == "rejected" and rejection["reason"] == "chat_closed"
+        ws.send_json(original)
+        assert ws.receive_json()["id"] == mid
+
+    assert client.post(f"{messages}/{mid}/edit", headers=writer["auth"], json={"text": "changed"}).status_code == 409
+    assert client.delete(f"{messages}/{mid}", headers=writer["auth"]).status_code == 409
+    assert client.get(messages, headers=writer["auth"]).json()[0]["id"] == mid
+    assert client.delete(f"{messages}/{mid}?scope=me", headers=writer["auth"]).status_code == 200
+    assert client.get(messages, headers=writer["auth"]).json() == []
+    peer_history = client.get(messages, headers=peer["auth"])
+    assert peer_history.status_code == 200
+    assert [(row["id"], row["text"]) for row in peer_history.json()] == [(mid, original["text"])]
+
+
+def test_message_started_before_cancellation_rechecks_booking_at_write(client, user_factory, monkeypatch):
+    driver, passenger, bid = _trip(client, user_factory, "CancelledWithSendInFlight")
+    messages = f"/bookings/{bid}/messages"
+    read_old_booking, cancellation_committed = Event(), Event()
+    replay = chat._replay_message
+
+    def hold_first_lookup(session, booking_id, sender_id, key, digest):
+        result = replay(session, booking_id, sender_id, key, digest)
+        if key == "cancel-interleaving" and not read_old_booking.is_set():
+            assert result is None
+            read_old_booking.set()
+            assert cancellation_committed.wait(timeout=10)
+        return result
+
+    monkeypatch.setattr(chat, "_replay_message", hold_first_lookup)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, messages,
+                              headers={**passenger["auth"], "Idempotency-Key": "cancel-interleaving"},
+                              json={"text": "in flight"})
+        try:
+            assert read_old_booking.wait(timeout=10)
+            cancelled = client.post(f"/bookings/{bid}/cancel", headers=driver["auth"], json={"reason": "other"})
+            assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+        finally:
+            cancellation_committed.set()
+        assert pending.result(timeout=10).status_code == 409
+    assert client.get(messages, headers=driver["auth"]).json() == []
 
 
 def test_окно_после_поездки_настраивается(client):
