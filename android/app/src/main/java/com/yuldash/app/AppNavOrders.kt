@@ -52,7 +52,8 @@ internal fun OrdersNav(
     isCurrentReceipt: (Int) -> Boolean = { true },
     /** «Найти попутку» с заглушки «Скоро в Юлдаше»: на главную, в режим попутки. */
     onFindRide: () -> Unit = onBack,
-    scheduledTaxiResultId: Int = 0,
+    taxiOrderEntry: PassengerTaxiOrderEntry? = null,
+    onResetTaxiOrderState: () -> Unit = {},
 ) {
     when (screen) {
         Screen.InstantOrder -> InstantOrderScreen(
@@ -63,7 +64,9 @@ internal fun OrdersNav(
             onSavedPlaces = { onOpenPassengerOrderOption(Screen.SavedPlaces) },
             payMethod = passengerPayMethod,
             onOpenPayments = { onOpenPassengerOrderOption(Screen.PaymentMethods) },
-            scheduledResultId = scheduledTaxiResultId,
+            scheduledResultId = taxiOrderEntry?.scheduledId ?: 0,
+            breakdownSourceId = taxiOrderEntry?.breakdownId ?: 0,
+            onBreakdownHandled = { taxiOrderEntry?.clearBreakdown() },
             renderNativeMap = LocalPoolingNativeMapEnabled.current,
         )
         Screen.InstantDriverTrip -> InstantDriverTripScreen(
@@ -85,6 +88,11 @@ internal fun OrdersNav(
             onBack = { onBack() },
             // «Забыл вещь» открыл чат заказа на 48 часов → ведём прямо туда.
             onOpenChat = { id -> onOpenTaxiChat(id) },
+            onRebookBreakdown = taxiOrderEntry?.let { entry -> { id ->
+                onResetTaxiOrderState()
+                entry.fromBreakdown(id)
+                onOpen(Screen.InstantOrder)
+            } },
         )
         Screen.DriverTaxiRides -> DriverTaxiRidesScreen(
             onBack = { onBack() },

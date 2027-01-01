@@ -11,12 +11,13 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
   getItem: k => store.get(k) ?? null, setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k),
 }});
-const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAttemptUnknown } = await load(
+const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, requireNoPendingTaxiAttempt, TaxiAttemptUnknown } = await load(
   'export * from "./src/api/taxiAttempt";', [[/^\.\/client$/, `
     const h = globalThis.__attempt;
     export const getAccountSession = () => h.owner;
     export const isAccountSession = o => o === h.owner;
     export async function apiPost(path, body, opts) {
+      opts?.beforePost?.();
       h.calls.push([path, body, opts]);
       return path.endsWith("/attempt/v2") ? h.create() : h.close();
     }
@@ -26,6 +27,15 @@ const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAtte
   `]]);
 const payload = { max_price_kop: 30000, comment: "private" };
 const created = { role: "passenger", id: 8, status: "expired", wait_until:null };
+requireNoPendingTaxiAttempt(owner.generation);
+assert.throws(() => requireNoPendingTaxiAttempt("other"), TaxiAttemptUnknown);
+const readMarker = localStorage.getItem;
+localStorage.getItem = () => { throw new Error("Storage unavailable"); };
+try {
+  assert.throws(() => requireNoPendingTaxiAttempt(owner.generation), TaxiAttemptUnknown);
+} finally {
+  localStorage.getItem = readMarker;
+}
 const lost = () => { throw Error("offline"); };
 h.create = () => {
   const [key] = store.values();
@@ -39,6 +49,8 @@ h.close = lost;
 await assert.rejects(createInstantOrder(payload), TaxiAttemptUnknown);
 assert.equal(store.size, 1);
 const [key] = store.values();
+assert.throws(() => requireNoPendingTaxiAttempt(owner.generation), TaxiAttemptUnknown);
+console.log("✓ Перед предзаказом пустая отметка допускает отправку, неизвестная попытка или сбой чтения закрывают её");
 assert.deepEqual(calls.map(([path]) => path), ["/instant/orders/attempt/v2", "/instant/orders/close-attempt/v1"]);
 assert.deepEqual(calls[1][1], { request_key: key });
 h.owner = { generation: "other", userId: 9 };
@@ -85,6 +97,14 @@ acknowledgeTaxiAttempt(created);
 assert.equal(store.size, 0);
 assert.equal(calls.filter(([path]) => path.endsWith("/attempt/v2")).length, 1);
 console.log("✓ Потеря ответа, повтор, чужой заказ и восстановление завершённого поиска");
+
+const blockedAtPost = new Error("Pre-order awaits verification");
+const callsBeforeBlock = calls.length;
+await assert.rejects(createInstantOrder(payload, () => { throw blockedAtPost; }), blockedAtPost);
+assert.equal(calls.length, callsBeforeBlock);
+assert.equal(store.size, 0);
+assert.equal(pendingTaxiAttempt(), null);
+console.log("✓ Блокировка до fetch не отправляет заказ и освобождает попытку");
 
 h.close = () => ({ status: "closed", order_id: null });
 await assert.rejects(createInstantOrder(payload), /offline/);
