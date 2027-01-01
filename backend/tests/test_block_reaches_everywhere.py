@@ -100,16 +100,16 @@ def test_заблокированный_водитель_не_получает_�
     assert created.status_code == 200, created.text
     oid = created.json()["id"]
 
-    # Заблокированному водителю заказ предлагаться не должен. Проверяем и предложение,
-    # и — на всякий случай — саму возможность его принять.
-    offer = client.get("/driver/offer", headers=driver["auth"])
-    offered_id = (offer.json() or {}).get("id") if offer.status_code == 200 and offer.json() else None
-    accepted = client.post(f"/instant/orders/{oid}/accept", headers=driver["auth"])
+    offer = client.get("/instant/driver/offer", headers=driver["auth"])
+    assert offer.status_code == 200, offer.text
+    assert offer.json() == {"offer": None}, offer.text
 
-    assert offered_id != oid or accepted.status_code != 200, (
-        "заблокированный водитель получил и принял заказ такси от человека, который его "
-        "заблокировал — кнопка «заблокировать» обещает безопасность, которой нет"
-    )
+    accepted = client.post(f"/instant/orders/{oid}/accept", headers=driver["auth"])
+    assert accepted.status_code == 409, accepted.text
+
+    detail = client.get(f"/instant/orders/{oid}", headers=passenger["auth"])
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["driver_id"] is None
 
 
 # ---------- Доставка ----------

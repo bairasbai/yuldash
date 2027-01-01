@@ -40,7 +40,7 @@ def _ride_body(**extra):
     return {
         "from_city": "Сибай", "to_city": "Уфа",
         "depart_at": _local(timedelta(days=1)),
-        "seats": 3, "price": 500, **extra,
+        "seats_total": 3, "price": 500, **extra,
     }
 
 
@@ -60,34 +60,38 @@ def test_поездка_с_отрицательной_ценой_не_публи
 
 
 def test_абсурдная_цена_не_проходит_как_есть(client, user_factory):
-    """Миллиард рублей за поездку в соседнее село — либо отказ, либо разумный потолок."""
+    """При публикации поездки цена выше потолка ограничивается сервером."""
     driver = user_factory("HugePriceDriver", role=UserRole.driver)
     r = client.post("/rides", headers=driver["auth"], json=_ride_body(price=1_000_000_000))
-    if r.status_code == 200:
-        assert r.json().get("price", 0) < 1_000_000_000, "цена в миллиард сохранилась как есть"
+    assert r.status_code == 200
+    assert r.json()["price"] == 100_000
 
 
 @pytest.mark.parametrize("price", [-1, -10_000])
 def test_отклик_водителя_с_отрицательной_ценой_не_проходит(client, user_factory, price):
     passenger = user_factory(f"NegRespPax{abs(price)}")
-    rid = client.post("/requests", headers=passenger["auth"], json={
+    created = client.post("/requests", headers=passenger["auth"], json={
         "from_city": "Баймак", "to_city": "Сибай", "seats": 1,
-    }).json()["id"]
+    })
+    assert created.status_code == 200
+    rid = created.json()["id"]
     driver = user_factory(f"NegRespDrv{abs(price)}", role=UserRole.driver)
     r = client.post(f"/requests/{rid}/respond", headers=driver["auth"], json={"price": price})
-    if r.status_code == 200:
-        assert r.json().get("price", 0) >= 0, "отклик с отрицательной ценой сохранился"
+    assert r.status_code == 422
+    assert r.json() == {"detail": {
+        "ru": "Проверь заполнение полей: price",
+        "ba": "Ҡырҙарҙы тикшер: price",
+    }}
 
 
 # ---------- Число мест ----------
 
-@pytest.mark.parametrize("seats", [0, -1, 1000, 999_999])
-def test_бессмысленное_число_мест_не_публикуется(client, user_factory, seats):
+@pytest.mark.parametrize(("seats", "expected"), [(0, 1), (-1, 1), (1000, 8), (999_999, 8)])
+def test_бессмысленное_число_мест_не_публикуется(client, user_factory, seats, expected):
     driver = user_factory(f"BadSeats{abs(seats)}", role=UserRole.driver)
-    r = client.post("/rides", headers=driver["auth"], json=_ride_body(seats=seats))
-    if r.status_code == 200:
-        got = r.json().get("seats_total", r.json().get("seats", 0))
-        assert 1 <= got <= 100, f"поездка на {got} мест — в машину столько не влезет"
+    r = client.post("/rides", headers=driver["auth"], json=_ride_body(seats_total=seats))
+    assert r.status_code == 200
+    assert r.json()["seats_total"] == expected
 
 
 # ---------- Длина текста ----------
@@ -112,16 +116,17 @@ def test_гигантское_сообщение_в_чате_не_проходи
     driver = user_factory("HugeMsgDriver", role=UserRole.driver)
     ride_id = _ride(client, driver, seats=2)
     passenger = user_factory("HugeMsgPassenger")
-    bid = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id, "seats": 1}).json()["id"]
-    client.post(f"/bookings/{bid}/confirm", headers=driver["auth"])
+    booking = client.post("/bookings", headers=passenger["auth"], json={"ride_id": ride_id, "seats": 1})
+    assert booking.status_code == 200
+    bid = booking.json()["id"]
+    assert client.post(f"/bookings/{bid}/confirm", headers=driver["auth"]).status_code == 200
 
     r = client.post(f"/bookings/{bid}/messages", headers=passenger["auth"], json={"text": "Я" * 50_000})
-    if r.status_code == 200:
-        got = client.get(f"/bookings/{bid}/messages", headers=passenger["auth"]).json()
-        items = got.get("items", got) if isinstance(got, dict) else got
-        assert all(len(str(m.get("text", ""))) < 50_000 for m in items), (
-            "сообщение на 50 000 символов сохранилось целиком"
-        )
+    assert r.status_code == 422
+    assert r.json() == {"detail": {
+        "ru": "Проверь заполнение полей: text",
+        "ba": "Ҡырҙарҙы тикшер: text",
+    }}
 
 
 # ---------- Пустые обязательные поля ----------
@@ -130,10 +135,11 @@ def test_гигантское_сообщение_в_чате_не_проходи
 def test_поездка_из_ниоткуда_не_публикуется(client, user_factory, field):
     driver = user_factory(f"EmptyCity{field}", role=UserRole.driver)
     r = client.post("/rides", headers=driver["auth"], json=_ride_body(**{field: "   "}))
-    if r.status_code == 200:
-        assert str(r.json().get(field, "")).strip(), (
-            f"опубликовалась поездка с пустым полем {field} — в ленте появится пустая строка"
-        )
+    assert r.status_code == 400
+    assert r.json() == {"detail": {
+        "ru": "Укажи, откуда и куда едешь",
+        "ba": "Ҡайҙан һәм ҡайҙа барғаныңды күрһәт",
+    }}
 
 
 # ---------- Дата ----------

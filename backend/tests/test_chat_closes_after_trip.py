@@ -90,10 +90,11 @@ def test_через_месяц_после_поездки_писать_нельз
 
     r = client.post(f"/bookings/{bid}/messages", headers=driver["auth"],
                     json={"text": "привет, как дела"})
-    assert r.status_code != 200, (
-        "водитель пишет пассажирке спустя месяц после поездки — чат попутки открыт навсегда, "
-        "хотя такси и доставка закрываются"
-    )
+    assert r.status_code == 409
+    assert r.json()["detail"] == {
+        "ru": "Поездка закончилась — переписка только для чтения",
+        "ba": "Сәфәр тамамланды — яҙышыу тик уҡыу өсөн",
+    }
 
 
 def test_переписку_после_закрытия_всё_ещё_видно(client, user_factory):
@@ -124,7 +125,11 @@ def test_после_отменённой_поездки_тоже_нельзя_п
 
     r = client.post(f"/bookings/{bid}/messages", headers=driver["auth"],
                     json={"text": "ну и зря отменила"})
-    assert r.status_code != 200, "по отменённой месяц назад поездке всё ещё можно писать"
+    assert r.status_code == 409
+    assert r.json()["detail"] == {
+        "ru": "Поездка закончилась — переписка только для чтения",
+        "ba": "Сәфәр тамамланды — яҙышыу тик уҡыу өсөн",
+    }
 
 
 @pytest.mark.parametrize("in_transit", [False, True], ids=["before-pickup", "in-transit"])
