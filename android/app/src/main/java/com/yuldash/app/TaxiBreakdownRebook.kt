@@ -158,6 +158,7 @@ internal fun rememberTaxiBreakdownAvailability(generation: Long, pickup: Point?)
 internal fun TaxiBreakdownAvailabilityNote(
     check: TaxiBreakdownAvailabilityCheck,
     noNearbyDrivers: Boolean,
+    replacementSubmitted: Boolean,
     onHelp: () -> Unit,
 ) {
     val text = when (val status = check.status) {
@@ -171,13 +172,15 @@ internal fun TaxiBreakdownAvailabilityNote(
         }
         TaxiBreakdownAvailability.Available -> if (noNearbyDrivers) {
             appText("Свободных машин рядом не видно.", "Яҡында буш машиналар күренмәй.")
-        } else return
+        } else if (replacementSubmitted) null else return
     }
     Surface(color = CanonSurface, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(CanonSpace.sm), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-            Text(text, style = CanonCaption, color = CanonText)
+            if (text != null) Text(text, style = CanonCaption, color = CanonText)
             if (check.status != TaxiBreakdownAvailability.Checking) {
-                TaxiBreakdownNotCreated()
+                if (!replacementSubmitted) {
+                    Text(appText("Новый заказ не создан.", "Яңы заказ булдырылманы."), style = CanonCaption, color = CanonText)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
                     if (check.status != TaxiBreakdownAvailability.Available) {
                         TextButton(onClick = check.retry, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -192,13 +195,7 @@ internal fun TaxiBreakdownAvailabilityNote(
 }
 
 @Composable
-internal fun TaxiBreakdownNotCreated(openHelp: (() -> Unit)? = null) {
-    Text(appText("Новый заказ не создан.", "Яңы заказ булдырылманы."), style = CanonCaption, color = CanonText)
-    if (openHelp != null) TaxiBreakdownHelpButton(openHelp)
-}
-
-@Composable
-private fun TaxiBreakdownHelpButton(openHelp: () -> Unit) {
+internal fun TaxiBreakdownHelpButton(openHelp: () -> Unit) {
     TextButton(onClick = openHelp, modifier = Modifier.heightIn(min = 48.dp)) {
         Text(appText("Поддержка", "Ярҙәм"), style = CanonBodyStrong)
     }

@@ -3,10 +3,10 @@
 from datetime import datetime, timedelta, timezone
 
 from pydantic import AwareDatetime, BaseModel, Field
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from . import debt, instant_service, promo_ride, services
-from .models import InstantOrder
+from .models import DriverProfile, InstantOrder
 from .timeutil import utcnow
 
 
@@ -48,6 +48,9 @@ def finish(session: Session, order: InstantOrder, stop: BreakdownStopIn | None) 
         "Йөрөтөүсе сәфәрҙе иртәрәк тамамланы. Иҫәпте заказда ҡарап була. Сумма буйынса һорау булһа, ярҙам хеҙмәтенә мөрәжәғәт ит.",
         ref_kind="instant", ref_id=order.id,
     )
+    driver = session.exec(select(DriverProfile).where(DriverProfile.user_id == order.driver_id)).first()
+    if driver is not None:
+        instant_service.driver_go_offline(session, driver)
     session.commit()
     services.send_recorded_notification(session, note)
     if not instant_service.notify_pay_now_debt(session, commission):

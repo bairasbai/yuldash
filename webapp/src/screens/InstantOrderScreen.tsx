@@ -98,7 +98,7 @@ function categoryLabel(cat: string, appText: (ru: string, ba: string) => string)
 }
 
 type Point = { lat: number; lng: number; text: string };
-type View = "boot" | "error" | "gate" | "compose" | "tracking";
+type View = "boot" | "error" | "attemptUnknown" | "gate" | "compose" | "tracking";
 
 function locateTaxiPickup(onPoint: (point: GeoPoint | null) => void) {
   if (!navigator.geolocation) {
@@ -168,13 +168,17 @@ export function taxiGateView({
   );
 }
 
-function BreakdownOrderHelp({ message, onRetry }: { message?: string; onRetry?: () => void }) {
+function BreakdownOrderHelp({ message, onRetry, notCreated = true }: {
+  message?: string;
+  onRetry?: () => void;
+  notCreated?: boolean;
+}) {
   const { appText } = useLang();
   const navigate = useNavigate();
   return (
     <div className="notice">
       {message && <p>{message}</p>}
-      <p>{appText("Новый заказ не создан.", "Яңы заказ булдырылманы.")}</p>
+      {notCreated && <p>{appText("Новый заказ не создан.", "Яңы заказ булдырылманы.")}</p>}
       {onRetry && (
         <button type="button" className="btn-soft" onClick={onRetry}>{appText("Повторить", "Ҡабатлау")}</button>
       )}
@@ -386,7 +390,7 @@ export default function InstantOrderScreen() {
           setView("tracking");
         } else restoreTrip(false);
       }).catch(() => {
-        if (current()) setView("error");
+        if (current()) setView("attemptUnknown");
       });
       return;
     }
@@ -510,16 +514,18 @@ export default function InstantOrderScreen() {
     );
   }
 
-  if (view === "error") {
+  if (view === "error" || view === "attemptUnknown") {
     return (
       <>
         <SubHeader title={appText("Такси Юлдаш", "Юлдаш такси")} onBack={() => navigate(-1)} />
         <div className="state" role="alert">
-          <p>{appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}</p>
+          <p>{view === "attemptUnknown"
+            ? appText("Статус заказа неизвестен. Нажми ещё раз для проверки.", "Заказдың хәле билдәһеҙ. Тикшереү өсөн тағы баҫ.")
+            : appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}</p>
           <button type="button" className="btn-primary" onClick={boot}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
-          {breakdownOrderId !== null && <BreakdownOrderHelp />}
+          {(view === "attemptUnknown" || breakdownOrderId !== null) && <BreakdownOrderHelp notCreated={false} />}
         </div>
       </>
     );
@@ -578,7 +584,7 @@ export default function InstantOrderScreen() {
         setView("tracking");
         if (breakdownOrderId !== null) navigate("/taxi", { replace: true });
       }}
-      onUnknown={() => setView("error")}
+      onUnknown={() => setView("attemptUnknown")}
       ownerGeneration={ownerGeneration}
       onScheduled={() => navigate("/scheduled")}
     />
@@ -715,7 +721,7 @@ export function ComposeView({
 
   const pickupAvailable = !afterBreakdown || currentPickupCheck?.enabled === true;
   // Пустой ответ для текущей точки отличается от ошибки и ожидания ответа.
-  const nearby = useTaxiNearbyMap(pickupAvailable ? from?.lat : undefined, pickupAvailable ? from?.lng : undefined, null);
+  const nearby = useTaxiNearbyMap(pickupAvailable ? from?.lat : undefined, pickupAvailable ? from?.lng : undefined, afterBreakdown);
 
   // Один снимок для оценки и отправки. Меняется сразу при редактировании формы,
   // поэтому старый ответ не виден даже до запуска эффекта (включая A → B → A).

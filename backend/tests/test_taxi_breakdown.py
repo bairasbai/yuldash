@@ -7,8 +7,10 @@ from sqlmodel import Session, select
 
 from app import debt, instant_service, services, taxi_breakdown
 from app.db import engine
-from app.models import CommissionDebt, InstantOrder, InstantOrderStatus as S, Notification
+from app.models import CommissionDebt, DriverProfile, InstantOrder, InstantOrderStatus as S, Notification
 from app.timeutil import utcnow
+from test_instant import ORIG, _create_order
+from test_instant import fake_redis  # noqa: F401
 from test_taxi_boarding_dispute_api import boarding_trip  # noqa: F401
 
 
@@ -85,6 +87,50 @@ def test_breakdown_finishes_without_a_shareable_stop(client, boarding_trip, monk
     assert owner["status"] == "done"
     assert owner["breakdown_stop"] is None
     assert owner["passenger_price_kop"] > 0
+
+
+def test_broken_car_leaves_matching_until_driver_explicitly_returns(client, boarding_trip, fake_redis):
+    order_id, passenger, driver, *_ = boarding_trip
+    ride = f"/instant/orders/{order_id}/breakdown"
+    with Session(engine) as session:
+        driver_id = session.get(InstantOrder, order_id).driver_id
+
+    def set_line(online):
+        reply = client.post("/driver/online", json={"online": online}, headers=driver)
+        assert reply.status_code == 200
+        assert reply.json()["online"] is online
+
+    def ping():
+        return client.post("/instant/presence", json={"lat": ORIG[0], "lng": ORIG[1]}, headers=driver)
+
+    def nearby():
+        return client.get("/instant/nearby-drivers", params={"lat": ORIG[0], "lng": ORIG[1]}, headers=passenger).json()["drivers"]
+
+    set_line(True)
+    assert ping().status_code == 200
+    assert instant_service.presence_alive(fake_redis, driver_id)
+    assert client.post(ride, json=_command(), headers=driver).status_code == 200
+    with Session(engine) as session:
+        profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver_id)).one()
+        assert not profile.online
+    assert not instant_service.presence_alive(fake_redis, driver_id)
+    assert ping().status_code == 409
+
+    # A heartbeat already in flight can update Redis after completion. It cannot make an offline car visible.
+    assert instant_service.presence_heartbeat(driver_id, *ORIG)
+    assert nearby() == []
+    replacement = _create_order(client, {"auth": passenger})
+    with Session(engine) as session:
+        next_order = session.get(InstantOrder, replacement["id"])
+        assert next_order.driver_id is None
+        assert instant_service.eligible(session, [driver_id], next_order) == []
+        assert instant_service.nearby_pickup_eta_by_category(session, *ORIG) == {}
+
+    set_line(True)
+    assert ping().status_code == 200
+    assert client.post(ride, json=_command(), headers=driver).status_code == 200
+    assert nearby()
+    assert instant_service.presence_alive(fake_redis, driver_id)
 
 
 def test_breakdown_uses_the_same_fare_and_debt_as_an_ordinary_early_finish(client, boarding_trip, monkeypatch):

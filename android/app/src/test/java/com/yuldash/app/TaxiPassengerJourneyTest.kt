@@ -62,6 +62,9 @@ class TaxiPassengerJourneyTest {
     @Volatile private var breakdownFixture = false
     @Volatile private var rebookAreaAvailable = true
     private val rebookAvailabilityChecks = CopyOnWriteArrayList<String>()
+    private val replacementChecks = CopyOnWriteArrayList<String>()
+    @Volatile private var loseReplacementReplies = false
+    @Volatile private var committedReplacementKey: String? = null
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -103,10 +106,22 @@ class TaxiPassengerJourneyTest {
                                 "options":[{"category":"standard","price":250,"open":true,"pickup_eta_min":2},{"category":"comfort","price":350,"open":true,"pickup_eta_min":7}]
                             }""")
                         }
-                        path == "/instant/orders/close-attempt/v1" -> json("""{"status":"closed","order_id":null}""")
+                        path == "/instant/orders/close-attempt/v1" -> {
+                            val key = JSONObject(request.body.readUtf8()).getString("request_key")
+                            if (key != committedReplacementKey) json("""{"status":"closed","order_id":null}""")
+                            else {
+                                replacementChecks.add(key)
+                                if (loseReplacementReplies) MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                                else json("""{"status":"committed","order_id":72}""")
+                            }
+                        }
                         path == "/instant/orders/attempt/v2" && request.method == "POST" -> {
-                            creates.add(request.body.readUtf8())
-                            if (changedPrice && creates.size == 1) json("""{"detail":{"code":"price_changed"}}""", 409)
+                            val body = request.body.readUtf8()
+                            creates.add(body)
+                            if (loseReplacementReplies && JSONObject(body).optDouble("from_lat") == 54.744) {
+                                committedReplacementKey = JSONObject(body).getString("request_key")
+                                MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                            } else if (changedPrice && creates.size == 1) json("""{"detail":{"code":"price_changed"}}""", 409)
                             else if (rejectFirst && creates.size == 1) json("""{"detail":"Тестовый временный отказ заказа"}""", 503)
                             else json(order(), 201)
                         }
@@ -123,6 +138,12 @@ class TaxiPassengerJourneyTest {
                             json(if (selectedReservationFixture) JSONObject(order())
                                 .put("scheduled_at", "2026-12-14T12:00:00Z").toString() else order())
                         }
+                        path == "/instant/orders/72" && committedReplacementKey != null -> json(
+                            JSONObject(order()).apply {
+                                put("id", 72); put("status", if (status == "done") "searching" else status)
+                                remove("early_finish_reason"); remove("breakdown_stop")
+                            }.toString(),
+                        )
                         path == "/instant/orders/72" && liveRideFixture -> json(otherActiveOrder())
                         path == "/instant/orders/71/rate" && request.method == "POST" -> {
                             ratings.add(request.body.readUtf8())
@@ -516,7 +537,7 @@ class TaxiPassengerJourneyTest {
         assertTrue(creates.isEmpty())
     }
 
-    @Test fun liveBreakdownRechecksZoneAndKeepsManualOrderAvailableAfterAnEmptyNearbyRead() {
+    @Test fun skippedBreakdownRatingStillRechecksZoneAndRecoversOneReplacementAfterLostReplies() {
         breakdownFixture = true
         chooseAddress()
         compose.onNodeWithText("Заказать").performClick()
@@ -525,7 +546,7 @@ class TaxiPassengerJourneyTest {
         advanceDriver("onboard", "В пути")
         advanceDriver("done", "Поездка завершена досрочно. Машина сломалась.")
         rebookAreaAvailable = false
-        compose.onNodeWithText("Новый заказ").performScrollTo().performClick()
+        compose.onNodeWithText("Пропустить").performScrollTo().performClick()
         waitForText("Зона пока закрыта")
         waitForText("Новый заказ не создан.")
         compose.onNodeWithText("Поддержка").assertExists()
@@ -544,6 +565,23 @@ class TaxiPassengerJourneyTest {
         }
         assertEquals(listOf("lat=54.744&lng=55.979", "lat=54.744&lng=55.979"), rebookAvailabilityChecks.toList())
         assertEquals(1, creates.size)
+
+        loseReplacementReplies = true
+        compose.onNodeWithText("Заказать").performClick()
+        waitForText("Статус заказа неизвестен.", substring = true)
+        compose.onNodeWithText("Новый заказ не создан.").assertDoesNotExist()
+        compose.onNodeWithText("Поддержка").assertExists()
+        val recordedRequests = creates.size
+        val replacementKey = checkNotNull(committedReplacementKey)
+        assertEquals(setOf(replacementKey), creates.drop(1).map { JSONObject(it).getString("request_key") }.toSet())
+
+        loseReplacementReplies = false
+        compose.onNodeWithText("Заказать").performClick()
+        waitForText("Ищем машину")
+        advanceDriver("accepted", "Тестовый водитель едет")
+        compose.runOnIdle { assertEquals(72, TaxiNavigationState.currentTrip()?.orderId) }
+        assertEquals(recordedRequests, creates.size)
+        assertEquals(setOf(replacementKey), replacementChecks.toSet())
     }
 
     private fun mountSelectedReservation() {

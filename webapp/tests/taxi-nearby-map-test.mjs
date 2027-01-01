@@ -48,4 +48,46 @@ await test("Сбой и удаление точки не возвращают с
   assert.equal(calls.length, reads);
   view.unmount();
 });
+await test("Повторный заказ: пустой ответ устаревает, возврат во вкладку запускает новую проверку", async () => {
+  const visible = new Map();
+  const listeners = {
+    addEventListener: (name, listener) => visible.set(name, listener),
+    removeEventListener: name => visible.delete(name),
+  };
+  const original = { document: globalThis.document, window: globalThis.window,
+    setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  const timeouts = new Map();
+  let nextTimer = 0;
+  globalThis.document = { ...listeners, hidden: false };
+  globalThis.window = listeners;
+  globalThis.setTimeout = callback => { timeouts.set(++nextTimer, callback); return nextTimer; };
+  globalThis.clearTimeout = id => timeouts.delete(id);
+  const view = mount(() => useTaxiNearbyMap(54, 56, true));
+  try {
+    assert.equal(view.tree, null);
+    calls.at(-1).resolve({ drivers: [] });
+    await settle(view);
+    assert.deepEqual(view.tree, []);
+    assert.equal(timeouts.size, 1);
+    [...timeouts.values()][0]();
+    await settle(view);
+    assert.equal(view.tree, null);
+
+    const reads = calls.length;
+    document.hidden = true;
+    visible.get("visibilitychange")();
+    assert.equal(calls.length, reads);
+    document.hidden = false;
+    visible.get("visibilitychange")();
+    assert.equal(calls.length, reads + 1);
+    assert.equal(view.tree, null);
+    calls.at(-1).resolve({ drivers: [marker(54, 3)] });
+    await settle(view);
+    assert.deepEqual(view.tree, [marker(54, 3)]);
+  } finally {
+    view.unmount();
+    Object.assign(globalThis, original);
+  }
+  assert.equal(visible.size, 0);
+});
 finish();

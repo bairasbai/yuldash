@@ -1886,7 +1886,7 @@ private fun InstantOrderContent(
                             order = o, generation = generation,
                             ownsOrder = { TaxiNavigationState.isScreenOwner(generation, publisher) && order?.id == o.id && order?.status == "done" },
                             onClose = onBack,
-                            onNewOrder = { breakdownRebook = null; order = null },
+                            onNewOrder = { breakdownRebook = o.toTaxiBreakdownRebook(o.id, ApiClient.myUserId()); order = null }
                             onOpenReceipt = { NavSignals.openTaxiReceipt.value = o.id },
                             onOpenChat = { NavSignals.openInstantChat.value = o.id },
                             onRebookBreakdown = o.toTaxiBreakdownRebook(o.id, ApiClient.myUserId())?.let { draft ->
@@ -1995,7 +1995,7 @@ private fun InstantRetryCard(onRetry: () -> Unit, onBack: () -> Unit, breakdownH
         )
         Spacer(Modifier.height(24.dp))
         Column(Modifier.appearIn(3), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (breakdownHelp != null) TaxiBreakdownNotCreated(openHelp = breakdownHelp)
+            if (breakdownHelp != null) TaxiBreakdownHelpButton(breakdownHelp)
             AppButton(text = appText("Повторить", "Ҡабатлау"), onClick = onRetry, style = AppButtonStyle.Primary)
             AppButton(text = appText("Назад", "Артҡа"), onClick = onBack, style = AppButtonStyle.Secondary)
         }
@@ -2218,6 +2218,7 @@ private fun InstantDestinationPicker(
     // красная строка без единой кнопки, и заказать было нельзя вообще.
     var estimateTick by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
+    var replacementSubmitted by rememberSaveable { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableStateOf(saved?.category ?: "standard") }   // standard | comfort | business | minivan
     // Класс, который человек хотел, но в его городе ещё не набралось водителей. Держим, чтобы
@@ -3028,7 +3029,7 @@ private fun InstantDestinationPicker(
         hasFooter = toPoint != null || rebookCheck != null,
         footer = {
             if (rebookCheck != null) TaxiBreakdownAvailabilityNote(
-                rebookCheck, nearbyPickupRecent && nearbySnapshot?.second?.isEmpty() == true,
+                rebookCheck, nearbyPickupRecent && nearbySnapshot?.second?.isEmpty() == true, replacementSubmitted,
             ) { if (isCurrentAction()) DeepLink.pendingSupport.value = true }
             // Главное действие экрана — вне прокрутки и видно в любом положении
             // шторки. Раньше кнопка жила в «полном» положении: в среднем её просто
@@ -3098,6 +3099,7 @@ private fun InstantDestinationPicker(
                             val f = effFrom ?: return@Button
                             val t = toPoint ?: return@Button
                             creating = true; errorText = null
+                            if (breakdownRebook != null) replacementSubmitted = true
                             val fText = fromText.ifBlank { myPosText }
                             val tText = toText.ifBlank { mapPointText }
                             scope.launch {

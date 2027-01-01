@@ -219,20 +219,16 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
             живые.append((did, dist_km, coord))
         if session is None and len(живые) >= limit:
             break
-    # Отсеиваем занятых до ограничения карты, но не расширяем исходное GEO-окно.
-    if session is not None and живые:
-        busy = busy_driver_ids(session, [did for did, _, _ in живые])
-        живые = [entry for entry in живые if entry[0] not in busy][:limit]
-    # Классы кузова — ОДНИМ запросом на весь список: карта опрашивает эту ручку раз в 15 секунд,
-    # и поход в базу за каждой машиной превратил бы её в десяток запросов на каждый опрос.
+    # Отсеиваем занятых и водителей вне линии до ограничения карты. Поздний heartbeat может
+    # ещё оставить точку в Redis, поэтому флаг берём из той же выборки, что и класс машины.
     классы: dict[int, str] = {}
     if session is not None and живые:
-        классы = {
-            p.user_id: cc.class_to_category(p.car_class)
-            for p in session.exec(
-                select(DriverProfile).where(DriverProfile.user_id.in_([d for d, _, _ in живые]))
-            ).all()
-        }
+        ids = [did for did, _, _ in живые]
+        busy = busy_driver_ids(session, ids)
+        profiles = session.exec(select(DriverProfile).where(DriverProfile.user_id.in_(ids))).all()
+        unavailable = busy | {profile.user_id for profile in profiles if not profile.online}
+        живые = [entry for entry in живые if entry[0] not in unavailable][:limit]
+        классы = {profile.user_id: cc.class_to_category(profile.car_class) for profile in profiles}
     out: list[dict] = []
     for did, dist_km, coord in живые:
         eta = max(1, round(dist_km / settings.instant_avg_speed_kmh * 60))
@@ -301,7 +297,7 @@ def nearby_pickup_eta_by_category(session: Session, lat: float, lng: float,
     out: dict[str, int] = {}
     for did, dist_km in pairs:
         p = profiles.get(did)
-        if p is None or did in busy:
+        if p is None or not p.online or did in busy:
             continue
         avail = cc.available_or_legacy(getattr(p, "car_classes_available", ""), p.car_class)
         for cls in cc.effective_classes(avail, getattr(p, "car_classes_enabled", "")):

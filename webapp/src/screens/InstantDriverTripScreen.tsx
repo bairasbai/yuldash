@@ -356,6 +356,9 @@ export default function InstantDriverTripScreen() {
     activeRead.current.applied = sequence ?? activeRead.current.issued;
     activeIdRef.current = order?.id ?? null;
     setActive(order);
+    if (order?.status === "done" && order.early_finish_reason === "breakdown") {
+      setDriver(driver => driver?.online ? { ...driver, online: false } : driver);
+    }
   }, []);
   const boarding = useTaxiBoardingDispute(active, generation, fresh => {
     if (account && currentDriver() && activeIdRef.current === fresh.id &&
@@ -432,7 +435,9 @@ export default function InstantDriverTripScreen() {
         ]);
         if (!current()) return;
         setApplication(app);
-        setDriver(status);
+        const restored = latestTrip.current;
+        setDriver(restored?.status === "done" && restored.early_finish_reason === "breakdown"
+          ? { ...status, online: false } : status);
         setBoot(app || status.online || activeIdRef.current ? "ready" : "need-approval");
       } catch {
         if (current()) setBoot("error");
