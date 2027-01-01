@@ -1,5 +1,6 @@
 package com.yuldash.app.data
 
+import android.content.Context
 import android.content.SharedPreferences
 import java.util.UUID
 import org.json.JSONArray
@@ -22,6 +23,7 @@ internal data class TaxiRouteDraft(
     val pickup: TaxiStop?, val destination: TaxiStop?, val stops: List<TaxiStop>,
     val category: String, val options: String, val womenOnly: Boolean,
     val roundTrip: Boolean, val waitMinutes: Int, val scheduled: Long?,
+    val breakdownSourceId: Int? = null,
 ) {
     fun encode(owner: String, at: Long) = JSONObject()
         .put("owner", owner).put("at", at)
@@ -29,6 +31,7 @@ internal data class TaxiRouteDraft(
         .put("stops", JSONArray().also { array -> stops.forEach { array.put(it.draftPoint()) } })
         .put("category", category).put("options", options).put("women", womenOnly)
         .put("round", roundTrip).put("wait", waitMinutes).put("scheduled", scheduled ?: JSONObject.NULL)
+        .put("breakdown_source_id", breakdownSourceId)
         .toString()
 
     companion object {
@@ -45,6 +48,7 @@ internal data class TaxiRouteDraft(
                 obj.getString("category"), obj.getString("options"), obj.getBoolean("women"),
                 obj.getBoolean("round"), obj.getInt("wait"),
                 if (obj.isNull("scheduled")) null else obj.getLong("scheduled"),
+                obj.optInt("breakdown_source_id").takeIf { it > 0 },
             )
         }.getOrNull()
     }
@@ -55,6 +59,10 @@ internal class TaxiDraftStore private constructor(
     private val prefs: SharedPreferences, private val generation: Long,
     private val owner: String, val revision: String, val initial: TaxiRouteDraft?,
 ) {
+    fun ordinaryInitial(context: Context): TaxiRouteDraft? = initial?.takeUnless { route ->
+        route.breakdownSourceId?.let { TaxiOrderAttempt.breakdownSchedulePending(context, generation, it) } == true
+    }
+
     fun discard() {
         ApiClient.runIfCurrentSession(generation) {
             if (prefs.getString(TAXI_REVISION, null) == revision) {
