@@ -1678,7 +1678,9 @@ function OfferOverlay({
     const sum = kopExactLabel(gross);
     notes.push(pickupUnpriced
       ? appText(`Без доплаты за подачу: ${sum} · комиссия ${fee}`, `Килеп алыу өҫтәмәһенән тыш: ${sum} · комиссия ${fee}`)
-      : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
+      : order.for_other
+        ? appText(`Заказчик платит ${sum} · комиссия ${fee}`, `Заказсы ${sum} түләй · комиссия ${fee}`)
+        : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
   }
   if ((order.pickup_fee_kop ?? 0) > 0)
     notes.push(appText(`Подача: ${kopExactLabel(order.pickup_fee_kop ?? 0)} тебе сверху, без комиссии`, `Килеп алыу: ${kopExactLabel(order.pickup_fee_kop ?? 0)} һиңә өҫтәмә, комиссияһыҙ`));
@@ -2007,8 +2009,8 @@ function DriverTrip({
 
             <p className="ttrip__pay">
               {appText(
-                `Пассажир платит: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} ожидание` : ""} · наличными/переводом`,
-                `Пассажир түләй: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} көтөү` : ""} · аҡсалата/күсереп`
+                `${order.for_other ? "Заказчик платит" : "Пассажир платит"}: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} ожидание` : ""} · наличными/переводом`,
+                `${order.for_other ? "Заказсы түләй" : "Пассажир түләй"}: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} көтөү` : ""} · аҡсалата/күсереп`
               )}
             </p>
             {/* TaxiPromoPayRow (forDriver) */}

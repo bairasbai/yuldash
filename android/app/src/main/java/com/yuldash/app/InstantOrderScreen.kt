@@ -6372,7 +6372,8 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
             add(if (order.pickupPending) appText(
                 "Без доплаты за подачу: $sum · комиссия $fee",
                 "Килеп алыу өҫтәмәһенән тыш: $sum · комиссия $fee",
-            ) else appText("Пассажир платит $sum · комиссия $fee", "Пассажир $sum түләй · комиссия $fee"))
+            ) else if (order.forOther) appText("Заказчик платит $sum · комиссия $fee", "Заказсы $sum түләй · комиссия $fee")
+            else appText("Пассажир платит $sum · комиссия $fee", "Пассажир $sum түләй · комиссия $fee"))
         }
         if (order.pickupFeeKop > 0) add(
             appText(
@@ -6903,10 +6904,12 @@ internal fun InstantDriverTripScreen(
                             // промокод, он отдаст меньше полной цены, и водитель обязан узнать об
                             // этом ЗДЕСЬ, а не у машины (объяснение — в карточке ниже).
                             val payToDriver = formatTaxiKop(current.passengerPayKop)
+                            val payer = if (current.forOther) appText("Заказчик платит", "Заказсы түләй")
+                                else appText("Пассажир платит", "Пассажир түләй")
                             Text(
                                 appText(
-                                    "Пассажир платит: $payToDriver" + (if (waitKop > 0) " + ${formatTaxiKop(waitKop)} ожидание" else "") + " · наличными/переводом",
-                                    "Пассажир түләй: $payToDriver" + (if (waitKop > 0) " + ${formatTaxiKop(waitKop)} көтөү" else "") + " · аҡсалата/күсереп",
+                                    "$payer: $payToDriver" + (if (waitKop > 0) " + ${formatTaxiKop(waitKop)} ожидание" else "") + " · наличными/переводом",
+                                    "$payer: $payToDriver" + (if (waitKop > 0) " + ${formatTaxiKop(waitKop)} көтөү" else "") + " · аҡсалата/күсереп",
                                 ),
                                 color = CanonMuted, fontSize = 14.sp,
                             )
