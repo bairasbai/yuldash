@@ -10,6 +10,14 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 
 export class TaxiAttemptUnknown extends Error {}
 
+export function requireNoPendingTaxiAttempt(generation: string | undefined): void {
+  try {
+    const owner = getAccountSession();
+    if (owner && owner.generation === generation && localStorage.getItem(marker(owner)) === null) return;
+  } catch { /* При сбое чтения нельзя исключить принятый заказ. */ }
+  throw new TaxiAttemptUnknown();
+}
+
 function check(owner: Owner) {
   if (!isAccountSession(owner)) throw new TaxiAttemptUnknown();
 }

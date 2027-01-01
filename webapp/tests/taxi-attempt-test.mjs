@@ -11,7 +11,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
 Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
   getItem: k => store.get(k) ?? null, setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k),
 }});
-const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAttemptUnknown } = await load(
+const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, requireNoPendingTaxiAttempt, TaxiAttemptUnknown } = await load(
   'export * from "./src/api/taxiAttempt";', [[/^\.\/client$/, `
     const h = globalThis.__attempt;
     export const getAccountSession = () => h.owner;
@@ -27,6 +27,15 @@ const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAtte
   `]]);
 const payload = { max_price_kop: 30000, comment: "private" };
 const created = { role: "passenger", id: 8, status: "expired", wait_until:null };
+requireNoPendingTaxiAttempt(owner.generation);
+assert.throws(() => requireNoPendingTaxiAttempt("other"), TaxiAttemptUnknown);
+const readMarker = localStorage.getItem;
+localStorage.getItem = () => { throw new Error("Storage unavailable"); };
+try {
+  assert.throws(() => requireNoPendingTaxiAttempt(owner.generation), TaxiAttemptUnknown);
+} finally {
+  localStorage.getItem = readMarker;
+}
 const lost = () => { throw Error("offline"); };
 h.create = () => {
   const [key] = store.values();
@@ -40,6 +49,8 @@ h.close = lost;
 await assert.rejects(createInstantOrder(payload), TaxiAttemptUnknown);
 assert.equal(store.size, 1);
 const [key] = store.values();
+assert.throws(() => requireNoPendingTaxiAttempt(owner.generation), TaxiAttemptUnknown);
+console.log("✓ Перед предзаказом пустая отметка допускает отправку, неизвестная попытка или сбой чтения закрывают её");
 assert.deepEqual(calls.map(([path]) => path), ["/instant/orders/attempt/v2", "/instant/orders/close-attempt/v1"]);
 assert.deepEqual(calls[1][1], { request_key: key });
 h.owner = { generation: "other", userId: 9 };

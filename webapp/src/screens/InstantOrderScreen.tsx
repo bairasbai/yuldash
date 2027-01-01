@@ -24,6 +24,7 @@ import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
 import { storageOperation } from "../utils/storageHealth";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
+import { requireNoPendingTaxiAttempt } from "../api/taxiAttempt";
 import { useFeatures } from "../features";
 import {
   fetchTaxiAvailability,
@@ -967,6 +968,7 @@ export function ComposeView({
       if (quoteInput.scheduled_at) {
         await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, preorderKey !== null ? () => {
           checkPendingPreorderBeforePost();
+          requireNoPendingTaxiAttempt(ownerGeneration);
           if (afterBreakdown) {
             storageOperation(() => localStorage.setItem(preorderKey, "1"));
             scheduledSent = true;
