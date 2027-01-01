@@ -14,14 +14,15 @@
 from __future__ import annotations
 
 from contextvars import Context, ContextVar
+from datetime import timedelta
 
 import pytest
-from sqlalchemy import event, text
-from sqlmodel import Session
+from sqlalchemy import event, func, text
+from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import Booking, BookingStatus, Rating, UserRole
-from app.timeutil import utcnow
+from app.models import Booking, BookingStatus, Rating, Ride, UserRole
+from app.timeutil import local_date, utcnow
 
 from test_api import _ride
 
@@ -87,24 +88,24 @@ def reader(user_factory):
     return user_factory("СчётчикЧитатель")
 
 
-# Свой день для замера. Лента общая на весь прогон и режется потолком выдачи (FEED_MAX = 200):
-# к этому тесту в ней уже за двести поездок из других тестов, и оба замера упирались в потолок —
-# «197 > 197» (CI на Postgres, 2026-09-26; на SQLite проходило по случайности). Фильтр по дню
-# идёт тем же путём (rides_out → public_rides_payload → visible_rides), но считает только наши.
-FEED_DAY = "2031-06-19"
-
-
 def test_лента_поездок_не_растёт_по_запросам(client, user_factory, reader):
+    # Лента общая на весь прогон. Берём будущий день после последнего выезда,
+    # чтобы ограничение выдачи не скрыло новые записи замера.
+    with Session(engine) as session:
+        latest_departure = session.exec(select(func.max(Ride.depart_at))).one()
+    now = utcnow()
+    feed_day = (local_date(max(now, latest_departure or now)) + timedelta(days=1)).isoformat()
+
     first = user_factory("СчётчикВодитель1", role=UserRole.driver)
-    _ride(client, first, comment="счётчик-мало", depart_at=f"{FEED_DAY}T10:00:00")
-    few_queries, few_rows = _cost(client, f"/rides?date={FEED_DAY}", reader)
+    _ride(client, first, comment="счётчик-мало", depart_at=f"{feed_day}T10:00:00")
+    few_queries, few_rows = _cost(client, f"/rides?date={feed_day}", reader)
 
     for i in range(15):
         drv = user_factory(f"СчётчикВодитель{i + 2}", role=UserRole.driver)
-        _ride(client, drv, comment=f"счётчик-много-{i}", depart_at=f"{FEED_DAY}T10:00:00")
-    many_queries, many_rows = _cost(client, f"/rides?date={FEED_DAY}", reader)
+        _ride(client, drv, comment=f"счётчик-много-{i}", depart_at=f"{feed_day}T10:00:00")
+    many_queries, many_rows = _cost(client, f"/rides?date={feed_day}", reader)
 
-    assert many_rows > few_rows, "лента не выросла — замер бессмысленный"
+    assert (few_rows, many_rows) == (1, 16), "в замер попали лишние поездки или часть своих не видна"
     assert many_queries <= few_queries + ALLOWED_GROWTH, (
         f"на {few_rows} поездках лента стоила {few_queries} запросов, на {many_rows} — уже "
         f"{many_queries}. Это «плюс запрос на каждую строку»: сейчас незаметно, на тысяче "
