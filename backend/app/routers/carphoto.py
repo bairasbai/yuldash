@@ -18,7 +18,6 @@ import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 from starlette.concurrency import run_in_threadpool
@@ -29,6 +28,7 @@ from ..db import get_session
 from ..errors import herr
 from ..logs import admin_action
 from ..models import CarPhotoCheck, User, UserRole
+from ..private_images import private_image_response
 from ..security import current_user, require_telegram_admin
 from ..services import CARPHOTO_DIR, enforce_upload_quota, read_upload, secure_carphoto_url
 from ..storage import get_storage
@@ -141,17 +141,11 @@ def secure_carphoto(name: str, user: User = Depends(current_user),
                     session: Session = Depends(get_session)):
     """Кадр фотоконтроля. Доступ: админ ИЛИ тот, кто его прислал.
 
-    Имя файла даёт сервер и начинает его с id владельца — по нему и проверяем. Локально
-    отдаём файл, в S3-режиме после проверки доступа редиректим на подписанный URL."""
+    Имя файла даёт сервер и начинает его с id владельца — по нему и проверяем."""
     safe = os.path.basename(name)          # защита от path traversal
     if user.role != UserRole.admin and not safe.startswith(f"{user.id}_"):
         raise herr(403, "Нет доступа к файлу", "Файлға инеү юҡ")
-    storage = get_storage()
-    if not storage.exists(f"carphoto/{safe}"):
-        raise herr(404, "Файл не найден", "Файл табылманы")
-    if storage.is_remote:
-        return RedirectResponse(storage.url(f"carphoto/{safe}"))
-    return FileResponse(os.path.join(CARPHOTO_DIR, safe))
+    return private_image_response(get_storage(), f"carphoto/{safe}", os.path.join(CARPHOTO_DIR, safe))
 
 
 # ------------------------------------------------------------------ очередь у админа

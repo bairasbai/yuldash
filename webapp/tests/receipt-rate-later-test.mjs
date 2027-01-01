@@ -11,16 +11,17 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ROOT, all, bundleComponent, checker, langMock, mount } from "./shallow-harness.mjs";
 
-async function open(lang, { fail = false, canAct = () => true } = {}) {
+async function open(lang, { fail = false, canAct = () => true, wait = null } = {}) {
   const Rate = await bundleComponent("src/components/ReceiptRateDriver.tsx", {
     mocks: {
       "/i18n/lang": langMock(lang),
       "/api/client": `export class ApiError extends Error{constructor(s,m){super(m);this.status=s;}}`,
-      "/api/bookings": `export const rateBooking=async(id,stars)=>{(globalThis.__rated??=[]).push([id,stars]);if(globalThis.__rateFail)throw new Error("net");return {};};`,
+      "/api/bookings": `export const rateBooking=async(id,stars)=>{(globalThis.__rated??=[]).push([id,stars]);const pending=globalThis.__rateWait;if(pending)await pending;if(globalThis.__rateFail)throw new Error("net");return {};};`,
     },
   });
   globalThis.__rated = [];
   globalThis.__rateFail = fail;
+  globalThis.__rateWait = wait;
   const rated = [];
   const h = mount(Rate, { bookingId: 42, canAct, onRated: (s) => rated.push(s) });
   h.render();
@@ -48,6 +49,23 @@ for (const lang of ["ru", "ba"]) {
     assert.deepEqual(rated, [4]);
   });
 
+  await t.test(lang + ": две активации до перерисовки отправляют только первую оценку", async () => {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    const { h, rated } = await open(lang, { wait: pending });
+    const firstRender = stars(h.tree);
+    firstRender[3].props.onClick();
+    firstRender[1].props.onClick();
+    release();
+    await h.settle();
+    // Родитель ещё не заменил форму квитанцией после сохранения оценки.
+    firstRender[4].props.onClick();
+    await h.settle();
+    assert.deepEqual(globalThis.__rated, [[42, 4]]);
+    assert.deepEqual(rated, [4]);
+    h.unmount();
+  });
+
   await t.test(`${lang}: сеть упала — звёзды на месте и понятный текст`, async () => {
     const { h, rated } = await open(lang, { fail: true });
     stars(h.tree)[4].props.onClick();
@@ -56,17 +74,49 @@ for (const lang of ["ru", "ba"]) {
     const err = all(h.tree).find((n) => String(n.props?.className ?? "") === "rcpt-rate__err");
     assert.ok(err, "есть текст ошибки");
     assert.equal(stars(h.tree).every((b) => !b.props.disabled), true, "можно попробовать ещё раз");
+    globalThis.__rateFail = false;
+    stars(h.tree)[2].props.onClick();
+    await h.settle();
+    assert.deepEqual(globalThis.__rated, [[42, 5], [42, 3]]);
+    assert.deepEqual(rated, [3]);
   });
 }
 
 await t.test("ушёл с квитанции — поздний ответ её не трогает", async () => {
   let alive = true;
-  const { h, rated } = await open("ru", { canAct: () => alive });
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const { h, rated } = await open("ru", { canAct: () => alive, wait });
   alive = false;
   stars(h.tree)[0].props.onClick();
-  await h.settle();
   assert.deepEqual(globalThis.__rated, [], "чужой экран оценку не шлёт");
-  assert.deepEqual(rated, []);
+
+  alive = true;
+  stars(h.tree)[1].props.onClick();
+  assert.deepEqual(globalThis.__rated, [[42, 2]]);
+  alive = false;
+  release();
+  await h.settle();
+  assert.deepEqual(rated, [], "поздний ответ владельцу ушедшего экрана не применяется");
+});
+
+await t.test("смена брони пропускает новую оценку и игнорирует старый ответ", async () => {
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  const { h, rated } = await open("ru", { wait });
+  stars(h.tree)[0].props.onClick();
+  h.props = { ...h.props, bookingId: 43 };
+  h.render();
+  await h.settle();
+  assert.equal(stars(h.tree).every(button => !button.props.disabled), true);
+  globalThis.__rateWait = null;
+  stars(h.tree)[4].props.onClick();
+  await h.settle();
+  release();
+  await h.settle();
+  assert.deepEqual(globalThis.__rated, [[42, 1], [43, 5]]);
+  assert.deepEqual(rated, [5]);
+  h.unmount();
 });
 
 await t.test("квитанция пассажира предлагает оценку по can_rate и без своей оценки", () => {

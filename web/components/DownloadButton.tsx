@@ -1,6 +1,7 @@
 "use client";
 
-import { m, useMotionValue, useSpring, useReducedMotion } from "framer-motion";
+import { usePrefersReducedMotion } from "./useIsMobile";
+import { m, useMotionValue, useSpring } from "framer-motion";
 import { useDownload } from "./DownloadProvider";
 import { useLang } from "./lang";
 import { APK_URL } from "./config";
@@ -19,7 +20,7 @@ export function DownloadButton({
 }) {
   const { request, ready } = useDownload();
   const { tr } = useLang();
-  const reduce = useReducedMotion();
+  const reduce = usePrefersReducedMotion();
   // пока приложения нет — честная подпись «Скоро запуск» вместо «APK · ~12 МБ»
   const subLabel = ready ? sub : tr("cs_badge");
   const pad = size === "lg" ? "px-8 py-4 text-base" : "px-6 py-3 text-sm";

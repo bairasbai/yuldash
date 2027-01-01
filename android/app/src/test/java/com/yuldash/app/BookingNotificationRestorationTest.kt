@@ -7,6 +7,10 @@ import android.os.Bundle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.OfflineTripSnapshots
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -68,6 +72,11 @@ class BookingNotificationRestorationTest {
     @Test fun loggedOutBookingIsRejectedAndNewAfterLoginAccepted() {
         ApiClient.logout(); val c = create(intent("booking", 43)); vm(c).screen.value = Screen.Login; vm(c).persistNav()
         assertNull(vm(c).pendingBookingNavigation.value); val next = restore(saved(c)); assertNull(DeepLink.pendingBookingChatId.value)
+        runBlocking {
+            withTimeout(5_000) {
+                while (!OfflineTripSnapshots.ensureResetCommitted()) delay(10)
+            }
+        }
         ApiClient.saveToken(a); deliver(next, "booking", 43); assertEquals(43, DeepLink.pendingBookingChatId.value)
     }
     @Test fun clearUserDataImmediatelyRemovesChatBridge() {
