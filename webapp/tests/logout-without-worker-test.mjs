@@ -1,5 +1,6 @@
 // Execute the production AuthProvider logout + Web Push code with browser boundaries replaced.
 import assert from "node:assert/strict";
+import { IDBFactory } from "fake-indexeddb";
 import { build } from "esbuild";
 import { fileURLToPath } from "node:url";
 
@@ -36,6 +37,8 @@ globalThis.localStorage = { getItem:()=>null, setItem:()=>{}, removeItem:k=>glob
 let failed = 0;
 async function check(label, registration) {
   globalThis.__events = [];globalThis.__generation='A';
+  globalThis.indexedDB = new IDBFactory();
+  const browserUnsubscribed = new Promise(resolve => { globalThis.__browserUnsubscribed = resolve; });
   Object.defineProperty(globalThis, "navigator", {configurable:true, value:{serviceWorker:{
     ready: new Promise(()=>{}), getRegistration: async()=>registration,
   }}});
@@ -52,6 +55,11 @@ async function check(label, registration) {
     assert.ok(__events.some(e=>e[0]==='state' && e[1]==='guest'));
     for (const action of ['outbox-clear','drafts-clear','personal-clear']) assert.ok(__events.some(e=>e[0]===action));
     if (registration?.pushManager) {
+      const revoked = await Promise.race([
+        browserUnsubscribed.then(()=>true), new Promise(resolve=>{timer=setTimeout(()=>resolve(false),1000);}),
+      ]);
+      clearTimeout(timer);
+      assert.equal(revoked, true, 'browser cleanup did not finish');
       const actions = __events.map(e=>e[0]);
       assert.ok(actions.includes('browser-unsubscribe'));
       assert.ok(actions.indexOf('session') < actions.indexOf('browser-unsubscribe'));
@@ -62,6 +70,6 @@ async function check(label, registration) {
 await check('logout finishes with no registration and permanently pending ready', undefined);
 await check('logout clears account and revokes installed subscription despite pending ready and server', {
   pushManager:{getSubscription:async()=>({endpoint:'https://push.invalid/local-fixture',
-    unsubscribe:async()=>{__events.push(['browser-unsubscribe']);return true;}})},
+    unsubscribe:async()=>{__events.push(['browser-unsubscribe']);__browserUnsubscribed();return true;}})},
 });
 if (failed) process.exitCode=1;
