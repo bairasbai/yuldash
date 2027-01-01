@@ -34,6 +34,7 @@ const mocks = {
     export const API_BASE="https://fixture.test",authSessionId=()=>undefined;
     export const getToken=()=>globalThis.__ownBookingsHarness.auth.user ? "fixture" : null;
     export const getAccountSession=()=>null, apiCommand=async()=>{throw new Error("unexpected detour request")};
+    export const apiGet = async () => { throw new Error("unexpected contact read while listing bookings"); };
     export const isAccountSession=owner=>owner.generation===getSessionGeneration() && owner.userId===globalThis.__ownBookingsHarness.auth.user?.id;`,
   replacement: `export const fetchReplacementRides=async()=>({state:"unavailable",seats:0,items:[]});
     export const createReplacementSupport=async()=>{throw new Error("unexpected replacement support request")};`,

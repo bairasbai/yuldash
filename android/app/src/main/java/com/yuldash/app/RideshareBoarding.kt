@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,6 +115,7 @@ internal fun DriverBoardingControls(
     val stageActions = boardingActions ?: remember(boardingOwner) { DriverCabinetBoardingActions() }
     val ctx = LocalContext.current
     var shown by remember(bookingId, bookingStatus) { mutableStateOf(bookingStatus) }
+    val currentStatus by rememberUpdatedState(shown)
     var undoSec by remember(bookingId, bookingStatus, boardingUndoSec) { mutableIntStateOf(boardingUndoSec) }
     val gpsAction = rememberDriverGpsAction(bookingId)
     var marking by remember(bookingId) { mutableStateOf(false) }
@@ -148,6 +150,7 @@ internal fun DriverBoardingControls(
                 onArrivalChanged = onArrivalChanged,
                 marking = marking || stageActions.isPending(bookingId),
                 blocked = bookingDecisionBlocked(),
+                isCurrent = { currentStatus == "confirmed" },
                 onMark = {
                     if (!marking && !bookingDecisionBlocked() && stageActions.start(bookingId)) {
                         marking = true

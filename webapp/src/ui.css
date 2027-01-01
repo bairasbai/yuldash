@@ -3002,6 +3002,13 @@ button.list-row:active {
 .info-row--link {
   color: inherit;
 }
+button.info-row--link {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
 .info-row--link:active {
   background: var(--surface-2);
 }

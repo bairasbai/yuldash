@@ -1,4 +1,4 @@
-import { API_BASE, ApiError, apiCommand, isAccountSession } from "./client";
+import { API_BASE, ApiError, apiCommand, apiGet, isAccountSession } from "./client";
 import type { ControlCallTerms, TripState } from "./bookings";
 import type { TripPassOwner } from "../utils/tripPass";
 import {
@@ -18,6 +18,17 @@ type CallAction = "restore" | "confirm" | "continue" | "retry";
 const CALL_REFUSALS = new Set([
   "control_call_unavailable", "control_call_contact_unavailable", "control_call_too_early", "no_show_needs_arriving",
 ]);
+
+export async function readControlCallContact(bookingId: number, epoch: number, owner: TripPassOwner, signal: AbortSignal) {
+  if (!isAccountSession(owner)) throw new ApiError(409, "");
+  const contact = await apiGet<{ number: string; guardian: boolean }>(
+    "/bookings/" + bookingId + "/control-call/contact?epoch=" + epoch,
+    { signal, cache: "no-store", _generation: owner.generation },
+  );
+  if (!isAccountSession(owner) || signal.aborted || typeof contact?.guardian !== "boolean" ||
+      typeof contact.number !== "string" || !/^[+]?\d{7,15}$/.test(contact.number)) throw new ApiError(409, "");
+  return contact;
+}
 
 export function controlCallScope(bookingId: number, epoch: number, owner: TripPassOwner): CallAttemptScope {
   return { origin: new URL(API_BASE, document.baseURI).origin, bookingId, epoch, userId: owner.userId };

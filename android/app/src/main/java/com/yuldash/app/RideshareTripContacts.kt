@@ -37,6 +37,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +52,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.yuldash.app.data.ApiClient
+import kotlinx.coroutines.launch
 import com.yuldash.app.data.BookingDetailsDto
 import com.yuldash.app.data.TripPass
 import com.yuldash.app.data.OfflineTripSnapshots
@@ -264,20 +267,53 @@ internal fun ActiveTripContactsCard(contacts: TripContacts, modifier: Modifier =
 }
 
 @Composable
-internal fun DriverGuardianContactCard(details: BookingDetailsDto, isCurrent: () -> Boolean) {
+internal fun DriverGuardianContactCard(
+    details: BookingDetailsDto,
+    session: Long,
+    isCurrent: () -> Boolean,
+    canDial: (BookingDetailsDto) -> Boolean,
+) {
     val context = LocalContext.current
-    TripAuthorityContent(isCurrent) {
+    val scope = rememberCoroutineScope()
+    val active by rememberUpdatedState(isCurrent)
+    val mayDial by rememberUpdatedState(canDial)
+    var opening by remember(details.bookingId, session) { mutableStateOf(false) }
+    var failed by remember(details.bookingId, session) { mutableStateOf(false) }
+    TripAuthorityContent({ isCurrent() && canDial(details) }) {
         AppCard {
             Column(Modifier.padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-                ContactRow(
+                if (details.minorGuardianName.isNotBlank()) ContactRow(
                     icon = Icons.Default.Phone,
                     label = appText("Взрослый на связи", "Оло кеше бәйләнештә"),
-                    value = details.minorGuardianName.ifBlank { details.minorGuardianPhone },
+                    value = details.minorGuardianName,
                 )
                 AppButton(
                     text = appText("Позвонить взрослому", "Оло кешегә шылтыратырға"),
-                    onClick = { if (isCurrent()) dialDriver(context, details.minorGuardianPhone) },
-                    style = AppButtonStyle.Secondary,
+                    onClick = {
+                        if (!active() || !mayDial(details) || opening || !ApiClient.isCurrentSession(session)) return@AppButton
+                        failed = false
+                        opening = true
+                        scope.launch {
+                            try {
+                                val fresh = ApiClient.getBookingDetails(details.bookingId, session).getOrNull()
+                                ApiClient.runIfCurrentSession(session) {
+                                    if (!active()) return@runIfCurrentSession
+                                    if (fresh == null || fresh.bookingId != details.bookingId || !mayDial(fresh)) {
+                                        failed = true
+                                    } else {
+                                        dialDriver(context, fresh.minorGuardianPhone)
+                                    }
+                                }
+                            } finally {
+                                opening = false
+                            }
+                        }
+                    },
+                    style = AppButtonStyle.Secondary, enabled = !opening, loading = opening,
+                )
+                if (failed) Text(
+                    appText("Не удалось открыть контакт. Попробуй ещё раз.", "Бәйләнеште асып булманы. Ҡабатлап ҡара."),
+                    style = CanonMicro, color = CanonMuted,
                 )
             }
         }

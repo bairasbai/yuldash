@@ -918,6 +918,8 @@ await test('verified session cannot promote a legacy unbound cached pass on deta
 });
 
 const telLinks = () => all(h.tree).filter(n => n.type === 'a' && String(n.props?.href).startsWith('tel:')).map(n => n.props.href);
+const guardianAction = () => all(h.tree).find(n => n.type === 'button' && text(n).includes('PRIVATE GUARDIAN'));
+const visiblePhoneAction = role => role === 'passenger' ? telLinks().includes('tel:+79990000000') : guardianAction();
 function withPrivateDetails(role) {
   Object.assign(h.details, { driver_car_color: 'PRIVATE COLOR', pickup: 'PRIVATE MEETING', pickup_lat: 55.11, pickup_lng: 56.22,
     from_lat: 54.7, from_lng: 55.9, to_lat: 52.7, to_lng: 58.6, minor_passenger: true,
@@ -939,7 +941,8 @@ function assertCancelledPrivacy() {
 for (const lang of ['ru', 'ba']) for (const role of ['passenger', 'driver']) {
   await test(`${lang}/${role}: cancelled role immediately closes real contacts even when details fails, including after recovery`, async () => {
     reset({ lang, role }); withPrivateDetails(role); await settle(Active);
-    assert.ok(telLinks().includes(role === 'passenger' ? 'tel:+79990000000' : 'tel:+79990000001'), 'до отмены настоящий контакт доступен участнику');
+    assert.ok(visiblePhoneAction(role), 'до отмены настоящий контакт доступен участнику');
+    if (role === 'driver') assert.ok(!telLinks().includes('tel:+79990000001'));
     const incoming = h.locationConnections[0];
     if (incoming) { incoming.point({ lat: 55.123, lng: 56.456 }); await settle(Active); assert.ok(all(h.tree).some(n => n.type === 'YandexMap' && n.props.me?.lat === 55.123)); }
     if (role === 'driver') {
@@ -998,7 +1001,7 @@ for (const lang of ['ru', 'ba']) for (const role of ['passenger', 'driver']) {
     h.trip.status = 'done'; h.details.status = 'done';
     h.details.completed_contact_remaining_ms = 60_000;
     await h.interval(); await settle(Active);
-    assert.ok(telLinks().includes(role === 'passenger' ? 'tel:+79990000000' : 'tel:+79990000001'), 'done не запрещает разрешённую сервером связь');
+    assert.ok(visiblePhoneAction(role), 'done не запрещает разрешённую сервером связь');
     if (role === 'passenger') assert.ok(text(h.tree).includes('QA001') && text(h.tree).includes('PRIVATE MEETING'));
     assert.equal(storedPass(42), null); assert.ok(h.locationShares.every(s => s.stopped)); assert.ok(h.locationConnections.every(c => c.closed));
     const label = lang === 'ba' ? 'Сәфәр квитанцияһы' : 'Квитанция поездки';
@@ -1008,6 +1011,7 @@ for (const lang of ['ru', 'ba']) for (const role of ['passenger', 'driver']) {
       performance.now = () => now.call(performance) + 60_000;
       await settle(Active);
       assert.deepEqual(telLinks(), [], 'открытый экран скрывает телефон по истечении окна');
+      assert.equal(guardianAction(), undefined, 'по истечении окна нельзя начать звонок взрослому');
       assert.ok(!text(h.tree).includes('QA001') && !text(h.tree).includes('PRIVATE MEETING'));
     } finally {
       performance.now = now;

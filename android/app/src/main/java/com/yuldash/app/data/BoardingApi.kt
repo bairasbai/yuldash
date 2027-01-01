@@ -149,6 +149,11 @@ internal object BoardingApi {
             }
         }
 
+    suspend fun readControlCallContact(bookingId: Int, epoch: Int, owner: Long): Result<String> =
+        ApiClient.authorized("GET", "/bookings/$bookingId/control-call/contact?epoch=$epoch",
+            null, owner, freshRead = true, retryOnNetwork = false)
+            .mapCatching { body -> body.getString("number").also { require(it.matches(Regex("[+]?[0-9]{7,15}"))) } }
+
     suspend fun readControlCall(bookingId: Int, owner: Long): Result<ControlCallRead> =
         ApiClient.authorized("GET", "/bookings/$bookingId/role", null, owner, freshRead = true, retryOnNetwork = false)
             .mapCatching { body ->
