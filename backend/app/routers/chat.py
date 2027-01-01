@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import List, Literal, Optional
 
 from anyio import CapacityLimiter, from_thread, to_thread
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, ValidationError
 from jose import JWTError
 from sqlmodel import Session, select
@@ -34,6 +34,7 @@ from ..services import (
     public_media_url, push_notification, send_push, user_bookings,
 )
 from ..timeutil import utcnow
+from ..visibility import completed_booking_contacts_deadline
 
 router = APIRouter(tags=["chat"])
 # REST fan-out can already occupy the shared worker pool. Use a bounded pool share
@@ -132,28 +133,14 @@ async def _reject(websocket: WebSocket, payload: dict, *, reason: str = "too_fas
 
 
 
-# ---- Окно переписки по попутке ----
-# Такси-чат и чат доставки закрываются на запись после завершения. Чат попутки не закрывался
-# НИКОГДА: спустя месяц после разовой поездки водитель по-прежнему мог писать пассажирке,
-# и единственным выходом оставалась блокировка (аудит 2026-08-06). Блокировка — тяжёлый шаг,
-# он означает «никогда больше», хотя человеку нужно всего лишь «поездка закончилась».
-#
-# Считаем от ВРЕМЕНИ ВЫЕЗДА, а не от отметки «завершено»: отметку ставит человек и может
-# не поставить вовсе, а время выезда у поездки есть всегда. Читать историю можно и после —
-# по ней разбирают споры.
+# После отмены переписка сразу становится архивом. У завершённой поездки
+# отдельное окно связи. Историю оставляем доступной участникам.
 def _booking_chat_closed(booking: Booking, ride: Ride) -> bool:
     status = booking.status.value if hasattr(booking.status, "value") else booking.status
-    if status not in ("done", "cancelled"):
-        return False        # поездка ещё живая — пишем свободно
-    # «Забыл вещь» открывает переписку заново, как в такси. Без этого выхода закрытый чат
-    # означал бы, что телефон с заднего сиденья не вернуть: номер второй стороны после
-    # поездки не виден (аудит 2026-08-06 — дыру создало само закрытие чата).
-    until = getattr(booking, "lost_item_until", None)
-    if until is not None and utcnow() <= until:
-        return False
-    if ride.depart_at is None:
-        return False
-    return utcnow() > ride.depart_at + timedelta(hours=settings.chat_after_trip_hours)
+    if status == "done":
+        deadline = completed_booking_contacts_deadline(booking, ride)
+        return deadline is None or utcnow() > deadline
+    return status == "cancelled"
 
 
 def _guard_booking_chat_open(booking: Booking, ride: Ride) -> None:
@@ -405,6 +392,7 @@ async def websocket_endpoint(websocket: WebSocket, booking_id: int):
                 except HTTPException as error:
                     reason = {400: "empty_message", 422: "invalid_request", 429: "too_fast"}.get(error.status_code,
                               "chat_closed" if _booking_chat_closed(booking, ride) else "request_conflict")
+                    session.rollback()
                     await _reject(websocket, payload, reason=reason, status_code=error.status_code)
                     continue
                 if not created:
@@ -801,6 +789,14 @@ def _replay_message(session: Session, booking_id: int, sender_id: int, key: str,
     return message
 
 
+def _lock_booking_chat_write(session: Session, booking_id: int, user: User) -> tuple[Booking, Ride]:
+    if session.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. Reserve the writer before re-reading the booking.
+        session.rollback()
+        session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    return lock_booking_and_ride_for_user(session, booking_id, user)
+
+
 def _persist_booking_message(session: Session, booking: Booking, ride: Ride, user: User,
                              body: MessageIn, idempotency_key: Optional[str]) -> tuple[Message, bool]:
     """Commit one Message and its receipt together; REST and WS use the same payload digest."""
@@ -810,6 +806,14 @@ def _persist_booking_message(session: Session, booking: Booking, ride: Ride, use
     if idempotency_key is not None:
         replay = _replay_message(session, booking_id, user.id, idempotency_key, digest)
         if replay is not None:
+            return replay, False
+    booking, ride = _lock_booking_chat_write(session, booking_id, user)
+    # Пока ждали блокировку, параллельная отправка могла записать квитанцию.
+    if idempotency_key is not None:
+        replay = _replay_message(session, booking_id, user.id, idempotency_key, digest)
+        if replay is not None:
+            session.expunge(replay)
+            session.rollback()
             return replay, False
     _guard_booking_chat_open(booking, ride)
     _guard_chat_burst(session, user.id, Message.booking_id == booking_id)
@@ -919,7 +923,7 @@ class BookingMessagePage(BaseModel):
 
 
 @router.get("/bookings/{booking_id}/message-page", response_model=BookingMessagePage)
-def booking_message_page(booking_id: int, before_id: int | None = Query(None, gt=0),
+def booking_message_page(booking_id: int, response: Response, before_id: int | None = Query(None, gt=0),
                          after_id: int | None = Query(None, gt=0), limit: int = Query(500, ge=1, le=500),
                          user: User = Depends(current_user), session: Session = Depends(get_session)):
     # The same participants can read historical messages after the writing window has closed.
@@ -938,6 +942,7 @@ def booking_message_page(booking_id: int, before_id: int | None = Query(None, gt
         query = query.order_by(Message.id.desc())
     rows = session.exec(query.limit(limit + 1)).all()
     page = rows[:limit] if after_id is not None else list(reversed(rows[:limit]))
+    response.headers['Cache-Control'] = 'private, no-store'
     return BookingMessagePage(
         messages=page, next_before_id=page[0].id if page else None, next_after_id=page[-1].id if page else None,
         has_more=len(rows) > limit,
@@ -1085,14 +1090,23 @@ class MessageEditIn(BaseModel):
     text: str = Field(..., max_length=4000)
 
 
+def _guard_terminal_message_change(session: Session, booking: Booking, ride: Ride, user_id: int) -> None:
+    if booking.status not in ("done", "cancelled"):
+        return
+    if is_blocked(session, user_id, _booking_peer(booking, ride, user_id)):
+        raise herr(403, "Переписка недоступна", "Яҙышыу мөмкин түгел")
+    _guard_booking_chat_open(booking, ride)
+
+
 @router.post("/bookings/{booking_id}/messages/{message_id}/edit", response_model=Message)
 def edit_message(booking_id: int, message_id: int, body: MessageEditIn,
                  user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Редактировать СВОЁ текстовое сообщение → пометка edited."""
-    booking_and_ride_for_user(session, booking_id, user)
+    booking, ride = _lock_booking_chat_write(session, booking_id, user)
     msg = _msg_in_booking(session, booking_id, message_id)
     if msg.sender_id != user.id:
         raise herr(403, "Редактировать можно только своё сообщение", "Тик үҙ хәбәреңде генә төҙәтергә була")
+    _guard_terminal_message_change(session, booking, ride, user.id)
     if msg.deleted:
         raise herr(400, "Сообщение удалено", "Хәбәр юйылған")
     if msg.voice_url:
@@ -1119,7 +1133,7 @@ def delete_message(booking_id: int, message_id: int, scope: str = "all",
                    user: User = Depends(current_user), session: Session = Depends(get_session)):
     """scope=all — удалить у всех (только своё; текст очищается, видна пометка).
     scope=me — скрыть только у себя (на сервере остаётся)."""
-    booking_and_ride_for_user(session, booking_id, user)
+    booking, ride = _lock_booking_chat_write(session, booking_id, user)
     msg = _msg_in_booking(session, booking_id, message_id)
     if scope == "me":
         ids = _hidden_ids(msg)
@@ -1128,6 +1142,7 @@ def delete_message(booking_id: int, message_id: int, scope: str = "all",
     else:  # all
         if msg.sender_id != user.id:
             raise herr(403, "Удалить у всех можно только своё сообщение", "Барыһынан да тик үҙ хәбәреңде генә юйып була")
+        _guard_terminal_message_change(session, booking, ride, user.id)
         msg.deleted = True
         msg.text = ""
         msg.voice_url = None

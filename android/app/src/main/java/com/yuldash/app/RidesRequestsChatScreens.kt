@@ -664,21 +664,19 @@ internal fun NearbyMoreCard(loading: Boolean, onMore: () -> Unit) {
 
 @Composable
 internal fun NearbyRideCard(dto: com.yuldash.app.data.RideDto, soonest: Boolean, onOpen: () -> Unit) {
+    val cardHeight = 152.dp + (if (dto.womenOnly) CanonSpace.xxl else 0.dp)
     Card(
         modifier = Modifier
             .width(286.dp)
-            .height(152.dp)
+            .height(cardHeight)
             .clickable(onClick = onOpen),
         colors = CardDefaults.cardColors(containerColor = CanonSurface),
         shape = CanonItemShape,
         elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card)
     ) {
         Column(
-            // Зазор xs, а не sm: карточка ФИКСИРОВАННОЙ высоты 152dp, а родитель режет всё, что
-            // не влезло, причём срезает ВЕРХ — пропадают маршрут и время, остаются цена с кнопкой.
-            // Пять строк + четыре зазора по 8dp + поля 24dp давали ~154dp, то есть перебор.
-            // Поймано в тёмной теме на эмуляторе; тесты и компилятор молчат — обрезанный текст
-            // в дереве элементов присутствует, он просто не на экране.
+            // В базовой карточке высотой 152dp зазор sm обрезал маршрут и время на эмуляторе.
+            // Зазор xs сохраняет их, а строка условия посадки получает дополнительную высоту.
             modifier = Modifier.fillMaxSize().padding(horizontal = CanonSpace.lg, vertical = CanonSpace.md),
             verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)
         ) {
@@ -729,11 +727,14 @@ internal fun NearbyRideCard(dto: com.yuldash.app.data.RideDto, soonest: Boolean,
                 Spacer(Modifier.width(8.dp))
                 Text(dto.driverName.ifBlank { appText("Водитель", "Йөрөтөүсе") }, style = CanonCaption, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (dto.driverOnline) { Spacer(Modifier.width(4.dp)); OnlineBadge() }
-                if (dto.driverIsWoman) { Spacer(Modifier.width(4.dp)); WomanDriverBadge() }
+                if (dto.driverIsWoman && !dto.womenOnly) { Spacer(Modifier.width(4.dp)); WomanDriverBadge() }
                 Spacer(Modifier.weight(1f))
                 Icon(Icons.Default.Star, contentDescription = null, tint = CanonStar, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
                 Text(if (dto.driverRating > 0.0) dto.driverRating.toString() else appText("Нет оценок", "Баһалар юҡ"), style = CanonCaption)
+            }
+            if (dto.womenOnly) {
+                WomanDriverBadge(womenOnly = true)
             }
             // F8: стаж/поездки водителя — в гибкой зоне (weight), высоту карточки не увеличивает.
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
@@ -1189,7 +1190,7 @@ private fun PrefChip(icon: ImageVector, label: String) {
 
 /** То же, но иконка из брендового пака (vector-drawable) — красится под тему через tint. */
 @Composable
-private fun PrefChip(iconRes: Int, label: String) {
+internal fun PrefChip(iconRes: Int, label: String) {
     Surface(color = CanonMint, shape = RoundedCornerShape(999.dp)) {
         Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(iconRes), contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(14.dp))
@@ -1314,6 +1315,7 @@ internal fun MyRequestsScreen(
     onEditRequest: suspend (Int, String, String, Int, String, com.yuldash.app.data.RequestChildRestraintEdit?) -> Result<Unit> =
         { _, _, _, _, _, _ -> Result.success(Unit) },
     onOpenRide: (com.yuldash.app.data.RideDto) -> Unit = {},                              // авто-подбор: открыть подходящую поездку
+    onSupport: (() -> Unit)? = null,
 ) {
     // Один честный список заявок. Прежние вкладки «Отклики»/«Черновики» были вечными
     // заглушками (статичный текст + фейковый черновик «Баймак→Уфа 450₽») → убраны.
@@ -1409,10 +1411,16 @@ internal fun MyRequestsScreen(
                             action = appText("Посмотреть отклики", "Яуаптарҙы ҡарау"),
                             onAction = { onViewResponses(req.serverId) },
                             onCancel = if (req.serverId != 0) ({ cancelTarget = req }) else null,
-                            onEdit = if (req.serverId != 0) ({ editTarget = req }) else null
+                            onEdit = if (req.serverId != 0) ({ editTarget = req }) else null,
+                            wheelchairLabel = if (req.wheelchair || req.wheelchairType != null)
+                                requestWheelchairLabel(req.wheelchairType) else null,
+                            wheelchairVehicleUnconfirmed = req.wheelchairVehicleUnconfirmed,
+                            onSupport = onSupport,
                         )
                         // Авто-подбор попуток под эту заявку (только для заявок с серверным id).
-                        if (req.serverId != 0) MatchingRidesSection(requestId = req.serverId, onOpenRide = onOpenRide)
+                        if (req.serverId != 0 && !req.wheelchairVehicleUnconfirmed) {
+                            MatchingRidesSection(requestId = req.serverId, onOpenRide = onOpenRide)
+                        }
                     }
                 }
             }
@@ -1433,84 +1441,6 @@ private fun CreateRequestButton(onCreateNew: () -> Unit) {
         Icon(Icons.Default.AddBox, contentDescription = null)
         Spacer(Modifier.width(8.dp))
         Text(appText("Создать новую", "Яңыһын булдырыу"), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-    }
-}
-
-@Composable
-internal fun RequestSummaryCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    from: String,
-    to: String,
-    date: String,
-    reason: String,
-    price: String,
-    badge: String,
-    action: String,
-    onAction: () -> Unit,
-    onCancel: (() -> Unit)? = null,   // не null → показываем «Отменить заявку» (только для активных)
-    onEdit: (() -> Unit)? = null      // не null → показываем «Редактировать» (только для активных)
-) {
-    Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonCardShape, elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Surface(color = CanonMint, shape = RoundedCornerShape(14.dp)) {
-                    Icon(icon, contentDescription = null, tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(24.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Text(
-                            "$from  →  $to",
-                            modifier = Modifier.weight(1f),
-                            color = CanonText,
-                            fontSize = 19.sp,
-                            lineHeight = 25.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Surface(color = CanonMint, shape = RoundedCornerShape(999.dp)) {
-                            Text(badge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-                        }
-                    }
-                    DetailMeta(Icons.Default.CalendarMonth, date)
-                    DetailMeta(Icons.Default.AddBox, reason)
-                    DetailMeta(Icons.Default.Payments, price)   // price уже готовая строка («450 ₽ предлагаю»); не оборачиваем повторно
-                }
-            }
-            Box(Modifier.fillMaxWidth().height(1.dp).background(CanonBorder))
-            OutlinedButton(
-                onClick = onAction,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, CanonGreen2)
-            ) {
-                Icon(Icons.Default.ChatBubble, contentDescription = null, tint = CanonGreen2)
-                Spacer(Modifier.width(8.dp))
-                Text(action, color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.weight(1f))
-                Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = CanonGreen2)
-            }
-            if (onEdit != null || onCancel != null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    onEdit?.let { doEdit ->
-                        TextButton(onClick = doEdit, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
-                            Icon(Icons.Default.Edit, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(appText("Редактировать", "Үҙгәртеү"), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        }
-                    }
-                    onCancel?.let { doCancel ->
-                        TextButton(onClick = doCancel, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = null, tint = CanonRed, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(appText("Отменить заявку", "Заявканы кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -2144,6 +2074,7 @@ internal fun RequestsFeedContent(
     modifier: Modifier = Modifier,
     hasOwnRides: Boolean? = null,
     partial: Boolean = false,
+    onSupport: (() -> Unit)? = null,
 ) {
     val visibleFeed = when (selectedFilter) {
         RequestsFeedFilter.All -> feed
@@ -2187,6 +2118,7 @@ internal fun RequestsFeedContent(
                     request = request,
                     onRespond = { onRespond(request) },
                     onWithdraw = { onWithdraw(request) },
+                    onSupport = onSupport,
                     modifier = Modifier.appearIn(index.coerceAtMost(6)),
                 )
             }
@@ -2243,6 +2175,7 @@ private fun PremiumPassengerRequestCard(
     onRespond: () -> Unit,
     onWithdraw: () -> Unit,
     modifier: Modifier = Modifier,
+    onSupport: (() -> Unit)? = null,
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -2316,12 +2249,16 @@ private fun PremiumPassengerRequestCard(
                     Text(request.comment, color = CanonMutedStrong, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.fillMaxWidth().padding(12.dp))
                 }
             }
-            if (request.prefs.isNotEmpty()) {
+            if (request.prefs.isNotEmpty() || request.wheelchairType != null || request.wheelchair) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    request.prefs.forEach { RequestPreferenceChip(it) }
+                    request.prefs.filterNot { it == "wheelchair" }.forEach { RequestPreferenceChip(it) }
+                    if (request.wheelchair || request.wheelchairType != null || "wheelchair" in request.prefs) {
+                        PrefChip(R.drawable.yu_accessible, requestWheelchairLabel(request.wheelchairType))
+                    }
                 }
             }
 
+            if (request.wheelchairVehicleUnconfirmed) RequestWheelchairNotice(onSupport)
             if (request.responded) {
                 Surface(color = CanonMint, shape = CanonItemShape) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2331,7 +2268,7 @@ private fun PremiumPassengerRequestCard(
                         if (request.id > 0 && request.myResponseId != null) TextButton(onClick = onWithdraw) { Text(appText("Отозвать", "Кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                     }
                 }
-            } else {
+            } else if (!request.wheelchairVehicleUnconfirmed) {
                 Button(onClick = onRespond, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp), shape = CanonItemShape, colors = ButtonDefaults.buttonColors(containerColor = CanonGreen2)) {
                     Text(appText("Предложить поездку", "Сәфәр тәҡдим итеү"), fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
@@ -2357,7 +2294,6 @@ private fun RequestPreferenceChip(key: String) {
         "women" -> PrefChip(R.drawable.yu_women_only, appText("Только женщины", "Тик ҡатын-ҡыҙ"))
         "child" -> PrefChip(R.drawable.yu_child_seat, appText("Детское кресло", "Балалар ултырғысы"))
         "pets" -> PrefChip(R.drawable.yu_pet, appText("С животным", "Хайуан менән"))
-        "wheelchair" -> PrefChip(R.drawable.yu_accessible, appText("Коляска", "Коляска"))
         "baggage" -> PrefChip(R.drawable.yu_luggage, appText("Багаж", "Йөк"))
         "nosmoke" -> PrefChip(Icons.Default.SmokeFree, appText("Без курения", "Тәмәке тартмаҫҡа"))
         "ac" -> PrefChip(R.drawable.yu_ac, appText("Кондиционер", "Кондиционер"))
@@ -2412,8 +2348,12 @@ internal fun ResponsesContent(
     onFindRides: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     acceptingId: Int? = null,
+    wheelchairVehicleUnconfirmed: Boolean = false,
+    onSupport: (() -> Unit)? = null,
+    requestReadError: Boolean = false,
 ) {
     val context = responses.firstOrNull()
+    val wheelchairBlocked = wheelchairVehicleUnconfirmed || responses.any { it.wheelchairVehicleUnconfirmed }
     LazyColumn(
         modifier.padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -2424,8 +2364,16 @@ internal fun ResponsesContent(
         }
         if (loading) {
             item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { repeat(3) { SkeletonCard(lines = 3) } } }
-        } else if (error) {
-            item { ListedError(appText("Не удалось загрузить отклики. Проверь сеть.", "Яуаптарҙы йөкләп булманы. Сетте тикшер."), onRetry = onRetry) }
+        } else if (error || requestReadError) {
+            item {
+                ListedError(
+                    if (requestReadError) appText("Не удалось загрузить данные заявки.", "Заявка мәғлүмәттәрен йөкләп булманы.")
+                    else appText("Не удалось загрузить отклики. Проверь сеть.", "Яуаптарҙы йөкләп булманы. Сетте тикшер."),
+                    onRetry = onRetry,
+                )
+            }
+        } else if (wheelchairBlocked) {
+            item(key = "wheelchair") { RequestWheelchairNotice(onSupport, enabled = !accepting) }
         } else if (responses.isEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2460,7 +2408,7 @@ internal fun ResponsesContent(
                     }
                 }
             }
-        } else {
+        } else if (responses.any { it.status == "offered" || it.status == "countered" }) {
             item(key = "hint") {
                 Text(
                     appText(
@@ -2472,6 +2420,8 @@ internal fun ResponsesContent(
                     lineHeight = 20.sp,
                 )
             }
+        }
+        if (!loading && !error) {
             itemsIndexed(responses, key = { _, item -> item.id }) { index, r ->
                 PremiumResponseCard(
                     response = r,
@@ -2579,7 +2529,7 @@ private fun PremiumResponseCard(
                     }
                 }
             }
-            Surface(color = CanonWarnBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
+            if (!response.wheelchairVehicleUnconfirmed) Surface(color = CanonWarnBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2604,10 +2554,11 @@ private fun PremiumResponseCard(
             }
             if (canOpenBooking) {
                 TextButton(onClick = onAccept, enabled = !accepting) { Text(appText("Открыть бронь", "Бронде асыу")) }
-            } else if (response.status == "offered") {
+            } else if (response.status == "offered" || response.wheelchairVehicleUnconfirmed) {
                 ResponseActions(
                     acceptingThisOffer = acceptingThisOffer,
                     canAccept = canTake,
+                    showAccept = !response.wheelchairVehicleUnconfirmed,
                     canCounter = response.canCounter,
                     busy = accepting,
                     onAccept = onAccept,
@@ -2723,6 +2674,7 @@ private fun ResponseDriverTrust(r: com.yuldash.app.data.ResponseDto) {
 private fun ResponseActions(
     acceptingThisOffer: Boolean,
     canAccept: Boolean,
+    showAccept: Boolean,
     canCounter: Boolean,
     busy: Boolean,
     onAccept: () -> Unit,
@@ -2732,7 +2684,7 @@ private fun ResponseActions(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val horizontal = maxWidth >= 310.dp && LocalDensity.current.fontScale <= 1.15f
         val actions = buildList<Pair<String, @Composable () -> Unit>> {
-            add("accept" to {
+            if (showAccept) add("accept" to {
                 Button(
                     onClick = onAccept,
                     enabled = canAccept && !busy,
@@ -2796,10 +2748,9 @@ internal fun OnlineBadge() {
     }
 }
 
-/** Бейдж «Водитель-женщина» — деликатный сигнал для пассажирок (F9, строго opt-in).
- *  Показываем ТОЛЬКО когда сама водитель указала пол «женщина». Мужской пол не выпячиваем. */
+/** Условие посадки или отметка подтверждённой женщины за рулём. */
 @Composable
-internal fun WomanDriverBadge() {
+internal fun WomanDriverBadge(womenOnly: Boolean = false) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -2808,7 +2759,12 @@ internal fun WomanDriverBadge() {
     ) {
         Icon(Icons.Default.Woman, contentDescription = null, tint = CanonWoman, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(4.dp))
-        Text(appText("За рулём женщина", "Рулдә ҡатын-ҡыҙ"), color = CanonWoman, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        val label = if (womenOnly) {
+            appText("Только женщины", "Тик ҡатын-ҡыҙ")
+        } else {
+            appText("За рулём женщина", "Рулдә ҡатын-ҡыҙ")
+        }
+        Text(label, color = CanonWoman, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }
 

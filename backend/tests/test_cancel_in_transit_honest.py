@@ -26,7 +26,7 @@ from sqlalchemy import event, text
 from sqlmodel import Session, select
 
 import app.routers.safety as safety
-from app import services, trip_wake
+from app import services, timeutil, trip_wake
 from app.config import settings
 from app.db import engine
 from app.models import Booking, BookingStatus, DriverProfile, Notification, Ride, TripShare, User, UserRole
@@ -329,15 +329,34 @@ def test_госномер_после_отмены_в_пути_не_навсег�
     driver, pax, ride, bid, token, sms, tg, pushes = _trip(client, user_factory, "срок", monkeypatch)
     _board(client, driver, bid)
     assert client.post(f"/bookings/{bid}/cancel", headers=driver["auth"], json={"reason": "other"}).status_code == 200
+    monkeypatch.setattr(settings, "chat_after_trip_hours", 3)
+    end = utcnow() - timedelta(minutes=1)
+    tick = timedelta(milliseconds=1)
     with Session(engine) as s:
         b = s.get(Booking, bid)
-        b.cancelled_at = utcnow() - timedelta(hours=settings.chat_after_trip_hours, minutes=1)
+        b.cancelled_at = end - timedelta(hours=settings.chat_after_trip_hours)
         s.add(b)
         s.commit()
 
-    details = client.get(f"/bookings/{bid}/details", headers=pax["auth"]).json()
-    assert details["cancelled_in_transit"] is True                  # что случилось — помним
-    assert details["driver_plate"] == "" and details["driver_car_color"] == ""
+    path = f"/bookings/{bid}/details"
+    with monkeypatch.context() as clock:
+        clock.setattr(timeutil, "utcnow", lambda: end - tick)
+        early = client.get(path, headers=pax["auth"]).json()
+        assert early["driver_car"] == "Лада Веста"
+        assert early["driver_plate"] == PLATE and early["driver_car_color"] == "серая"
+        assert early["cancelled_car_remaining_ms"] == 1
+        assert client.get(path, headers=driver["auth"]).json()["cancelled_car_remaining_ms"] is None
+
+        clock.setattr(timeutil, "utcnow", lambda: end)
+        boundary = client.get(path, headers=pax["auth"]).json()
+        assert boundary["driver_plate"] == PLATE
+        assert boundary["cancelled_car_remaining_ms"] == 0
+
+        clock.setattr(timeutil, "utcnow", lambda: end + tick)
+        expired = client.get(path, headers=pax["auth"]).json()
+        assert expired["cancelled_in_transit"] is True
+        assert expired["cancelled_car_remaining_ms"] is None
+        assert expired["driver_car"] == expired["driver_plate"] == expired["driver_car_color"] == ""
 
     sos_sms = []
     monkeypatch.setattr(safety, "_send_sos_sms", lambda phones, text: sos_sms.append((list(phones), text)))

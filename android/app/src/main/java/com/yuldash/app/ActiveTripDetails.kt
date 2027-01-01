@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,9 +40,10 @@ internal fun knownTerminalTripHint(bookingId: Int?, status: String, role: String
 @Composable
 internal fun ActiveTripUnverifiedScreen(loading: Boolean, failure: Throwable?, onRetry: () -> Unit, onBack: () -> Unit,
     cancelled: Boolean = false, passengerStatus: (@Composable () -> Unit)? = null,
-    cancellationRecovery: (@Composable () -> Unit)? = null) {
+    cancellationRecovery: (@Composable () -> Unit)? = null, onUnverifiedSos: (() -> Unit)? = null) {
     Scaffold(containerColor = CanonBg, topBar = { ScreenTopBar(appText("Моя поездка", "Минең сәфәр"), onBack) }) { insets ->
-        Column(Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(CanonSpace.lg)) {
+        Column(Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(CanonSpace.lg),
+            verticalArrangement = if (onUnverifiedSos == null) Arrangement.Top else Arrangement.spacedBy(CanonSpace.md)) {
             if (cancelled) AppCard {
                 Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
                     Text(appText("Поездка отменена", "Сәфәр кире алынды"), style = CanonBodyStrong, color = CanonText)
@@ -48,6 +51,8 @@ internal fun ActiveTripUnverifiedScreen(loading: Boolean, failure: Throwable?, o
                 }
             }
             else ActiveTripDetailsNotice(loading = loading, failure = failure, onRetry = onRetry)
+            if (onUnverifiedSos != null) AppButton(appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"),
+                onClick = onUnverifiedSos, style = AppButtonStyle.Danger, icon = Icons.Default.Shield)
             cancellationRecovery?.invoke()
             passengerStatus?.invoke()
         }

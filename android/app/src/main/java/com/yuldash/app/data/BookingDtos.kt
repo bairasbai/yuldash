@@ -50,6 +50,7 @@ data class BookingDetailsDto(
     // Дефолты держат старый сервер: клиент новее бэкенда не падает, просто не показывает.
     val driverPlate: String = "",
     val driverCarColor: String = "",
+    val cancelledCarUntilElapsedMs: Long? = null,
     // Несовершеннолетний пассажир: пометку видят оба, контакты взрослого — только водитель.
     val minorPassenger: Boolean = false,
     val minorGuardianName: String = "",
@@ -140,6 +141,16 @@ internal fun readBookingChildRestraint(body: JSONObject, status: String): Bookin
     BookingChildRestraintMode.fromWire(body.opt("child_restraint_mode"))
         .takeIf { status in setOf("pending", "confirmed", "onboard") }
 
+private fun cancelledCarDeadline(body: JSONObject, startedElapsedMs: Long?): Long? {
+    val started = startedElapsedMs?.takeIf { it >= 0L } ?: return null
+    val remaining = when (val value = body.opt("cancelled_car_remaining_ms")) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> return null
+    }
+    return if (remaining in 1L..(Long.MAX_VALUE - started)) started + remaining else null
+}
+
 /** Полная карточка брони. */
 internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = null): BookingDetailsDto {
     val seats = o.optInt("seats", 1)
@@ -182,6 +193,8 @@ internal fun parseBookingDetailsDto(o: JSONObject, startedElapsedMs: Long? = nul
         driverCar = o.optString("driver_car"),
         driverPlate = o.optString("driver_plate"),
         driverCarColor = o.optString("driver_car_color"),
+        cancelledCarUntilElapsedMs = if (o.optString("role") == "passenger" && o.optString("status") == "cancelled")
+            cancelledCarDeadline(o, startedElapsedMs) else null,
         minorPassenger = o.optBoolean("minor_passenger"),
         minorGuardianName = o.optString("minor_guardian_name"),
         minorGuardianPhone = o.optString("minor_guardian_phone"),

@@ -79,7 +79,8 @@ def _trip(client, user_factory, tag, *, minor=False, guardian=GUARD, contacts=()
             s.commit()
     body = {"ride_id": ride["id"], "seats": 1}
     if minor:
-        body.update(minor_passenger=True, minor_guardian_name="Гульнара", minor_guardian_phone=guardian)
+        body.update(seats=2, minor_passenger=True, minor_accompanied=True,
+                    minor_guardian_name="Гульнара", minor_guardian_phone=guardian)
     r = client.post("/bookings", headers=pax["auth"], json=body)
     assert r.status_code == 200, r.text
     bid = r.json()["id"]

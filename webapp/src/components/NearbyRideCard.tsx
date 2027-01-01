@@ -1,7 +1,7 @@
 import { rideDriverRating } from "../utils/rideDriverRating";
 // ================================================================
 //  Ряд «Ближайшие поездки» на карте — зеркало NearbyRideCard / NearbySkeletonCard /
-//  NearbyMoreCard / NearbyEmptyCard (RidesRequestsChatScreens.kt): карточки 286×152 в
+//  NearbyMoreCard / NearbyEmptyCard (RidesRequestsChatScreens.kt): компактные карточки в
 //  горизонтальной ленте, «Показать ещё» карточкой в конце, пустое состояние карточкой.
 // ================================================================
 import type { ReactNode } from "react";
@@ -68,7 +68,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
   const km = ride.distance_km;
   return (
     <article
-      className={ride.codriver ? "nrc nrc--crew" : "nrc"}
+      className={"nrc" + (ride.codriver ? " nrc--crew" : "") + (ride.women_only ? " nrc--women-only" : "")}
       onClick={onOpen}
       role="button"
       tabIndex={0}
@@ -109,7 +109,7 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
             {appText("на линии", "эштә")}
           </span>
         )}
-        {ride.driver_is_woman && (
+        {ride.driver_is_woman && !ride.women_only && (
           <span className="nrc__woman">
             <YuWomenOnly size={13} />
             {appText("За рулём женщина", "Рулдә ҡатын-ҡыҙ")}
@@ -120,6 +120,14 @@ export default function NearbyRideCard({ ride, soonest, onOpen }: { ride: NearRi
           {rideDriverRating(ride)?.toFixed(1) ?? appText("Нет оценок", "Баһалар юҡ")}
         </span>
       </div>
+      {ride.women_only && (
+        <div>
+          <span className="nrc__woman">
+            <YuWomenOnly size={13} />
+            {appText("Только женщины", "Тик ҡатын-ҡыҙ")}
+          </span>
+        </div>
+      )}
       {ride.codriver && <CodriverName codriver={ride.codriver} />}
       <div className="nrc__trust">
         {initialPickupStop(ride) ? <MatchedPickupStopNote ride={ride} /> : trust && (

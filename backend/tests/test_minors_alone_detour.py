@@ -1,11 +1,8 @@
 # -*- coding: utf-8 -*-
 """Три дыры третьей волны разбора конкурентов (2026-08-07).
 
-① Несовершеннолетний пассажир. Возраст не спрашивался нигде: подросток регистрировался и
-   садился к незнакомому человеку, водитель об этом не знал, а отвечать пришлось бы ему.
-   Запретить нельзя — сайт прямо обещает «школьник доберётся», в районе это реальная нужда.
-   Поэтому не запрет, а согласие взрослого (имя + телефон) и честная видимость для водителя,
-   плюс его собственный выбор «не беру без сопровождения».
+① Несовершеннолетний пассажир. Для новой поездки нужны подтверждённое сопровождение,
+   место для взрослого и его контакт. Водитель может разрешить только поездки 18+.
 
 ② «Остался один на один с водителем». История на 849 голосов (r/india): приставания начались
    ровно после высадки второй пассажирки, а SOS в такой момент не жмут — боятся поднимать шум.
@@ -14,6 +11,7 @@
 ③ Крюк с маршрута. Жалоба водителя с 15-летним стажем на 823 голоса: заявки без связи с его
    маршрутом, читать каждую руками. Теперь в ленте видно, на сколько километров уводит.
 """
+import pytest
 from sqlmodel import Session, select
 
 from app.db import engine
@@ -34,12 +32,31 @@ def _book(client, pax, ride_id, **extra):
 
 # ----------------------------- ① несовершеннолетние -----------------------------
 
+@pytest.mark.parametrize("party", [
+    {"seats": 2},
+    {"seats": 2, "minor_accompanied": False},
+    {"seats": 1, "minor_accompanied": True},
+    {"seats": 2, "minor_accompanied": True, "traveler_count": 1, "baggage_seats": 1, "large_baggage": True},
+])
+def test_minor_requires_confirmation_and_two_passenger_seats(client, user_factory, party):
+    driver = user_factory("MinorSeatDriver", role=UserRole.driver)
+    passenger = user_factory("MinorSeatPassenger")
+    ride = _ride(client, driver)
+    body = {"ride_id": ride["id"], "minor_passenger": True,
+            "minor_guardian_name": "Гульнара", "minor_guardian_phone": "+79990001122", **party}
+    result = client.post("/bookings", headers=passenger["auth"], json=body)
+    assert result.status_code == 409
+    assert result.json()["detail"]["code"] == "booking_minor_accompaniment_required"
+    with Session(engine) as session:
+        assert session.exec(select(Booking).where(Booking.ride_id == ride["id"])).first() is None
+    assert client.get(f"/rides/{ride['id']}").json()["seats_left"] == 3
+
 def test_minor_without_guardian_is_refused(client, user_factory):
     """Отметил «младше 18», взрослого не указал → бронь не создаётся, текст объясняет почему."""
     drv = user_factory("MinorDrv", role=UserRole.driver)
     pax = user_factory("MinorPax")
     ride = _ride(client, drv)
-    r = _book(client, pax, ride["id"], minor_passenger=True)
+    r = _book(client, pax, ride["id"], seats=2, minor_passenger=True, minor_accompanied=True)
     assert r.status_code == 400, r.text
     assert "взрослого" in r.json()["detail"]["ru"]
     # места не тронуты — проверка стоит ДО списания
@@ -49,11 +66,11 @@ def test_minor_without_guardian_is_refused(client, user_factory):
 
 
 def test_minor_with_guardian_books_and_driver_sees_it(client, user_factory):
-    """Взрослый указан → бронь проходит; водитель видит пометку и телефон взрослого."""
+    """Взрослый едет вместе → бронь проходит и водитель видит контакт."""
     drv = user_factory("MinorDrv2", role=UserRole.driver)
     pax = user_factory("MinorPax2")
     ride = _ride(client, drv)
-    r = _book(client, pax, ride["id"], minor_passenger=True,
+    r = _book(client, pax, ride["id"], seats=2, minor_passenger=True, minor_accompanied=True,
               minor_guardian_name="Гульнара", minor_guardian_phone="+79990001122")
     assert r.status_code == 200, r.text
     b = r.json()
@@ -72,7 +89,7 @@ def test_guardian_phone_is_not_leaked_to_passenger_side(client, user_factory):
     drv = user_factory("MinorDrv3", role=UserRole.driver)
     pax = user_factory("MinorPax3")
     ride = _ride(client, drv)
-    b = _book(client, pax, ride["id"], minor_passenger=True,
+    b = _book(client, pax, ride["id"], seats=2, minor_passenger=True, minor_accompanied=True,
               minor_guardian_name="Гульнара", minor_guardian_phone="+79990001122").json()
     d = client.get(f"/bookings/{b['id']}/details", headers=pax["auth"]).json()
     assert d["minor_passenger"] is True
@@ -81,14 +98,11 @@ def test_guardian_phone_is_not_leaked_to_passenger_side(client, user_factory):
 
 
 def test_driver_can_refuse_minors_upfront(client, user_factory):
-    """Водитель отметил «не беру без сопровождения» → бронь за подростка не создаётся вовсе.
-
-    Лучше честно сказать заранее, чем отказывать на месте, когда подросток уже стоит у дороги.
-    """
+    """В поездку «Только 18+» нельзя забронировать места подростку и взрослому."""
     drv = user_factory("NoMinorDrv", role=UserRole.driver)
     pax = user_factory("NoMinorPax")
     ride = _ride(client, drv, no_minors=True)
-    r = _book(client, pax, ride["id"], minor_passenger=True,
+    r = _book(client, pax, ride["id"], seats=2, minor_passenger=True, minor_accompanied=True,
               minor_guardian_name="Гульнара", minor_guardian_phone="+79990001122")
     assert r.status_code == 409, r.text
     assert "18" in r.json()["detail"]["ru"]

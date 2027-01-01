@@ -36,7 +36,7 @@ import pytest
 from sqlmodel import Session, select
 
 from app.db import engine
-from app.models import Booking, BookingStatus, Ride, TaxiApplication, UserRole
+from app.models import Booking, BookingStatus, Ride, TaxiApplication, User, UserRole
 from app.routers import taxi as taxi_mod
 from app.timeutil import local_date, utcnow
 
@@ -246,7 +246,10 @@ def test_сразу_после_поездки_связь_есть(client, user_f
     bid = client.post("/bookings", headers=пассажир["auth"],
                       json={"ride_id": ride_id, "seats": 1}).json()["id"]
     client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
+    номер = f"+790{водитель['id']:08d}"
     with Session(engine) as s:
+        водитель_в_базе = s.get(User, водитель["id"])
+        водитель_в_базе.phone = номер
         b = s.get(Booking, bid)
         b.status = BookingStatus.done
         r = s.get(Ride, ride_id)
@@ -260,7 +263,7 @@ def test_сразу_после_поездки_связь_есть(client, user_f
     assert ответ["contact_unlocked"] is True, (
         "поездка кончилась три часа назад, а связаться уже нельзя — забытую вещь не вернуть"
     )
-    assert ответ["driver_phone"], "номер водителя пропал сразу после поездки"
+    assert ответ["driver_phone"] == номер, "номер водителя пропал сразу после поездки"
 
 
 def test_забытая_вещь_продлевает_связь(client, давняя_поездка):

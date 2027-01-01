@@ -104,14 +104,10 @@ export default function RideSheet({
     track("open_ride", { category: ride.category ?? "regular" });
   }, [ride.category]);
 
-  /**
-   * Едет пассажир младше 18.
-   *
-   * Взрослый обязателен и назван поимённо: без имени и телефона за ребёнка в дороге
-   * не отвечает никто, а водитель узнаёт о подростке, только когда тот сядет в машину.
-   * Правило держит сервер — мы просто спрашиваем заранее, чтобы бронь не отлетела.
-   */
   const [minor, setMinor] = useState(initialGuestOptions?.minor ?? false);
+  const [minorAccompanied, setMinorAccompanied] = useState(
+    initialGuestOptions?.minor === true && initialSelection?.minorAccompanied === true && !initialRouteChanged,
+  );
   const [forAnother, setForAnother] = useState(initialGuestOptions?.forAnother ?? false);
   const [travelerName, setTravelerName] = useState("");
   const [guardName, setGuardName] = useState("");
@@ -193,6 +189,13 @@ export default function RideSheet({
     (childRestraintStatus === "on" && (!childRestraintMode || !childRestraintVersionAvailable || childRestraintRequestInvalid)) ||
     (childRestraintStatus === "off" && childRestraintMode !== undefined);
   const blockedComposition = !compositionAvailable && baggageSeats > 0;
+  const minorNeedsComposition = !compositionAvailable && !useSurcharge && !!eff.direct_booking_policy_v52 && largeBaggage;
+  const passengerSeats = seats - baggageSeats;
+  const minorNeedsAdultSeat = childRestraintMode === "driver" &&
+    childRestraintRequest.seats + childRestraintRequest.boosters >= passengerSeats;
+  const minorSeatsReady = passengerSeats >= 2 && !minorNeedsComposition && !minorNeedsAdultSeat;
+  const minorAccompanimentBlocked = minor && (!minorSeatsReady || !minorAccompanied ||
+    (isAuthed && (!guardName.trim() || !guardPhone.trim())));
   const compositionWarning = bookingRefusalMessage(appText, BOOKING_TRAVELER_COUNT_UNAVAILABLE);
   const driverPayMethods = eff.driver_pay_methods;
   const payMethods: readonly PayMethod[] = [...(driverPayMethods?.length ? driverPayMethods : ["cash", "sbp"] as const), "negotiate"];
@@ -293,7 +296,7 @@ export default function RideSheet({
       const segment = initialSegment(withoutRideMatch(ride));
       setPickupStop(segment.pickup); setDropoffStop(segment.dropoff);
       bookingInFlight.current = false; setBusy(false);
-      setMinor(false); setGuardName(""); setGuardPhone(""); setFrontSeat(false); setError(null);
+      setMinor(false); setMinorAccompanied(false); setGuardName(""); setGuardPhone(""); setFrontSeat(false); setError(null);
       setForAnother(false); setTravelerName(""); setConflictBookingId(undefined);
       setLargeBaggage(false); setRouteDetour(false);
       setBaggageSeats(0); setCompositionDenied(false);
@@ -407,6 +410,9 @@ export default function RideSheet({
   }, [newBookingOpen, ownBooking, ownerGeneration, ride.id, hasBookingTiming, needsFreshTerms, unresolved]);
 
   function updateRideTerms(code?: string | null, signal?: AbortSignal) {
+    if (code === "booking_minor_accompaniment_required" || code === "booking_traveler_no_minors") {
+      setMinorAccompanied(false);
+    }
     if (code === BOOKING_TRAVELER_COUNT_UNAVAILABLE) {
       setCompositionDenied(true);
       return;
@@ -517,6 +523,8 @@ export default function RideSheet({
     if (!retry && !ownBooking && (!isRideCategoryOpen(ride.category, getFeatures()) ||
         payMethodsStatus !== "ready" || bookingModeStatus !== "ready" || freshTermsPending || crewTermsMissing)) return;
     if (!retry && !ownBooking && (blockedComposition || surchargeBlocked || currentSurchargeReview.current !== surchargeReview)) return;
+    if (!retry && !ownBooking && (!recoveredBooking || canRebook) &&
+        (minorConflict || minorAccompanimentBlocked)) return;
     if (!retry && travelerDetourConflict) return;
     if (!retry && !ownBooking && (!recoveredBooking || canRebook) && childRestraintBlocked) return;
     if (!retry && !ownBooking && boardingAssistance && eff.boarding_assistance_available !== true) {
@@ -528,12 +536,13 @@ export default function RideSheet({
       const guestBookingNonce = authStatus === "guest"
         ? rememberGuestBookingDraft(ride.id, {
           seats, pickupStop, dropoffStop, meeting: meetPickup, alighting: meetDropoff, frontSeat, minor, forAnother, payMethod,
+          ...(minor && minorAccompanied === true && { minorAccompanied: true }),
           largeBaggage, routeDetour, boardingAssistance,
           ...(childRestraintMode !== "mixed" && { childRestraintMode }), ...(baggageSeats > 0 && { baggageSeats }),
           ...(childRestraintMode === "driver" && { childRestraintRequest }),
         }, ownerGeneration)
         : undefined;
-      if (authStatus === "guest" && childRestraintMode !== undefined && !guestBookingNonce) {
+      if (authStatus === "guest" && (minor || childRestraintMode !== undefined) && !guestBookingNonce) {
         setError(commandMessage("storage"));
         return;
       }
@@ -597,6 +606,7 @@ export default function RideSheet({
         ...(!parcelCategory && payMethod !== "negotiate" ? { pay_method: payMethod } : {}),
         ...(!parcelCategory && !useSurcharge && payAmount !== "" ? { pay_amount: Number(payAmount) } : {}),
         minor_passenger: minor || undefined,
+        ...(minor && minorAccompanied === true && { minor_accompanied: true }),
         minor_guardian_name: minor ? guardName.trim() : undefined,
         minor_guardian_phone: minor ? guardPhone.trim() : undefined,
         ...(forAnother ? { traveler_name: travelerName.trim().replace(/\s+/gu, " ") } : {}),
@@ -1031,6 +1041,7 @@ export default function RideSheet({
               <input type="checkbox" className="checkbox" checked={forAnother} disabled={busy || useSurcharge}
                 onChange={e => {
                   setForAnother(e.target.checked);
+                  setMinorAccompanied(false);
                   if (e.target.checked) setBaggageSeats(0);
                   setTravelerName("");
                   setError(null);
@@ -1059,7 +1070,7 @@ export default function RideSheet({
               <label className="field">
                 <span className="field__label">{appText("Имя пассажира", "Юлсының исеме")}</span>
                 <input className="field__input" value={travelerName} maxLength={120} autoComplete="off" disabled={busy}
-                  onChange={e => setTravelerName(e.target.value)} />
+                  onChange={e => { setTravelerName(e.target.value); setMinorAccompanied(false); }} />
                 <span className="field__hint">
                   {appText("Водитель увидит имя пассажира. Связь, управление бронью и SOS остаются у тебя.",
                     "Йөрөтөүсе юлсының исемен күрер. Бәйләнеш, бронде идара итеү һәм SOS һиндә ҡала.")}
@@ -1071,20 +1082,14 @@ export default function RideSheet({
           </>
         )}
 
-        {/* Подросток за рулём чужой машины — отдельный разговор, а не галочка мелким шрифтом.
-            Водитель, который таких не берёт, сказал это заранее: тогда мы не предлагаем
-            отметку вовсе и объясняем почему — иначе бронь отлетит уже после нажатия. */}
         {!roadwayForm && !roadwayPending && !retryInput && (eff.no_minors ? (
           <>
-            <p className="sheet__note">
-              {appText(
-                "Водитель не берёт пассажиров младше 18 без взрослого рядом.",
-                "Йөрөтөүсе оло кешеһеҙ 18-ҙән кесе юлсыларҙы алмай."
-              )}
+            <p className="sheet__note" role="status">
+              {bookingRefusalMessage(appText, "booking_traveler_no_minors")}
             </p>
             {!ownBooking && !unresolved && minorConflict && (
               <button type="button" className="btn-ghost" onClick={() => {
-                setMinor(false); setGuardName(""); setGuardPhone(""); setError(null);
+                setMinor(false); setMinorAccompanied(false); setGuardName(""); setGuardPhone(""); setError(null);
               }}>
                 {appText("Поедет взрослый", "Оло кеше бара")}
               </button>
@@ -1097,25 +1102,40 @@ export default function RideSheet({
                 <div className="list-row__title">
                   {appText("Поедет пассажир младше 18", "18-ҙән кесе юлсы бара")}
                 </div>
-                <div className="list-row__sub">
-                  {appText(
-                    "Нужен взрослый на связи: водителю есть кому позвонить, если что-то пойдёт не так.",
-                    "Бәйләнештә оло кеше кәрәк: берәй хәл булһа, йөрөтөүсегә шылтыратырға кем булыр."
-                  )}
-                </div>
               </div>
               <input
                 type="checkbox"
                 className="checkbox"
                 checked={minor}
+                disabled={busy || unresolved || !!ownBooking}
                 onChange={(e) => {
                   setMinor(e.target.checked);
+                  setMinorAccompanied(false);
                   if (!e.target.checked) { setGuardName(""); setGuardPhone(""); }
                   setError(null);
                 }}
                 aria-label={appText("Пассажир младше 18", "Юлсы 18-ҙән кесе")}
               />
             </label>
+            {minor && <>
+              <label className="list-row list-row--check">
+                <span className="list-row__title">{appText("Взрослый едет вместе с подростком", "Оло кеше үҫмер менән бергә бара")}</span>
+                <input type="checkbox" className="checkbox" checked={minorAccompanied}
+                  disabled={busy || unresolved || !!ownBooking}
+                  onChange={e => { setMinorAccompanied(e.currentTarget.checked); setError(null); }} />
+              </label>
+              <p className="sheet__note" role={minorSeatsReady ? undefined : "status"}>
+                {appText("Нужно минимум два пассажирских места.", "Кәм тигәндә ике юлсы урыны кәрәк.")}
+              </p>
+              {minorNeedsComposition && <p className="sheet__note" role="status">
+                {appText("Для крупного багажа должен быть указан состав брони. Сними отметку о багаже или выбери другую поездку.",
+                  "Ҙур багаж менән брондә кемгә һәм нимәгә урын алынғаны күрһәтелергә тейеш. Багаж билдәһен ал йәки башҡа сәфәр һайла.")}
+              </p>}
+              {minorNeedsAdultSeat && <p className="sheet__note" role="status">
+                {appText("Оставь взрослому место без детского кресла или бустера.",
+                  "Оло кешегә балалар ултырғысы йәки бустерһыҙ урын ҡалдыр.")}
+              </p>}
+            </>}
             {minor && !isAuthed && (
               <p className="sheet__note">
                 {appText("Имя и телефон взрослого понадобятся после входа.",
@@ -1129,6 +1149,7 @@ export default function RideSheet({
                   <input
                     className="field__input"
                     value={guardName}
+                    disabled={busy || unresolved || !!ownBooking}
                     onChange={(e) => setGuardName(e.target.value.slice(0, 120))}
                     placeholder={appText("Мама, Гульнара", "Әсәһе, Гөлнара")}
                     autoComplete="name"
@@ -1140,6 +1161,7 @@ export default function RideSheet({
                     className="field__input"
                     inputMode="tel"
                     value={guardPhone}
+                    disabled={busy || unresolved || !!ownBooking}
                     onChange={(e) => setGuardPhone(e.target.value.slice(0, 32))}
                     placeholder="+7 …"
                     autoComplete="tel"
@@ -1230,6 +1252,7 @@ export default function RideSheet({
           className="btn-primary sheet__cta"
           onClick={() => book(unresolved && !ownBooking)}
           disabled={busy || (!unresolved && travelerDetourConflict) ||
+            (!unresolved && !ownBooking && (!recoveredBooking || canRebook) && (minorConflict || minorAccompanimentBlocked)) ||
             (!unresolved && !ownBooking && (!recoveredBooking || canRebook) && (blockedComposition || surchargeBlocked || childRestraintBlocked)) ||
             (roadwayForm && (!roadwayAccepted || roadwayIncompatible || roadwayCapability !== roadwayScope || seats > available)) ||
             (!isAuthed && (travelerConflict || seats > available)) || (isAuthed && !ownBooking && (restoringCommand ||

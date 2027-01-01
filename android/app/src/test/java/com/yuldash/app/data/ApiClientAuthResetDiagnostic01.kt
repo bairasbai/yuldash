@@ -3,8 +3,7 @@ package com.yuldash.app.data
 /** Temporary read-only DIAG: booleans/counts only; no waits, resets, prefs, or auth values. */
 internal fun printAuthResetDiagnostic01(stage: String, loginResultKnown: Boolean = false, loginFailed: Boolean = false) {
     val snapshotType = OfflineTripSnapshots::class.java
-    val resetPending = snapshotType.getDeclaredField("resetPending").apply { isAccessible = true }
-        .getBoolean(OfflineTripSnapshots)
+    val resetPending = offlineSnapshotDiskForTest().resetPending
     fun children(owner: Any, ownerType: Class<*>, name: String): List<kotlinx.coroutines.Job> {
         val scope = ownerType.getDeclaredField(name).apply { isAccessible = true }.get(owner) as kotlinx.coroutines.CoroutineScope
         return requireNotNull(scope.coroutineContext[kotlinx.coroutines.Job]).children.toList()

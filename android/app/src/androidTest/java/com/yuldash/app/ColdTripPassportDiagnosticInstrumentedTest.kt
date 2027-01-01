@@ -2,6 +2,8 @@ package com.yuldash.app
 
 import android.os.Bundle
 import android.os.Process
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.yuldash.app.data.*
@@ -43,6 +45,20 @@ class ColdTripPassportDiagnosticInstrumentedTest {
         val candidate = TripPassStore.readSecureCandidate(context, owner, bookingId)
         val restored = OfflineTripSnapshots.loadColdPassport(owner, bookingId)
         val snapshot = OfflineTripSnapshots.load(owner, bookingId)
+        val inspectCopies = arguments.getString("coldPassportInspectPhysical") == "true"
+        val physicalCopies = if (inspectCopies) {
+            require(phase == "read" && ApiClient.apiBase() == "http://127.0.0.1:8000") {
+                "Physical storage diagnostics are limited to the isolated local API"
+            }
+            val plain = context.getSharedPreferences("yuldash_trippass_v2", 0)
+            val secure = EncryptedSharedPreferences.create(
+                context, "yuldash_trippass_secure_v2",
+                MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+            plain.contains("pass_$bookingId") to secure.contains("pass_$bookingId")
+        } else null
         val barriers = listOf("scope" to 0, "booking" to bookingId, "cold-booking" to bookingId,
             "cold-scope" to 0, "cold-ride" to (record?.optInt("ride") ?: 0)).associate { (kind, id) ->
             kind to (disk.barrier(owner.barrier(kind, id)) != null)
@@ -64,6 +80,10 @@ class ColdTripPassportDiagnosticInstrumentedTest {
             putBoolean("ordinary_snapshot_restored", snapshot != null)
             putBoolean("live_allowed", OfflineTripSnapshots.allowsLive(bookingId))
             putBoolean("private_projection_present", OfflineTripSnapshots.privatePass(bookingId) != null)
+            physicalCopies?.let { (plain, secure) ->
+                putBoolean("plain_copy_present", plain)
+                putBoolean("encrypted_copy_present", secure)
+            }
             putString("closed_bookings", document?.getJSONArray("closed_bookings")?.toString())
             putString("closed_rides", document?.getJSONArray("closed_rides")?.toString())
             putString("barriers", JSONObject(barriers).toString())

@@ -403,8 +403,7 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
     @Test fun cancellationAfterAcceptedDetailsLeavesDurableDenial() = runBlocking {
         saveCold()
         val previous = requireNotNull(OfflineTripSnapshots.projection(11)).proof.request.ticket.sequence
-        val field = OfflineTripSnapshots::class.java.getDeclaredField("diskAccess").apply { isAccessible = true }
-        val mutex = field.get(OfflineTripSnapshots) as kotlinx.coroutines.sync.Mutex
+        val mutex = diskAccessMutex()
         mutex.lock()
         var accepted = previous
         val request = async { ApiClient.getBookingDetails(11) }
@@ -429,10 +428,7 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         assertNull(OfflineTripSnapshots.loadColdPassport(owner(), 11))
     }
 
-    private fun diskAccessMutex(): kotlinx.coroutines.sync.Mutex {
-        val field = OfflineTripSnapshots::class.java.getDeclaredField("diskAccess").apply { isAccessible = true }
-        return field.get(OfflineTripSnapshots) as kotlinx.coroutines.sync.Mutex
-    }
+    private fun diskAccessMutex() = offlineSnapshotDiskForTest().access
 
     private suspend fun expectRevocationBlocksNewRestore(
         originalOwner: SnapshotOwner, operation: kotlinx.coroutines.Deferred<*>, mutex: kotlinx.coroutines.sync.Mutex, reopen: Boolean,
@@ -501,8 +497,7 @@ internal class ColdTripPassportWiringTest : SnapshotWiringFixture() {
         val pass = requireNotNull(OfflineTripSnapshots.privatePass(11))
         val receipt = requireNotNull(TripPassStore.commitSecure(context, pass, projection.fingerprint,
             retryMigration = false, expectedGeneration = ApiClient.queueSessionGeneration()))
-        val repository = OfflineTripSnapshots::class.java.getDeclaredField("repository").apply { isAccessible = true }
-            .get(OfflineTripSnapshots) as OfflineTripSnapshotRepository
+        val repository = requireNotNull(offlineSnapshotDiskForTest().opened)
         val route = SnapshotRoute(details.fromCity, details.toCity, details.departAt,
             details.pickupStop, details.dropoffStop, details.rideHasStops)
         assertEquals(SnapshotPersistence.COMMITTED, repository.beginColdSave(permit, state, details.rideId, route,

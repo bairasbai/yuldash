@@ -45,10 +45,13 @@ def поездка_подростка(client, user_factory):
     водитель = user_factory("ВодительПодростка", role=UserRole.driver)
     подросток = user_factory("Айгуль15")
     ride_id = _ride(client, водитель, comment="в Уфу на олимпиаду")
-    bid = client.post("/bookings", headers=подросток["auth"], json={
-        "ride_id": ride_id, "seats": 1, "minor_passenger": True,
+    booking = client.post("/bookings", headers=подросток["auth"], json={
+        "ride_id": ride_id, "seats": 2, "minor_passenger": True,
+        "minor_accompanied": True,
         "minor_guardian_name": "Мама Гульнара", "minor_guardian_phone": "+79170000002",
-    }).json()["id"]
+    })
+    assert booking.status_code == 200, booking.text
+    bid = booking.json()["id"]
     client.post(f"/bookings/{bid}/confirm", headers=водитель["auth"])
     return водитель, подросток, bid, ride_id
 
@@ -87,10 +90,13 @@ def test_до_подтверждения_водитель_видит_взрос�
     водитель = user_factory("ВодительРешает", role=UserRole.driver)
     подросток = user_factory("Подросток2")
     ride_id = _ride(client, водитель, comment="в Уфу")
-    bid = client.post("/bookings", headers=подросток["auth"], json={
-        "ride_id": ride_id, "seats": 1, "minor_passenger": True,
+    booking = client.post("/bookings", headers=подросток["auth"], json={
+        "ride_id": ride_id, "seats": 2, "minor_passenger": True,
+        "minor_accompanied": True,
         "minor_guardian_name": "Мама Гульнара", "minor_guardian_phone": "+79170000002",
-    }).json()["id"]
+    })
+    assert booking.status_code == 200, booking.text
+    bid = booking.json()["id"]
 
     карточка = client.get(f"/bookings/{bid}/details", headers=водитель["auth"]).json()
 

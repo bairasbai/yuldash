@@ -457,6 +457,7 @@ B01, 20.09.2026: commitAuth возвращает отдельную SessionPersi
 | главный экран | `AppNavHome.kt` |
 | заказ такси, его чат, поездка водителя, чек, история, документы и фото машины, посылки, курьер | `AppNavOrders.kt` |
 | «Моя поездка» и её чат (`ActiveTrip`, `TripChat` — один экран с двумя видами, см. «Чат попутки — отдельный экран») | `YuldashApp.kt`, `when (scr)` → `BookingActiveTripScreen.kt` + `TripChatScreen.kt` |
+| квитанция и переписка завершённой Попутки (`TripReceipt`, `CompletedTripChat`) | `YuldashApp.kt` → `CompletedTripChatScreen.kt` и `TripReceiptScreen.kt`. История и отправка привязаны к текущему входу и брони. |
 | всё остальное | `YuldashApp.kt`, `when (scr)` |
 
 Добавляешь новый экран — заведи его в `enum Screen`, добавь ветку в нужный файл И убедись,

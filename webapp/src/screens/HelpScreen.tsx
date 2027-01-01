@@ -107,12 +107,11 @@ export default function HelpScreen() {
       />
 
       <label className="field help-search">
+        <span className="field__label">{appText("Поиск по вопросам", "Һорауҙар буйынса эҙләү")}</span>
         <input
           className="field__input"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder={appText("Поиск по вопросам…", "Һорауҙар буйынса эҙләү…")}
-          aria-label={appText("Поиск по вопросам", "Һорауҙар буйынса эҙләү")}
         />
       </label>
 

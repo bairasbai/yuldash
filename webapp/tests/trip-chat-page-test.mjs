@@ -285,6 +285,7 @@ for (const lang of ["ru", "ba"]) {
   };
   const Header = await bundleComponent("src/screens/TripChatScreen.tsx", { mocks: {
     ...common,
+    "/utils/tripPassStore": `export const subscribeTripPassChanges=()=>()=>{};`,
     "/api/bookings": `export const fetchBookingDetails=(id,signal)=>globalThis.__tripChatScope.details(id,signal);`,
   } });
   context.details = async id => booking(id);

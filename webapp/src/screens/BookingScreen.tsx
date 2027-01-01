@@ -15,7 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { getAccountSession, getSessionGeneration } from "../api/client";
+import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { BaggageFareAgreement } from "../components/BaggageFareAgreement";
 import {
   fetchBookingDetails,
@@ -37,6 +37,7 @@ import { BookingSegmentNote } from "../components/PickupStopChoice";
 import { RoadwayBookingSummary } from "../components/RoadwayPinChoice";
 import BookingDriverRows from "../components/BookingDriverRows";
 import { useVisibleInterval } from "../utils/useVisibleInterval";
+import { subscribeTripPassChanges } from "../utils/tripPassStore";
 import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { BookingTraveler } from "../components/BookingTraveler";
 import { BookingCompositionSummary } from "../components/BookingComposition";
@@ -60,60 +61,90 @@ export default function BookingScreen() {
   const { id } = useParams();
   const bookingId = Number(id);
   const generation = getSessionGeneration();
+  const ownerId = getAccountSession()?.userId;
   const refreshOwnBookings = useRefreshOwnBookings();
 
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [d, setD] = useState<BookingDetails | null>(null);
-  const [loadedGeneration, setLoadedGeneration] = useState(generation);
+  const [loadedAccount, setLoadedAccount] = useState({ generation, ownerId });
   const [detourScope, setDetourScope] = useState<{ bookingId: number; driverId: number; options?: DetourReference[] } | null>(null);
   const deadline = d?.status === "done" ? d.completedContactDeadline : undefined;
-  useCompletedContactExpiry([deadline]);
+  const cancelledInTransit = d?.status === "cancelled" && d.cancelled_in_transit === true;
+  const cancelledCarDeadline = cancelledInTransit ? d.cancelledCarDeadline : undefined;
+  useCompletedContactExpiry([deadline, cancelledCarDeadline]);
   const completedAccess = d?.status !== "done" || completedContactsVisible(deadline);
+  const passengerCarAccess = !cancelledInTransit || completedContactsVisible(cancelledCarDeadline);
   const contactUnlocked = d?.contact_unlocked && completedAccess;
-  const driverCarColor = completedAccess ? d?.driver_car_color : undefined;
-  const driverPlate = completedAccess ? d?.driver_plate : undefined;
+  const driverCar = passengerCarAccess ? d?.driver_car : undefined;
+  const driverCarColor = completedAccess && passengerCarAccess ? d?.driver_car_color : undefined;
+  const driverPlate = completedAccess && passengerCarAccess ? d?.driver_plate : undefined;
   const requestVersion = useRef(0);
   const activeRequest = useRef<AbortController | null>(null);
+  const activeLoad = useRef<AbortController | null>(null);
   const latest = useRef({ bookingId, status, d, cancelling: false });
+
+  const currentScope = useCallback(() => Object.is(latest.current.bookingId, bookingId) &&
+    generation === getSessionGeneration() && ownerId === getAccountSession()?.userId,
+  [bookingId, generation, ownerId]);
 
   const abortRequest = useCallback(() => {
     requestVersion.current++;
     activeRequest.current?.abort();
     activeRequest.current = null;
+    activeLoad.current?.abort();
+    activeLoad.current = null;
   }, []);
 
+  const refuseBookingAccess = useCallback(() => {
+    abortRequest();
+    setD(null);
+    setDetourScope(null);
+    setStatus("error");
+  }, [abortRequest]);
+
+  useEffect(() => subscribeTripPassChanges(refusal => {
+    if (!currentScope() || refusal?.bookingId !== bookingId || refusal.generation !== generation ||
+        refusal.userId !== ownerId || refusal.accessRevision === latest.current.d?.accessRevision) return;
+    refuseBookingAccess();
+  }), [bookingId, currentScope, generation, ownerId, refuseBookingAccess]);
+
   const load = useCallback(
-    (signal?: AbortSignal, keepVisible = false) => {
+    (keepVisible = false) => {
+      if (!currentScope()) return;
       if (!bookingId) {
         setStatus("error");
         return;
       }
       abortRequest();
       const version = requestVersion.current;
+      const controller = new AbortController();
+      activeLoad.current = controller;
       if (!keepVisible) {
         setStatus("loading");
         setD(null);
       }
-      fetchBookingDetails(bookingId, signal)
+      fetchBookingDetails(bookingId, controller.signal)
         .then((res) => {
-          if (signal?.aborted || version !== requestVersion.current || generation !== getSessionGeneration()) return;
-          setLoadedGeneration(generation);
+          if (controller.signal.aborted || version !== requestVersion.current || !currentScope()) return;
+          setLoadedAccount({ generation, ownerId });
           setD(res);
           setStatus("ready");
         })
-        .catch((e) => {
-          if (signal?.aborted || version !== requestVersion.current || e?.name === "AbortError") return;
-          if (!keepVisible) setStatus("error");
+        .catch((error) => {
+          if (controller.signal.aborted || version !== requestVersion.current || !currentScope() || error?.name === "AbortError") return;
+          if (error instanceof ApiError && error.status === 403) refuseBookingAccess();
+          else if (!keepVisible) setStatus("error");
+        }).finally(() => {
+          if (activeLoad.current === controller) activeLoad.current = null;
         });
     },
-    [bookingId, abortRequest, generation]
+    [bookingId, abortRequest, currentScope, generation, ownerId, refuseBookingAccess]
   );
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => { ac.abort(); abortRequest(); };
-  }, [load]);
+    load();
+    return abortRequest;
+  }, [abortRequest, load]);
 
   const passengerCancellation = usePassengerCancellation({
     bookingId, enabled: d?.role === "passenger",
@@ -125,7 +156,7 @@ export default function BookingScreen() {
           ? { ...current, status: "cancelled", traveler_name: null } : current);
       }
       refreshOwnBookings();
-      load(undefined, true);
+      load(true);
     },
   });
   const cancelling = passengerCancellation?.sending === true;
@@ -134,39 +165,46 @@ export default function BookingScreen() {
     shouldRefreshDetails(d);
   const refreshVisibleDetails = useCallback(() => {
     const current = latest.current;
-    if (document.visibilityState !== "visible" || current.bookingId !== bookingId || current.status !== "ready"
+    if (document.visibilityState !== "visible" || !currentScope() || current.status !== "ready"
       || !current.d || !shouldRefreshDetails(current.d) ||
-      current.cancelling || activeRequest.current) return;
+      current.cancelling || activeLoad.current || activeRequest.current) return;
     const controller = new AbortController();
     activeRequest.current = controller;
     const version = ++requestVersion.current;
     fetchBookingDetails(bookingId, controller.signal).then(res => {
-      if (controller.signal.aborted || version !== requestVersion.current || generation !== getSessionGeneration()) return;
-      setLoadedGeneration(generation);
+      if (controller.signal.aborted || version !== requestVersion.current || !currentScope()) return;
       setD(res);
       if (res.status !== current.d?.status) refreshOwnBookings();
-    }).catch(() => { /* A quiet retry must not hide already loaded details. */ }).finally(() => {
+    }).catch(error => {
+      if (!controller.signal.aborted && version === requestVersion.current && currentScope() &&
+          error instanceof ApiError && error.status === 403) refuseBookingAccess();
+    }).finally(() => {
       if (activeRequest.current === controller) activeRequest.current = null;
     });
-  }, [bookingId, generation, refreshOwnBookings]);
+  }, [bookingId, currentScope, refreshOwnBookings, refuseBookingAccess]);
   useVisibleInterval(10000, refreshVisibleDetails, refreshDetails);
   useEffect(() => {
     if (!refreshDetails) return;
     const onVisibility = () => { if (document.visibilityState !== "visible") abortRequest(); };
     document.addEventListener("visibilitychange", onVisibility);
-    return () => { document.removeEventListener("visibilitychange", onVisibility); abortRequest(); };
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (activeRequest.current) abortRequest();
+    };
   }, [bookingId, refreshDetails, abortRequest]);
 
   // Водитель по ссылке на бронь — не на пассажирскую «Бронь» с «Отменить бронь». Пассажир, которого
   // высадили в пути (`cancelled_in_transit`, 23.10.2026), — на экран поездки: там SOS, «Застряли» и машина.
-  const currentDetails = d?.booking_id === bookingId && loadedGeneration === generation;
+  const currentDetails = d?.booking_id === bookingId && loadedAccount.generation === generation &&
+    loadedAccount.ownerId === ownerId;
   const driverPath = status === "ready" && d && currentDetails ? bookingLinkPath(d.role, d.status, bookingId, d.cancelled_in_transit === true) : null;
   const inspectCancelledDetour = status === "ready" && currentDetails && d?.role === "passenger" &&
     d.status === "cancelled" && !d.cancelled_in_transit;
   const refreshCancelledDetour = useCallback(async (signal: AbortSignal) => {
+    const version = requestVersion.current;
     try {
       const trip = await fetchTripState(bookingId, signal);
-      if (signal.aborted || generation !== getSessionGeneration()) return false;
+      if (signal.aborted || version !== requestVersion.current || !currentScope()) return false;
       const driverId = trip.role === "passenger" && trip.status === "cancelled" && !trip.cancelled_in_transit
         ? trip.peer_id : undefined;
       const options = trip.detour_report_options;
@@ -175,10 +213,12 @@ export default function BookingScreen() {
         ? { bookingId, driverId, options }
         : null);
       return true;
-    } catch {
+    } catch (error) {
+      if (!signal.aborted && version === requestVersion.current && currentScope() &&
+          error instanceof ApiError && error.status === 403) refuseBookingAccess();
       return false;
     }
-  }, [bookingId, generation]);
+  }, [bookingId, currentScope, refuseBookingAccess]);
 
   useEffect(() => {
     if (!inspectCancelledDetour) return;
@@ -255,11 +295,11 @@ export default function BookingScreen() {
             onChanged={() => { load(); refreshOwnBookings(); }} />}
           <div className="info-list">
             <BookingDriverRows driverName={d.driver_name} driverVerified={d.driver_verified} codriver={d.codriver} />
-            {(d.driver_car || driverCarColor) && (
+            {(driverCar || driverCarColor) && (
               <div className="info-row">
                 <span className="info-row__k">{appText("Машина", "Машина")}</span>
                 <span className="info-row__v">
-                  {[driverCarColor, d.driver_car].filter(Boolean).join(" ")}
+                  {[driverCarColor, driverCar].filter(Boolean).join(" ")}
                 </span>
               </div>
             )}

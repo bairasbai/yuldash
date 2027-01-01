@@ -79,7 +79,7 @@ for (const lang of ["ru", "ba"]) {
       export const createRequest=async(body)=>{globalThis.__restraintOffer.sent.push(body);return{id:22}};`,
   };
   const Create = await bundleComponent("src/screens/CreateRequestScreen.tsx", {
-    real: ["/utils/childRestraint", "/utils/format"], mocks: formMocks,
+    real: ["/utils/childRestraint", "/utils/format", "/utils/requestWheelchair"], mocks: formMocks,
   });
   await t.test(`${lang}: creation requires typed quantities and enforces passenger count`, async () => {
     h.flag = "on"; h.sent = [];

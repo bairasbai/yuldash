@@ -5,6 +5,7 @@ import json
 from datetime import timedelta
 
 from . import stop_search
+from .features import DELIVERY_RIDE_CATEGORIES
 from .geo import snapshot_cached
 from .models import RideStatus
 from .ride_seats import free_on, max_free, span
@@ -18,6 +19,13 @@ REQUEST_FIELDS = ("from_city", "to_city", "seats", "desired_at", "category", "on
                   "child_seat", "pets", "wheelchair", "baggage", "non_smoking", "air_conditioner")
 RIDE_FIELDS = ("driver_id", "from_city", "to_city", "waypoints", "depart_at", "category", "only_trusted",
                "women_only", "child_seat", "pets_allowed", "baggage", "smoking", "air_conditioner")
+
+
+def wheelchair_vehicle_unconfirmed(request) -> bool:
+    # У рейса Попутки пока нет проверенной возможности перевозки.
+    return request.category not in DELIVERY_RIDE_CATEGORIES and (
+        getattr(request, "wheelchair", False) or getattr(request, "wheelchair_type", None) is not None
+    )
 
 
 def segment(ride, req, entry=None, memo=None):
@@ -42,7 +50,7 @@ def segment(ride, req, entry=None, memo=None):
     if getattr(req, "non_smoking", False) and getattr(ride, "smoking", False):
         return None
     # У Ride пока нет подтверждённого признака доступности для коляски. Не обещаем её автоматически.
-    if getattr(req, "wheelchair", False):
+    if getattr(req, "wheelchair", False) or wheelchair_vehicle_unconfirmed(req):
         return None
     entry = entry if entry is not None else snapshot_cached()
     # route_fit читает у рейса только откуда/куда/остановки — по ним и ключ (Fit неизменяем).
