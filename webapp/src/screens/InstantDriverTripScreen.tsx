@@ -2099,7 +2099,7 @@ function DriverTrip({
             } }}
           >
             <label className="sheet__comment">
-              <input type="checkbox" checked={shareStop} onChange={event => setShareStop(event.target.checked)} />
+              <input type="checkbox" className="checkbox" checked={shareStop} onChange={event => setShareStop(event.target.checked)} />
               {appText(
                 "Передать заказчику точку остановки, если она определится",
                 "Туҡтаған урын билдәләнһә, уны заказсыға ебәрергә",

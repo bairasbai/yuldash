@@ -59,6 +59,9 @@ class TaxiPassengerJourneyTest {
     @Volatile private var nearbyPickupFixture = false
     @Volatile private var selectedReservationFixture = false
     @Volatile private var liveRideFixture = false
+    @Volatile private var breakdownFixture = false
+    @Volatile private var rebookAreaAvailable = true
+    private val rebookAvailabilityChecks = CopyOnWriteArrayList<String>()
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -73,7 +76,12 @@ class TaxiPassengerJourneyTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.requestUrl!!.encodedPath
                     return when {
-                        path == "/instant/availability" -> json("""{"enabled":true}""")
+                        path == "/instant/availability" -> {
+                            if (request.requestUrl?.queryParameter("lat") == "54.744") {
+                                rebookAvailabilityChecks.add(request.requestUrl!!.encodedQuery.orEmpty())
+                                json("""{"enabled":$rebookAreaAvailable,"reason":"city_off","message":{"ru":"Зона пока закрыта"}}""")
+                            } else json("""{"enabled":true}""")
+                        }
                         path == "/instant/orders/mine" -> if (liveRideFixture) {
                             json("""{"items":[${otherActiveOrder()}]}""")
                         } else json("""{"items":[]}""")
@@ -508,6 +516,36 @@ class TaxiPassengerJourneyTest {
         assertTrue(creates.isEmpty())
     }
 
+    @Test fun liveBreakdownRechecksZoneAndKeepsManualOrderAvailableAfterAnEmptyNearbyRead() {
+        breakdownFixture = true
+        chooseAddress()
+        compose.onNodeWithText("Заказать").performClick()
+        waitForText("Ищем машину")
+        advanceDriver("accepted", "Тестовый водитель едет")
+        advanceDriver("onboard", "В пути")
+        advanceDriver("done", "Поездка завершена досрочно. Машина сломалась.")
+        rebookAreaAvailable = false
+        compose.onNodeWithText("Новый заказ").performScrollTo().performClick()
+        waitForText("Зона пока закрыта")
+        waitForText("Новый заказ не создан.")
+        compose.onNodeWithText("Поддержка").assertExists()
+        compose.onNodeWithText("Заказать").assertIsNotEnabled()
+        assertTrue(estimates.none { JSONObject(it).optDouble("from_lat") == 54.744 })
+        assertEquals(1, creates.size)
+
+        rebookAreaAvailable = true
+        compose.onNodeWithText("Повторить").performClick()
+        waitForText("Свободных машин рядом не видно.")
+        waitForText("Место остановки")
+        waitForText("Уфа, Ленина 10")
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodes(hasText("Заказать") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(listOf("lat=54.744&lng=55.979", "lat=54.744&lng=55.979"), rebookAvailabilityChecks.toList())
+        assertEquals(1, creates.size)
+    }
+
     private fun mountSelectedReservation() {
         compose.setContent {
             if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
@@ -566,7 +604,9 @@ class TaxiPassengerJourneyTest {
         }
         val rating = if (status == "done" && savedRating > 0)
             """"my_stars":$savedRating,"can_rate":false""" else """"can_rate":true"""
-        return """{${consent}"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА",$rating}"""
+        val breakdown = if (breakdownFixture && status == "done")
+            """"early_finish_reason":"breakdown","breakdown_stop":{"lat":54.744,"lng":55.979},""" else ""
+        return """{${consent}$breakdown"id":71,"status":"$status","role":"passenger","from_lat":54.735,"from_lng":55.958,"to_lat":54.751,"to_lng":56.001,"from_text":"Моя позиция","to_text":"Уфа, Ленина 10","category":"standard","payment_method":"cash","price_estimate":250,"price_final":250,"driver_name":"Тестовый водитель","driver_car":"Тестовая машина","driver_plate":"А001АА",$rating}"""
     }
     private fun otherActiveOrder() = JSONObject(order()).put("id", 72).put("status", "accepted").toString()
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code)

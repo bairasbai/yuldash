@@ -15,47 +15,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.TaxiArrivalFix
 import com.yuldash.app.data.TaxiBreakdownReason
-import com.yuldash.app.data.TaxiStop
-import com.yuldash.app.data.draftPoint
-import com.yuldash.app.data.draftStop
-import org.json.JSONObject
-
-internal data class TaxiBreakdownRebook(
-    val pickup: TaxiStop?,
-    val destination: TaxiStop?,
-    val forOther: Boolean,
-)
-
-internal val TaxiBreakdownRebookSaver = Saver<TaxiBreakdownRebook?, String>(
-    save = { draft ->
-        draft?.let {
-            JSONObject().put("pickup", it.pickup?.draftPoint())
-                .put("destination", it.destination?.draftPoint()).put("for_other", it.forOther).toString()
-        }
-    },
-    restore = { raw -> runCatching {
-        val draft = JSONObject(raw)
-        TaxiBreakdownRebook(
-            pickup = draft.optJSONArray("pickup")?.draftStop(),
-            destination = draft.optJSONArray("destination")?.draftStop(),
-            forOther = draft.getBoolean("for_other"),
-        )
-    }.getOrNull() },
-)
-
-internal fun InstantOrderDto.toTaxiBreakdownRebook() = TaxiBreakdownRebook(
-    pickup = breakdownStop,
-    destination = taxiOrderMapPoint(toLat, toLng)?.let { TaxiStop(toLat, toLng, toText) },
-    forOther = forOther,
-)
+import com.yuldash.app.data.InstantOrderDto
 
 @Composable
 internal fun TaxiBreakdownReasonNote(reason: String) {

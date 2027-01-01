@@ -41,6 +41,8 @@ class TaxiReceiptNavigationTest {
     private var firstReceiptBody: String? = null
     private var firstFailure = 0
     private var orderReply = """{"id":71,"role":"driver","status":"done","for_other":false,"can_rate":true}"""
+    private var breakdownHistory = false
+    private val availabilityQueries = CopyOnWriteArrayList<String>()
 
     @Before fun setup() {
         ApiClient.resetForTest()
@@ -57,6 +59,15 @@ class TaxiReceiptNavigationTest {
                             else json(firstReceiptBody?.takeIf { receiptTokens.size == 1 } ?: receipt())
                         }
                         "/instant/orders/71/tip" -> json("""{"already_thanked":false}""")
+                        "/instant/orders/mine" -> if (breakdownHistory) {
+                            val orders = if (request.requestUrl?.queryParameter("limit") == "50") orderReply else ""
+                            json("""{"items":[$orders]}""")
+                        } else json("{}", 404)
+                        "/instant/orders/71" -> if (breakdownHistory) json(orderReply) else json("{}", 404)
+                        "/instant/availability" -> {
+                            availabilityQueries.add(request.requestUrl?.encodedQuery.orEmpty())
+                            json("""{"enabled":false,"reason":"city_off"}""")
+                        }
                         "/instant/orders/71/cash-received" -> {
                             cashTokens.add(request.getHeader("Authorization").orEmpty())
                             paid = true
@@ -91,6 +102,31 @@ class TaxiReceiptNavigationTest {
         verifyReceipt()
         compose.onNodeWithText("Оценить водителя").performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithText("Наличные получил").assertCountEquals(0)
+    }
+
+    @Test fun historicalBreakdownReceiptReadsScopedOrderAndLeavesPickupForManualChoice() {
+        breakdownHistory = true
+        orderReply = """{"id":71,"role":"passenger","status":"done","early_finish_reason":"breakdown","for_other":true,
+            "from_text":"Историческая подача","to_text":"Адрес из прочитанного заказа",
+            "from_lat":54.73,"from_lng":55.95,"to_lat":54.75,"to_lng":56.01}"""
+        firstReceiptBody = JSONObject(receipt()).put("early_finish_reason", "breakdown").toString()
+        ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalViewModelStoreOwner provides owner,
+                LocalAppLanguage provides AppLanguage.Ru, LocalPoolingNativeMapEnabled provides false) { YuldashApp() }
+        }
+        compose.runOnIdle { vm.screen.value = Screen.MyTaxiTrips }
+        waitForText("Нажми, чтобы открыть чек")
+        compose.onNode(hasText("Нажми, чтобы открыть чек") and hasClickAction()).performClick()
+        waitForText("Новый заказ")
+        compose.onNodeWithText("Новый заказ").performScrollTo().performClick()
+        waitForText("Выбери точку подачи")
+        waitForText("Адрес из прочитанного заказа")
+        waitOrExplain("доступность проверена без подстановки GPS") { availabilityQueries.isNotEmpty() }
+        assertTrue(availabilityQueries.all { it.isEmpty() })
+        assertEquals(1, requests.count { it == "GET /instant/orders/71" })
+        assertTrue(requests.none { it == "POST /instant/orders/attempt/v2" || it.startsWith("GET /instant/nearby-drivers") })
+        compose.onNodeWithText("Заказать").assertIsNotEnabled()
     }
 
     @Test fun passengerReceiptRespectsExplicitRatingDenial() {

@@ -123,12 +123,14 @@ export function taxiGateView({
   navigate,
   message,
   city,
+  afterBreakdown = false,
 }: {
   appText: (ru: string, ba: string) => string;
   ru: boolean;
   navigate: NavigateFunction;
   message: { ru: string; ba: string } | null;
   city: string;
+  afterBreakdown?: boolean;
 }) {
   return (
     <>
@@ -152,6 +154,8 @@ export function taxiGateView({
             "Ҡалаларҙы сиратлап тоташтырабыҙ — машиналар яҡында булһын өсөн. Ә юлдаш инде бөтә республикала эшләй."
           )}
         </p>
+        {afterBreakdown && <BreakdownOrderHelp />}
+
         {/* Дверь вместо тупика: город включают, когда в нём набирается достаточно людей.
             Оставленный номер — это и есть тот набор, а для человека — обещание позвать. */}
         <WaitlistForm city={city} />
@@ -161,6 +165,23 @@ export function taxiGateView({
         </button>
       </div>
     </>
+  );
+}
+
+function BreakdownOrderHelp({ message, onRetry }: { message?: string; onRetry?: () => void }) {
+  const { appText } = useLang();
+  const navigate = useNavigate();
+  return (
+    <div className="notice">
+      {message && <p>{message}</p>}
+      <p>{appText("Новый заказ не создан.", "Яңы заказ булдырылманы.")}</p>
+      {onRetry && (
+        <button type="button" className="btn-soft" onClick={onRetry}>{appText("Повторить", "Ҡабатлау")}</button>
+      )}
+      <button type="button" className="btn-soft" onClick={() => navigate("/help")}>
+        {appText("Помощь", "Ярҙәм")}
+      </button>
+    </div>
   );
 }
 
@@ -293,7 +314,8 @@ export default function InstantOrderScreen() {
             if (getAccountSession()?.userId !== owner.userId || completed?.id !== breakdownOrderId ||
                 !isPassengerOrderSnapshot(completed, owner.userId) || completed.status !== "done" ||
                 completed.early_finish_reason !== "breakdown") throw new Error("Unexpected breakdown order");
-            checkAvailability(seedBreakdownRoute(completed));
+            setOrder(null);
+            checkAvailability(seedBreakdownRoute(completed), true);
             return;
           }
           if (scheduledOrderId !== null) {
@@ -332,11 +354,12 @@ export default function InstantOrderScreen() {
         // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
         .catch(() => { if (current()) setView("error"); });
     };
-    const checkAvailability = (pt: GeoPoint | null) => {
+    const checkAvailability = (pt: GeoPoint | null, afterBreakdown = false) => {
       taxiRequest(signal => fetchTaxiAvailability(pt?.lat, pt?.lng, signal), controller.signal)
         .then((av) => {
           if (!current()) return;
-          if (av.enabled) setView("compose");
+          // Без точки city_off означает, что сервер ещё не знает район подачи.
+          if (av.enabled || (afterBreakdown && !pt && av.reason === "city_off")) setView("compose");
           else {
             setGateMsg(av.message);
             setGateCity(av.city ?? "");
@@ -474,7 +497,7 @@ export default function InstantOrderScreen() {
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
   if (view === "compose" && !features.taxi) {
     if (!features.ready) return <LoadingList count={2} />;
-    return taxiGateView({ appText, ru, navigate, message: null, city: gateCity });
+    return taxiGateView({ appText, ru, navigate, message: null, city: gateCity, afterBreakdown: breakdownOrderId !== null });
   }
 
   // ---------------- Рендер по фазам ----------------
@@ -496,13 +519,14 @@ export default function InstantOrderScreen() {
           <button type="button" className="btn-primary" onClick={boot}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
+          {breakdownOrderId !== null && <BreakdownOrderHelp />}
         </div>
       </>
     );
   }
 
   if (view === "gate") {
-    return taxiGateView({ appText, ru, navigate, message: gateMsg, city: gateCity });
+    return taxiGateView({ appText, ru, navigate, message: gateMsg, city: gateCity, afterBreakdown: breakdownOrderId !== null });
   }
 
   if (view === "tracking" && order) {
@@ -512,11 +536,7 @@ export default function InstantOrderScreen() {
         return;
       }
       if (getSessionGeneration() !== ownerGeneration) return;
-      bootController.current?.abort();
-      seedBreakdownRoute(order);
-      setActiveTaxiOrder(null);
-      setOrder(null);
-      setView("compose");
+      navigate("/taxi", { state: { generation: ownerGeneration, breakdownOrderId: order.id } });
     };
     return (
       <TrackingView
@@ -542,6 +562,7 @@ export default function InstantOrderScreen() {
       from={from}
       to={to}
       draft={draft}
+      afterBreakdown={breakdownOrderId !== null}
       breakdownForOther={breakdownForOther}
       setFrom={(point, manual = true) => {
         if (!manual && manualPickup.current) return;
@@ -569,6 +590,7 @@ export default function InstantOrderScreen() {
 // ================================================================
 export function ComposeView({
   draft,
+  afterBreakdown = false,
   breakdownForOther = false,
   from,
   to,
@@ -583,6 +605,7 @@ export function ComposeView({
   from: Point | null;
   to: Point | null;
   draft?: ReturnType<typeof loadTaxiRoute>;
+  afterBreakdown?: boolean;
   breakdownForOther?: boolean;
   setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
@@ -663,14 +686,43 @@ export function ComposeView({
    */
   const [payMethod, setPayMethod] = useState<PaymentMethod>(() => rememberedPayMethod());
   const [error, setError] = useState<string | null>(null);
-  const nearby = useTaxiNearbyMap(from?.lat, from?.lng);
+  const [pickupCheck, setPickupCheck] = useState<{
+    pickup: Point;
+    attempt: number;
+    enabled?: boolean;
+    message?: { ru: string; ba: string };
+  } | null>(() => afterBreakdown && from ? { pickup: from, attempt: 0, enabled: true } : null);
+  const [pickupCheckAttempt, retryPickupCheck] = useState(0);
+  const currentPickupCheck = pickupCheck?.pickup === from && pickupCheck.attempt === pickupCheckAttempt
+    ? pickupCheck : null;
+  // У входа из результата уже проверена исходная точка. Новый выбор требует своего ответа.
+  useEffect(() => {
+    if (!afterBreakdown || !from || currentPickupCheck) return;
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted &&
+      (ownerGeneration === undefined || getSessionGeneration() === ownerGeneration);
+    void taxiRequest(signal => fetchTaxiAvailability(from.lat, from.lng, signal), controller.signal)
+      .then(result => {
+        if (typeof result?.enabled !== "boolean") throw new Error("Invalid taxi availability");
+        if (current()) setPickupCheck({ pickup: from, attempt: pickupCheckAttempt,
+          enabled: result.enabled, message: result.message });
+      })
+      .catch(() => {
+        if (current()) setPickupCheck({ pickup: from, attempt: pickupCheckAttempt });
+      });
+    return () => controller.abort();
+  }, [afterBreakdown, from, currentPickupCheck, ownerGeneration, pickupCheckAttempt]);
+
+  const pickupAvailable = !afterBreakdown || currentPickupCheck?.enabled === true;
+  // Пустой ответ для текущей точки отличается от ошибки и ожидания ответа.
+  const nearby = useTaxiNearbyMap(pickupAvailable ? from?.lat : undefined, pickupAvailable ? from?.lng : undefined, null);
 
   // Один снимок для оценки и отправки. Меняется сразу при редактировании формы,
   // поэтому старый ответ не виден даже до запуска эффекта (включая A → B → A).
   const scheduledMs = when === "later" && schedAt ? Date.parse(schedAt) : NaN;
   const scheduledAt = Number.isFinite(scheduledMs) && scheduledMs > Date.now() ? new Date(scheduledMs).toISOString() : undefined;
   const quoteInput = useMemo<EstimateInput | null>(() => {
-    if (!from || !to || (when === "later" && !scheduledAt)) return null;
+    if (!from || !to || !pickupAvailable || (when === "later" && !scheduledAt)) return null;
     return {
       from_lat: from.lat,
       from_lng: from.lng,
@@ -684,7 +736,7 @@ export function ComposeView({
       ...(roundTrip ? { round_trip: true, return_wait_min: returnWaitMin } : {}),
       ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
     };
-  }, [from, to, category, options, stops, roundTrip, returnWaitMin, when, scheduledAt]);
+  }, [from, to, category, options, stops, roundTrip, returnWaitMin, when, scheduledAt, pickupAvailable]);
   const [pickupObservation, setPickupObservation] = useState<{
     input: typeof quoteInput;
     started: ReturnType<typeof startPickupObservation>;
@@ -850,7 +902,7 @@ export function ComposeView({
             route={!!(from && to)}
             markers={
               !to
-                ? nearby.map((d, i) => ({ id: `d${i}`, lat: d.lat, lng: d.lng, kind: "me" as const }))
+                ? (nearby ?? []).map((d, i) => ({ id: `d${i}`, lat: d.lat, lng: d.lng, kind: "me" as const }))
                 : undefined
             }
             height="100%"
@@ -870,7 +922,7 @@ export function ComposeView({
           onEdit={markPickupInteraction}
           onPick={(p) => { markPickupInteraction(); setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
-            from || (breakdownForOther && forOther)
+            from || afterBreakdown
               ? undefined
               : () => {
                   markPickupInteraction();
@@ -911,6 +963,23 @@ export function ComposeView({
         }
         body={
           <>
+      {afterBreakdown && from && !currentPickupCheck && (
+        <p className="notice" role="status">
+          {appText("Проверяем доступность такси…", "Такси бармы икәнен тикшерәбеҙ…")}
+        </p>
+      )}
+      {afterBreakdown && currentPickupCheck && !currentPickupCheck.enabled && (
+        <BreakdownOrderHelp
+          message={currentPickupCheck.enabled === false
+            ? (ru ? currentPickupCheck.message?.ru : currentPickupCheck.message?.ba) ||
+                appText("Такси сейчас недоступно.", "Такси әлегә эшләмәй.")
+            : appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}
+          onRetry={() => retryPickupCheck(attempt => attempt + 1)}
+        />
+      )}
+      {afterBreakdown && when === "now" && nearby?.length === 0 && (
+        <BreakdownOrderHelp message={appText("Свободных машин рядом не видно.", "Яҡында буш машиналар күренмәй.")} />
+      )}
       {draft && saving && (
         <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>
       )}

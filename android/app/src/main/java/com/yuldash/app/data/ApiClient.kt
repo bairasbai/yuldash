@@ -3224,8 +3224,9 @@ object ApiClient {
             .map { it.toRouteWeatherDto() }
     }
 
-    suspend fun getTaxiAvailability(lat: Double, lng: Double): Result<TaxiAvailabilityDto> =
-        call("GET", "/instant/availability?lat=$lat&lng=$lng", null, auth = true).map { o ->
+    suspend fun getTaxiAvailability(lat: Double?, lng: Double?, generation: Long? = null): Result<TaxiAvailabilityDto> =
+        call("GET", "/instant/availability" + if (lat != null && lng != null) "?lat=$lat&lng=$lng" else "",
+            null, auth = true, expectedGeneration = generation, freshRead = generation != null).map { o ->
             val msg = o.optJSONObject("message") ?: JSONObject()
             TaxiAvailabilityDto(
                 enabled = o.optBoolean("enabled"),
@@ -3591,9 +3592,10 @@ object ApiClient {
     /** Сводка смены таксиста (волна 2, §8 Отдых): сколько на линии, осталось, блок отдыха,
      *  когда разблокировка, использован ли «один попутчик домой». */
     /** Свободные машины «на линии» рядом (анонимные точки + ≈ETA) — для карты такси. Без личности. */
-    suspend fun getNearbyDrivers(lat: Double, lng: Double): Result<List<NearbyDriverDto>> =
-        call("GET", "/instant/nearby-drivers?lat=$lat&lng=$lng", null, auth = true).map { o ->
-            val arr = o.optJSONArray("drivers") ?: org.json.JSONArray()
+    suspend fun getNearbyDrivers(lat: Double, lng: Double, generation: Long? = null): Result<List<NearbyDriverDto>> =
+        call("GET", "/instant/nearby-drivers?lat=$lat&lng=$lng", null, auth = true,
+            expectedGeneration = generation, freshRead = generation != null).mapCatching { o ->
+            val arr = if (generation != null) o.getJSONArray("drivers") else o.optJSONArray("drivers") ?: org.json.JSONArray()
             (0 until arr.length()).map { i ->
                 val d = arr.getJSONObject(i)
                 NearbyDriverDto(

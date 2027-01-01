@@ -168,7 +168,6 @@ import com.yuldash.app.data.InstantAlternativeDto
 import com.yuldash.app.data.InstantEstimateDto
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.TaxiArrivalFix
-import com.yuldash.app.data.TaxiBreakdownReason
 import com.yuldash.app.data.finishTaxiBreakdown
 import com.yuldash.app.data.TaxiOrderAttempt
 import com.yuldash.app.data.TaxiDeclineEvent
@@ -1380,13 +1379,15 @@ internal fun InstantOrderScreen(
     },
     shareOperations: InstantShareOperations = DefaultInstantShareOperations,
     scheduledResultId: Int = 0,
+    breakdownSourceId: Int = 0,
+    onBreakdownHandled: () -> Unit = {},
 ) {
     val generation by ApiClient.sessionChanges.collectAsState()
     key(generation) {
         InstantOrderContent(
             generation, onBack, onLoginRequired, embedded, onTaxiOnboarding, onOpenScheduled,
             onSavedPlaces, payMethod, onOpenPayments, renderNativeMap, winterArmAfterMs, readShares, shareOperations,
-            scheduledResultId,
+            scheduledResultId, breakdownSourceId, onBreakdownHandled,
         )
     }
 }
@@ -1407,6 +1408,8 @@ private fun InstantOrderContent(
     readShares: suspend (Int, Long) -> Result<List<com.yuldash.app.data.TripShareDto>>,
     shareOperations: InstantShareOperations,
     scheduledResultId: Int,
+    breakdownSourceId: Int,
+    onBreakdownHandled: () -> Unit,
 ) {
     val publisher = remember { Any() }
     DisposableEffect(generation, publisher) {
@@ -1416,12 +1419,18 @@ private fun InstantOrderContent(
     val scope = rememberCoroutineScope()
     val loggedIn = ApiClient.isCurrentSession(generation)
     var order by remember { mutableStateOf<InstantOrderDto?>(null) }
+    val breakdownOrderId = breakdownSourceId
+    var consumedBreakdownEntry by remember { mutableStateOf(false) }
     var breakdownRebook by rememberSaveable(stateSaver = TaxiBreakdownRebookSaver) {
         mutableStateOf<TaxiBreakdownRebook?>(null)
     }
+    fun clearBreakdownEntry() {
+        breakdownRebook = null
+        if (breakdownOrderId > 0) { consumedBreakdownEntry = true; onBreakdownHandled() }
+    }
     fun receive(delivery: TaxiOrderAttempt.Delivery?, keepDraft: Boolean = false) {
         if (delivery != null && !keepDraft) ApiClient.taxiDraft(generation)?.discard()
-        if (delivery != null) breakdownRebook = null
+        if (delivery != null) clearBreakdownEntry()
         order = delivery?.order
         if (delivery != null) scope.launch { delivery.acknowledge() }
     }
@@ -1537,38 +1546,41 @@ private fun InstantOrderContent(
     }
 
     // Восстановление активного заказа при входе на экран + проверка доступности такси в точке.
-    LaunchedEffect(generation, restoreTick, scheduledResultId) {
+    LaunchedEffect(generation, restoreTick, scheduledResultId, breakdownOrderId) {
+        if (breakdownOrderId == 0 && consumedBreakdownEntry) { consumedBreakdownEntry = false; return@LaunchedEffect }
         if (!loggedIn || !TaxiNavigationState.isScreenOwner(generation, publisher)) { checking = false; return@LaunchedEffect }
         checking = true
         restoreError = false
-        val rebook = breakdownRebook
-        val lat = if (rebook != null) rebook.pickup?.lat ?: InstantDefaultPoint.latitude
-            else LocationPrefs.lastLat ?: InstantDefaultPoint.latitude
-        val lng = if (rebook != null) rebook.pickup?.lng ?: InstantDefaultPoint.longitude
-            else LocationPrefs.lastLng ?: InstantDefaultPoint.longitude
         // Общий бюджет для двух параллельных запросов. UUID подтверждаем только после принятия
         // заказа экраном, чтобы тайм-аут доступности не потерял результат другого запроса.
         val restored = withTimeoutOrNull(BOOT_BUDGET_MS) {
             coroutineScope {
                 // Доступность: сеть упала → решает общий флаг (taxiOffByFlag); сервер всё равно гейтит.
-                val availabilityJob = async { ApiClient.getTaxiAvailability(lat, lng) }
+                val availabilityJob = if (breakdownOrderId == 0 && breakdownRebook == null) async {
+                    ApiClient.getTaxiAvailability(LocationPrefs.lastLat ?: InstantDefaultPoint.latitude,
+                        LocationPrefs.lastLng ?: InstantDefaultPoint.longitude)
+                } else null
                 // А вот список заказов важен: не загрузился — НЕ роняем в пикер молча, вдруг есть живой заказ.
                 val ordersJob = async { restorePassengerTaxiOrder(generation, scheduledResultId) }
-                availabilityJob.await().onSuccess { fresh ->
+                availabilityJob?.await()?.onSuccess { fresh ->
                     ApiClient.runIfCurrentSession(generation) {
                         if (TaxiNavigationState.isScreenOwner(generation, publisher)) availability = fresh
                     }
                 }
-                ordersJob.await()
+                val delivery = ordersJob.await()
+                val rebook = if (breakdownOrderId > 0 && breakdownRebook == null && delivery.isSuccess &&
+                    delivery.getOrNull() == null) readTaxiBreakdownRebook(breakdownOrderId, generation) else null
+                delivery to rebook
             }
         }
         ApiClient.runIfCurrentSession(generation) {
             if (TaxiNavigationState.isScreenOwner(generation, publisher)) {
                 when {
                     // Не уложились в бюджет — это тоже сбой связи, показываем ошибку с «Повторить».
-                    restored == null -> restoreError = true
-                    else -> restored
+                    restored == null || restored.second?.isFailure == true -> restoreError = true
+                    else -> restored.first
                         .onSuccess { delivery ->
+                            restored.second?.getOrNull()?.let { breakdownRebook = it }
                             val keepDraft = delivery?.order?.let { it.id == scheduledResultId && it.isTerminal && !it.isWaitingQueue } == true
                             receive(delivery, keepDraft)
                         }
@@ -1679,7 +1691,7 @@ private fun InstantOrderContent(
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             val current = order
-            val av = taxiOff ?: availability.takeIf { breakdownRebook == null }
+            val av = taxiOff ?: availability
             // Фаза заказа как ОДНО значение: и порядок веток тот же, что был, и есть чем кормить
             // AnimatedContent. Раньше `when` менял полэкрана мгновенно — человек, который стоит
             // на морозе, видел рывок вместо перехода «ищем → нашли».
@@ -1688,7 +1700,7 @@ private fun InstantOrderContent(
                 checking -> "checking"
                 scheduledConfirmId != 0 -> "scheduled"
                 current == null && restoreError -> "restoreError"
-                current == null && av?.enabled == false -> "comingSoon"
+                current == null && breakdownRebook == null && av?.enabled == false -> "comingSoon"
                 current == null -> "picker"
                 current.isSearching -> "searching"
                 current.isActive -> "enroute"
@@ -1749,7 +1761,11 @@ private fun InstantOrderContent(
                     "restoreError" -> TaxiRestoreFailure(
                         onRetry = { restoreTick++ },
                         onBack = onBack,
-                    ) { InstantRetryCard(onRetry = { restoreTick++ }, onBack = onBack) }
+                    ) { InstantRetryCard(onRetry = { restoreTick++ }, onBack = onBack, breakdownHelp = if (breakdownOrderId > 0) ({
+                        ApiClient.runIfCurrentSession(generation) {
+                            if (TaxiNavigationState.isScreenOwner(generation, publisher)) DeepLink.pendingSupport.value = true
+                        }
+                    }) else null) }
                     // Гейт (a): такси выключено глобально или в этом городе → тёплая заглушка «Скоро».
                     // Активный заказ (если вдруг успел создаться до выключения) показываем как обычно.
                     "comingSoon" -> av?.let {
@@ -1776,7 +1792,7 @@ private fun InstantOrderContent(
                             onScheduled = { scheduled ->
                                 ApiClient.runIfCurrentSession(generation) {
                                     if (isCurrentPicker()) {
-                                        breakdownRebook = null
+                                        clearBreakdownEntry()
                                         scheduledConfirmId = scheduled.id
                                         scheduledForOther = scheduled.forOther
                                         scheduledConfirmAt = scheduled.scheduledAt
@@ -1873,10 +1889,9 @@ private fun InstantOrderContent(
                             onNewOrder = { breakdownRebook = null; order = null },
                             onOpenReceipt = { NavSignals.openTaxiReceipt.value = o.id },
                             onOpenChat = { NavSignals.openInstantChat.value = o.id },
-                            onRebookBreakdown = if (o.earlyFinishReason == TaxiBreakdownReason) ({
-                                breakdownRebook = o.toTaxiBreakdownRebook()
-                                order = null
-                            }) else null,
+                            onRebookBreakdown = o.toTaxiBreakdownRebook(o.id, ApiClient.myUserId())?.let { draft ->
+                                { breakdownRebook = draft; order = null }
+                            },
                         )
                     }
                 }
@@ -1957,7 +1972,7 @@ private fun InstantCheckingSkeleton() {
 
 // Вход не загрузился по сети: не роняем в пикер — предлагаем повторить (мог быть живой заказ).
 @Composable
-private fun InstantRetryCard(onRetry: () -> Unit, onBack: () -> Unit) {
+private fun InstantRetryCard(onRetry: () -> Unit, onBack: () -> Unit, breakdownHelp: (() -> Unit)? = null) {
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1980,6 +1995,7 @@ private fun InstantRetryCard(onRetry: () -> Unit, onBack: () -> Unit) {
         )
         Spacer(Modifier.height(24.dp))
         Column(Modifier.appearIn(3), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (breakdownHelp != null) TaxiBreakdownNotCreated(openHelp = breakdownHelp)
             AppButton(text = appText("Повторить", "Ҡабатлау"), onClick = onRetry, style = AppButtonStyle.Primary)
             AppButton(text = appText("Назад", "Артҡа"), onClick = onBack, style = AppButtonStyle.Secondary)
         }
@@ -2182,6 +2198,8 @@ private fun InstantDestinationPicker(
     var fromManual by rememberSaveable { mutableStateOf(!useMyPickup || initialPickup != null) }
     LaunchedEffect(myPoint) { if (!fromManual && myPoint != null) fromPoint = myPoint }
     val effFrom = fromPoint ?: myPoint.takeUnless { fromManual }
+    val rebookCheck = if (breakdownRebook != null) rememberTaxiBreakdownAvailability(generation, effFrom) else null
+    val rebookAllowed = rebookCheck == null || rebookCheck.status == TaxiBreakdownAvailability.Available
 
     var toPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(initialDestination?.mapPoint()) }
     var toText by rememberSaveable { mutableStateOf(initialDestination?.text.orEmpty()) }
@@ -2316,7 +2334,7 @@ private fun InstantDestinationPicker(
         category, estimateTick, roundTrip, returnWaitMin, stops, scheduledAtMs, orderOptions,
     )
     var acceptedEstimateInputs by remember { mutableStateOf<List<Any?>?>(null) }
-    val visibleKop = estimate?.takeIf { acceptedEstimateInputs == estimateInputs }?.visiblePriceKop(category)
+    val visibleKop = estimate?.takeIf { rebookAllowed && acceptedEstimateInputs == estimateInputs }?.visiblePriceKop(category)
     val estimateCurrent = visibleKop != null
     var priceChanged by remember(generation) { mutableStateOf(false) }
     fun showCreationFailure(error: Throwable) {
@@ -2338,8 +2356,8 @@ private fun InstantDestinationPicker(
     val canUseUnfilteredPickup = scheduledAtMs == null && !womenOnly && orderOptions.isEmpty()
     val showPickupMinutes = estimateCurrent && !estimating && canUseUnfilteredPickup && quotePickupRecent
     // Оценка цены, когда есть обе точки (и при смене класса — тариф другой).
-    LaunchedEffect(estimateInputs, expiredTime) {
-        if (expiredTime) { estimate = null; estimating = false; return@LaunchedEffect }
+    LaunchedEffect(estimateInputs, expiredTime, rebookAllowed) {
+        if (expiredTime || !rebookAllowed) { estimate = null; estimating = false; return@LaunchedEffect }
         val f = effFrom; val t = toPoint
         if (f == null || t == null) { estimate = null; return@LaunchedEffect }
         estimating = true; errorText = null
@@ -2364,18 +2382,18 @@ private fun InstantDestinationPicker(
     // хотя маркеры на карте в этот момент скрыты и уступают место маршруту.
     val pickupLat = effFrom?.latitude
     val pickupLng = effFrom?.longitude
-    var nearbySnapshot by remember(generation, pickupLat, pickupLng) {
+    var nearbySnapshot by remember(generation, pickupLat, pickupLng, rebookAllowed) {
         mutableStateOf<Pair<Long, List<com.yuldash.app.data.NearbyDriverDto>>?>(null)
     }
     val nearbyPickupRecent = pickupObservationIsRecent(nearbySnapshot?.first, resumed)
     val nearbyDrivers = if (nearbyPickupRecent) nearbySnapshot?.second.orEmpty() else emptyList()
-    RepeatWhileVisible(pickupLat, pickupLng, generation) {
-        if (pickupLat == null || pickupLng == null) return@RepeatWhileVisible
+    RepeatWhileVisible(pickupLat, pickupLng, generation, rebookAllowed) {
+        if (!rebookAllowed || pickupLat == null || pickupLng == null) return@RepeatWhileVisible
         nearbySnapshot = null
         var fails = 0
         while (isActive) {
             val started = SystemClock.elapsedRealtime()
-            val drivers = ApiClient.getNearbyDrivers(pickupLat, pickupLng).getOrNull()
+            val drivers = ApiClient.getNearbyDrivers(pickupLat, pickupLng, generation.takeIf { breakdownRebook != null }).getOrNull()
             ensureActive()
             if (!ApiClient.isCurrentSession(generation)) break
             nearbySnapshot = drivers?.let { started to it }
@@ -3007,8 +3025,11 @@ private fun InstantDestinationPicker(
         },
         // Подвал живёт только когда есть куда ехать: до выбора адреса кнопки «Вызвать» нет,
         // и его отступы оставляли под списком адресов пустую полосу.
-        hasFooter = toPoint != null,
+        hasFooter = toPoint != null || rebookCheck != null,
         footer = {
+            if (rebookCheck != null) TaxiBreakdownAvailabilityNote(
+                rebookCheck, nearbyPickupRecent && nearbySnapshot?.second?.isEmpty() == true,
+            ) { if (isCurrentAction()) DeepLink.pendingSupport.value = true }
             // Главное действие экрана — вне прокрутки и видно в любом положении
             // шторки. Раньше кнопка жила в «полном» положении: в среднем её просто
             // не было, а это единственное, ради чего сюда пришли.
