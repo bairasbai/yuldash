@@ -4,6 +4,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from hashlib import sha256
+from io import BytesIO
 from threading import Barrier
 from types import SimpleNamespace
 
@@ -86,6 +87,24 @@ def automatic_case(client, two_detours):
         return driver, owner, form, incident.id
 
 
+_EVIDENCE_JPEG = b"\xff\xd8\xffsynthetic-detour-evidence"
+
+
+def _remote_evidence(keys: set[str]) -> SimpleNamespace:
+    def open_evidence(key: str) -> BytesIO:
+        if key not in keys:
+            raise FileNotFoundError(key)
+        return BytesIO(_EVIDENCE_JPEG)
+
+    return SimpleNamespace(
+        exists=keys.__contains__,
+        is_remote=True,
+        open=open_evidence,
+        delete=keys.discard,
+        iter_owned=lambda *_: iter(()),
+    )
+
+
 def test_automatic_case_owner_sees_case_and_can_attach_one_statement(client, automatic_case, user_factory, monkeypatch):
     driver, owner, form, iid = automatic_case
     stranger = user_factory("Посторонний")
@@ -106,10 +125,9 @@ def test_automatic_case_owner_sees_case_and_can_attach_one_statement(client, aut
 
     owner_photo = f"/secure/evidence/{owner['id']}_owner.jpg"
     driver_photo = f"/secure/evidence/{driver['id']}_driver.jpg"
-    monkeypatch.setattr("app.routers.incidents.get_storage", lambda: SimpleNamespace(
-        exists=lambda item: item in {f"evidence/{owner['id']}_owner.jpg", f"evidence/{driver['id']}_driver.jpg"},
-        is_remote=True, url=lambda _: "/fixture-photo",
-    ))
+    files = {photo.removeprefix("/secure/") for photo in (owner_photo, driver_photo)}
+    storage = _remote_evidence(files)
+    monkeypatch.setattr("app.routers.incidents.get_storage", lambda: storage)
     assert _file(client, owner, dict(form, evidence_urls=[driver_photo])).status_code == 403
     assert client.get(link, headers=owner["auth"]).json() == case
     supplied = dict(form, evidence_urls=[owner_photo])
@@ -135,7 +153,11 @@ def test_automatic_case_owner_sees_case_and_can_attach_one_statement(client, aut
     assert reply.status_code == 200 and reply.json()["detour_revision"] == 2
     for actor in (owner, driver, moderator):
         for photo in (owner_photo, driver_photo):
-            assert client.get(photo, headers=actor["auth"], follow_redirects=False).status_code == 307
+            response = client.get(photo, headers=actor["auth"], follow_redirects=False)
+            assert response.status_code == 200
+            assert response.content == _EVIDENCE_JPEG
+            assert response.headers["content-type"] == "image/jpeg"
+            assert response.headers["cache-control"] == "private, no-store"
     assert client.get(driver_photo, headers=stranger["auth"], follow_redirects=False).status_code == 403
 
     deliveries = []
@@ -167,10 +189,7 @@ def test_automatic_case_survives_delete_and_erases_only_the_deleted_partys_data(
     owner_photo = f"/secure/evidence/{owner['id']}_owner.jpg"
     driver_photo = f"/secure/evidence/{driver['id']}_driver.jpg"
     files = {photo.removeprefix("/secure/") for photo in (owner_photo, driver_photo)}
-    storage = SimpleNamespace(
-        exists=lambda key: key in files, is_remote=True, url=lambda _: "/fixture-photo",
-        delete=files.discard, iter_owned=lambda *_: iter(()),
-    )
+    storage = _remote_evidence(files)
     monkeypatch.setattr("app.account.get_storage", lambda: storage)
     monkeypatch.setattr("app.routers.incidents.get_storage", lambda: storage)
 
@@ -215,7 +234,9 @@ def test_automatic_case_survives_delete_and_erases_only_the_deleted_partys_data(
         parties = None, driver["id"]
 
     assert files == {kept_photo.removeprefix("/secure/")}
-    assert client.get(kept_photo, headers=remaining["auth"], follow_redirects=False).status_code == 307
+    response = client.get(kept_photo, headers=remaining["auth"], follow_redirects=False)
+    assert response.status_code == 200
+    assert response.content == _EVIDENCE_JPEG
     assert client.get(erased_photo, headers=remaining["auth"], follow_redirects=False).status_code == 403
     queue = client.get("/admin/incidents", headers=moderator["auth"])
     assert queue.status_code == 200, queue.text

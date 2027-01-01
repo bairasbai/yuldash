@@ -1,7 +1,8 @@
 "use client";
 
-import { createContext, useContext, useState, ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, ReactNode } from "react";
 import { track } from "./analytics";
+import { SkipToContent } from "./SkipToContent";
 
 export type Lang = "ru" | "ba";
 
@@ -20,6 +21,7 @@ export const dict = {
   nav_close: t("Закрыть", "Ябырға"),
 
   hero_badge: t("Попутки между своими", "Үҙ-ара юлдаштар"),
+  hero_phone_alt: t("Экран Юлдаша с картой поездок по Башкортостану и ценами", "Юлдаш экранында Башҡортостан буйлап сәфәрҙәр картаһы һәм хаҡтар"),
   // typewriter-строки под заголовком (кинематографичный цикл)
   hero_tw1: t("Уфа → Сибай. И дальше.", "Өфө → Сибай. Артабан да."),
   hero_tw2: t("Дорога теплее, когда вместе.", "Юл бергә йылыраҡ."),
@@ -74,8 +76,8 @@ export const dict = {
   search_to: t("Куда", "Ҡайҙа"),
   search_btn: t("Найти поездку", "Юл табырға"),
   search_hint: t(
-    "Поиск и бронирование — в приложении. Нажми «Найти» и продолжи в Юлдаше.",
-    "Эҙләү һәм броньлау — ҡушымтала. «Табырға» баҫ һәм Юлдашта дауам ит."
+    "Выбери города, чтобы найти поездку по маршруту. Можно оставить поля пустыми.",
+    "Маршрут буйынса юл табыу өсөн ҡалаларҙы һайла. Ҡала һайламайынса ла юлдарҙы ҡарай алаһың."
   ),
 
   // Калькулятор экономии
@@ -340,12 +342,16 @@ faq_5_q: t("Как стать водителем?", "Нисек водитель
   foot_rights: t("Все права защищены.", "Бөтә хоҡуҡтар һаҡлана."),
   foot_made: t("Сделано в Башкортостане", "Башҡортостанда эшләнгән"),
 
-  // Cookie-согласие
+  // Согласие на аналитику
+  cookie_title: t("Настройки аналитики", "Аналитика көйләүҙәре"),
   cookie_text: t(
-    "Мы используем cookie, чтобы сайт работал лучше.",
-    "Сайт яҡшыраҡ эшләһен өсөн cookie ҡулланабыҙ."
+    "С вашего разрешения Яндекс Метрика будет собирать статистику посещений и действий на сайте.",
+    "Рөхсәт итһәгеҙ, Яндекс Метрика сайтҡа инеүҙәр һәм ундағы ғәмәлдәр тураһында статистика йыясаҡ."
   ),
-  cookie_ok: t("Хорошо", "Яҡшы"),
+  cookie_ok: t("Разрешить", "Рөхсәт итергә"),
+  cookie_no: t("Отказаться", "Баш тартырға"),
+  cookie_close: t("Закрыть", "Ябырға"),
+  cookie_unsaved: t("Браузер не сохранил выбор. Он может измениться при новом открытии страницы.", "Браузер һайлауҙы һаҡламаны. Битте яңынан асҡанда һайлау үҙгәрергә мөмкин."),
 
   // 404
   nf_title: t("Страница не найдена", "Бит табылманы"),
@@ -423,6 +429,7 @@ faq_5_q: t("Как стать водителем?", "Нисек водитель
   ),
 
   lang_label: t("Язык", "Тел"),
+  scroll_top_label: t("Наверх", "Өҫкә"),
 } as const;
 
 export type DictKey = keyof typeof dict;
@@ -432,12 +439,24 @@ const LangCtx = createContext<Ctx | null>(null);
 
 export function LangProvider({ children, initial = "ru" }: { children: ReactNode; initial?: Lang }) {
   const [lang, setLangState] = useState<Lang>(initial);
+  useEffect(() => {
+    const root = document.documentElement;
+    const previous = root.lang;
+    root.lang = lang;
+    return () => { if (root.lang === lang) root.lang = previous; };
+  }, [lang]);
+
   const setLang = (l: Lang) => {
     setLangState(l);
     track(l === "ba" ? "lang_ba" : "lang_ru"); // цель Метрики: интерес к башкирскому
   };
   const tr = (k: DictKey) => dict[k][lang];
-  return <LangCtx.Provider value={{ lang, setLang, tr }}>{children}</LangCtx.Provider>;
+  return (
+    <LangCtx.Provider value={{ lang, setLang, tr }}>
+      <SkipToContent lang={lang} />
+      {children}
+    </LangCtx.Provider>
+  );
 }
 
 export function useLang() {

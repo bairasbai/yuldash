@@ -21,12 +21,16 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
+from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 
-from app import incident_escalate, taxi_worker
+from app import incident_escalate, services, taxi_worker
 from app.db import engine
 from app.models import Booking, BookingStatus, Incident, Notification, UserRole
 from app.timeutil import utcnow
@@ -97,6 +101,13 @@ def test_свежему_делу_дают_ответить(client, жалоба)
     )
 
 
+def _review_notices(session, incident_id):
+    return session.exec(select(Notification).where(
+        Notification.ref_kind == "incident", Notification.ref_id == incident_id,
+        Notification.title_ru.in_(("Разбор начался", "Дело ушло на разбор")),
+    ).order_by(Notification.id)).all()
+
+
 def test_обе_стороны_узнают_о_переходе(client, жалоба):
     """Заявитель должен знать, что его услышали; обвинённый — что высказаться ещё можно."""
     водитель, пассажирка, iid = жалоба
@@ -106,10 +117,9 @@ def test_обе_стороны_узнают_о_переходе(client, жало
         incident_escalate.escalate_silent_incidents(s)
 
     with Session(engine) as s:
-        письма = s.exec(select(Notification).where(
-            Notification.ref_kind == "incident", Notification.ref_id == iid)).all()
+        письма = _review_notices(s, iid)
     кому = {n.user_id for n in письма}
-    assert водитель["id"] in кому and пассажирка["id"] in кому, (
+    assert len(письма) == 2 and кому == {водитель["id"], пассажирка["id"]}, (
         f"о начале разбора узнали не все: {кому}"
     )
     тексты = " ".join((n.body_ru or "") for n in письма)
@@ -160,3 +170,111 @@ def test_ночной_робот_зовёт_эту_задачу(client, жало
         f"ночной робот не знает про молчащие жалобы: {sorted(сводка)}"
     )
     assert _статус(iid) == "under_review", "робот прогнался, а дело осталось в ожидании"
+
+@pytest.mark.parametrize("failed_recipient_index", [1, 2])
+def test_escalation_retries_the_entire_transition_after_a_write_failure(
+    client, жалоба, monkeypatch, caplog, failed_recipient_index,
+):
+    driver, passenger, incident_id = жалоба
+    _состарить(incident_id, incident_escalate.RESPONSE_DAYS + 1)
+    with Session(engine) as session:
+        incident = session.get(Incident, incident_id)
+        incident.type = incident_escalate.CHILD_RESTRAINT_INCIDENT
+        incident.child_restraint_revision = 4
+        session.commit()
+
+    stage = services.stage_notification
+    staged = []
+    pushed = []
+
+    def stage_with_failure(session, *args, **kwargs):
+        note = stage(session, *args, **kwargs)
+        if (note.ref_id == incident_id and note.title_ru in ("Разбор начался", "Дело ушло на разбор")):
+            staged.append(note.user_id)
+            if len(staged) == failed_recipient_index:
+                raise IntegrityError("synthetic failure", {"private": "QA_SYNTH_NOTICE_PRIVATE"}, RuntimeError())
+            session.flush()
+        return note
+
+    def record_push(session, user_id, kind, title_ru, title_ba, body_ru, body_ba, ref_kind, ref_id, **kwargs):
+        if ref_kind == "incident" and ref_id == incident_id:
+            pushed.append((user_id, kind, title_ru))
+
+    monkeypatch.setattr(services, "_send_notification_push", record_push)
+    with monkeypatch.context() as fault:
+        fault.setattr(services, "stage_notification", stage_with_failure)
+        with Session(engine) as session:
+            assert incident_id not in incident_escalate.escalate_silent_incidents(session)
+    assert staged == [passenger["id"], driver["id"]][:failed_recipient_index]
+    assert pushed == []
+    assert "transaction failed" in caplog.text
+    assert "QA_SYNTH_NOTICE_PRIVATE" not in caplog.text
+    with Session(engine) as session:
+        incident = session.get(Incident, incident_id)
+        assert (incident.status, incident.child_restraint_revision) == ("awaiting_response", 4)
+        assert _review_notices(session, incident_id) == []
+
+    with Session(engine) as session:
+        assert incident_id in incident_escalate.escalate_silent_incidents(session)
+        assert incident_id not in incident_escalate.escalate_silent_incidents(session)
+    assert pushed == [
+        (passenger["id"], "safety", "Разбор начался"),
+        (driver["id"], "safety", "Дело ушло на разбор"),
+    ]
+    with Session(engine) as session:
+        incident = session.get(Incident, incident_id)
+        assert (incident.status, incident.child_restraint_revision) == ("under_review", 5)
+        notes = _review_notices(session, incident_id)
+        assert [note.user_id for note in notes] == [passenger["id"], driver["id"]]
+        assert all(note.title_ba and note.body_ba for note in notes)
+
+
+@pytest.mark.parametrize("deleted_role", ["reporter_id", "respondent_id"])
+def test_escalation_reaches_the_remaining_party(client, жалоба, monkeypatch, deleted_role):
+    driver, passenger, incident_id = жалоба
+    _состарить(incident_id, incident_escalate.RESPONSE_DAYS + 1)
+    with Session(engine) as session:
+        incident = session.get(Incident, incident_id)
+        setattr(incident, deleted_role, None)
+        session.commit()
+    calls = []
+
+    def send(session, note):
+        if note.ref_id == incident_id:
+            calls.append(note.user_id)
+
+    monkeypatch.setattr(services, "send_recorded_notification", send)
+    expected = driver["id"] if deleted_role == "reporter_id" else passenger["id"]
+    with Session(engine) as session:
+        assert incident_id in incident_escalate.escalate_silent_incidents(session)
+        assert [notice.user_id for notice in _review_notices(session, incident_id)] == [expected]
+    assert calls == [expected]
+
+
+@pytest.mark.skipif(engine.dialect.name != "postgresql", reason="Requires independent PostgreSQL workers")
+def test_escalation_two_workers_commit_once(client, жалоба, monkeypatch):
+    driver, passenger, incident_id = жалоба
+    _состарить(incident_id, incident_escalate.RESPONSE_DAYS + 1)
+    both_selected = Barrier(2)
+
+    class WorkerSession(Session):
+        def exec(self, statement, *args, **kwargs):
+            result = super().exec(statement, *args, **kwargs)
+            if str(statement).startswith("SELECT incident.id"):
+                ids = list(result.all())
+                assert incident_id in ids
+                both_selected.wait(timeout=10)
+                return SimpleNamespace(all=lambda: ids)
+            return result
+
+    monkeypatch.setattr(services, "_send_notification_push", lambda *args, **kwargs: None)
+
+    def run():
+        with WorkerSession(engine) as session:
+            return incident_escalate.escalate_silent_incidents(session)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        workers = [pool.submit(run) for _ in range(2)]
+        assert sum(incident_id in worker.result(timeout=15) for worker in workers) == 1
+    with Session(engine) as session:
+        assert [note.user_id for note in _review_notices(session, incident_id)] == [passenger["id"], driver["id"]]

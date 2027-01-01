@@ -17,11 +17,12 @@
 (они уже курьер-сторона); для courier/buy_bring-типов accept гейтится _guard_courier (см. parcels.py).
 """
 from datetime import date, datetime, timedelta
+from itertools import islice
 from typing import Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlmodel import Session, select
 
 from .. import funnel
@@ -36,7 +37,7 @@ from ..db import get_session
 from ..driver_doc_files import lock_doc_owner
 from ..logs import admin_action
 from ..errors import herr
-from ..models import (CourierApplication, CourierProfile, ParcelDelivery, Payment, Rating,
+from ..models import (CourierApplication, CourierProfile, ParcelDelivery, Payment, Rating, Settlement,
                       User)
 from ..safety_logic import ensure_active
 from .drivers import _ensure_owned_doc_url
@@ -229,17 +230,7 @@ def courier_rating(session: Session, courier_id: int) -> Tuple[float, int]:
     «оценил–оценённый» и то же окно свежести. Другой здесь только НАБОР строк — не все
     оценки человека, а те, где он был курьером доставки.
     """
-    from ..services import _rating_from_rows
-    rows = list(session.exec(
-        select(Rating.rater_id, Rating.stars, Rating.created_at)
-        .join(ParcelDelivery, Rating.parcel_id == ParcelDelivery.id)      # type: ignore[arg-type]
-        .where(
-            Rating.ratee_id == courier_id,
-            Rating.excluded == False,        # noqa: E712 — снятые оценки вне среднего
-            ParcelDelivery.courier_id == courier_id,
-        )
-    ).all())
-    return _rating_from_rows(rows)
+    return prio.courier_ratings(session, [courier_id]).get(courier_id, (0.0, 0))
 
 
 def _maybe_courier_soft_ladder(session: Session, courier_id: int, avg: float, cnt: int) -> None:
@@ -1096,6 +1087,7 @@ def courier_offline(user: User = Depends(current_user), session: Session = Depen
 def _order_matches_zone(
     session: Session, p: ParcelDelivery, prof: CourierProfile,
     area_cache: dict | None = None,
+    direction_targets: dict[int, Settlement] | None = None,
 ) -> bool:
     """Подходит ли заказ под зону курьера. Правила общие с такси (`geo.zone_allows`):
     база — свой НП или свой район, выезд за неё — по тумблерам «загород»/«соседние регионы».
@@ -1119,7 +1111,7 @@ def _order_matches_zone(
         session,
         zone=prof.zone, work_city=prof.work_city, work_district=prof.work_district,
         intercity=bool(prof.work_intercity), regions=bool(prof.work_regions),
-        direction_id=prof.work_direction_id,
+        direction_id=prof.work_direction_id, direction_targets=direction_targets,
         a=место(p.from_city),
         b=место(p.to_city),
         local_km=settings.instant_intercity_km,   # общий порог «местная поездка / межгород»
@@ -1135,43 +1127,61 @@ def courier_available(from_city: Optional[str] = None, to_city: Optional[str] = 
     ensure_active(session, user.id)   # отстранённому разбором витрина заказов не нужна (волна 61)
     prof = _my_profile(session, user.id)
     _guard_not_paused(prof)   # C3: на мягкой паузе заказы не берём
+    feed_conditions = (*live_parcel_conds(), ParcelDelivery.delivery_type.in_(_COURIER_TYPES))
     rows = session.exec(
         select(ParcelDelivery).where(
-            *live_parcel_conds(),                   # протухшие в ленту не попадают (см. parcels.py)
-            ParcelDelivery.sender_id != user.id,
-            ParcelDelivery.delivery_type.in_(_COURIER_TYPES),
-        ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)   # потолок витрины (волна 89)
+            *feed_conditions, ParcelDelivery.sender_id != user.id,
+        ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)
     ).all()
-    # ⭐ Фора приоритетным (app/priority.py): свежий заказ первые секунды виден только тем,
-    # кто работает много и хорошо. Никто заказа не теряет — через полминуты он у всех.
-    # Задержка включается ТОЛЬКО если на линии есть приоритетный курьер: иначе это была бы
-    # пустая пауза, когда заказ не виден никому, а отправитель смотрит на «ищем курьера».
-    задержка = prio.visible_delay_sec(session, prio.courier_points(session, user.id)["points"])
-    if задержка > 0:
-        порог = utcnow() - timedelta(seconds=задержка)
-        rows = [p for p in rows if (p.created_at or порог) <= порог]
+    viewer_window = [(p.id, p.sender_id) for p in rows]
+    priority_window = None
+
+    def window_for_courier(courier_id: int) -> set[int]:
+        nonlocal priority_window
+        if priority_window is None:
+            # В исходное окно не вошли заявки наблюдателя. Для соперника они могут
+            # заполнить потолок ленты. Старее последней карточки наблюдателя не нужны.
+            newer_own_ids = session.exec(select(ParcelDelivery.id).where(
+                *feed_conditions, ParcelDelivery.sender_id == user.id,
+                ParcelDelivery.id > viewer_window[-1][0],
+            ).order_by(ParcelDelivery.id.desc()).limit(FEED_MAX)).all()
+            priority_window = sorted(
+                [*viewer_window, *((order_id, user.id) for order_id in newer_own_ids)],
+                reverse=True,
+            )
+        return set(islice(
+            (order_id for order_id, sender_id in priority_window if sender_id != courier_id),
+            FEED_MAX,
+        ))
     if from_city:
         fc = from_city.strip().casefold()
         rows = [p for p in rows if (p.from_city or "").strip().casefold() == fc]
     if to_city:
         tc = to_city.strip().casefold()
         rows = [p for p in rows if (p.to_city or "").strip().casefold() == tc]
+    area_cache: dict = {}
     if prof is not None:
         # Один словарь городов на всю ленту: «Сибай» переводится в справочник один раз,
         # а не на каждую посылку. Пересчитывать его между запросами нельзя — справочник
         # общий, но живёт он ровно на время этого ответа.
-        area_cache: dict = {}
-        rows = [p for p in rows if _order_matches_zone(session, p, prof, area_cache)]
+        direction_targets = geo_mod.load_direction_targets(session, [prof.work_direction_id])
+        rows = [p for p in rows if _order_matches_zone(session, p, prof, area_cache, direction_targets)]
     # Заблокированных не показываем — как в обычной ленте посылок. Раньше этой витрине про
     # блокировку не сказали: курьер видел заказ человека, который его заблокировал, жал
     # «Взять» и получал 403 без объяснения (аудит 2026-08-08, волна 73).
     rows = visible_parcels(rows, user, session)
+    now = utcnow()
+    hidden = prio.hidden_courier_order_ids(
+        session, rows, user.id, now,
+        lambda order, rival, directions: _order_matches_zone(session, order, rival, area_cache, directions),
+        window_for_courier,
+    )
+    rows = [p for p in rows if p.id not in hidden]
     # Комиссию в списке пересчитываем под СТАЖ ЭТОГО курьера. В заказе она сохранена по дефолтной
     # ступени (8%) — при создании курьер ещё не назначен. Курьеру на промо/tier1 показывался чужой,
     # заниженный доход: в кабинете «ты платишь 3%», а на карточке заказа вычиталось 8%. Финальная
     # комиссия по-прежнему считается при вручении (finalize_commission_kop) — здесь только витрина,
     # сохранённое значение не трогаем. Процент берём один раз на тип, а не на каждую заявку.
-    now = utcnow()
     pct_by_type = {t: courier_commission_percent(session, user.id, t, now)[0] for t in _COURIER_TYPES}
     out = []
     for p in rows:
@@ -1486,6 +1496,22 @@ class RaiseBudgetIn(BaseModel):
     cod_amount_kop: int = 0   # новая сумма, на которую согласен заказчик
 
 
+def _check_budget_increase(parcel: ParcelDelivery | None, sender_id: int, новая: int) -> None:
+    if not parcel or parcel.sender_id != sender_id:
+        raise herr(404, "Заказ не найден", "Заказ табылманы")
+    if (getattr(parcel, "delivery_type", "poputka") or "poputka") != "buy_bring":
+        raise herr(409, "Только для «купи и привези»", "Тик «һатып ал да килтер» өсөн")
+    if parcel.status in _FINAL_STATUSES:
+        raise herr(409, "Заказ уже завершён", "Заказ инде тамамланған")
+    прежняя = int(parcel.cod_amount_kop or 0)
+    if новая <= прежняя:
+        raise herr(422, "Новая сумма должна быть больше прежней",
+                   "Яңы сумма элеккенән ҙурыраҡ булырға тейеш")
+    if новая > COURIER_COD_CAP_KOP:
+        raise herr(422, f"Сумма покупки слишком большая (лимит {COURIER_COD_CAP_KOP // 100} ₽)",
+                   f"Һатып алыу суммаһы бик ҙур (сик {COURIER_COD_CAP_KOP // 100} һ)")
+
+
 @router.post("/courier/orders/{order_id}/raise-budget")
 def courier_raise_budget(order_id: int, body: RaiseBudgetIn, user: User = Depends(current_user),
                          session: Session = Depends(get_session)):
@@ -1496,34 +1522,42 @@ def courier_raise_budget(order_id: int, body: RaiseBudgetIn, user: User = Depend
     заказчик и только вверх — курьер сумму своего же счёта не двигает. До вручения.
     """
     parcel = session.get(ParcelDelivery, order_id)
-    if not parcel or parcel.sender_id != user.id:
-        raise herr(404, "Заказ не найден", "Заказ табылманы")
-    if (getattr(parcel, "delivery_type", "poputka") or "poputka") != "buy_bring":
-        raise herr(409, "Только для «купи и привези»", "Тик «һатып ал да килтер» өсөн")
-    if parcel.status in _FINAL_STATUSES:
-        raise herr(409, "Заказ уже завершён", "Заказ инде тамамланған")
     новая = int(body.cod_amount_kop or 0)
-    прежняя = int(parcel.cod_amount_kop or 0)
-    if новая <= прежняя:
-        raise herr(422, "Новая сумма должна быть больше прежней",
-                   "Яңы сумма элеккенән ҙурыраҡ булырға тейеш")
-    if новая > COURIER_COD_CAP_KOP:
-        raise herr(422, f"Сумма покупки слишком большая (лимит {COURIER_COD_CAP_KOP // 100} ₽)",
-                   f"Һатып алыу суммаһы бик ҙур (сик {COURIER_COD_CAP_KOP // 100} һ)")
-    parcel.cod_amount_kop = новая
-    session.add(parcel)
+    _check_budget_increase(parcel, user.id, новая)
+
+    # Бюджет и состояние заказа могли измениться после чтения.
+    записана = session.execute(
+        update(ParcelDelivery)
+        .where(
+            ParcelDelivery.id == order_id,
+            ParcelDelivery.sender_id == user.id,
+            ParcelDelivery.delivery_type == "buy_bring",
+            ParcelDelivery.status.not_in(_FINAL_STATUSES),
+            func.coalesce(ParcelDelivery.cod_amount_kop, 0) < новая,
+        )
+        .values(cod_amount_kop=новая)
+        .execution_options(synchronize_session=False)
+    )
+    if записана.rowcount != 1:
+        session.rollback()
+        parcel = session.get(ParcelDelivery, order_id, populate_existing=True)
+        _check_budget_increase(parcel, user.id, новая)
+        raise herr(409, "Заказ изменился. Попробуй ещё раз",
+                   "Заказ үҙгәрҙе. Тағы бер тапҡыр һынап ҡара")
+
     session.commit()
     session.refresh(parcel)
-    if parcel.courier_id:
+    согласована = parcel.cod_amount_kop
+    предел = goods_limit_kop(согласована)
+    if parcel.courier_id and parcel.status not in _FINAL_STATUSES:
         push_notification(
             session, parcel.courier_id, "parcel",
             "Заказчик поднял сумму покупки 💰", "Заказ биреүсе һатып алыу сумманы арттырҙы 💰",
-            f"Теперь можно потратить до {goods_limit_kop(новая) // 100} ₽.",
-            f"Хәҙер {goods_limit_kop(новая) // 100} һумға тиклем тотоу мөмкин.",
+            f"Теперь можно потратить до {предел // 100} ₽.",
+            f"Хәҙер {предел // 100} һумға тиклем тотоу мөмкин.",
             ref_kind="parcel", ref_id=parcel.id,
         )
-    return {"id": parcel.id, "cod_amount_kop": parcel.cod_amount_kop,
-            "goods_limit_kop": goods_limit_kop(parcel.cod_amount_kop)}
+    return {"id": parcel.id, "cod_amount_kop": согласована, "goods_limit_kop": предел}
 
 
 # ---------------------------------------------------------------------------
@@ -1564,6 +1598,47 @@ def _courier_snapshot_ids(payment: Payment) -> Optional[tuple[int, ...]]:
     if any(value <= 0 for value in values) or values != tuple(sorted(set(values))):
         return ()
     return values
+
+
+def _unpaid_courier_commission_conditions() -> list:
+    return [
+        ParcelDelivery.status == "delivered",
+        ParcelDelivery.delivery_type.in_(_COURIER_TYPES),
+        ParcelDelivery.commission_paid == False,              # noqa: E712
+    ]
+
+
+def _courier_wallet_settlement_rows(session: Session, courier_id: int) -> list[ParcelDelivery]:
+    conditions = [ParcelDelivery.courier_id == courier_id, *_unpaid_courier_commission_conditions()]
+    # Доставки, которые человек ПРЯМО СЕЙЧАС оплачивает, кошельком не трогаем (волна 218).
+    # Он нажал «оплатить», перевёл по СБП и ждёт Александра — а это «на доверии» и ждать
+    # можно сутки. Придёт в это окно возврат в кошелёк (волна 215) — и зачёт закроет ими
+    # доставку из снапшота платежа. Александр подтвердит перевод, активация пометит снапшот
+    # оплаченным, и за одну и ту же комиссию человек отдаст и перевод, и деньги из кошелька.
+    #
+    # Новые платежи несут точный набор ID снимка. Ни timestamp, ни max(id) не описывают состав:
+    # ранее созданная active-заявка может завершиться уже после счёта. Старые Payment оставляем
+    # на прежней временной границе; повреждённый служебный marker закрывается безопасно.
+    в_оплате = session.exec(
+        select(Payment).where(
+            Payment.user_id == courier_id,
+            Payment.purpose == "courier_commission",
+            Payment.status == "pending",
+        ).order_by(Payment.created_at.desc(), Payment.id.desc())
+    ).first()
+    if в_оплате is not None:
+        snapshot_ids = _courier_snapshot_ids(в_оплате)
+        if snapshot_ids:
+            conditions.append(ParcelDelivery.id.not_in(snapshot_ids))
+        elif snapshot_ids == ():
+            conditions.append(ParcelDelivery.id < 0)  # fail closed: состав счёта неизвестен
+        else:
+            # Старые Payment не несут ID-снимок: сохраняем совместимость с прежней границей.
+            conditions.append(ParcelDelivery.delivered_at > в_оплате.created_at)
+    return session.exec(
+        select(ParcelDelivery).where(*conditions)
+        .order_by(ParcelDelivery.delivered_at, ParcelDelivery.id)
+    ).all()
 
 
 def settle_courier_commission_from_wallet(session: Session, courier_id: Optional[int],
@@ -1608,43 +1683,8 @@ def settle_courier_commission_from_wallet(session: Session, courier_id: Optional
     # правило волны 208).
     if balance <= 0:
         return 0
-    условия = [
-        ParcelDelivery.courier_id == courier_id,
-        ParcelDelivery.status == "delivered",
-        ParcelDelivery.delivery_type.in_(_COURIER_TYPES),
-        ParcelDelivery.commission_paid == False,              # noqa: E712
-    ]
-    # Доставки, которые человек ПРЯМО СЕЙЧАС оплачивает, кошельком не трогаем (волна 218).
-    # Он нажал «оплатить», перевёл по СБП и ждёт Александра — а это «на доверии» и ждать
-    # можно сутки. Придёт в это окно возврат в кошелёк (волна 215) — и зачёт закроет ими
-    # доставку из снапшота платежа. Александр подтвердит перевод, активация пометит снапшот
-    # оплаченным, и за одну и ту же комиссию человек отдаст и перевод, и деньги из кошелька.
-    #
-    # Новые платежи несут точный набор ID снимка. Ни timestamp, ни max(id) не описывают состав:
-    # ранее созданная active-заявка может завершиться уже после счёта. Старые Payment оставляем
-    # на прежней временной границе; повреждённый служебный marker закрывается безопасно.
-    в_оплате = session.exec(
-        select(Payment).where(
-            Payment.user_id == courier_id,
-            Payment.purpose == "courier_commission",
-            Payment.status == "pending",
-        ).order_by(Payment.created_at.desc(), Payment.id.desc())
-    ).first()
-    if в_оплате is not None:
-        snapshot_ids = _courier_snapshot_ids(в_оплате)
-        if snapshot_ids:
-            условия.append(ParcelDelivery.id.not_in(snapshot_ids))
-        elif snapshot_ids == ():
-            условия.append(ParcelDelivery.id < 0)  # fail closed: состав счёта неизвестен
-        else:
-            # Старые Payment не несут ID-снимок: сохраняем совместимость с прежней границей.
-            условия.append(ParcelDelivery.delivered_at > в_оплате.created_at)
-    rows = session.exec(
-        select(ParcelDelivery).where(*условия)
-        .order_by(ParcelDelivery.delivered_at, ParcelDelivery.id)
-    ).all()
     total = 0
-    for p in rows:
+    for p in _courier_wallet_settlement_rows(session, courier_id):
         amount = max(int(p.commission_kop or 0), 0)
         if amount == 0:
             continue
@@ -1672,11 +1712,8 @@ def _courier_commission_snapshot(session: Session, courier_id: int) -> tuple[int
     """Сумма и точный состав одного снимка неоплаченных доставок из одного SQL-запроса."""
     rows = session.exec(
         select(ParcelDelivery.id, ParcelDelivery.commission_kop).where(
-            ParcelDelivery.courier_id == courier_id,
-            ParcelDelivery.status == "delivered",
-            ParcelDelivery.delivery_type.in_(_COURIER_TYPES),
-            ParcelDelivery.commission_paid == False,   # noqa: E712
-        ).order_by(ParcelDelivery.id)
+            ParcelDelivery.courier_id == courier_id, *_unpaid_courier_commission_conditions(),
+    ).order_by(ParcelDelivery.id)
     ).all()
     return sum(int(row[1] or 0) for row in rows), tuple(int(row[0]) for row in rows)
 
@@ -1687,6 +1724,81 @@ def _commission_owed_kop(session: Session, courier_id: int) -> int:
     и /courier/pay-commission (одна формула — не разъедутся)."""
     owed, _snapshot_ids = _courier_commission_snapshot(session, courier_id)
     return owed
+
+
+def couriers_blocked_by_commission(session: Session, courier_ids: list[int]) -> set[int]:
+    """Долг после возможного зачёта для ленты. Деньги меняет только штатный зачёт."""
+    from ..models import LedgerEntry
+
+    if not courier_ids:
+        return set()
+    conditions = _unpaid_courier_commission_conditions()
+    owed = dict(session.exec(select(
+        ParcelDelivery.courier_id, func.coalesce(func.sum(ParcelDelivery.commission_kop), 0),
+    ).where(
+        ParcelDelivery.courier_id.in_(courier_ids), *conditions,
+    ).group_by(ParcelDelivery.courier_id)).all())
+    threshold = settings.courier_debt_block_threshold_kop
+    blocked = {courier_id for courier_id in courier_ids if (owed.get(courier_id) or 0) >= threshold}
+    if not blocked:
+        return blocked
+
+    balances = dict(session.exec(select(
+        LedgerEntry.driver_id, func.sum(LedgerEntry.amount_kop),
+    ).where(LedgerEntry.driver_id.in_(blocked)).group_by(LedgerEntry.driver_id)).all())
+    possible = {
+        courier_id for courier_id in blocked
+        if (balances.get(courier_id) or 0) > (owed.get(courier_id) or 0) - threshold
+    }
+    if not possible:
+        return blocked
+    pending = _pending_courier_payments(session, possible)
+    pending_snapshots = {}
+    for courier_id, payment in pending.items():
+        snapshot = _courier_snapshot_ids(payment)
+        pending_snapshots[courier_id] = None if snapshot is None else frozenset(snapshot)
+    # Одинаковый FIFO с зачётом. Если старейшая комиссия не помещается, следующие не трогаются.
+    sampled = session.exec(select(
+        ParcelDelivery.courier_id, ParcelDelivery.id, ParcelDelivery.commission_kop, ParcelDelivery.delivered_at,
+    ).where(ParcelDelivery.courier_id.in_(possible), *conditions).order_by(
+        ParcelDelivery.courier_id, ParcelDelivery.delivered_at, ParcelDelivery.id,
+    ))
+    for courier_id, parcel_id, commission, delivered_at in sampled:
+        if courier_id not in possible:
+            continue
+        if courier_id in pending:
+            snapshot = pending_snapshots[courier_id]
+            if snapshot is not None and (not snapshot or parcel_id in snapshot):
+                continue
+            if snapshot is None and (delivered_at is None or delivered_at <= pending[courier_id].created_at):
+                continue
+        amount = max(int(commission or 0), 0)
+        if amount > balances[courier_id]:
+            possible.remove(courier_id)
+            continue
+        balances[courier_id] -= amount
+        owed[courier_id] -= amount
+        if owed[courier_id] < threshold:
+            blocked.remove(courier_id)
+            possible.remove(courier_id)
+    return blocked
+
+
+def _pending_courier_payments(session: Session, courier_ids: set[int]) -> dict[int, Payment]:
+    ordered = select(
+        Payment.id.label("payment_id"),
+        func.row_number().over(
+            partition_by=Payment.user_id, order_by=(Payment.created_at.desc(), Payment.id.desc()),
+        ).label("position"),
+    ).where(
+        Payment.user_id.in_(courier_ids),
+        Payment.purpose == "courier_commission",
+        Payment.status == "pending",
+    ).subquery()
+    payments = session.exec(select(Payment).join(
+        ordered, ordered.c.payment_id == Payment.id,
+    ).where(ordered.c.position == 1))
+    return {payment.user_id: payment for payment in payments}
 
 
 @router.get("/courier/priority")

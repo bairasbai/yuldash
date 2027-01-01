@@ -5,12 +5,18 @@ import { resetOutboxMemory } from "./outbox";
 import { clearSessionCaches } from "./sessionCaches";
 import { finishStorageRecovery, canKeepRecoveredSession, probeStorage, sessionEpoch, storageOperation, storageRecoveryMutation } from "./storageHealth";
 import { finishDeletedAccountCleanup, pendingDeletedAccountCleanup, retryDeletedAccountCleanup } from "./bookingCommandStore";
+import { isDeletedAccountCleanupBackupKey } from "./deletedAccountCleanupBackup";
 
 const DEVICE = new Set(["yuldash.lang", "yuldash.theme", "yuldash.fontScale", "yuldash.introSeen", "yuldash.onboarded", "yuldash.simpleMode", "yuldash.install.dismissed", "yuldash.chatSafetySeen", "yuldash.chunkReload", "yuldash.pref.notifications", "yuldash.pref.sounds", "yuldash.features"]);
 let flight: Promise<void> | null = null;
 function purge(store: Storage, device: boolean): void {
   const keys: string[] = [];
-  for (let i = 0; i < store.length; i++) { const key = store.key(i); if (key?.startsWith("yuldash.") && !(device && DEVICE.has(key))) keys.push(key); }
+  for (let i = 0; i < store.length; i++) {
+    const key = store.key(i);
+    if (key?.startsWith("yuldash.") && !(device && (DEVICE.has(key) || isDeletedAccountCleanupBackupKey(key)))) {
+      keys.push(key);
+    }
+  }
   keys.forEach(key => store.removeItem(key));
   for (const key of keys) if (store.getItem(key) !== null) throw new Error("Storage cleanup incomplete");
 }
@@ -31,7 +37,7 @@ export function recoverStorage(): Promise<void> {
     const record = await sessionForRecovery();
     const active = () => sessionEpoch() === attempt;
     if (!active()) throw new Error("Recovery superseded");
-    const pending = await pendingDeletedAccountCleanup();
+    const pending = await pendingDeletedAccountCleanup(Boolean(record.access));
     if (!active()) throw new Error("Recovery superseded");
     const currentDeletion = pending.find(owner => owner.generation === record.generation);
     if (record.access && !currentDeletion && canKeepRecoveredSession(record.generation)) {
