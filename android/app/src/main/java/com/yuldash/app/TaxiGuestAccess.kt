@@ -191,7 +191,7 @@ private fun GuestDialog(
                     })
                 } else {
                     Text(when {
-                        driver && state.confirmed -> appText("Посадка подтверждена", "Ултырыу раҫланды")
+                        state.confirmed -> appText("Посадка подтверждена", "Ултырыу раҫланды")
                         state.active -> appText("Ссылка действует", "Һылтанма эшләй")
                         closed || state.issue -> appText("Действующей ссылки нет", "Ғәмәлдәге һылтанма юҡ")
                         else -> unavailable
