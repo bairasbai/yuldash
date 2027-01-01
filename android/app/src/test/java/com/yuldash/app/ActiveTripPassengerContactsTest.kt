@@ -520,15 +520,23 @@ class ActiveTripPassengerContactsTest {
 
     @Test fun driverCallsGuardianInsteadOfMinorPassenger() {
         role = "driver"
+        val guardianName = "Тестовый взрослый"
         val guardianPhone = "+12025550118"
         detailsOverride = JSONObject(details()).put("minor_passenger", true)
-            .put("minor_guardian_name", "Тестовый взрослый")
+            .put("minor_guardian_name", guardianName)
             .put("minor_guardian_phone", guardianPhone)
             .put("passenger_phone", "")
         openScreen()
         waitForDetails()
-        scrollTo("Тестовый взрослый")
-        compose.onNodeWithText("Тестовый взрослый").assertIsDisplayed()
+        compose.waitUntil(15000) {
+            settle()
+            val actual = currentTripPrivateDetails(42)
+            actual != null && actual.minorPassenger &&
+                actual.minorGuardianName == guardianName && actual.minorGuardianPhone == guardianPhone
+        }
+        compose.waitForIdle()
+        scrollTo(guardianName)
+        compose.onNodeWithText(guardianName).assertIsDisplayed()
         scrollTo("Позвонить взрослому")
         compose.onAllNodesWithContentDescription("Позвонить").assertCountEquals(0)
         compose.onNodeWithText("Позвонить взрослому").assertIsDisplayed().performClick()

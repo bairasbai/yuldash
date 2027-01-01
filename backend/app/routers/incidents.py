@@ -11,7 +11,6 @@ from datetime import datetime
 from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
-from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field, model_serializer
 from sqlalchemy import or_
 from sqlmodel import Session, select, update
@@ -25,6 +24,7 @@ from ..logs import admin_action
 from ..errors import herr
 from ..antifraud import moderate_open_text, moderate_text, record_open_text_flag
 from ..models import Booking, BookingStatus, Incident, InstantOrder, ParcelDelivery, Ride, RideStatus, User, UserRole
+from ..private_images import private_image_response
 from ..safety_logic import (
     INCIDENT_TYPES, SEVERE_TYPES, active_incidents_count, apply_incident_resolution,
     clamp, completed_trips_for, csv_from_urls, ensure_active, guard_own_evidence,
@@ -599,24 +599,15 @@ def respond_incident(incident_id: int, body: RespondIn,
     child_restraint = inc.type == rideshare_child_restraint.INCIDENT_TYPE
     if child_restraint and inc.status not in ("open", "awaiting_response", "under_review"):
         raise herr(409, "По разбору уже принято решение", "Тикшереү буйынса ҡарар ҡабул ителгән инде")
-    previous_statement = inc.respondent_statement
-    previous_evidence = inc.respondent_evidence_urls
-    inc.respondent_statement = clamp(body.statement, 2000)
-    # Две проверки из разных веток, обе обязательны: текст объяснения проходит модерацию
-    # (мат и оскорбления в споре), а приложенные фото — проверку владения (чужую улику
-    # подложить нельзя).
-    if child_restraint:
-        # Журнал метки может commit-нуть: откладываем его до сохранения ответа.
-        text_flag = moderate_text(inc.respondent_statement)
-    else:
-        moderate_open_text(inc.respondent_statement, user.id, place="incident_reply", ref_id=inc.id, session=session)
+    statement = clamp(body.statement, 2000)
+    evidence = inc.respondent_evidence_urls
     if body.evidence_urls is not None:   # право на защиту — с фото (только СВОИ)
-        # `already`: обвинённый может дополнять свой список, ранее приложенное остаётся своим.
-        guard_own_evidence(body.evidence_urls, user.id, already=inc.respondent_evidence_urls)
-        inc.respondent_evidence_urls = csv_from_urls(body.evidence_urls)
+        # Ранее приложенные файлы остаются своими даже без префикса владельца.
+        guard_own_evidence(body.evidence_urls, user.id, already=evidence)
+        evidence = csv_from_urls(body.evidence_urls)
     if child_restraint:
-        repeated = (inc.responded_at is not None and inc.respondent_statement == previous_statement
-                    and inc.respondent_evidence_urls == previous_evidence)
+        repeated = (inc.responded_at is not None and statement == inc.respondent_statement
+                    and evidence == inc.respondent_evidence_urls)
         expected = body.expected_child_restraint_revision
         if expected is not None and expected != inc.child_restraint_revision:
             if not repeated or expected + 1 != inc.child_restraint_revision:
@@ -626,14 +617,17 @@ def respond_incident(incident_id: int, body: RespondIn,
         if repeated:
             return _incident_out(session, inc, user)
         inc.child_restraint_revision += 1
+    text_flag = moderate_text(statement)
+    inc.respondent_statement = statement
+    inc.respondent_evidence_urls = evidence
     inc.responded_at = utcnow()
     inc.status = "under_review"
     inc.updated_at = utcnow()
     session.add(inc)
     session.commit()
     session.refresh(inc)
-    if child_restraint:
-        record_open_text_flag(text_flag, user.id, place="incident_reply", ref_id=inc.id, session=session)
+    # Журнал фиксирует свою транзакцию только после сохранения проверенного ответа.
+    record_open_text_flag(text_flag, user.id, place="incident_reply", ref_id=inc.id, session=session)
     if inc.reporter_id is not None:   # заявитель мог удалить аккаунт — спор жив, писать некому
         push_notification(
             session, inc.reporter_id, "safety",
@@ -862,16 +856,11 @@ def _can_view_evidence(session: Session, user_id: int, name: str) -> bool:
 def secure_evidence(name: str, user: User = Depends(current_user), session: Session = Depends(get_session)):
     """Отдать фото-доказательство спора. Доступ: админ ИЛИ участник спора с этим файлом.
     На фото лица/номера/травмы — публичной раздачи нет по построению (область private/evidence).
-    Локально отдаём файл; в S3-режиме после проверки доступа редиректим на подписанный URL."""
+    Файл выдаётся с адреса API после проверки доступа."""
     safe = os.path.basename(name)   # защита от path traversal
     if user.role != UserRole.admin and not _can_view_evidence(session, user.id, safe):
         raise herr(403, "Нет доступа к файлу", "Файлға инеү юҡ")
-    storage = get_storage()
-    if not storage.exists(f"evidence/{safe}"):
-        raise herr(404, "Файл не найден", "Файл табылманы")
-    if storage.is_remote:
-        return RedirectResponse(storage.url(f"evidence/{safe}"))
-    return FileResponse(os.path.join(EVIDENCE_DIR, safe))
+    return private_image_response(get_storage(), f"evidence/{safe}", os.path.join(EVIDENCE_DIR, safe))
 
 
 # ----------------------------- Инциденты: админ -----------------------------

@@ -9,10 +9,11 @@ import pytest
 from sqlalchemy import text
 from sqlmodel import Session, select
 
-from app import rating_service, services
+from app import rating_service, safety_logic, services
 from app.db import engine
-from app.models import DriverProfile, InstantOrder, Rating, SafetyProfile, User, UserRole
+from app.models import DriverProfile, Incident, InstantOrder, Rating, SafetyProfile, User, UserRole
 from app.rating_service import RATING_WINDOW_DAYS
+from app.routers.reviews import RatingExcludeIn, exclude_rating
 from app.timeutil import utcnow
 from test_rating_works_the_same_everywhere import _done_order
 
@@ -96,16 +97,32 @@ def test_each_participant_recovers_only_own_stars(client, user_factory):
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="requires real concurrent PostgreSQL transactions")
-@pytest.mark.parametrize("same_order", [True, False], ids=["same-order-edit", "different-orders"])
-def test_concurrent_rating_edits_keep_driver_profile_in_sync(client, user_factory, monkeypatch, same_order):
+@pytest.mark.parametrize("scenario", ["same-order-edit", "different-orders", "admin-exclusion", "incident-shield", "guest-vs-normal"])
+def test_concurrent_rating_edits_keep_driver_profile_in_sync(client, user_factory, monkeypatch, scenario):
     first_pax, driver, first_oid = _trip(user_factory)
+    same_order = scenario == "same-order-edit"
+    excluding = scenario in {"admin-exclusion", "incident-shield"}
+    guest = scenario == "guest-vs-normal"
+    admin = user_factory("RecoveryAdmin", role=UserRole.admin) if scenario == "admin-exclusion" or guest else None
     second_pax, second_oid = first_pax, first_oid
     if not same_order:
         second_pax = user_factory("RecoverySecondPax")
+    first_rating_id = None
     with Session(engine) as session:
         if not same_order:
             second_oid = _done_order(session, second_pax["id"], driver["id"])
-        session.add(DriverProfile(user_id=driver["id"]))
+        if guest:
+            first_order = session.get(InstantOrder, first_oid)
+            first_order.for_other = True
+            session.add(first_order)
+        profile = DriverProfile(user_id=driver["id"])
+        if excluding:
+            profile.rating = 3.0
+            initial = Rating(order_id=first_oid, rater_id=first_pax["id"], ratee_id=driver["id"], stars=3)
+            session.add(initial)
+            session.flush()
+            first_rating_id = initial.id
+        session.add(profile)
         session.commit()
 
     first_calculated = Queue()
@@ -127,6 +144,22 @@ def test_concurrent_rating_edits_keep_driver_profile_in_sync(client, user_factor
             session.execute(text("SET LOCAL statement_timeout = '20s'"))
             if first:
                 session.info["first_rating"] = True
+                if guest:
+                    order = session.exec(select(InstantOrder).where(InstantOrder.id == order_id).with_for_update()).one()
+                    return rating_service.apply_guest_taxi_rating(session, order, stars)
+                if scenario == "admin-exclusion":
+                    admin_user = session.get(User, admin["id"])
+                    result = exclude_rating(first_rating_id, RatingExcludeIn(), user=admin_user, session=session)
+                    assert result["excluded"] is True
+                    return None
+                if scenario == "incident-shield":
+                    incident = Incident(
+                        order_id=first_oid, reporter_id=first_pax["id"],
+                        respondent_id=driver["id"], type="harassment",
+                    )
+                    safety_logic._exclude_linked_ratings(session, incident)
+                    session.commit()
+                    return None
             else:
                 second_connected.put(session.execute(text("SELECT pg_backend_pid()")).scalar_one())
             rater = session.get(User, pax["id"])
@@ -137,7 +170,8 @@ def test_concurrent_rating_edits_keep_driver_profile_in_sync(client, user_factor
             )
 
     monkeypatch.setattr(services, "driver_rating", pause_first_calculation)
-    expected_aggregate = (4.0, 1) if same_order else (3.5, 2)
+    expected_aggregate = (4.0, 1) if same_order or excluding else (3.5, 2)
+    expected_first = None if excluding else (3 if guest else (3.0, 1))
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(submit_rating, first_pax, first_oid, 3, first=True)
         try:
@@ -145,6 +179,7 @@ def test_concurrent_rating_edits_keep_driver_profile_in_sync(client, user_factor
             second = pool.submit(submit_rating, second_pax, second_oid, 4)
             second_pid = second_connected.get(timeout=timeout)
             deadline = monotonic() + timeout
+            blocked = False
             with engine.connect() as observer:
                 # A correct implementation may serialize the second submission. If it
                 # doesn't, wait for it to finish before resuming the stale calculation.
@@ -157,15 +192,19 @@ def test_concurrent_rating_edits_keep_driver_profile_in_sync(client, user_factor
                         break
                     assert monotonic() < deadline, "second rating neither completed nor waited for the first"
                     wait((second,), timeout=0.02)
+            if guest:
+                assert blocked, "ordinary rating did not wait for the guest profile lock"
         finally:
             release_first.set()
-        assert first.result(timeout=timeout) == (3.0, 1)
+        assert first.result(timeout=timeout) == expected_first
         assert second.result(timeout=timeout) == expected_aggregate
 
     expected_ratings = [(second_pax, second_oid, 4)]
     if not same_order:
-        expected_ratings.insert(0, (first_pax, first_oid, 3))
+        expected_ratings.insert(0, (None if guest else first_pax, first_oid, 3))
     for pax, order_id, stars in expected_ratings:
+        if pax is None or (excluding and order_id == first_oid):
+            continue
         receipt = client.get(f"/instant/orders/{order_id}/receipt", headers=pax["auth"])
         assert receipt.status_code == 200, receipt.text
         assert receipt.json()["order_id"] == order_id
@@ -177,11 +216,56 @@ def test_concurrent_rating_edits_keep_driver_profile_in_sync(client, user_factor
         profile = session.exec(select(DriverProfile).where(DriverProfile.user_id == driver["id"])).one()
         average, count = real_driver_rating(session, driver["id"])
         assert [(row.order_id, row.rater_id, row.ratee_id, row.stars) for row in ratings] == [
-            (order_id, pax["id"], driver["id"], stars) for pax, order_id, stars in expected_ratings
+            (order_id, pax["id"] if pax is not None else None, driver["id"], stars)
+            for pax, order_id, stars in expected_ratings
         ]
+        assert [row.id for row in ratings if row.excluded] == ([first_rating_id] if excluding else [])
         assert (average, count) == expected_aggregate
         assert profile.rating == round(average, 1)
+        if guest:
+            assert not any(row.excluded for row in ratings)
+            incident = Incident(
+                order_id=first_oid, reporter_id=first_pax["id"],
+                respondent_id=driver["id"], type="harassment",
+            )
+            safety_logic._exclude_linked_ratings(session, incident)
+            session.commit()
+            assert ratings[0].excluded
+            assert not ratings[1].excluded
+            assert real_driver_rating(session, driver["id"]) == (4.0, 1)
+            assert profile.rating == 4.0
 
+            admin_user = session.get(User, admin["id"])
+            exclude_rating(ratings[1].id, RatingExcludeIn(), user=admin_user, session=session)
+            assert real_driver_rating(session, driver["id"]) == (0.0, 0)
+            assert profile.rating == 5.0
+
+
+
+def test_guest_rating_limit_uses_buyer_only_for_counting(user_factory):
+    buyer_a = user_factory("First fixture purchaser")
+    buyer_b = user_factory("Second fixture purchaser")
+    driver = user_factory("Fixture driver", role=UserRole.driver)
+    entries = [(buyer_a, stars) for stars in (3, 3, 3, 1)] + [(buyer_b, 4)]
+    with Session(engine) as session:
+        started = utcnow() - timedelta(minutes=1)
+        for index, (buyer, stars) in enumerate(entries):
+            oid = _done_order(session, buyer["id"], driver["id"])
+            order = session.get(InstantOrder, oid)
+            order.for_other = True
+            session.add(order)
+            session.add(Rating(
+                order_id=oid, rater_id=None, ratee_id=driver["id"], stars=stars,
+                created_at=started + timedelta(seconds=index),
+            ))
+        session.commit()
+        rows = session.exec(
+            select(Rating).where(Rating.ratee_id == driver["id"]).order_by(Rating.created_at)
+        ).all()
+        assert [(row.rater_id, row.stars) for row in rows] == [(None, stars) for _, stars in entries]
+        assert services.user_rating(session, driver["id"]) == (3.25, 4)
+        assert services.users_rating_agg(session, {driver["id"]}) == {driver["id"]: (3.25, 4)}
+        assert services.driver_rating(session, driver["id"]) == (3.25, 4)
 
 @pytest.mark.parametrize("side", [0, 1])
 def test_repeat_and_change_do_not_duplicate_rating(client, user_factory, side):

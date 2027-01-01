@@ -22,13 +22,14 @@
 from datetime import date as date_type, datetime, timedelta
 from typing import Optional
 
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel import Session, select
 
 from .config import settings
 from .errors import herr
-from .models import PreTripCheck
+from .models import PreTripCheck, TaxiWorkDay
 from .timeutil import utcnow
 # `local_day` реэкспортируем: роутеры берут «местный день» отсюда, не дублируя логику.
 # `last_online_at` нужен, чтобы отличить продолжающуюся смену от новой (волна 55).
@@ -61,10 +62,11 @@ def _still_this_shift(session: Session, c: PreTripCheck, driver_id: int,
     новой сменой, подтверждай заново (закон и говорит «перед первым выходом на линию»).
     """
     now = now or utcnow()
-    anchor = c.created_at
-    last_online = wd_last_online(session, driver_id, now)
-    if last_online is not None and last_online > anchor:
-        anchor = last_online
+    return _check_is_current(c, wd_last_online(session, driver_id, now), now)
+
+
+def _check_is_current(check: PreTripCheck, last_online: Optional[datetime], now: datetime) -> bool:
+    anchor = max(check.created_at, last_online) if last_online is not None else check.created_at
     return (now - anchor) < timedelta(hours=settings.rest_hours)
 
 
@@ -150,6 +152,35 @@ def blocks_line(session: Session, driver_id: int) -> bool:
     (`instant_service.eligible`). Одна функция на обоих концах — урок волны 60.
     """
     return bool(settings.pretrip_check_required) and not is_confirmed(session, driver_id)
+
+
+def pretrip_blocked_driver_ids(session: Session, driver_ids: list[int], now: datetime) -> set[int]:
+    if not driver_ids or not settings.pretrip_check_required:
+        return set()
+
+    today = local_day(now)
+    days = (today, today - timedelta(days=1))
+    checks = [
+        check for check in session.exec(select(PreTripCheck).where(
+            PreTripCheck.driver_id.in_(driver_ids), PreTripCheck.day.in_(days),
+        ))
+        if _full(check)
+    ]
+    if not checks:
+        return set(driver_ids)
+
+    # Like workday.last_online_at, use the latest heartbeat from either local day.
+    checked_ids = {check.driver_id for check in checks}
+    last_online = dict(session.exec(
+        select(TaxiWorkDay.driver_id, func.max(TaxiWorkDay.last_heartbeat_at))
+        .where(TaxiWorkDay.driver_id.in_(checked_ids), TaxiWorkDay.day.in_(days))
+        .group_by(TaxiWorkDay.driver_id)
+    ).all())
+    confirmed = {
+        check.driver_id for check in checks
+        if _check_is_current(check, last_online.get(check.driver_id), now)
+    }
+    return set(driver_ids) - confirmed
 
 
 def guard_pretrip(session: Session, driver_id: int) -> None:

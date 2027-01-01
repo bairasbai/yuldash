@@ -1473,6 +1473,21 @@ def driver_rating(session: Session, driver_id: int) -> tuple[float, int]:
     return _rating_from_rows(taxi + pooling)
 
 
+def refresh_driver_rating(session: Session, driver_id: int, *, reset_empty: bool) -> tuple[float, int]:
+    """Пересчитать балл после захвата профиля. Транзакцию завершает вызывающий код."""
+    # Отзывы за разные поездки имеют разные замки. Если считать до ожидания
+    # профиля, запоздалый отзыв затрёт среднее, уже учитывающее второго пассажира.
+    profile = session.exec(
+        select(DriverProfile).where(DriverProfile.user_id == driver_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).first()
+    avg, count = driver_rating(session, driver_id)
+    if profile and (count or reset_empty):
+        profile.rating = round(avg, 1) if count else 5.0
+        session.add(profile)
+    return avg, count
+
+
 def passenger_rating(session: Session, passenger_id: int) -> tuple[float, int]:
     """Балл человека КАК ПАССАЖИРА: только оценки за поездки, в которых он ехал.
 
@@ -2197,8 +2212,11 @@ async def _chat_subscribe_loop(redis_client):
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 — Redis-блип: НЕ роняем цикл навсегда
-                capture(e)   # H2/H3: иначе WS-доставка между воркерами тихо умирает без алерта
-                log.warning(f"[REDIS] WS sub reconnect: {type(e).__name__}: {e}")
+                error_type = type(e).__name__
+                # Сохраняем сигнал и место сбоя, исключая текст ответа Redis.
+                incident = RuntimeError(f"Redis chat subscription interrupted ({error_type})")
+                capture(incident.with_traceback(e.__traceback__))
+                log.warning("[REDIS] WS sub reconnect: %s", error_type)
                 await asyncio.sleep(2.0)
                 try:
                     await pubsub.subscribe(_CHAT_CHANNEL)
@@ -2235,7 +2253,7 @@ async def init_chat_redis():
         _sub_task = asyncio.create_task(_chat_subscribe_loop(sub_client))   # H3: держим ссылку (иначе GC)
         log.info("[REDIS] WS pub/sub активен")
     except Exception as e:  # noqa: BLE001 — Redis недоступен → локальный режим, не падаем
-        log.warning(f"[REDIS] WS pub/sub недоступен ({e}) → локальный режим")
+        log.warning("[REDIS] WS pub/sub недоступен (%s) → локальный режим", type(e).__name__)
         _redis_pub = None
 
 
