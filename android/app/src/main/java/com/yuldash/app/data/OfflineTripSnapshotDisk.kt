@@ -68,7 +68,9 @@ internal class OfflineTripSnapshotDisk(
 
     fun beginReset(): Long {
         resetPending = true
-        return ++epoch
+        epoch++
+        changed()
+        return epoch
     }
 
     suspend fun finishReset(context: Context, resetEpoch: Long) {

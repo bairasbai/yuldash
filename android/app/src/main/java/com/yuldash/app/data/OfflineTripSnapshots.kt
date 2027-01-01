@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -577,7 +578,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             active.get()?.let { gate.retire(it); retiredNamespaces += it.namespace }
             live.clear(); details.clear(); driverCodes.clear(); histories.clear(); terminals.clear(); warmFallbacks.clear()
             active.set(null); owners.value = null; durable = false
-            disk.beginReset().also { changed() }
+            disk.beginReset()
         }
         jobs.launch { disk.finishReset(context, epoch) }
     }
