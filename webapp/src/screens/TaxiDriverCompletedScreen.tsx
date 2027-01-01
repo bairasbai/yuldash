@@ -249,7 +249,9 @@ function TaxiDriverCompletedState({
       {/* bottomBar: «Вернуться на линию» 56 + текстовая «Завершить смену». */}
       <div className="tdc__bar">
         <button type="button" className="btn-primary tdc__primary" onClick={onReturnToLine} disabled={sending || shiftEnding}>
-          {appText("Вернуться на линию", "Линияға ҡайтыу")}
+          {order.early_finish_reason === "breakdown"
+            ? appText("Готово", "Әҙер")
+            : appText("Вернуться на линию", "Линияға ҡайтыу")}
         </button>
         <button type="button" className="tdc__text-btn" onClick={() => void finishShift()} disabled={sending || shiftEnding}>
           {shiftEnding ? <span className="spinner spinner--sm" aria-hidden /> : appText("Завершить смену", "Сменаны тамамлау")}

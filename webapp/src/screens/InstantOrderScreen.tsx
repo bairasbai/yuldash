@@ -20,8 +20,11 @@ import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
 import { BOARDING_NO_TRIP_TITLE, closedWithoutBoarding, taxiCancellation } from "../utils/taxiCancellation";
 import { preorderTimedOut, PREORDER_TIMEOUT_TITLE, PREORDER_TIMEOUT_BODY } from "../utils/taxiPreorder";
+import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
+import { storageOperation } from "../utils/storageHealth";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
+import { requireNoPendingTaxiAttempt, taxiAttemptKeyForGeneration } from "../api/taxiAttempt";
 import { useFeatures } from "../features";
 import {
   fetchTaxiAvailability,
@@ -98,7 +101,7 @@ function categoryLabel(cat: string, appText: (ru: string, ba: string) => string)
 }
 
 type Point = { lat: number; lng: number; text: string };
-type View = "boot" | "error" | "gate" | "compose" | "tracking";
+type View = "boot" | "error" | "attemptUnknown" | "gate" | "compose" | "tracking";
 
 function locateTaxiPickup(onPoint: (point: GeoPoint | null) => void) {
   if (!navigator.geolocation) {
@@ -123,12 +126,18 @@ export function taxiGateView({
   navigate,
   message,
   city,
+  afterBreakdown = false,
+  scheduledUnknown = false,
+  instantAttemptSeen = false,
 }: {
   appText: (ru: string, ba: string) => string;
   ru: boolean;
   navigate: NavigateFunction;
   message: { ru: string; ba: string } | null;
   city: string;
+  afterBreakdown?: boolean;
+  scheduledUnknown?: boolean;
+  instantAttemptSeen?: boolean;
 }) {
   return (
     <>
@@ -152,6 +161,9 @@ export function taxiGateView({
             "Ҡалаларҙы сиратлап тоташтырабыҙ — машиналар яҡында булһын өсөн. Ә юлдаш инде бөтә республикала эшләй."
           )}
         </p>
+        {afterBreakdown && <BreakdownOrderHelp notCreated={!scheduledUnknown && !instantAttemptSeen} />}
+        {scheduledUnknown && <BreakdownPreorderUnknown />}
+
         {/* Дверь вместо тупика: город включают, когда в нём набирается достаточно людей.
             Оставленный номер — это и есть тот набор, а для человека — обещание позвать. */}
         <WaitlistForm city={city} />
@@ -161,6 +173,58 @@ export function taxiGateView({
         </button>
       </div>
     </>
+  );
+}
+
+function pendingBreakdownPreorderKey(generation: string | undefined, orderId: number | null) {
+  if (!generation || orderId === null) return null;
+  const owner = getAccountSession();
+  return owner?.generation === generation
+    ? `${TAXI_ATTEMPT_PREFIX}scheduled.${generation}.${owner.userId}.${orderId}`
+    : null;
+}
+
+function hasPendingBreakdownPreorder(key: string | null) {
+  try { return key !== null && storageOperation(() => localStorage.getItem(key)) === "1"; }
+  catch { return false; }
+}
+
+function clearPendingBreakdownPreorder(key: string | null) {
+  try { if (key !== null) storageOperation(() => localStorage.removeItem(key)); }
+  catch { /* При недоступном хранилище сохраняем возможность сверки. */ }
+}
+
+function BreakdownPreorderUnknown() {
+  const { appText } = useLang();
+  const navigate = useNavigate();
+  return (
+    <div className="notice">
+      <p role="status">{appText("Статус заказа неизвестен.", "Заказдың хәле билдәһеҙ.")}</p>
+      <button type="button" className="btn-soft" onClick={() => navigate("/scheduled")}>
+        {appText("Предзаказы", "Алдан заказдар")}
+      </button>
+    </div>
+  );
+}
+
+function BreakdownOrderHelp({ message, onRetry, notCreated = true }: {
+  message?: string;
+  onRetry?: () => void;
+  notCreated?: boolean;
+}) {
+  const { appText } = useLang();
+  const navigate = useNavigate();
+  return (
+    <div className="notice">
+      {message && <p>{message}</p>}
+      {notCreated && <p>{appText("Новый заказ не создан.", "Яңы заказ булдырылманы.")}</p>}
+      {onRetry && (
+        <button type="button" className="btn-soft" onClick={onRetry}>{appText("Повторить", "Ҡабатлау")}</button>
+      )}
+      <button type="button" className="btn-soft" onClick={() => navigate("/help")}>
+        {appText("Помощь", "Ярҙәм")}
+      </button>
+    </div>
   );
 }
 
@@ -201,6 +265,41 @@ export default function InstantOrderScreen() {
   const scheduledOrderId: number | null = state?.generation === ownerGeneration
     && Number.isSafeInteger(state.scheduledOrderId) && state.scheduledOrderId > 0
     ? state.scheduledOrderId : null;
+  const breakdownOrderId: number | null = state?.generation === ownerGeneration
+    && Number.isSafeInteger(state.breakdownOrderId) && state.breakdownOrderId > 0
+    ? state.breakdownOrderId : null;
+  const preorderKey = pendingBreakdownPreorderKey(ownerGeneration, breakdownOrderId);
+  const [seenInstantSources, setSeenInstantSources] = useState<ReadonlySet<string>>(() => new Set());
+  const instantAttemptSeen = preorderKey !== null && seenInstantSources.has(preorderKey);
+  useEffect(() => {
+    if (preorderKey === null) return;
+    const scopedKey = taxiAttemptKeyForGeneration(ownerGeneration);
+    if (scopedKey === null) return;
+    const attemptKey = scopedKey;
+    const source = preorderKey;
+    function remember() {
+      if (taxiAttemptKeyForGeneration(ownerGeneration) !== attemptKey) return;
+      setSeenInstantSources(seen => seen.has(source) ? seen : new Set([...seen, source]));
+    }
+    function refresh() {
+      try { if (localStorage.getItem(attemptKey) !== null) remember(); }
+      catch { /* При сбое чтения экран сохраняет уже известное состояние. */ }
+    }
+    function syncStorage(event: StorageEvent) {
+      // При снятии отметки другая вкладка могла уже показать подтверждённый заказ.
+      if (event.storageArea === localStorage && event.key === attemptKey) remember();
+    }
+    refresh();
+    window.addEventListener("storage", syncStorage);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("storage", syncStorage);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [ownerGeneration, preorderKey]);
+  const [breakdownForOther, setBreakdownForOther] = useState(false);
   const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
   useLayoutEffect(() => {
     sosTrip.current = view === "tracking" && order && isUnlocked(order.status)
@@ -247,8 +346,34 @@ export default function InstantOrderScreen() {
       .catch(() => {});
   }, [appText]);
 
+  const seedBreakdownRoute = useCallback((completed: InstantOrder, saved: ReturnType<typeof loadTaxiRoute>) => {
+    const stop = taxiMapPoint(completed.breakdown_stop?.lat, completed.breakdown_stop?.lng);
+    const destination = taxiMapPoint(completed.to_lat, completed.to_lng);
+    // GPS заказчика здесь не подменяет фактическую точку остановки машины.
+    const pickup = saved ? saved.from : stop && { ...stop, text: appText("Место остановки", "Туҡтаған урын") };
+    manualPickup.current = Boolean(pickup);
+    setFrom(pickup);
+    setTo(saved ? saved.to : destination && { ...destination, text: completed.to_text });
+    setBreakdownForOther(Boolean(completed.for_other));
+    setDraft(saved);
+    return pickup;
+  }, [appText]);
+
   // ---------------- boot: восстановление активного заказа, затем форма нового ----------------
   const bootController = useRef<AbortController | null>(null);
+  const clearingBreakdownEntry = useRef(false);
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const showCreatedOrder = useCallback((created: InstantOrder) => {
+    if (getSessionGeneration() !== ownerGeneration) return;
+    bootController.current?.abort();
+    setOrder(created);
+    setView("tracking");
+    if (breakdownOrderId !== null) {
+      clearingBreakdownEntry.current = true;
+      navigateRef.current("/taxi", { replace: true });
+    }
+  }, [ownerGeneration, breakdownOrderId]);
   const boot = useCallback(() => {
     if (getSessionGeneration() !== ownerGeneration) return;
     bootController.current?.abort();
@@ -269,6 +394,19 @@ export default function InstantOrderScreen() {
             setView("tracking");
             return;
           }
+          if (breakdownOrderId !== null) {
+            const owner = getAccountSession();
+            if (!owner || owner.generation !== ownerGeneration) throw new Error("Session changed");
+            const completed = await taxiRequest(signal => fetchInstantOrder(breakdownOrderId, signal, ownerGeneration), controller.signal);
+            if (!current()) return;
+            if (getAccountSession()?.userId !== owner.userId || completed?.id !== breakdownOrderId ||
+                !isPassengerOrderSnapshot(completed, owner.userId) || completed.status !== "done" ||
+                completed.early_finish_reason !== "breakdown") throw new Error("Unexpected breakdown order");
+            setOrder(null);
+            const saved = loadTaxiRoute(ownerGeneration);
+            checkAvailability(seedBreakdownRoute(completed, saved?.breakdownOrderId === breakdownOrderId ? saved : null), true);
+            return;
+          }
           if (scheduledOrderId !== null) {
             const owner = getAccountSession();
             if (!owner || owner.generation !== ownerGeneration) throw new Error("Session changed");
@@ -282,8 +420,18 @@ export default function InstantOrderScreen() {
             setView("tracking");
             return;
           }
-          const saved = loadTaxiRoute(ownerGeneration);
+          const stored = loadTaxiRoute(ownerGeneration);
+          const awaitingPreorderCheck = hasPendingBreakdownPreorder(
+            pendingBreakdownPreorderKey(ownerGeneration, stored?.breakdownOrderId ?? null),
+          );
+          const saved = awaitingPreorderCheck ? null : stored;
           setDraft(saved);
+          if (awaitingPreorderCheck) {
+            manualPickup.current = false;
+            setFrom(null);
+            setTo(null);
+            setBreakdownForOther(false);
+          }
           if (saved) {
             if (saved.from) {
               manualPickup.current = true;
@@ -305,11 +453,12 @@ export default function InstantOrderScreen() {
         // Пока свои заказы не прочитаны, отсутствие активной поездки неизвестно.
         .catch(() => { if (current()) setView("error"); });
     };
-    const checkAvailability = (pt: GeoPoint | null) => {
+    const checkAvailability = (pt: GeoPoint | null, afterBreakdown = false) => {
       taxiRequest(signal => fetchTaxiAvailability(pt?.lat, pt?.lng, signal), controller.signal)
         .then((av) => {
           if (!current()) return;
-          if (av.enabled) setView("compose");
+          // Без точки city_off означает, что сервер ещё не знает район подачи.
+          if (av.enabled || (afterBreakdown && !pt && av.reason === "city_off")) setView("compose");
           else {
             setGateMsg(av.message);
             setGateCity(av.city ?? "");
@@ -332,21 +481,25 @@ export default function InstantOrderScreen() {
         if (!current()) return;
         if (restored) {
           discardTaxiRoute(ownerGeneration, bootRevision);
-          setOrder(restored);
-          setView("tracking");
+          showCreatedOrder(restored);
         } else restoreTrip(false);
       }).catch(() => {
-        if (current()) setView("error");
+        if (current()) setView("attemptUnknown");
       });
       return;
     }
     restoreTrip(true);
-  }, [ownerGeneration, scheduledOrderId, seedPickupPoint]);
+  }, [ownerGeneration, scheduledOrderId, breakdownOrderId, seedBreakdownRoute, seedPickupPoint, showCreatedOrder]);
 
   useEffect(() => {
+    if (clearingBreakdownEntry.current) {
+      clearingBreakdownEntry.current = false;
+      // Снятие метки входа не должно стереть результат только что созданного заказа.
+      if (breakdownOrderId === null && scheduledOrderId === null) return;
+    }
     boot();
     return () => bootController.current?.abort();
-  }, [boot]);
+  }, [boot, breakdownOrderId, scheduledOrderId]);
 
   // Поллинг и ручное обновление могут ответить в обратном порядке.
   const requested = useRef(0);
@@ -385,6 +538,7 @@ export default function InstantOrderScreen() {
   function backToCompose() {
     if (getSessionGeneration() !== ownerGeneration) return;
     setDraft(null);
+    setBreakdownForOther(false);
     setActiveTaxiOrder(null);
     setOrder(null);
     setTo(null);
@@ -444,9 +598,10 @@ export default function InstantOrderScreen() {
   }, [deadline]);
 
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
+  const scheduledUnknown = hasPendingBreakdownPreorder(preorderKey);
   if (view === "compose" && !features.taxi) {
     if (!features.ready) return <LoadingList count={2} />;
-    return taxiGateView({ appText, ru, navigate, message: null, city: gateCity });
+    return taxiGateView({ appText, ru, navigate, message: null, city: gateCity, afterBreakdown: breakdownOrderId !== null, scheduledUnknown, instantAttemptSeen });
   }
 
   // ---------------- Рендер по фазам ----------------
@@ -459,25 +614,37 @@ export default function InstantOrderScreen() {
     );
   }
 
-  if (view === "error") {
+  if (view === "error" || view === "attemptUnknown") {
     return (
       <>
         <SubHeader title={appText("Такси Юлдаш", "Юлдаш такси")} onBack={() => navigate(-1)} />
         <div className="state" role="alert">
-          <p>{appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}</p>
+          <p>{view === "attemptUnknown"
+            ? appText("Статус заказа неизвестен. Нажми ещё раз для проверки.", "Заказдың хәле билдәһеҙ. Тикшереү өсөн тағы баҫ.")
+            : appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}</p>
           <button type="button" className="btn-primary" onClick={boot}>
             {appText("Повторить", "Ҡабатлау")}
           </button>
+          {(view === "attemptUnknown" || breakdownOrderId !== null) && <BreakdownOrderHelp notCreated={false} />}
+          {scheduledUnknown && <BreakdownPreorderUnknown />}
         </div>
       </>
     );
   }
 
   if (view === "gate") {
-    return taxiGateView({ appText, ru, navigate, message: gateMsg, city: gateCity });
+    return taxiGateView({ appText, ru, navigate, message: gateMsg, city: gateCity, afterBreakdown: breakdownOrderId !== null, scheduledUnknown, instantAttemptSeen });
   }
 
   if (view === "tracking" && order) {
+    const newOrder = () => {
+      if (order.role !== "passenger" || order.status !== "done" || order.early_finish_reason !== "breakdown") {
+        backToCompose();
+        return;
+      }
+      if (getSessionGeneration() !== ownerGeneration) return;
+      navigate("/taxi", { state: { generation: ownerGeneration, breakdownOrderId: order.id } });
+    };
     return (
       <TrackingView
         key={order.id}
@@ -490,7 +657,7 @@ export default function InstantOrderScreen() {
         }}
         onClosed={applyRefresh}
         onCancelled={backToCompose}
-        onNewOrder={backToCompose}
+        onNewOrder={newOrder}
         onRefresh={refreshOrder}
         onOpenChat={() => navigate(`/taxi-chat/${order.id}`)}
       />
@@ -502,6 +669,12 @@ export default function InstantOrderScreen() {
       from={from}
       to={to}
       draft={draft}
+      breakdownOrderId={breakdownOrderId}
+      preorderKey={preorderKey ?? pendingBreakdownPreorderKey(ownerGeneration, draft?.breakdownOrderId ?? null)}
+      initiallyScheduledUnknown={scheduledUnknown}
+      instantAttemptSeen={instantAttemptSeen}
+      onPendingDraft={boot}
+      breakdownForOther={breakdownForOther}
       setFrom={(point, manual = true) => {
         if (!manual && manualPickup.current) return;
         manualPickup.current = manual && !!point;
@@ -509,13 +682,8 @@ export default function InstantOrderScreen() {
       }}
       setTo={setTo}
       onPickupInteraction={() => bootController.current?.abort()}
-      onOrdered={(o) => {
-        if (getSessionGeneration() !== ownerGeneration) return;
-        bootController.current?.abort();
-        setOrder(o);
-        setView("tracking");
-      }}
-      onUnknown={() => setView("error")}
+      onOrdered={showCreatedOrder}
+      onUnknown={() => setView("attemptUnknown")}
       ownerGeneration={ownerGeneration}
       onScheduled={() => navigate("/scheduled")}
     />
@@ -527,6 +695,12 @@ export default function InstantOrderScreen() {
 // ================================================================
 export function ComposeView({
   draft,
+  breakdownOrderId = null,
+  preorderKey = null,
+  initiallyScheduledUnknown = false,
+  instantAttemptSeen = false,
+  onPendingDraft,
+  breakdownForOther = false,
   from,
   to,
   setFrom,
@@ -540,6 +714,12 @@ export function ComposeView({
   from: Point | null;
   to: Point | null;
   draft?: ReturnType<typeof loadTaxiRoute>;
+  breakdownOrderId?: number | null;
+  preorderKey?: string | null;
+  initiallyScheduledUnknown?: boolean;
+  instantAttemptSeen?: boolean;
+  onPendingDraft?: () => void;
+  breakdownForOther?: boolean;
   setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
   onPickupInteraction?: () => void;
@@ -551,6 +731,8 @@ export function ComposeView({
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
+  const afterBreakdown = breakdownOrderId !== null;
+  const draftOrderId = breakdownOrderId ?? draft?.breakdownOrderId;
 
   /** Место не дали — без точки А машину не вызвать, и это надо сказать словами. */
   const [geoNote, setGeoNote] = useState("");
@@ -570,14 +752,37 @@ export function ComposeView({
   const [when, setWhen] = useState<"now" | "later">(draft?.when ?? "now");
   const [schedAt, setSchedAt] = useState(draft?.schedAt ?? "");
   const [busy, setBusy] = useState(false);
+  const [scheduledUnknown, setScheduledUnknown] = useState(initiallyScheduledUnknown);
   const submitting = useRef(false);
+  const refreshPendingPreorder = useCallback(() => {
+    if (preorderKey === null) return false;
+    const pending = hasPendingBreakdownPreorder(preorderKey);
+    if (pending && !afterBreakdown && !submitting.current) onPendingDraft?.();
+    else setScheduledUnknown(pending);
+    return pending;
+  }, [afterBreakdown, onPendingDraft, preorderKey]);
+  useEffect(() => {
+    if (preorderKey === null) return;
+    function syncStorage(event: StorageEvent) {
+      if (event.storageArea === localStorage && (event.key === preorderKey || event.key === null)) refreshPendingPreorder();
+    }
+    refreshPendingPreorder();
+    window.addEventListener("storage", syncStorage);
+    window.addEventListener("pageshow", refreshPendingPreorder);
+    document.addEventListener("visibilitychange", refreshPendingPreorder);
+    return () => {
+      window.removeEventListener("storage", syncStorage);
+      window.removeEventListener("pageshow", refreshPendingPreorder);
+      document.removeEventListener("visibilitychange", refreshPendingPreorder);
+    };
+  }, [preorderKey, refreshPendingPreorder]);
 
   // «Как меня найти» — свёрнуто по умолчанию: большинству хватает адреса,
   // а кому нужно — там подъезд, ориентир и заказ для другого человека.
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [entrance, setEntrance] = useState("");
   const [comment, setComment] = useState("");
-  const [forOther, setForOther] = useState(false);
+  const [forOther, setForOther] = useState(breakdownForOther);
   const [forName, setForName] = useState("");
   const [forPhone, setForPhone] = useState("");
   const [womenOnly, setWomenOnly] = useState(draft?.womenOnly ?? false);
@@ -588,7 +793,7 @@ export function ComposeView({
   /** Круговой рейс: отвезти, подождать, вернуть обратно. Только межгород. */
   const [roundTrip, setRoundTrip] = useState(draft?.roundTrip ?? false);
   const [returnWaitMin, setReturnWaitMin] = useState(draft?.returnWaitMin ?? 60);
-  const [manual, setManual] = useState(!!draft?.from);
+  const [manual, setManual] = useState(!!draft?.from || (afterBreakdown && from != null));
   const pickupEdit = useRef(0);
   function markPickupInteraction() {
     pickupEdit.current++;
@@ -599,9 +804,10 @@ export function ComposeView({
   const revision = useRef(draft?.revision ?? null);
   const ended = useRef(false);
   const route = useMemo(() => ({
+    breakdownOrderId: draftOrderId,
     from: manual ? from : null, to, stops, category, options, womenOnly,
     roundTrip, returnWaitMin, when, schedAt,
-  }), [manual, from, to, stops, category, options, womenOnly, roundTrip, returnWaitMin, when, schedAt]);
+  }), [draftOrderId, manual, from, to, stops, category, options, womenOnly, roundTrip, returnWaitMin, when, schedAt]);
   const previous = useRef(saving ? JSON.stringify(route) : "");
   useEffect(() => {
     if (!ownerGeneration || !saving || ended.current) return;
@@ -619,14 +825,43 @@ export function ComposeView({
    */
   const [payMethod, setPayMethod] = useState<PaymentMethod>(() => rememberedPayMethod());
   const [error, setError] = useState<string | null>(null);
-  const nearby = useTaxiNearbyMap(from?.lat, from?.lng);
+  const [pickupCheck, setPickupCheck] = useState<{
+    pickup: Point;
+    attempt: number;
+    enabled?: boolean;
+    message?: { ru: string; ba: string };
+  } | null>(() => afterBreakdown && from ? { pickup: from, attempt: 0, enabled: true } : null);
+  const [pickupCheckAttempt, retryPickupCheck] = useState(0);
+  const currentPickupCheck = pickupCheck?.pickup === from && pickupCheck.attempt === pickupCheckAttempt
+    ? pickupCheck : null;
+  // У входа из результата уже проверена исходная точка. Новый выбор требует своего ответа.
+  useEffect(() => {
+    if (!afterBreakdown || !from || currentPickupCheck) return;
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted &&
+      (ownerGeneration === undefined || getSessionGeneration() === ownerGeneration);
+    void taxiRequest(signal => fetchTaxiAvailability(from.lat, from.lng, signal), controller.signal)
+      .then(result => {
+        if (typeof result?.enabled !== "boolean") throw new Error("Invalid taxi availability");
+        if (current()) setPickupCheck({ pickup: from, attempt: pickupCheckAttempt,
+          enabled: result.enabled, message: result.message });
+      })
+      .catch(() => {
+        if (current()) setPickupCheck({ pickup: from, attempt: pickupCheckAttempt });
+      });
+    return () => controller.abort();
+  }, [afterBreakdown, from, currentPickupCheck, ownerGeneration, pickupCheckAttempt]);
+
+  const pickupAvailable = !afterBreakdown || currentPickupCheck?.enabled === true;
+  // Пустой ответ для текущей точки отличается от ошибки и ожидания ответа.
+  const nearby = useTaxiNearbyMap(pickupAvailable ? from?.lat : undefined, pickupAvailable ? from?.lng : undefined, afterBreakdown);
 
   // Один снимок для оценки и отправки. Меняется сразу при редактировании формы,
   // поэтому старый ответ не виден даже до запуска эффекта (включая A → B → A).
   const scheduledMs = when === "later" && schedAt ? Date.parse(schedAt) : NaN;
   const scheduledAt = Number.isFinite(scheduledMs) && scheduledMs > Date.now() ? new Date(scheduledMs).toISOString() : undefined;
   const quoteInput = useMemo<EstimateInput | null>(() => {
-    if (!from || !to || (when === "later" && !scheduledAt)) return null;
+    if (!from || !to || !pickupAvailable || (when === "later" && !scheduledAt)) return null;
     return {
       from_lat: from.lat,
       from_lng: from.lng,
@@ -640,7 +875,7 @@ export function ComposeView({
       ...(roundTrip ? { round_trip: true, return_wait_min: returnWaitMin } : {}),
       ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
     };
-  }, [from, to, category, options, stops, roundTrip, returnWaitMin, when, scheduledAt]);
+  }, [from, to, category, options, stops, roundTrip, returnWaitMin, when, scheduledAt, pickupAvailable]);
   const [pickupObservation, setPickupObservation] = useState<{
     input: typeof quoteInput;
     started: ReturnType<typeof startPickupObservation>;
@@ -725,10 +960,20 @@ export function ComposeView({
 
   // «Подача уточняется» может быть частью успешного ответа; отсутствие цены — нет.
   const classClosed = (cat: TaxiCategory) => estimate?.options?.some(o => o.category === cat && o.open === false);
-  const canOrder = !!estimate && !classClosed(category) && !busy && (!roundTrip || estimate.round_trip_available === true);
+  const canOrder = !!estimate && !classClosed(category) && !busy && !scheduledUnknown && (!roundTrip || estimate.round_trip_available === true);
+
+  function checkPendingPreorderBeforePost() {
+    if (preorderKey === null || pendingBreakdownPreorderKey(ownerGeneration, draftOrderId ?? null) !== preorderKey) {
+      throw new Error("Order is outside the current pre-order scope");
+    }
+    if (storageOperation(() => localStorage.getItem(preorderKey)) !== null) {
+      throw new Error("Breakdown pre-order already awaits verification");
+    }
+  }
 
   async function order() {
     if (!canOrder || !quoteInput || payable == null || submitting.current) return;
+    if (preorderKey !== null && refreshPendingPreorder()) return;
     if (when === "later" && !(scheduledMs > Date.now())) {
       setSchedAt("");
       return;
@@ -753,15 +998,22 @@ export function ComposeView({
       women_only: womenOnly || undefined,
       payment_method: payMethod,
     };
+    let scheduledSent = false;
     try {
       if (quoteInput.scheduled_at) {
-        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at });
+        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, preorderKey !== null ? () => {
+          checkPendingPreorderBeforePost();
+          requireNoPendingTaxiAttempt(ownerGeneration);
+          storageOperation(() => localStorage.setItem(preorderKey, "1"));
+          scheduledSent = true;
+        } : undefined);
+        if (scheduledSent) clearPendingBreakdownPreorder(preorderKey);
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         track("instant_order_schedule", { category });
         onScheduled();
       } else {
-        const o = await createInstantOrder(body);
+        const o = await createInstantOrder(body, preorderKey === null ? undefined : checkPendingPreorderBeforePost);
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
@@ -775,6 +1027,20 @@ export function ComposeView({
         return;
       }
       submitting.current = false;
+      if (!scheduledSent && preorderKey !== null && refreshPendingPreorder()) {
+        setBusy(false);
+        return;
+      }
+      const uncertain = !(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status >= 500;
+      if (scheduledSent) {
+        if (uncertain) {
+          setScheduledUnknown(true);
+          setBusy(false);
+          return;
+        }
+        clearPendingBreakdownPreorder(preorderKey);
+        setScheduledUnknown(false);
+      }
       if (e instanceof ApiError && e.status === 409 && e.code === "price_changed") {
         setChangedQuote(quoteInput);
         setQuote(null);
@@ -806,7 +1072,7 @@ export function ComposeView({
             route={!!(from && to)}
             markers={
               !to
-                ? nearby.map((d, i) => ({ id: `d${i}`, lat: d.lat, lng: d.lng, kind: "me" as const }))
+                ? (nearby ?? []).map((d, i) => ({ id: `d${i}`, lat: d.lat, lng: d.lng, kind: "me" as const }))
                 : undefined
             }
             height="100%"
@@ -826,7 +1092,7 @@ export function ComposeView({
           onEdit={markPickupInteraction}
           onPick={(p) => { markPickupInteraction(); setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
-            from
+            from || afterBreakdown
               ? undefined
               : () => {
                   markPickupInteraction();
@@ -867,6 +1133,28 @@ export function ComposeView({
         }
         body={
           <>
+      {afterBreakdown && from && !currentPickupCheck && (
+        <p className="notice" role="status">
+          {appText("Проверяем доступность такси…", "Такси бармы икәнен тикшерәбеҙ…")}
+        </p>
+      )}
+      {afterBreakdown && currentPickupCheck && !currentPickupCheck.enabled && (
+        <BreakdownOrderHelp
+          message={currentPickupCheck.enabled === false
+            ? (ru ? currentPickupCheck.message?.ru : currentPickupCheck.message?.ba) ||
+                appText("Такси сейчас недоступно.", "Такси әлегә эшләмәй.")
+            : appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}
+          onRetry={() => retryPickupCheck(attempt => attempt + 1)}
+          notCreated={!busy && !scheduledUnknown && !instantAttemptSeen}
+        />
+      )}
+      {afterBreakdown && when === "now" && nearby?.length === 0 && (
+        <BreakdownOrderHelp
+          message={appText("Свободных машин рядом не видно.", "Яҡында буш машиналар күренмәй.")}
+          notCreated={!busy && !scheduledUnknown && !instantAttemptSeen}
+        />
+      )}
+      {scheduledUnknown && <BreakdownPreorderUnknown />}
       {draft && saving && (
         <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>
       )}
@@ -1149,6 +1437,8 @@ export function ComposeView({
             discardTaxiRoute(ownerGeneration, revision.current);
             revision.current = null;
             previous.current = "";
+          } else if (afterBreakdown && ownerGeneration) {
+            revision.current = loadTaxiRoute(ownerGeneration)?.revision ?? null;
           }
           setSaveFailed(false);
           setSaving(e.target.checked);
@@ -1842,7 +2132,7 @@ export function TrackingView({
 
   // --- Завершено: водитель, оценка, «Итого», чек, «забыл вещь» (TaxiPassengerCompletedScreen) ---
   if (s === "done") {
-    return (
+    const completed = (
       <TaxiPassengerCompleted
         order={order}
         onClose={() => navigate(-1)}
@@ -1851,6 +2141,19 @@ export function TrackingView({
         onOpenChat={onOpenChat}
       />
     );
+    if (order.early_finish_reason !== "breakdown") return completed;
+    return <>
+      <div className="notice" role="status">
+        <p>{appText("Поездка завершена досрочно. Машина сломалась.", "Сәфәр иртәрәк тамамланды. Машина ватылды.")}</p>
+        <button type="button" className="btn-soft" onClick={onNewOrder}>
+          {appText("Новый заказ", "Яңы заказ")}
+        </button>
+        <button type="button" className="btn-ghost" onClick={() => navigate(`/taxi-receipt/${order.id}`, { state: { generation: getSessionGeneration(), disputeOrderId: order.id } })}>
+          {appText("Оспорить итог", "Йомғаҡҡа ҡаршы сығырға")}
+        </button>
+      </div>
+      {completed}
+    </>;
   }
 
   // --- Водитель едет / в пути ---

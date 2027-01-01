@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.TaxiBreakdownReason
 import java.util.Locale
 
 /**
@@ -109,7 +110,8 @@ internal fun TaxiDriverCompletedScreen(
                 verticalArrangement = Arrangement.spacedBy(CanonSpace.xs),
             ) {
                 AppButton(
-                    text = appText("Вернуться на линию", "Линияға ҡайтыу"),
+                    text = if (order.earlyFinishReason == TaxiBreakdownReason) appText("Готово", "Әҙер")
+                        else appText("Вернуться на линию", "Линияға ҡайтыу"),
                     onClick = { actions.leave(onReturnToLine) },
                     enabled = !ratingSending && !shiftEnding,
                     height = 56.dp,
@@ -166,6 +168,7 @@ internal fun TaxiDriverCompletedScreen(
                     .appearIn(0),
             )
 
+            TaxiBreakdownReasonNote(order.earlyFinishReason)
             TaxiDriverIncomeHero(order, Modifier.appearIn(1))
             TaxiDriverMoneySummary(order, Modifier.appearIn(2))
 
