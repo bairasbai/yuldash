@@ -1,5 +1,13 @@
 ## Очередь исправлений Neon
 
+### 02.01.2027 — новые головы №019, №114, N457 и тест цены
+
+- [№881 · №019](https://github.com/bairasbai/yuldash/pull/881) обновлён на согласованной паре `f3d1e7ba62dbd7d96c19ef8a2ae7ba20d851763e` → `aa826ca4ba1853dd82039a5ed2c0c02ece4afba3`. В новом Android-прогоне 17 проверок формы и 155 сторожей, компиляция инструментальных тестов, сборка и подпись v2. Astra приняла перенос. Четыре снимка ранее проверенного APK относятся к той же форме. [CI](https://github.com/bairasbai/yuldash/actions/runs/53199127801).
+- №114. [PWA №882](https://github.com/bairasbai/yuldash/pull/882) обновлён до `563b6f7352f2f9ec62119f790e6b12e1fb536a0c`. Прошли 4 323 проверки PWA и сборка. Astra приняла перенос, свежая браузерная проверка состояния после поломки открыта. [CI PWA](https://github.com/bairasbai/yuldash/actions/runs/53198041301). [Сервер №892](https://github.com/bairasbai/yuldash/pull/892) обновлён до `8db425320d0d7a6dc556a3cc3bc52c7fb6c68592`. SQLite — 43 успешных, 2 требуют PostgreSQL. PostgreSQL — 45 из 45. Проверен гостевой доступ после №889. [CI сервера](https://github.com/bairasbai/yuldash/actions/runs/53198477390). Android-перенос подготовлен, нативный прогон и проверки при сетевом повторе остаются открытыми.
+- [№893 · N457](https://github.com/bairasbai/yuldash/pull/893) обновлён до `54ada738e8ee3d30cf93310a33e75a552f7dfddb`. На SQLite по 80 проверок на текущей и контрольной дате, на PostgreSQL 80 на дате 08.01.2032. Astra приняла тест. [CI](https://github.com/bairasbai/yuldash/actions/runs/53199148077).
+- Сопутствующий тест согласия на цену из полного SQLite-прогона №114 изолирован в [черновике №895](https://github.com/bairasbai/yuldash/pull/895) `01609d15e69bdb2b24b8762dbeff056326651128`. Две подмены стабилизируют ночь и спрос в тесте. Проверки отказа до согласия, сумм, повторов и итоговой цены сохранены. SQLite и PostgreSQL — по 84 из 84. Astra приняла пакет. Прежний полный прогон с одним отказом сохраняется как исходное доказательство. [CI](https://github.com/bairasbai/yuldash/actions/runs/53199277367).
+- Сверены три записи реестра и один сопутствующий тест. Три пакета повторно проверены и направлены в CI на новой базе. В main из них вошло 0. Открыто **459 из 665** (`665 − 160 − 41 − 5`).
+
 ### 01.01.2027 — повторный CI №887 и №890, черновик O329
 
 - [№887](https://github.com/bairasbai/yuldash/pull/887) обновлён до `0e843c3a1057ff58cc74ed11bbb52b1d38f41df4` на базе `f3d1e7ba62dbd7d96c19ef8a2ae7ba20d851763e`. Astra приняла перенос трёх тестовых файлов, прошли 4 297 проверок PWA в 208 наборах и сборка. [Новый CI](https://github.com/bairasbai/yuldash/actions/runs/53197418202).
