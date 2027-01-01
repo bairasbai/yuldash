@@ -1551,14 +1551,14 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         and (booking.status != BookingStatus.done or unlocked)
         and not (is_driver and ride_control_call.review_hides_trip(booking, ride))
     )
-    guardian_visible = is_driver and traveler_visible
+    driver_traveler_visible = is_driver and traveler_visible
     # Место посадки: пассажиру — своё всегда; водителю — по правилу контактов взрослого (живая бронь
     # и недавно завершённая), как в `/driver/bookings` (P3).
     entry = snapshot_cached()
     has_stops = ride_has_stops_raw(ride, entry)
     pickup_stop = booking.pickup_stop if has_stops else ""
     dropoff_stop = booking.dropoff_stop
-    if is_driver and not guardian_visible:
+    if is_driver and not driver_traveler_visible:
         pickup_stop = None
         dropoff_stop = None
     # Бронь на остановке: место встречи — сама остановка, пин начала маршрута ей не отдаём (он про
@@ -1580,6 +1580,11 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         phone_unlocked = unlocked and not is_blocked(session, user.id, peer_id)
         driver_phone = _completed_phone_value(driver) or ""
         passenger_phone = _completed_phone_value(passenger) or ""
+    guardian_contact_visible = driver_traveler_visible
+    if booking.status == BookingStatus.done:
+        guardian_contact_visible = guardian_contact_visible and phone_unlocked
+    elif guardian_contact_visible and (booking.minor_guardian_name or booking.minor_guardian_phone):
+        guardian_contact_visible = not is_blocked(session, user.id, booking.passenger_id)
     return {
         "booking_id": booking.id,
         "codriver": crew_fields.get("codriver"),
@@ -1632,12 +1637,8 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         # контактов нет» действовало для телефона самого пассажира (`unlocked`), а тут его
         # забыли: пассажир отменял бронь через минуту, и номер мамы оставался у водителя.
         "minor_passenger": bool(booking.minor_passenger),
-        "minor_guardian_name": (booking.minor_guardian_name if guardian_visible else ""),
-        "minor_guardian_phone": (
-            booking.minor_guardian_phone
-            if guardian_visible and (booking.status != BookingStatus.done or phone_unlocked)
-            else ""
-        ),
+        "minor_guardian_name": booking.minor_guardian_name if guardian_contact_visible else "",
+        "minor_guardian_phone": booking.minor_guardian_phone if guardian_contact_visible else "",
         "front_seat": bool(booking.front_seat),
         "cancelled_in_transit": in_transit,
         "overbooking_report_driver_id": ride.driver_id if can_report_overbooking else None,

@@ -102,6 +102,7 @@ private fun rememberControlCallPresentation(
     }
     val epoch = call?.epoch
     val opens = rememberControlCallOpen(call?.eligibleAtElapsedMs)
+    val allowsContact by rememberUpdatedState(!blocked && opens && terms?.needsArriving == false)
     val dialedEpoch = openedDialEpoch ?: remember(bookingId, epoch, owner, server) { mutableStateOf<Int?>(null) }
     val dialed = epoch != null && dialedEpoch.value == epoch
     var working by remember(recovery, epoch) { mutableStateOf(false) }
@@ -113,6 +114,8 @@ private fun rememberControlCallPresentation(
     val contactError = appText("Не удалось открыть контакт. Попробуй ещё раз.", "Бәйләнеште асып булманы. Ҡабатлап ҡара.")
     fun stillCurrent() = hasLiveAccess && currentScreen() && ApiClient.isCurrentSession(owner) && ApiClient.apiBase() == server &&
         latestCall?.epoch == epoch && (expectedOwner == null || expectedOwner == owner)
+    fun canOpenContact() = stillCurrent() && allowsContact && dialAllowed() &&
+        latestCall?.let { !it.started && !it.reviewPending } == true
     suspend fun inspect(): Boolean {
         if (!stillCurrent()) return false
         val stored = recovery?.attempt()
@@ -203,25 +206,39 @@ private fun rememberControlCallPresentation(
                 val from = call.opensAt?.let(::formatDepart).orEmpty()
                 Text(
                     if (!opens && from.isNotBlank()) appText("Контрольный звонок с $from.", "Тикшереү шылтыратыуы $from ваҡытынан.")
-                    else appText("Позвони пассажиру и подтверди попытку.", "Юлсыға шылтырат һәм шылтыратыуҙы раҫла."),
+                    else appText("После звонка подтверди попытку.", "Шылтыратҡандан һуң тырышыуҙы раҫла."),
                     style = CanonBody, color = CanonText,
                 )
                 AppButton(
                     text = appText("Контрольный звонок", "Тикшереү шылтыратыуы"),
                     onClick = {
-                        if (!callable || working || !stillCurrent() || !dialAllowed()) return@AppButton
+                        if (!callable || working || !canOpenContact()) return@AppButton
                         working = true
                         contactFailure = false
                         scope.launch {
                             try {
                                 val details = ApiClient.getBookingDetails(bookingId, owner).getOrElse {
-                                    if (stillCurrent()) contactFailure = true
+                                    if (canOpenContact()) contactFailure = true
                                     return@launch
                                 }
-                                if (!stillCurrent() || !dialAllowed()) return@launch
-                                val number = details.passengerPhone.filter { it in '0'..'9' || it == '+' }
-                                if (details.role != "driver" || details.status != "confirmed" || !details.contactUnlocked ||
+                                if (!canOpenContact()) return@launch
+                                val phone = if (details.minorPassenger) details.minorGuardianPhone else details.passengerPhone
+                                val number = phone.filter { it in '0'..'9' || it == '+' }
+                                if (details.bookingId != bookingId || details.role != "driver" ||
+                                    details.status != "confirmed" || !details.contactUnlocked ||
                                     !number.matches(Regex("[+]?[0-9]{7,15}"))) {
+                                    contactFailure = true
+                                    return@launch
+                                }
+                                val fresh = BoardingApi.readControlCall(bookingId, owner).getOrElse {
+                                    if (canOpenContact()) contactFailure = true
+                                    return@launch
+                                }
+                                if (!canOpenContact()) return@launch
+                                val freshCall = fresh.terms.controlCall
+                                if (!fresh.confirmedDriver || fresh.epoch != epoch || fresh.terms.needsArriving ||
+                                    freshCall == null || freshCall.started || freshCall.reviewPending ||
+                                    freshCall.eligibleAtElapsedMs?.let { it <= SystemClock.elapsedRealtime() } != true) {
                                     contactFailure = true
                                     return@launch
                                 }

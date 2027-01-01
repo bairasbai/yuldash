@@ -53,6 +53,7 @@ internal fun ConfirmedPassengerControls(
     initialNoShowTerms: NoShowTerms?,
     marking: Boolean,
     blocked: Boolean,
+    isCurrent: () -> Boolean,
     onMark: () -> Unit,
     onNoShow: suspend () -> Result<BookingDecisionOutcome>,
     onNoShowSent: () -> Unit,
@@ -124,7 +125,7 @@ internal fun ConfirmedPassengerControls(
         }
         if (!terms.needsArriving && call != null) {
             ControlCallAction(bookingId, terms, blocked || marking, { terms = it },
-                expectedOwner = boardingOwner, onHoldNoShow = { holdNoShow = it })
+                isCurrent = isCurrent, expectedOwner = boardingOwner, onHoldNoShow = { holdNoShow = it })
         }
         AnimatedVisibility(
             visible = slot != NoShowSlot.Ready && (terms.needsArriving ||

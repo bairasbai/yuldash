@@ -55,6 +55,9 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     @Volatile private var coldHoldNoShow: Boolean? = null
     @Volatile private var confirmedEpoch: Int? = null
     @Volatile private var dialed: String? = null
+    @Volatile private var minorPassenger = false
+    @Volatile private var guardianPhone = "+7 (999) 000-33-44"
+    @Volatile private var changeEpochOnDetailsRead = false
     @Volatile private var loseConfirmationResponse = false
     @Volatile private var roleUnavailable = false
     @Volatile private var serverAccepted = false
@@ -68,10 +71,19 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     }
 
     override fun reply(request: RecordedRequest): MockResponse = when ("${request.method} ${request.path}") {
-        "GET /bookings/47/details" -> MockResponse().setBody("""
-            {"booking_id":47,"ride_id":84,"role":"driver","status":"confirmed",
-             "passenger_phone":"+7 (999) 000-11-22","contact_unlocked":true}
-        """.trimIndent())
+        "GET /bookings/47/details" -> {
+            if (changeEpochOnDetailsRead) serverEpoch = 4
+            val details = JSONObject()
+                .put("booking_id", 47)
+                .put("ride_id", 84)
+                .put("role", "driver")
+                .put("status", "confirmed")
+                .put("passenger_phone", "+7 (999) 000-11-22")
+                .put("minor_passenger", minorPassenger)
+                .put("minor_guardian_phone", guardianPhone)
+                .put("contact_unlocked", true)
+            MockResponse().setBody(details.toString())
+        }
         "POST /bookings/47/control-call" -> {
             confirmedEpoch = JSONObject(request.body.readUtf8()).getInt("epoch")
             if (loseConfirmationResponse) MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
@@ -91,6 +103,27 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
     @Test fun russianDark() = verify(AppLanguage.Ru, true)
     @Test fun bashkirLight() = verify(AppLanguage.Ba, false)
     @Test fun bashkirDark() = verify(AppLanguage.Ba, true)
+
+    @Test fun minorUsesGuardianAndRequiresSeparateConfirmation() {
+        minorPassenger = true
+        mount()
+        dialAndConfirm("+79990003344")
+        compose.waitUntil(6000) { confirmedEpoch == 3 }
+    }
+
+    @Test fun minorWithoutGuardianNeverFallsBackToPassengerPhone() {
+        minorPassenger = true
+        guardianPhone = ""
+        mount()
+        assertContactStaysClosed()
+    }
+
+    @Test fun changedEpochAfterContactReadKeepsDialerClosed() {
+        changeEpochOnDetailsRead = true
+        mount()
+        assertContactStaysClosed()
+        assertEquals(RoleReply(200, "confirmed", 4), roleReplies.lastOrNull())
+    }
 
     @Test fun activeTripRestoresNoShowAfterLiveAccessAndReopening() {
         val liveAccess = mutableStateOf(false)
@@ -180,10 +213,11 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
 
     @Test fun acceptedCallRecoversOriginalDeadlineAfterRemount() {
         loseConfirmationResponse = true
-        roleUnavailable = true
-        serverAccepted = true
         mount()
-        dialAndConfirm()
+        dialAndConfirm {
+            roleUnavailable = true
+            serverAccepted = true
+        }
         waitForButton("rideshareRetryControlCall")
         assertEquals(3, confirmedEpoch)
         assertEquals(RoleReply(503), roleReplies.lastOrNull())
@@ -211,9 +245,8 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
 
     @Test fun explicitOfflineContinuationIsRecoveredAndSentWithoutReplayingCall() {
         loseConfirmationResponse = true
-        roleUnavailable = true
         mount()
-        dialAndConfirm()
+        dialAndConfirm { roleUnavailable = true }
         waitForButton("rideshareContinueControlCall")
         compose.onNodeWithTag("rideshareContinueControlCall").performClick()
         compose.waitUntil(10_000) {
@@ -231,9 +264,8 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
 
     @Test fun changedMeetingEpochDoesNotReconcileTheOldAttempt() {
         loseConfirmationResponse = true
-        roleUnavailable = true
         mount()
-        dialAndConfirm()
+        dialAndConfirm { roleUnavailable = true }
         waitForButton("rideshareRetryControlCall")
         serverEpoch = 4
         remount()
@@ -321,14 +353,26 @@ class ControlCallHttpDeviceTest : RequestFeedHttpDeviceTest() {
         }
     }
 
-    private fun dialAndConfirm() {
+    private fun assertContactStaysClosed() {
+        waitForButton("rideshareControlCall")
+        compose.onNodeWithTag("rideshareControlCall").performClick()
+        compose.waitUntil(6000) {
+            compose.onNodeWithText("Не удалось открыть контакт. Попробуй ещё раз.").isDisplayed()
+        }
+        assertEquals(null, dialed)
+        compose.onNodeWithTag("rideshareConfirmControlCall").assertDoesNotExist()
+        assertEquals(0, requests.count { it == "POST /bookings/47/control-call" })
+    }
+
+    private fun dialAndConfirm(expectedPhone: String = "+79990001122", beforeConfirm: () -> Unit = {}) {
         val dial = compose.onNodeWithTag("rideshareControlCall")
         compose.onNodeWithTag("rideshareConfirmControlCall").assertDoesNotExist()
         waitForButton("rideshareControlCall")
         dial.performClick()
         compose.waitUntil(6000) { dialed != null }
-        assertEquals("+79990001122", dialed)
+        assertEquals(expectedPhone, dialed)
         assertEquals(0, requests.count { it == "POST /bookings/47/control-call" })
+        beforeConfirm()
         compose.onNodeWithTag("rideshareConfirmControlCall").performClick()
     }
 

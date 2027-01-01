@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { fetchBookingDetails, type ControlCallTerms, type TripState } from "../api/bookings";
+import { fetchBookingDetails, fetchTripState, type ControlCallTerms, type TripState } from "../api/bookings";
 import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
 import { controlCallScope, retireInvalidControlCall, settleControlCall, type CallResolution } from "../api/controlCall";
 import { useLang } from "../i18n/lang";
@@ -72,20 +72,27 @@ function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch
   owner: TripPassOwner; epoch: number;
 }) {
   const { appText } = useLang();
-  const [number, setNumber] = useState("");
+  const [contact, setContact] = useState<{ number: string; guardian: boolean; signal: AbortSignal }>();
   const [dialed, setDialed] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
   const [phase, setPhase] = useState<CallResolution["phase"] | "loading">("loading");
   const lifecycle = useRef<AbortController | null>(null);
   const running = useRef<AbortSignal | null>(null);
-  const latest = useRef({ terms, owner, appText, onRefresh, onStarted });
-  latest.current = { terms, owner, appText, onRefresh, onStarted };
   const [elapsed, setElapsed] = useState(() => performance.now());
   const opens = useMemo(() => terms.control_call_wait_sec == null ? Infinity :
     performance.now() + Math.max(0, terms.control_call_wait_sec) * 1000,
   [terms.control_call_epoch, terms.control_call_opens_at, terms.control_call_wait_sec]);
   const waiting = (terms.control_call_wait_sec ?? 1) > 0 && elapsed < opens;
+  const contactAllowed = phase === "ready" && !busy && !waiting && !recoveryOnly && !afterBoarding &&
+    terms.control_call_required === true && !terms.control_call_started &&
+    !terms.control_call_review_pending && !terms.no_show_needs_arriving;
+  const latest = useRef({ terms, owner, appText, onRefresh, onStarted, contactAllowed });
+  latest.current = { terms, owner, appText, onRefresh, onStarted, contactAllowed };
+
+  useEffect(() => {
+    if (!contactAllowed) setContact(undefined);
+  }, [contactAllowed]);
   useEffect(() => {
     if (!waiting || !Number.isFinite(opens)) return;
     const interval = window.setInterval(() => setElapsed(performance.now()), 1000);
@@ -154,17 +161,36 @@ function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch
     };
   }, [bookingId, epoch, terms.control_call_review_pending, terms.control_call_review_continued]);
 
+  function canUseContact(signal: AbortSignal) {
+    return !signal.aborted && isAccountSession(owner) && latest.current.contactAllowed;
+  }
+
   function showCall() {
     return perform(async signal => {
+      if (!canUseContact(signal)) return;
+      const unavailable = () => setError(appText(
+        "Связь по этой брони сейчас недоступна.", "Был бронь буйынса бәйләнеш хәҙер мөмкин түгел.",
+      ));
       try {
         const detail = await fetchBookingDetails(bookingId, signal);
-        if (signal.aborted || !isAccountSession(owner)) return;
-        const phone = detail.passenger_phone?.replace(/[^0-9+]/g, "") ?? "";
-        if (detail.role !== "driver" || detail.status !== "confirmed" || !detail.contact_unlocked || !/^\+?\d{7,15}$/.test(phone)) {
-          setError(appText("Связь по этой брони сейчас недоступна.", "Был бронь буйынса бәйләнеш хәҙер мөмкин түгел."));
+        if (!canUseContact(signal)) return;
+        const guardian = detail.minor_passenger === true;
+        const phone = guardian ? detail.minor_guardian_phone : detail.passenger_phone;
+        const number = phone?.replace(/[^0-9+]/g, "") ?? "";
+        if (detail.booking_id !== bookingId || detail.role !== "driver" || detail.status !== "confirmed" ||
+            !detail.contact_unlocked || !/^\+?\d{7,15}$/.test(number)) {
+          unavailable();
           return;
         }
-        setNumber(phone);
+        const fresh = await fetchTripState(bookingId, signal);
+        if (!canUseContact(signal)) return;
+        if (fresh.role !== "driver" || fresh.status !== "confirmed" || fresh.control_call_epoch !== epoch ||
+            !fresh.control_call_required || fresh.control_call_started || fresh.control_call_review_pending ||
+            fresh.no_show_needs_arriving || fresh.control_call_wait_sec !== 0) {
+          unavailable();
+          return;
+        }
+        setContact({ number, guardian, signal });
       } catch (cause) {
         if (!signal.aborted && isAccountSession(owner)) setError(cause instanceof ApiError && cause.message ? cause.message :
           appText("Не удалось открыть контакт. Попробуй ещё раз.", "Бәйләнеште асып булманы. Ҡабатлап ҡара."));
@@ -208,14 +234,19 @@ function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch
       <p className="act-card__text">{waiting
         ? appText(`Контрольный звонок с ${dayMonthClock(terms.control_call_opens_at)}.`,
                   `Тикшереү шылтыратыуы ${dayMonthClock(terms.control_call_opens_at)} ваҡытынан.`)
-        : appText("Позвони пассажиру и подтверди попытку. После этого начнётся ожидание.",
-                  "Юлсыға шылтырат һәм шылтыратыуҙы раҫла. Шунан көтөү башлана.")}</p>
+        : appText("После звонка подтверди попытку. После этого начнётся ожидание.",
+                  "Шылтыратҡандан һуң тырышыуҙы раҫла. Шунан көтөү башлана.")}</p>
       <div className="act-card__actions">
-        {number && !locked
-          ? <a className="btn-soft" href={`tel:${number}`} onClick={() => { setDialed(true); setNumber(""); }}>
-              {appText("Позвонить пассажиру", "Юлсыға шылтыратыу")}
+        {contact && !locked && canUseContact(contact.signal)
+          ? <a className="btn-soft" href={`tel:${contact.number}`} onClick={event => {
+              if (!canUseContact(contact.signal)) event.preventDefault();
+              else setDialed(true);
+              setContact(undefined);
+            }}>
+              {contact.guardian ? appText("Позвонить взрослому", "Оло кешегә шылтыратырға")
+                : appText("Позвонить пассажиру", "Юлсыға шылтыратыу")}
             </a>
-          : <button className="btn-soft" type="button" disabled={locked} onClick={() => void showCall()}>
+          : <button className="btn-soft" type="button" disabled={locked || !contactAllowed} onClick={() => void showCall()}>
               {appText("Контрольный звонок", "Тикшереү шылтыратыуы")}
             </button>}
         {dialed && <button className="btn-primary" type="button" disabled={locked} onClick={() => void recover("confirm")}>

@@ -10,13 +10,17 @@ const server = await preview({ root, configFile: false, preview: { host: "127.0.
 const origin = "http://127.0.0.1:" + server.httpServer.address().port;
 console.log("Control call preview", origin, "PID", process.pid, new Date().toISOString(), process.cwd());
 
-async function verify(browser, lang, theme) {
+async function verify(browser, lang, theme, guardian = "ordinary") {
   const ru = lang === "ru";
   const booking = {
     booking_id: 47, ride_id: 84, role: "driver", status: "confirmed", contact_unlocked: true,
     passenger_name: "Тест", passenger_phone: "+7 (999) 000-11-22", from_city: "Сибай", to_city: "Уфа",
     depart_at: "2030-04-10T07:00:00", seats: 1, price: 500, pay_method: "cash",
   };
+  if (guardian !== "ordinary") {
+    booking.minor_passenger = true;
+    booking.minor_guardian_phone = guardian === "visible" ? "+7 (999) 000-33-44" : "";
+  }
   let terms = { control_call_required: true, control_call_epoch: 3, control_call_wait_sec: 0 };
   const calls = [];
   const noShows = [];
@@ -71,9 +75,21 @@ async function verify(browser, lang, theme) {
     assert.equal(await confirm.count(), 0);
     assert.equal(await absent.count(), 0);
     await control.click();
-    const link = page.getByRole("link", { name: ru ? "Позвонить пассажиру" : "Юлсыға шылтыратыу", exact: true });
+    const passenger = page.getByRole("link", { name: ru ? "Позвонить пассажиру" : "Юлсыға шылтыратыу", exact: true });
+    const adult = page.getByRole("link", { name: ru ? "Позвонить взрослому" : "Оло кешегә шылтыратырға", exact: true });
+    if (guardian === "hidden") {
+      await page.getByText(ru ? "Связь по этой брони сейчас недоступна."
+        : "Был бронь буйынса бәйләнеш хәҙер мөмкин түгел.", { exact: true }).waitFor();
+      assert.equal(await passenger.count(), 0);
+      assert.equal(await adult.count(), 0);
+      assert.equal(await confirm.count(), 0);
+      assert.deepEqual(calls, []);
+      console.log(lang, theme, "hidden guardian; no passenger fallback or confirmation");
+      return;
+    }
+    const link = guardian === "visible" ? adult : passenger;
     await link.waitFor();
-    assert.equal(await link.getAttribute("href"), "tel:+79990001122");
+    assert.equal(await link.getAttribute("href"), guardian === "visible" ? "tel:+79990003344" : "tel:+79990001122");
     await link.click();
     assert.deepEqual(calls, []);
     await confirm.click();
@@ -88,7 +104,7 @@ async function verify(browser, lang, theme) {
     await absent.waitFor({ state: "detached" });
     assert.equal(noShows.length, 1);
     assert.ok(noShows[0]);
-    console.log(lang, theme, "dialer link, manual confirmation, server wait and no-show");
+    console.log(lang, theme, guardian, "dialer link, manual confirmation, server wait and no-show");
   } finally {
     await context.close();
   }
@@ -99,7 +115,8 @@ try {
   browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH });
   for (const lang of ["ru", "ba"])
     for (const theme of ["light", "dark"])
-      await verify(browser, lang, theme);
+      for (const guardian of ["ordinary", "visible", "hidden"])
+        await verify(browser, lang, theme, guardian);
 } finally {
   await browser?.close();
   await new Promise((resolve, reject) => server.httpServer.close(error => error ? reject(error) : resolve()));
