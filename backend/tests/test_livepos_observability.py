@@ -14,10 +14,15 @@
 """
 from __future__ import annotations
 
+import asyncio
+from collections import Counter
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
 import fakeredis
 import pytest
 
-from app import livepos, observability
+from app import livepos, observability, services
 from app import instant_service as isv
 from app.config import settings
 
@@ -92,7 +97,94 @@ def test_битые_данные_в_кэше_не_роняют_страницу(
     assert livepos.livepos_get("order", 9) is None
 
 
+def test_cache_failure_diagnostics_are_aggregate_limited_and_private(monkeypatch, caplog):
+    class BrokenCache:
+        def fail(self, *args, **kwargs):
+            raise RuntimeError("fixture-cache-payload")
+
+        get = mget = set = delete = fail
+
+    clock = [10.0]
+    monkeypatch.setattr(livepos, "_redis", BrokenCache)
+    monkeypatch.setattr(livepos, "monotonic", lambda: clock[0], raising=False)
+    monkeypatch.setattr(livepos, "_next_failure_log", 0.0, raising=False)
+    monkeypatch.setattr(livepos, "_failure_counts", Counter(), raising=False)
+    session = SimpleNamespace(exec=lambda _query: SimpleNamespace(all=lambda: [98765]))
+    ride = SimpleNamespace(id=43210)
+
+    assert livepos.livepos_get("booking", 98765) is None
+    clock[0] = 69.0
+    livepos.livepos_set("booking", 98765, 0.0, 0.0)
+    livepos.livepos_clear("booking", 98765)
+    assert livepos.driver_points_for_ride(session, ride) == []
+    assert len(caplog.messages) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(livepos, "_redis", lambda: None)
+        assert livepos.livepos_get("booking", 98765) is None
+        assert livepos.driver_points_for_ride(session, ride) == []
+        livepos.livepos_set("booking", 98765, 0.0, 0.0)
+        livepos.livepos_clear("booking", 98765)
+    assert len(caplog.messages) == 1
+    clock[0] = 70.0
+    assert livepos.livepos_get("booking", 98765) is None
+
+    assert caplog.messages == [
+        "[LIVEPOS] cache failures reads=1 writes=0 deletes=0",
+        "[LIVEPOS] cache failures reads=2 writes=1 deletes=1",
+    ]
+    assert all(record.exc_info is None for record in caplog.records)
+
+
 # ---------- Наблюдаемость ----------
+
+def test_chat_redis_startup_warning_omits_connection_details(monkeypatch, caplog):
+    from redis import asyncio as redis_asyncio
+
+    ping = AsyncMock(side_effect=RuntimeError("fixture-redis-startup-payload"))
+    monkeypatch.setattr(settings, "redis_url", "redis://127.0.0.1:1")
+    monkeypatch.setattr(redis_asyncio, "from_url", lambda *_args, **_kwargs: SimpleNamespace(ping=ping))
+    monkeypatch.setattr(services, "_redis_pub", None)
+    monkeypatch.setattr(services, "_sub_task", None)
+
+    asyncio.run(services.init_chat_redis())
+
+    ping.assert_awaited_once()
+    assert services._redis_pub is None
+    assert services._sub_task is None
+    assert caplog.messages == ["[REDIS] WS pub/sub недоступен (RuntimeError) → локальный режим"]
+    assert caplog.records[0].exc_info is None
+
+
+def test_chat_redis_reconnect_reports_failure_without_raw_message(monkeypatch, caplog):
+    failure = RuntimeError("fixture-redis-reconnect-payload")
+    pubsub = SimpleNamespace(
+        subscribe=AsyncMock(),
+        get_message=AsyncMock(side_effect=[failure, asyncio.CancelledError()]),
+        unsubscribe=AsyncMock(),
+        aclose=AsyncMock(),
+    )
+    redis_client = SimpleNamespace(pubsub=lambda: pubsub)
+    capture = Mock()
+    sleep = AsyncMock()
+    monkeypatch.setattr(observability, "capture", capture)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+
+    asyncio.run(services._chat_subscribe_loop(redis_client))
+
+    sleep.assert_awaited_once_with(2.0)
+    assert pubsub.subscribe.await_count == 2
+    pubsub.unsubscribe.assert_awaited_once()
+    pubsub.aclose.assert_awaited_once()
+    assert caplog.messages == ["[REDIS] WS sub reconnect: RuntimeError"]
+    assert caplog.records[0].exc_info is None
+    capture.assert_called_once()
+    reported = capture.call_args.args[0]
+    assert str(reported) == "Redis chat subscription interrupted (RuntimeError)"
+    assert reported.__traceback__ is failure.__traceback__
+    assert reported.__context__ is None
+    assert reported.__cause__ is None
+
+
 
 def test_без_ключа_sentry_молча_не_включается(monkeypatch):
     monkeypatch.setattr(settings, "sentry_dsn", "", raising=False)

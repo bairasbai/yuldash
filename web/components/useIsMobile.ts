@@ -12,15 +12,23 @@ import { useEffect, useState } from "react";
  * ровно там, где нужно резать анимации ради плавности на телефоне.
  */
 export function useIsMobile(query = "(max-width: 1023px)"): boolean {
-  const [isMobile, setIsMobile] = useState(false);
+  return useMediaQuery(query);
+}
+
+export function usePrefersReducedMotion(): boolean {
+  return useMediaQuery("(prefers-reduced-motion: reduce)");
+}
+
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(false);
 
   useEffect(() => {
     const mql = window.matchMedia(query);
-    const update = () => setIsMobile(mql.matches);
+    const update = () => setMatches(mql.matches);
     update();
     mql.addEventListener("change", update);
     return () => mql.removeEventListener("change", update);
   }, [query]);
 
-  return isMobile;
+  return matches;
 }

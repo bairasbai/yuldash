@@ -10,8 +10,10 @@
    запросив новый код, перебирающий обнулял себе счётчик.
 4. Исключение вебхука Telegram из лимитера стояло на несуществующем пути.
 """
+import ast
 import base64
 import pathlib
+from types import SimpleNamespace
 
 from offer_consent_support import accept_displayed_offer
 import pytest
@@ -209,29 +211,61 @@ def test_every_public_free_text_field_reaches_moderation():
 
     root = pathlib.Path(__file__).resolve().parents[1] / "app" / "routers"
 
-    def moderated_lines(name: str) -> list[str]:
-        src = (root / name).read_text(encoding="utf-8")
-        return [ln for ln in src.split("\n") if "moderate_open_text(" in ln and "def " not in ln]
+    def calls_in(module, handler, moderation):
+        function = next(node for node in module.body
+                        if isinstance(node, ast.FunctionDef) and node.name == handler)
+        return [node for node in ast.walk(function)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == moderation]
 
-    # Заявка: комментарий + расшифровка голосовой + имя близкого — одним текстом.
-    assert any("_visible_request_text(body)" in ln for ln in moderated_lines("requests.py"))
-    # Посылка и курьерский заказ: описание И имя получателя (оба едут в открытую ленту).
-    assert any("receiver_name" in ln for ln in moderated_lines("parcels.py"))
-    assert any("receiver_name" in ln for ln in moderated_lines("courier.py"))
-    # Расписание водителя: комментарий отдаётся вообще без входа.
-    assert any("body.comment" in ln for ln in moderated_lines("driver_schedule.py"))
-    # Витрина купонов открыта без входа. Двери: бизнес — создание и правка; купон — создание
-    # и правка. У купона проверка идёт через `_apply_review`: он не только помечает, но и
-    # решает, выпускать ли текст в витрину (очередь модерации, 2026-08-08).
-    coupons_src = (root / "coupons.py").read_text(encoding="utf-8")
-    assert coupons_src.count("_apply_review(coupon, user.id") == 2    # купон: создание + правка
-    assert coupons_src.count("_moderate_storefront(user.id") == 2     # бизнес: создание + правка
+    text_sources = (
+        ("requests.py", "_create_request", {"_visible_request_text", "body"}),
+        ("parcels.py", "parcel_create", {"description", "receiver_name"}),
+        ("courier.py", "courier_order_create", {"description", "receiver_name"}),
+        ("driver_schedule.py", "create_schedule", {"body", "comment"}),
+    )
+    for filename, handler, fields in text_sources:
+        module = ast.parse((root / filename).read_text(encoding="utf-8"))
+        for call in calls_in(module, handler, "moderate_open_text"):
+            if not call.args:
+                continue
+            names = {node.id for node in ast.walk(call.args[0]) if isinstance(node, ast.Name)}
+            attrs = {node.attr for node in ast.walk(call.args[0]) if isinstance(node, ast.Attribute)}
+            if fields <= names | attrs:
+                break
+        else:
+            pytest.fail(f"{handler}: в модерацию должны попадать {sorted(fields)}")
+
+    coupons = ast.parse((root / "coupons.py").read_text(encoding="utf-8"))
+    user_id = ast.dump(ast.parse("user.id", mode="eval").body)
+    coupon = ast.dump(ast.parse("coupon", mode="eval").body)
+    for handler in ("partner_coupon_create", "partner_coupon_update"):
+        assert any([ast.dump(arg) for arg in call.args[:2]] == [coupon, user_id]
+                   for call in calls_in(coupons, handler, "_apply_review")), handler
+    for handler in ("partner_register", "partner_update"):
+        assert any(call.args and ast.dump(call.args[0]) == user_id
+                   for call in calls_in(coupons, handler, "_moderate_storefront")), handler
 
 
-def test_geocode_query_is_clamped():
-    """Запрос уезжает в КЛЮЧ кеша Redis — необрезанный мегабайт с суточным TTL там не нужен."""
-    src = (pathlib.Path(__file__).resolve().parents[1] / "app" / "routers" / "discovery.py").read_text(encoding="utf-8")
-    assert 'query = (q or "").strip()[:200]' in src
+def test_geocode_query_is_clamped(monkeypatch):
+    """В ключ кеша попадают первые 200 символов очищенного запроса."""
+    from app.routers import discovery
+
+    cached = {"items": []}
+    cache_keys = []
+
+    def cache_hit(key):
+        cache_keys.append(key)
+        return cached
+
+    def unexpected_network(*args, **kwargs):
+        pytest.fail("Попадание в кеш не должно обращаться к геокодеру")
+
+    monkeypatch.setattr(discovery, "settings", SimpleNamespace(yandex_geocoder_key="test"))
+    monkeypatch.setattr(discovery, "cache_get_json", cache_hit)
+    monkeypatch.setattr("httpx.get", unexpected_network)
+    assert discovery.geocode(q="  " + "А" * 200 + "Б  ") is cached
+    assert cache_keys == ["geocode:v1:" + "а" * 200]
 
 
 # --------------------- 7. Витрина водителя — только для водителей ---------------------
@@ -832,26 +866,29 @@ def test_driver_offline_goes_through_one_door():
     Тот же урок, что с полом и с вердиктом по документам: правило, написанное в обработчике
     (тут — «сняли с линии → убери координаты»), молча не работает в остальных дверях.
     """
-    import ast
-    import pathlib
-
     root = pathlib.Path(__file__).resolve().parents[1] / "app"
     hits = []
     for path in root.rglob("*.py"):
-        if path.name == "instant_service.py":
-            continue                       # единственная законная дверь
-        text = path.read_text(encoding="utf-8")
-        if "DriverProfile" not in text:
-            continue                       # курьер — отдельный профиль, presence у него нет
-        # Разбираем КОД, а не текст: иначе сторож ловит собственные комментарии и docstring.
-        for node in ast.walk(ast.parse(text)):
-            if not isinstance(node, ast.Assign):
+        module = ast.parse(path.read_text(encoding="utf-8"))
+        if not any(
+            (isinstance(node, ast.alias) and node.name == "DriverProfile")
+            or (isinstance(node, ast.Name) and node.id == "DriverProfile")
+            or (isinstance(node, ast.Attribute) and node.attr == "DriverProfile")
+            for node in ast.walk(module)
+        ):
+            continue  # у курьера свой профиль, presence у него нет
+        for statement in module.body:
+            if (path == root / "instant_service.py" and isinstance(statement, ast.FunctionDef)
+                    and statement.name == "driver_go_offline"):
                 continue
-            if not (isinstance(node.value, ast.Constant) and node.value.value is False):
-                continue
-            for tgt in node.targets:
-                if isinstance(tgt, ast.Attribute) and tgt.attr == "online":
-                    hits.append(f"{path.name}:{node.lineno}")
+            for node in ast.walk(statement):
+                if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    continue
+                if not (isinstance(node.value, ast.Constant) and node.value.value is False):
+                    continue
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(isinstance(target, ast.Attribute) and target.attr == "online" for target in targets):
+                    hits.append(f"{path.relative_to(root).as_posix()}:{node.lineno}")
     assert not hits, "снимают с линии мимо driver_go_offline: " + ", ".join(hits)
 
 
