@@ -387,9 +387,9 @@ export { acknowledgeTaxiAttempt, createInstantOrder, pendingTaxiAttempt, TaxiAtt
 
 /** Предзаказ с предельной ценой, которую видел пассажир. */
 export function createScheduledOrder(
-  body: OrderInput & { scheduled_at: string }
+  body: OrderInput & { scheduled_at: string }, beforePost?: () => void,
 ): Promise<InstantOrder> {
-  return apiPost<InstantOrder>("/instant/scheduled/v2", body, { oneShot: true });
+  return apiPost<InstantOrder>("/instant/scheduled/v2", body, { oneShot: true, beforePost });
 }
 
 export interface ScheduledResponse {

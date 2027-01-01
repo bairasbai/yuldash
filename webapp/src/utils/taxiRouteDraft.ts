@@ -4,6 +4,7 @@ import { TAXI_OPTIONS, type OrderStop } from "../components/TaxiOrderExtras";
 import { clearDraft, readDraft, writeDraft } from "./formDraft";
 
 export interface TaxiDraft {
+  breakdownOrderId?: number;
   from: OrderStop | null;
   to: OrderStop | null;
   stops: OrderStop[];
@@ -26,7 +27,8 @@ function point(p: OrderStop) {
 }
 
 function valid(d: TaxiDraft) {
-  return (d.from === null || point(d.from)) && (d.to === null || point(d.to)) &&
+  return (d.breakdownOrderId === undefined || (Number.isSafeInteger(d.breakdownOrderId) && d.breakdownOrderId > 0)) &&
+    (d.from === null || point(d.from)) && (d.to === null || point(d.to)) &&
     Array.isArray(d.stops) && d.stops.length <= 3 && d.stops.every(point) &&
     (d.category === "standard" || d.category === "comfort") &&
     Array.isArray(d.options) && d.options.length <= TAXI_OPTIONS.length &&
@@ -67,6 +69,7 @@ export function saveTaxiRoute(session: string, d: TaxiDraft, expected: string | 
   const revision = crypto.randomUUID();
   writeDraft<Saved>(key, {
     owner: owner.userId, saved: Date.now(), revision,
+    breakdownOrderId: d.breakdownOrderId,
     from: d.from && pick(d.from), to: d.to && pick(d.to), stops: d.stops.map(pick),
     category: d.category, options: d.options, womenOnly: d.womenOnly,
     roundTrip: d.roundTrip, returnWaitMin: d.returnWaitMin,

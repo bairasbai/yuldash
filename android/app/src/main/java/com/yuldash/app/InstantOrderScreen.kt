@@ -1786,7 +1786,7 @@ private fun InstantOrderContent(
                             onSavedPlaces = onSavedPlaces,
                             embedded = embedded,
                             payMethod = payMethod,
-                            onOpenPayments = onOpenPayments,
+                            onOpenPayments = onOpenPayments, onOpenScheduled = onOpenScheduled,
                             renderNativeMap = renderNativeMap,
                             breakdownRebook = breakdownRebook,
                             onScheduled = { scheduled ->
@@ -2168,6 +2168,7 @@ private fun InstantDestinationPicker(
     isCurrentParent: () -> Boolean,
     onOrderCreated: (TaxiOrderAttempt.Delivery) -> Unit,
     onScheduled: (InstantOrderDto) -> Unit = {},
+    onOpenScheduled: () -> Unit = {},
     onSavedPlaces: () -> Unit = {},
     // Экран встроен в хаб (под ним своя нижняя панель) или открыт отдельно. От этого зависит,
     // берёт ли шторка запас под системную навигацию — иначе отступ считается дважды.
@@ -2219,6 +2220,7 @@ private fun InstantDestinationPicker(
     var estimateTick by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     var replacementSubmitted by rememberSaveable { mutableStateOf(false) }
+    var scheduleNeedsReview by rememberSaveable { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableStateOf(saved?.category ?: "standard") }   // standard | comfort | business | minivan
     // Класс, который человек хотел, но в его городе ещё не набралось водителей. Держим, чтобы
@@ -3031,6 +3033,7 @@ private fun InstantDestinationPicker(
             if (rebookCheck != null) TaxiBreakdownAvailabilityNote(
                 rebookCheck, nearbyPickupRecent && nearbySnapshot?.second?.isEmpty() == true, replacementSubmitted,
             ) { if (isCurrentAction()) DeepLink.pendingSupport.value = true }
+            if (scheduleNeedsReview && !creating) TaxiBreakdownCheckScheduled { if (isCurrentAction()) onOpenScheduled() }
             // Главное действие экрана — вне прокрутки и видно в любом положении
             // шторки. Раньше кнопка жила в «полном» положении: в среднем её просто
             // не было, а это единственное, ради чего сюда пришли.
@@ -3092,7 +3095,7 @@ private fun InstantDestinationPicker(
                     }
                     Button(
                         onClick = {
-                            if (!isCurrentAction() || !estimateCurrent || creating || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
+                            if (!isCurrentAction() || !estimateCurrent || creating || scheduleNeedsReview || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
                             val cap = visibleKop ?: return@Button
                             if (acceptedEstimateInputs != estimateInputs || estimate?.visiblePriceKop(category) != cap) return@Button
                             priceChanged = false
@@ -3100,6 +3103,7 @@ private fun InstantDestinationPicker(
                             val t = toPoint ?: return@Button
                             creating = true; errorText = null
                             if (breakdownRebook != null) replacementSubmitted = true
+                            scheduleNeedsReview = breakdownRebook != null && scheduled
                             val fText = fromText.ifBlank { myPosText }
                             val tText = toText.ifBlank { mapPointText }
                             scope.launch {
@@ -3130,7 +3134,10 @@ private fun InstantDestinationPicker(
                                                 }
                                             }
                                         }
-                                        .onFailure(::showCreationFailure)
+                                        .onFailure {
+                                            scheduleNeedsReview = scheduleNeedsReview && taxiScheduleReplyNeedsReview(it)
+                                            if (!scheduleNeedsReview) showCreationFailure(it)
+                                        }
                                 } else {
                                     ApiClient.createInstantOrder(
                                         f.latitude, f.longitude, t.latitude, t.longitude, fText, tText, category,
@@ -3162,7 +3169,7 @@ private fun InstantDestinationPicker(
                                 if (isCurrentAction()) creating = false
                             }
                         },
-                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime,
+                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime && !scheduleNeedsReview,
                         // heightIn: на крупном системном шрифте фиксированные 54dp срезали надпись с ценой.
                         modifier = Modifier.weight(1f).heightIn(min = 54.dp),
                         contentPadding = PaddingValues(CanonSpace.sm),

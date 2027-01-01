@@ -180,7 +180,7 @@ def driver_go_offline(session, profile) -> None:
 
 def nearby_drivers(lat: float, lng: float, limit: int = 8,
                    radius_km: Optional[float] = None,
-                   session: Optional[Session] = None) -> list[dict]:
+                   session: Optional[Session] = None, *, include_busy: bool = False) -> list[dict]:
     """Свободные машины «на линии» рядом с пассажиром — АНОНИМНЫЕ позиции + ≈ETA до подачи.
 
     Только РЕАЛЬНЫЕ данные из presence (Redis GEO), без выдуманного: показываем машины,
@@ -193,9 +193,9 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
     радиусом — тем же, до какого matcher реально рассылает офферы (RADII_KM): цену должен
     определять тот, кто действительно может приехать, а не тот, кто помещается в экран.
 
-    С `session` это выдача для карты: отсеиваем водителей в активной поездке и с открытым
-    оффером по тем же статусам, что подбор, и добавляем класс кузова. Без `session` сохраняем
-    прежнюю выборку для расчёта цены: видимость точки не пересчитывает подачу.
+    С `session` исключаем водителей вне линии и добавляем класс кузова. Для карты также
+    исключаем занятых по тем же статусам, что подбор. Оценка подачи сохраняет прежний
+    учёт занятых водителей на линии.
     """
     r = _redis()
     if r is None:
@@ -204,7 +204,8 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
         found = r.geosearch(PRESENCE_KEY, longitude=lng, latitude=lat,
                             radius=float(radius_km if radius_km else settings.surge_radius_km),
                             unit="km",
-                            withcoord=True, withdist=True, sort="ASC", count=limit * 2)
+                            withcoord=True, withdist=True, sort="ASC",
+                            count=max(8, limit * 2) if include_busy else limit * 2)
     except Exception:  # noqa: BLE001 — сбой GEO → просто без машинок, не падаем
         return []
     живые: list[tuple[int, float, list]] = []
@@ -224,7 +225,7 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
     классы: dict[int, str] = {}
     if session is not None and живые:
         ids = [did for did, _, _ in живые]
-        busy = busy_driver_ids(session, ids)
+        busy = set() if include_busy else busy_driver_ids(session, ids)
         profiles = session.exec(select(DriverProfile).where(DriverProfile.user_id.in_(ids))).all()
         unavailable = busy | {profile.user_id for profile in profiles if not profile.online}
         живые = [entry for entry in живые if entry[0] not in unavailable][:limit]
@@ -346,7 +347,15 @@ def pay_method_label(method: str) -> tuple[str, str]:
 SURGE_STEPS = ((3.0, 1.5), (2.0, 1.3), (1.5, 1.2), (1.0, 1.1))
 
 
-def _surge_supply(r, lat: float, lng: float) -> Optional[int]:
+def _offline_driver_ids(session: Session, ids: list[int]) -> set[int]:
+    if not ids:
+        return set()
+    return set(session.exec(select(DriverProfile.user_id).where(
+        DriverProfile.user_id.in_(ids), DriverProfile.online.is_(False),
+    )).all())
+
+
+def _surge_supply(session: Session, r, lat: float, lng: float) -> Optional[int]:
     """Число живых водителей рядом; None — данных недостаточно для наценки."""
     try:
         found = r.geosearch(PRESENCE_KEY, longitude=lng, latitude=lat,
@@ -355,12 +364,15 @@ def _surge_supply(r, lat: float, lng: float) -> Optional[int]:
         return None
     if not isinstance(found, (list, tuple)):
         return None
+    try:
+        ids = [_member_driver_id(member) for member in found]
+    except (ValueError, IndexError, TypeError, AttributeError):
+        return None
+    offline = _offline_driver_ids(session, ids)
     alive = 0
-    for member in found:
-        try:
-            did = _member_driver_id(member)
-        except (ValueError, IndexError, TypeError, AttributeError):
-            return None
+    for did in ids:
+        if did in offline:
+            continue
         heartbeat = _read_presence_heartbeat(r, did)
         if heartbeat is None:
             return None
@@ -395,7 +407,7 @@ def surge_k_for(session: Session, lat: float, lng: float) -> float:
     demand = _surge_demand(session, lat, lng)
     if demand <= 0:
         return 1.0
-    supply = _surge_supply(r, lat, lng)
+    supply = _surge_supply(session, r, lat, lng)
     if supply is None:
         return 1.0
     ratio = demand / max(supply, 1)
@@ -751,7 +763,7 @@ def driver_straight_km(driver_id: int, lat: float, lng: float) -> Optional[float
     return haversine_km(lat, lng, pos[0], pos[1])
 
 
-def nearest_driver_for_pricing(lat: float, lng: float) -> Optional[tuple[int, float]]:
+def nearest_driver_for_pricing(lat: float, lng: float, session: Session) -> Optional[tuple[int, float]]:
     """(id ближайшего живого водителя, расстояние по прямой) — ТОЛЬКО для расчёта цены.
 
     Зачем отдельно от `nearby_drivers`. Тот сознательно не отдаёт личность: карта машин
@@ -768,6 +780,7 @@ def nearest_driver_for_pricing(lat: float, lng: float) -> Optional[tuple[int, fl
                             withdist=True, sort="ASC", count=8)
     except Exception:  # noqa: BLE001 — сбой GEO → считаем как «рядом никого»
         return None
+    candidates: list[tuple[int, float]] = []
     for row in found:
         try:
             member, dist_km = (row[0], float(row[1])) if isinstance(row, (list, tuple)) else (row, 0.0)
@@ -775,8 +788,9 @@ def nearest_driver_for_pricing(lat: float, lng: float) -> Optional[tuple[int, fl
         except (ValueError, IndexError, TypeError, AttributeError):
             continue
         if presence_alive(r, did):
-            return did, max(dist_km, 0.0)
-    return None
+            candidates.append((did, max(dist_km, 0.0)))
+    offline = _offline_driver_ids(session, [did for did, _ in candidates])
+    return next((candidate for candidate in candidates if candidate[0] not in offline), None)
 
 
 def _approaching(driver_id: int, lat: float, lng: float,
@@ -1362,7 +1376,8 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     # Ищем в том же круге, до какого matcher рассылает офферы: если ближе никого нет, поедет
     # именно эта машина, и её дорога — часть настоящей цены. Круг карты (7 км) тут занизил бы
     # и подачу, и ETA, а пассажир увидел бы «рядом никого» там, где машина на самом деле есть.
-    nearest = nearby_drivers(frm[0], frm[1], limit=1, radius_km=max(RADII_KM))
+    nearest = nearby_drivers(frm[0], frm[1], limit=1, radius_km=max(RADII_KM),
+                             session=session, include_busy=True)
     pickup_eta = int(nearest[0]["eta_min"]) if nearest else None
     pickup = pricing.pickup_k_for(pickup_eta)
     weather = pricing.weather_metrics(frm[0], frm[1])
@@ -1395,7 +1410,7 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     # по карте. Машина рядом → строки нет → и спрашивать нечего.
     enroute = False
     if pickup_full > 0:
-        found = nearest_driver_for_pricing(frm[0], frm[1])
+        found = nearest_driver_for_pricing(frm[0], frm[1], session)
         if found is not None:
             enroute = pickup_enroute(session, found[0], frm[0], frm[1])
     pickup_fee = pickup_fee_after_enroute(pickup_full, enroute)

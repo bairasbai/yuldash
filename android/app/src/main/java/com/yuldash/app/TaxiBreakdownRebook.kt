@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.InstantReceiptDto
 import com.yuldash.app.data.TaxiAvailabilityDto
@@ -198,5 +199,18 @@ internal fun TaxiBreakdownAvailabilityNote(
 internal fun TaxiBreakdownHelpButton(openHelp: () -> Unit) {
     TextButton(onClick = openHelp, modifier = Modifier.heightIn(min = 48.dp)) {
         Text(appText("Поддержка", "Ярҙәм"), style = CanonBodyStrong)
+    }
+}
+
+internal fun taxiScheduleReplyNeedsReview(failure: Throwable): Boolean {
+    val status = (failure as? ApiException)?.status ?: return true
+    return status !in 400..499 || status == 408 || status == 429
+}
+
+@Composable
+internal fun TaxiBreakdownCheckScheduled(openScheduled: () -> Unit) {
+    Text(appText("Не удалось проверить заказ", "Заказды тикшереп булманы"), style = CanonCaption, color = CanonText)
+    TextButton(onClick = openScheduled, modifier = Modifier.heightIn(min = 48.dp)) {
+        Text(appText("Мои предзаказы", "Минең алдан заказдар"), style = CanonBodyStrong)
     }
 }

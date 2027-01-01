@@ -276,20 +276,34 @@ export default function InstantOrderScreen() {
       .catch(() => {});
   }, [appText]);
 
-  const seedBreakdownRoute = useCallback((completed: InstantOrder) => {
+  const seedBreakdownRoute = useCallback((completed: InstantOrder, saved: ReturnType<typeof loadTaxiRoute>) => {
     const stop = taxiMapPoint(completed.breakdown_stop?.lat, completed.breakdown_stop?.lng);
     const destination = taxiMapPoint(completed.to_lat, completed.to_lng);
     // GPS заказчика здесь не подменяет фактическую точку остановки машины.
-    manualPickup.current = Boolean(stop);
-    setFrom(stop ? { ...stop, text: appText("Место остановки", "Туҡтаған урын") } : null);
-    setTo(destination ? { ...destination, text: completed.to_text } : null);
+    const pickup = saved ? saved.from : stop && { ...stop, text: appText("Место остановки", "Туҡтаған урын") };
+    manualPickup.current = Boolean(pickup);
+    setFrom(pickup);
+    setTo(saved ? saved.to : destination && { ...destination, text: completed.to_text });
     setBreakdownForOther(Boolean(completed.for_other));
-    setDraft(null);
-    return stop;
+    setDraft(saved);
+    return pickup;
   }, [appText]);
 
   // ---------------- boot: восстановление активного заказа, затем форма нового ----------------
   const bootController = useRef<AbortController | null>(null);
+  const clearingBreakdownEntry = useRef(false);
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const showCreatedOrder = useCallback((created: InstantOrder) => {
+    if (getSessionGeneration() !== ownerGeneration) return;
+    bootController.current?.abort();
+    setOrder(created);
+    setView("tracking");
+    if (breakdownOrderId !== null) {
+      clearingBreakdownEntry.current = true;
+      navigateRef.current("/taxi", { replace: true });
+    }
+  }, [ownerGeneration, breakdownOrderId]);
   const boot = useCallback(() => {
     if (getSessionGeneration() !== ownerGeneration) return;
     bootController.current?.abort();
@@ -319,7 +333,8 @@ export default function InstantOrderScreen() {
                 !isPassengerOrderSnapshot(completed, owner.userId) || completed.status !== "done" ||
                 completed.early_finish_reason !== "breakdown") throw new Error("Unexpected breakdown order");
             setOrder(null);
-            checkAvailability(seedBreakdownRoute(completed), true);
+            const saved = loadTaxiRoute(ownerGeneration);
+            checkAvailability(seedBreakdownRoute(completed, saved?.breakdownOrderId === breakdownOrderId ? saved : null), true);
             return;
           }
           if (scheduledOrderId !== null) {
@@ -386,8 +401,7 @@ export default function InstantOrderScreen() {
         if (!current()) return;
         if (restored) {
           discardTaxiRoute(ownerGeneration, bootRevision);
-          setOrder(restored);
-          setView("tracking");
+          showCreatedOrder(restored);
         } else restoreTrip(false);
       }).catch(() => {
         if (current()) setView("attemptUnknown");
@@ -395,12 +409,17 @@ export default function InstantOrderScreen() {
       return;
     }
     restoreTrip(true);
-  }, [ownerGeneration, scheduledOrderId, breakdownOrderId, seedBreakdownRoute, seedPickupPoint]);
+  }, [ownerGeneration, scheduledOrderId, breakdownOrderId, seedBreakdownRoute, seedPickupPoint, showCreatedOrder]);
 
   useEffect(() => {
+    if (clearingBreakdownEntry.current) {
+      clearingBreakdownEntry.current = false;
+      // Снятие метки входа не должно стереть результат только что созданного заказа.
+      if (breakdownOrderId === null && scheduledOrderId === null) return;
+    }
     boot();
     return () => bootController.current?.abort();
-  }, [boot]);
+  }, [boot, breakdownOrderId, scheduledOrderId]);
 
   // Поллинг и ручное обновление могут ответить в обратном порядке.
   const requested = useRef(0);
@@ -568,7 +587,7 @@ export default function InstantOrderScreen() {
       from={from}
       to={to}
       draft={draft}
-      afterBreakdown={breakdownOrderId !== null}
+      breakdownOrderId={breakdownOrderId}
       breakdownForOther={breakdownForOther}
       setFrom={(point, manual = true) => {
         if (!manual && manualPickup.current) return;
@@ -577,13 +596,7 @@ export default function InstantOrderScreen() {
       }}
       setTo={setTo}
       onPickupInteraction={() => bootController.current?.abort()}
-      onOrdered={(o) => {
-        if (getSessionGeneration() !== ownerGeneration) return;
-        bootController.current?.abort();
-        setOrder(o);
-        setView("tracking");
-        if (breakdownOrderId !== null) navigate("/taxi", { replace: true });
-      }}
+      onOrdered={showCreatedOrder}
       onUnknown={() => setView("attemptUnknown")}
       ownerGeneration={ownerGeneration}
       onScheduled={() => navigate("/scheduled")}
@@ -596,7 +609,7 @@ export default function InstantOrderScreen() {
 // ================================================================
 export function ComposeView({
   draft,
-  afterBreakdown = false,
+  breakdownOrderId = null,
   breakdownForOther = false,
   from,
   to,
@@ -611,7 +624,7 @@ export function ComposeView({
   from: Point | null;
   to: Point | null;
   draft?: ReturnType<typeof loadTaxiRoute>;
-  afterBreakdown?: boolean;
+  breakdownOrderId?: number | null;
   breakdownForOther?: boolean;
   setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
@@ -624,6 +637,8 @@ export function ComposeView({
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
+  const afterBreakdown = breakdownOrderId !== null;
+  const draftOrderId = breakdownOrderId ?? draft?.breakdownOrderId;
 
   /** Место не дали — без точки А машину не вызвать, и это надо сказать словами. */
   const [geoNote, setGeoNote] = useState("");
@@ -643,6 +658,7 @@ export function ComposeView({
   const [when, setWhen] = useState<"now" | "later">(draft?.when ?? "now");
   const [schedAt, setSchedAt] = useState(draft?.schedAt ?? "");
   const [busy, setBusy] = useState(false);
+  const [scheduledUnknown, setScheduledUnknown] = useState(false);
   const submitting = useRef(false);
 
   // «Как меня найти» — свёрнуто по умолчанию: большинству хватает адреса,
@@ -672,9 +688,10 @@ export function ComposeView({
   const revision = useRef(draft?.revision ?? null);
   const ended = useRef(false);
   const route = useMemo(() => ({
+    breakdownOrderId: draftOrderId,
     from: manual ? from : null, to, stops, category, options, womenOnly,
     roundTrip, returnWaitMin, when, schedAt,
-  }), [manual, from, to, stops, category, options, womenOnly, roundTrip, returnWaitMin, when, schedAt]);
+  }), [draftOrderId, manual, from, to, stops, category, options, womenOnly, roundTrip, returnWaitMin, when, schedAt]);
   const previous = useRef(saving ? JSON.stringify(route) : "");
   useEffect(() => {
     if (!ownerGeneration || !saving || ended.current) return;
@@ -827,7 +844,7 @@ export function ComposeView({
 
   // «Подача уточняется» может быть частью успешного ответа; отсутствие цены — нет.
   const classClosed = (cat: TaxiCategory) => estimate?.options?.some(o => o.category === cat && o.open === false);
-  const canOrder = !!estimate && !classClosed(category) && !busy && (!roundTrip || estimate.round_trip_available === true);
+  const canOrder = !!estimate && !classClosed(category) && !busy && !scheduledUnknown && (!roundTrip || estimate.round_trip_available === true);
 
   async function order() {
     if (!canOrder || !quoteInput || payable == null || submitting.current) return;
@@ -855,9 +872,10 @@ export function ComposeView({
       women_only: womenOnly || undefined,
       payment_method: payMethod,
     };
+    let scheduledSent = false;
     try {
       if (quoteInput.scheduled_at) {
-        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at });
+        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, () => { scheduledSent = true; });
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         track("instant_order_schedule", { category });
@@ -877,6 +895,12 @@ export function ComposeView({
         return;
       }
       submitting.current = false;
+      const uncertain = !(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status >= 500;
+      if (afterBreakdown && scheduledSent && uncertain) {
+        setScheduledUnknown(true);
+        setBusy(false);
+        return;
+      }
       if (e instanceof ApiError && e.status === 409 && e.code === "price_changed") {
         setChangedQuote(quoteInput);
         setQuote(null);
@@ -981,14 +1005,22 @@ export function ComposeView({
                 appText("Такси сейчас недоступно.", "Такси әлегә эшләмәй.")
             : appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}
           onRetry={() => retryPickupCheck(attempt => attempt + 1)}
-          notCreated={!busy}
+          notCreated={!busy && !scheduledUnknown}
         />
       )}
       {afterBreakdown && when === "now" && nearby?.length === 0 && (
         <BreakdownOrderHelp
           message={appText("Свободных машин рядом не видно.", "Яҡында буш машиналар күренмәй.")}
-          notCreated={!busy}
+          notCreated={!busy && !scheduledUnknown}
         />
+      )}
+      {scheduledUnknown && (
+        <div className="notice">
+          <p role="status">{appText("Статус заказа неизвестен.", "Заказдың хәле билдәһеҙ.")}</p>
+          <button type="button" className="btn-soft" onClick={onScheduled}>
+            {appText("Предзаказы", "Алдан заказдар")}
+          </button>
+        </div>
       )}
       {draft && saving && (
         <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>
@@ -1272,6 +1304,8 @@ export function ComposeView({
             discardTaxiRoute(ownerGeneration, revision.current);
             revision.current = null;
             previous.current = "";
+          } else if (afterBreakdown && ownerGeneration) {
+            revision.current = loadTaxiRoute(ownerGeneration)?.revision ?? null;
           }
           setSaveFailed(false);
           setSaving(e.target.checked);

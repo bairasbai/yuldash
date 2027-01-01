@@ -11,6 +11,7 @@ from app.models import CommissionDebt, DriverProfile, InstantOrder, InstantOrder
 from app.timeutil import utcnow
 from test_instant import ORIG, _create_order
 from test_instant import fake_redis  # noqa: F401
+from test_pickup_fee import _driver_at, _estimate, _north_of
 from test_taxi_boarding_dispute_api import boarding_trip  # noqa: F401
 
 
@@ -89,7 +90,7 @@ def test_breakdown_finishes_without_a_shareable_stop(client, boarding_trip, monk
     assert owner["passenger_price_kop"] > 0
 
 
-def test_broken_car_leaves_matching_until_driver_explicitly_returns(client, boarding_trip, fake_redis):
+def test_broken_car_leaves_matching_until_driver_explicitly_returns(client, boarding_trip, fake_redis, user_factory):
     order_id, passenger, driver, *_ = boarding_trip
     ride = f"/instant/orders/{order_id}/breakdown"
     with Session(engine) as session:
@@ -115,16 +116,33 @@ def test_broken_car_leaves_matching_until_driver_explicitly_returns(client, boar
         assert not profile.online
     assert not instant_service.presence_alive(fake_redis, driver_id)
     assert ping().status_code == 409
+    owner = {"auth": passenger}
+    pricing_fields = ("pickup_eta_min", "pickup_pending", "pickup_fee", "pickup_km", "price", "surge_k")
+    without_cars = _estimate(client, owner)
 
     # A heartbeat already in flight can update Redis after completion. It cannot make an offline car visible.
     assert instant_service.presence_heartbeat(driver_id, *ORIG)
     assert nearby() == []
-    replacement = _create_order(client, {"auth": passenger})
+    with_stale_signal = _estimate(client, owner)
+    assert {key: with_stale_signal.get(key) for key in pricing_fields} == {
+        key: without_cars.get(key) for key in pricing_fields
+    }
+    replacement = _create_order(client, owner)
     with Session(engine) as session:
         next_order = session.get(InstantOrder, replacement["id"])
         assert next_order.driver_id is None
         assert instant_service.eligible(session, [driver_id], next_order) == []
         assert instant_service.nearby_pickup_eta_by_category(session, *ORIG) == {}
+
+    instant_service.presence_offline(driver_id)
+    _driver_at(client, user_factory, _north_of(ORIG, 8))
+    farther_car = _estimate(client, owner)
+    assert farther_car["pickup_eta_min"] > 1
+    assert instant_service.presence_heartbeat(driver_id, *ORIG)
+    with_stale_signal = _estimate(client, owner)
+    assert {key: with_stale_signal.get(key) for key in pricing_fields} == {
+        key: farther_car.get(key) for key in pricing_fields
+    }
 
     set_line(True)
     assert ping().status_code == 200
