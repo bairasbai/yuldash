@@ -222,6 +222,8 @@ def test_pickup_increase_needs_passenger_consent_before_driver_can_accept(
     monkeypatch.setattr(pricing, "route_metrics", lambda *_: pricing.RouteMetrics(35.0, 30.0))
     monkeypatch.setattr(pricing, "weather_metrics", lambda *_: pricing.WeatherMetrics())
     monkeypatch.setattr(isv, "winter_road_kind", lambda *_: "")
+    monkeypatch.setattr(isv, "night_k_for", lambda *_: 1.0)
+    monkeypatch.setattr(isv, "surge_k_for", lambda *_: 1.0)
     passenger = user_factory("PickupOwner")
     body = _order_body(request_key=str(uuid4()))
     estimate = client.post("/instant/estimate", headers=passenger["auth"], json=body)
