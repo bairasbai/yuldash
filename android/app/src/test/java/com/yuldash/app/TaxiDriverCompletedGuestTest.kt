@@ -141,7 +141,8 @@ class TaxiDriverCompletedGuestTest {
     @Test fun bashkirFallbackAmountDoesNotClaimMoneyWasReceived() {
         mount(AppLanguage.Ba, dark = true, other = true, hasBreakdown = false)
         compose.onNodeWithText("Сәфәр хаҡы").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Пассажир өсөн сумма").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Заказсы өсөн сумма").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Пассажир өсөн сумма").assertDoesNotExist()
         compose.onNodeWithText("Сәфәр өсөн алынды").assertDoesNotExist()
         compose.onNodeWithText("Түләне").assertDoesNotExist()
         compose.onNodeWithText("45 ₽").assertDoesNotExist()

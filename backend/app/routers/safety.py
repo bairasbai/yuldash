@@ -6,7 +6,7 @@ import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from typing import List, Literal, Optional
@@ -27,6 +27,7 @@ from ..security import current_user, require_telegram_admin
 from ..services import (booking_and_ride_for_user, notify_admin_telegram, pick_lang, push_bilingual,
                         sms_lang_of, push_notification, send_text, sms_will_reach)
 from ..timeutil import utcnow
+from ..taxi_guest import booked_for_guest, guest_order_condition
 from ..visibility import booking_contacts_open, transit_cancel_car_open
 from .. import quality, trip_wake
 
@@ -140,7 +141,7 @@ def _taxi_requester_ordered_for_another(session: Session, order_id: int, user_id
     # Без блокировки проверяем только роль заказчика. Его GPS не указывает, где искать гостя.
     return session.exec(select(InstantOrder.id).where(
         InstantOrder.id == order_id, InstantOrder.passenger_id == user_id,
-        or_(func.trim(InstantOrder.for_name) != "", func.trim(InstantOrder.for_phone) != ""),
+        guest_order_condition(),
     )).first() is not None
 
 
@@ -163,9 +164,9 @@ def _кто_в_беде(order, нажал: User) -> str:
     и заведено. Мама звонит: «везут не туда», сын жмёт SOS. Близкие получали «СЫН просит
     срочной помощи», хотя сын дома и в безопасности, а в машине мама (волна 192).
     """
-    если_везут_другого = ((getattr(order, "for_name", "") or "").strip()
-                          if _нажал_заказчик(order, нажал.id) else "")
-    return если_везут_другого or (нажал.name or нажал.phone or "")
+    if _нажал_заказчик(order, нажал.id) and booked_for_guest(order):
+        return order.for_name.strip() or "Пассажир"
+    return нажал.name or нажал.phone or ""
 
 
 def _место_беды(order, booking_id, нажал_lat, нажал_lng, *,
@@ -385,8 +386,7 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
                     and booking.passenger_id == user.id)
     такси_за_другого = False
     if order is not None:
-        такси_за_другого = (_нажал_заказчик(order, user.id)
-                            and bool((order.for_name or "").strip() or (order.for_phone or "").strip()))
+        такси_за_другого = _нажал_заказчик(order, user.id) and booked_for_guest(order)
     elif body.order_id is not None and not неоднозначно:
         такси_за_другого = _taxi_requester_ordered_for_another(session, body.order_id, user.id)
     без_gps_отправителя = неоднозначно or за_пассажира or такси_за_другого
@@ -1800,7 +1800,7 @@ def winter_check_order(
         watch_user_id=order.passenger_id,
         contact_phones=phones,
         # Кого везём, если это заказ для другого человека (сын вызвал маме).
-        ask_for_name=(order.for_name or "").strip(),
+        ask_for_name=(order.for_name.strip() or "Пассажир") if booked_for_guest(order) else "",
     )
 
 

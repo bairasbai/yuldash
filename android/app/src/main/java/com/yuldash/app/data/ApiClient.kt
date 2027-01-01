@@ -2872,6 +2872,7 @@ object ApiClient {
         paymentMethod: String = "",
         maxPriceKop: Int,
         expectedGeneration: Long? = null,
+        forOther: Boolean = false,
     ): Result<TaxiOrderAttempt.Delivery> {
         val body = instantBody(fromLat, fromLng, toLat, toLng, fromText, toText, category,
             roundTrip, returnWaitMin, stops)
@@ -2879,6 +2880,7 @@ object ApiClient {
         if (options.isNotEmpty()) body.put("options", JSONArray(options))
         if (comment.isNotBlank()) body.put("comment", comment.take(300))
         if (entrance.isNotBlank()) body.put("entrance", entrance.take(60))
+        if (forOther) body.put("for_other", true)
         if (forName.isNotBlank()) body.put("for_name", forName.take(120))
         if (forPhone.isNotBlank()) body.put("for_phone", forPhone.take(32))
         if (womenOnly) body.put("women_only", true)
@@ -3151,6 +3153,7 @@ object ApiClient {
         paymentMethod: String = "",
         maxPriceKop: Int,
         expectedGeneration: Long? = null,
+        forOther: Boolean = false,
     ): Result<InstantOrderDto> {
         // Предзаказ шлёт ТОТ ЖЕ набор полей, что обычный заказ (аудит сценариев 30.08).
         // Раньше уходили только точки, время и класс: человек выбирал детское кресло,
@@ -3162,6 +3165,7 @@ object ApiClient {
         if (options.isNotEmpty()) body.put("options", JSONArray(options))
         if (comment.isNotBlank()) body.put("comment", comment.take(300))
         if (entrance.isNotBlank()) body.put("entrance", entrance.take(60))
+        if (forOther) body.put("for_other", true)
         if (forName.isNotBlank()) body.put("for_name", forName.take(120))
         if (forPhone.isNotBlank()) body.put("for_phone", forPhone.take(32))
         if (womenOnly) body.put("women_only", true)
@@ -5978,7 +5982,8 @@ data class InstantOrderDto(
     val driverCarColor: String = "",   // цвет помогает узнать нужную машину среди одинаковых моделей
     val comment: String = "",          // «за магазином, синие ворота» — как найти пассажира
     val entrance: String = "",         // подъезд / квартира / этаж
-    val forOther: Boolean = false,     // заказ ДЛЯ ДРУГОГО: имя и телефон в payload — того, кого везём
+    val forOther: Boolean = false,
+    val contactIsCustomer: Boolean = false,
     val lostItemUntil: String? = null, // ISO — до когда чат снова открыт под «забыл вещь»
     val thanked: Boolean = false,      // пассажир уже сказал «рәхмәт»
     val waitUntil: String? = null,     // ISO — заказ в очереди «подожду машину», воркер продолжит поиск
@@ -6081,13 +6086,6 @@ data class InstantOrderDto(
     /** Водитель назначен и заказ активен (телефон раскрыт). */
     val isActive: Boolean get() = status == "accepted" || status == "arriving" || status == "onboard"
 }
-
-/** Мои предзаказы: ожидающие, активированные и закрытые по сроку. */
-data class ScheduledOrdersDto(
-    val scheduled: List<InstantOrderDto>,
-    val activated: List<InstantOrderDto>,
-    val closed: List<InstantOrderDto> = emptyList(),
-)
 
 /** Доступность такси в точке (гейт пассажира). reason: ok | global_off | city_off.
  *  city — ближайший известный город (для предзаполнения листа ожидания); пусто = не определён. */

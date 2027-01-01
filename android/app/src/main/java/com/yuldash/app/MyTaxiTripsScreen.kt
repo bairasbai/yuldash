@@ -224,6 +224,9 @@ private fun TaxiTripHistoryCard(order: InstantOrderDto, generation: Long, onClic
                     color = CanonGreen2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
                 )
             }
+            if (done || order.status == "cancelled" || (order.status == "expired" && !waiting)) {
+                ClosedTaxiGuestAccess(order, generation)
+            }
             // Оценка жила ТОЛЬКО на свежем финальном экране: закрыл его — и оценить поездку
             // было негде, хотя окно оценки открыто 60 дней. Человек, который вспомнил про
             // водителя вечером, упирался в стену (аудит сценариев 30.08).

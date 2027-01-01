@@ -16,6 +16,7 @@ import { useLang } from "../i18n/lang";
 import { getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
 import { fetchMyOrders, type InstantOrder } from "../api/instant";
 import { LoadingList } from "../components/States";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { SubHeader } from "./ConsentsScreen";
 import { IconCar, IconChevron, IconReceipt } from "../components/Icons";
 import { kopExactLabel } from "../utils/format";
@@ -94,7 +95,11 @@ export default function MyTaxiTripsScreen() {
       });
   }, [ownsScreen]);
 
-  useEffect(() => { load(); }, [generation, load]);
+  const [openGuestOrderId, setOpenGuestOrderId] = useState<number>();
+  useEffect(() => {
+    setOpenGuestOrderId(undefined);
+    load();
+  }, [generation, load]);
 
   if (!ownsSession) return null;
 
@@ -159,6 +164,8 @@ export default function MyTaxiTripsScreen() {
                 return appText("Статус неизвестен", "Статус билдәһеҙ");
               }
               const done = o.status === "done";
+              const closedGuest = o.for_other && (o.status === "cancelled" ||
+                (o.status === "expired" && (serverDate(o.wait_until)?.getTime() ?? 0) <= now));
               const payKop = o.passenger_price_kop || 0;
               const card = (
                 <>
@@ -223,6 +230,15 @@ export default function MyTaxiTripsScreen() {
               ) : (
                 <div key={o.id} className="money-row">
                   {card}
+                  {closedGuest && (
+                    <>
+                      <button type="button" className="btn-soft" aria-expanded={openGuestOrderId === o.id}
+                        onClick={() => setOpenGuestOrderId(openGuestOrderId === o.id ? undefined : o.id)}>
+                        {appText("Доступ пассажира", "Пассажирға инеү хоҡуғы")}
+                      </button>
+                      {openGuestOrderId === o.id && <TaxiGuestAccessCard orderId={o.id} closed />}
+                    </>
+                  )}
                 </div>
               );
             })}

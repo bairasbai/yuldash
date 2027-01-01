@@ -35,6 +35,7 @@ from . import class_rollout
 from . import pricing
 from .livepos import livepos_get, taxi_boarding_position_kind
 from . import promo_ride, taxi_boarding_dispute, taxi_consent, taxi_preorder
+from .taxi_guest import booked_for_guest as booked_for_guest
 from .models import (
     Booking, BookingStatus, DriverCancel, DriverProfile, InstantOrder,
     InstantOrderStatus as S, Notification, OfferDecline, Tariff, TripShare, TrustedContact, User,
@@ -1808,10 +1809,6 @@ def _priced_minutes_on_board(session: Session, order: InstantOrder, now: datetim
     return max((now - order.onboard_at - pause).total_seconds() / 60.0, 0.0)
 
 
-def booked_for_guest(order: InstantOrder) -> bool:
-    return bool(order.for_phone or order.for_name)
-
-
 def rating_would_target_guest_buyer(order: InstantOrder, viewer_id: int) -> bool:
     return viewer_id == order.driver_id and booked_for_guest(order)
 
@@ -1819,7 +1816,7 @@ def rating_would_target_guest_buyer(order: InstantOrder, viewer_id: int) -> bool
 def my_stars(session: Session, order: InstantOrder, viewer: User) -> int:
     """Сколько звёзд этот человек уже поставил по этому заказу. 0 — не оценивал."""
     from .models import Rating
-    if order.status != S.done or rating_would_target_guest_buyer(order, viewer.id):
+    if order.status != S.done or booked_for_guest(order):
         return 0
     row = session.exec(
         select(Rating).where(Rating.order_id == order.id, Rating.rater_id == viewer.id)
@@ -1839,7 +1836,7 @@ def can_rate_order(session: Session, order: InstantOrder, viewer: User,
     from .rating_service import guard_rating_on_pause, guard_rating_window
     if order.status != S.done or order.driver_id is None or order.passenger_id is None:
         return False
-    if viewer.id not in (order.driver_id, order.passenger_id) or rating_would_target_guest_buyer(order, viewer.id):
+    if viewer.id not in (order.driver_id, order.passenger_id) or booked_for_guest(order):
         return False
     случилось = order.done_at or order.created_at
     now = now or utcnow()
@@ -4186,6 +4183,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
     prof = (session.exec(select(DriverProfile).where(DriverProfile.user_id == order.driver_id)).first()
             if order.driver_id else None)
     passenger = session.get(User, order.passenger_id)
+    for_other = booked_for_guest(order)
     # Марка, модель И ГОД (30.08). Год добавлен сюда, а не отдельным полем, намеренно: это
     # витринная строка («белая Лада Гранта, 2019»), её показывают четыре разных экрана, и
     # новое поле пришлось бы протянуть в каждый. Пассажир должен видеть возраст машины ДО
@@ -4417,11 +4415,12 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         "driver_phone": (driver.phone if (phones and driver and role == "passenger") else ""),
         # Заказ ДЛЯ ДРУГОГО: водителю показываем имя и телефон ТОГО, КОГО ВЕЗЁМ (сын из Уфы
         # вызывает такси маме в Баймаке — звонить надо маме, а не заказчику в другой город).
-        "passenger_name": ((order.for_name or (passenger.name if passenger else ""))
+        "passenger_name": ((order.for_name if for_other else (passenger.name if passenger else ""))
                            if (unlocked and role == "driver") else ""),
-        "passenger_phone": ((order.for_phone or (passenger.phone if passenger else ""))
+        "passenger_phone": ((order.for_phone.strip() or (passenger.phone if passenger else ""))
                             if (phones and role == "driver") else ""),
-        "for_other": booked_for_guest(order),
+        "contact_is_customer": phones and role == "driver" and for_other and not order.for_phone.strip(),
+        "for_other": for_other,
         # id пассажира — только водителю и только после accept (как имя и телефон). Нужен, чтобы
         # водитель мог открыть РАЗБОР по этой поездке: спор требует указать вторую сторону,
         # а без id ему было бы не на кого пожаловаться (аудит 2026-07-26).

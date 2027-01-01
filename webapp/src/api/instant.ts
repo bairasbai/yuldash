@@ -117,6 +117,7 @@ export interface InstantOrder {
   driver_phone: string;
   passenger_name: string;
   passenger_phone: string;
+  contact_is_customer?: boolean;
   /**
    * Заказ искали только среди женщин за рулём. Нужно на экране «никого рядом»:
    * человек имеет право знать, что машин нет ИЗ-ЗА фильтра, а не потому,
@@ -250,6 +251,7 @@ export interface OrderExtras {
   entrance?: string;
   for_name?: string;
   for_phone?: string;
+  for_other?: boolean;
   women_only?: boolean;
   /** Чем рассчитаются: cash | sbp | negotiate. Пусто → «договоримся на месте». */
   payment_method?: string;

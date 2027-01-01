@@ -16,7 +16,11 @@ def lock_passenger(session: Session, owner: int) -> None:
 
 
 def fingerprint(body) -> str:
-    data = json.dumps(body.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    fields = body.model_dump(mode="json")
+    # Preserve stored digests when legacy fields already identify the guest or the order is direct.
+    if not fields.get("for_other") or fields["for_name"].strip() or fields["for_phone"].strip():
+        fields.pop("for_other", None)
+    data = json.dumps(fields, sort_keys=True, separators=(",", ":"))
     return sha256(data.encode()).hexdigest()
 
 

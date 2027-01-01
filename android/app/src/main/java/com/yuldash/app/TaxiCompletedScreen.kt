@@ -144,6 +144,7 @@ internal fun TaxiPassengerCompletedScreen(
 
             TaxiCompletedMoney(order)
             TaxiPromoPayRow(order = order, forDriver = false)
+            ClosedTaxiGuestAccess(order, generation, ownsOrder)
 
             AppButton(
                 text = if (canSubmit) appText("Отправить оценку", "Баһаны ебәреү")

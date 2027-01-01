@@ -351,6 +351,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
                         items(data.scheduled, key = { it.id }) { order ->
                             ScheduledOrderCard(
                                 order = order,
+                                generation = session,
+                                isCurrent = { canChangeSchedule(order.id) && busyId == 0 },
                                 nowMs = nowMs,
                                 busy = busyId == order.id,
                                 actionNote = actionNote?.takeIf { it.first == order.id }?.second,
@@ -425,6 +427,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
 @Composable
 private fun ScheduledOrderCard(
     order: InstantOrderDto,
+    generation: Long,
+    isCurrent: () -> Boolean,
     nowMs: Long,
     busy: Boolean,
     actionNote: String?,
@@ -469,6 +473,9 @@ private fun ScheduledOrderCard(
                 val total = formatTaxiKop(order.passengerPayKop)
                 Text(appText("К оплате $total", "Түләүгә $total"),
                     color = CanonMuted, fontSize = 14.sp)
+            }
+            if (order.forOther && !anyBusy) {
+                TaxiGuestAccess(order.id, generation, driver = false, isCurrent = isCurrent)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (order.priceConsent == null) AppButton(
@@ -543,17 +550,6 @@ internal fun scheduledTimeoutBody() = appText(
     "Машина не назначена. Предзаказ закрыт без сбора.",
     "Машина тәғәйенләнмәне. Алдан заказ түләүһеҙ ябылды.",
 )
-
-@Composable
-internal fun ScheduledDeadline(order: InstantOrderDto, color: androidx.compose.ui.graphics.Color) {
-    val deadline = order.scheduledPickupDeadline ?: return
-    if (scheduledOrderTime(deadline) == null) return
-    val time = formatDepart(deadline)
-    val label = if (order.priceConsent != null) {
-        appText("Новую цену можно принять до $time", "Яңы хаҡты $time ваҡытына тиклем ҡабул итеп була")
-    } else appText("Поиск машины до $time", "Машина эҙләү $time ваҡытына тиклем")
-    Text(label, style = CanonBody, color = color)
-}
 
 @Composable
 private fun RouteLine(order: InstantOrderDto) {

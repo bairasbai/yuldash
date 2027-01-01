@@ -13,6 +13,7 @@ import TaxiReceiptRating from "../components/TaxiReceiptRating";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   markCashReceived,
@@ -358,7 +359,7 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
                   {isDriver && (r.driver_gross_kop ?? 0) > 0 && (
                     <>
                       <hr className="rcpt__sep" />
-                      <Line label={appText("Всего от пассажира", "Пассажирҙан барлығы")} value={kopExactLabel(r.driver_gross_kop ?? 0)} />
+                      <Line label={appText("До вычета комиссии", "Комиссия тотолғанға тиклем")} value={kopExactLabel(r.driver_gross_kop ?? 0)} />
                       <Line
                         label={appText(`Комиссия Юлдаша ${feeLabel}%`, `Юлдаш комиссияһы ${feeLabel}%`)}
                         value={"−" + kopExactLabel(r.driver_fee_kop ?? 0)}
@@ -401,6 +402,8 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
 
             {/* ─── Оценка второй стороны ─── */}
             {owner === getSessionGeneration() && <TaxiReceiptRating receipt={r} owner={owner} />}
+            {owner === getSessionGeneration() && r.role === "passenger" && r.for_other &&
+              <TaxiGuestAccessCard orderId={r.order_id} closed />}
 
             {/* ─── Ещё можно ─── */}
             <strong className="rcpt-more">{appText("Ещё можно", "Тағы мөмкин")}</strong>

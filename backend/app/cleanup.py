@@ -92,6 +92,7 @@ CLEANED_BY_CASCADE = {
     "detourshortfallcoverconsent": {"booking_id": "booking.id"},
     "detourgroupobservationmember": {"ride_id": "detourgroupobservation.ride_id", "booking_id": "booking.id"},
     "detourgroupobservationchange": {"ride_id": "detourgroupobservation.ride_id"},
+    "taxiguestaccess": {"order_id": "instantorder.id"},
 }
 
 # Снимок ответа остаётся в деле после очистки старой брони. FK отвязывает бронь.
