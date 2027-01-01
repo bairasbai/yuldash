@@ -182,6 +182,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -395,6 +396,11 @@ internal fun LoginScreen(
     }
 }
 
+// В этих слотах остаются только пустые значения. Если Android вернул старый
+// ввод, форма начинает с безопасного значения и не показывает прежний текст.
+private val LoginPrivateTextSaver = Saver<String, String>(save = { "" }, restore = { "" })
+private val LoginSmsStepSaver = Saver<Int, Int>(save = { 0 }, restore = { 0 })
+
 // «Умная» обёртка формы входа: держит стейт (step/phone/code/name/loading/error/tgMode/needPhone),
 // ходит в ApiClient и открывает Telegram. Весь рендер — в чистом [LoginFormContent], который покрыт
 // тестами на JVM (Robolectric). Поведение 1:1 с прежней монолитной версией.
@@ -405,17 +411,17 @@ private fun LoginFormCard(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    // rememberSaveable: переживают смерть процесса. Главный кейс — юзер уходит в Telegram за кодом,
-    // ОС выгружает приложение; на возврате он остаётся на вводе кода (tgMode/tgRequestId/code), а не в начале входа.
-    var step by rememberSaveable { mutableStateOf(0) }            // 0 — ввод телефона, 1 — ввод кода
-    var phone by rememberSaveable { mutableStateOf("") }
-    var code by rememberSaveable { mutableStateOf("") }
+    // После восстановления SMS начинается с пустого номера. Telegram остаётся
+    // на вводе нового текста кода для текущего запроса (tgMode/tgRequestId).
+    var step by rememberSaveable(stateSaver = LoginSmsStepSaver) { mutableStateOf(0) }
+    var phone by rememberSaveable(stateSaver = LoginPrivateTextSaver) { mutableStateOf("") }
+    var code by rememberSaveable(stateSaver = LoginPrivateTextSaver) { mutableStateOf("") }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var showPhone by rememberSaveable { mutableStateOf(false) }
     var tgMode by rememberSaveable { mutableStateOf(false) }      // true — ждём ввод кода из Telegram
     var tgRequestId by rememberSaveable { mutableStateOf("") }
-    var nameInput by rememberSaveable { mutableStateOf("") }       // имя при регистрации (необязательно)
+    var nameInput by rememberSaveable(stateSaver = LoginPrivateTextSaver) { mutableStateOf("") }
     var needPhone by rememberSaveable { mutableStateOf(false) }   // сервер требует номер (403 phone_required)
     var freshCodeRequired by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current

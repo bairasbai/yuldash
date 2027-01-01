@@ -6,8 +6,15 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.os.Looper
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.*
@@ -61,6 +68,8 @@ class LoginFailureRecoveryTest {
     private val tokenA = TripPassAuthorityFixture.jwt(7)
     private val preparationRequests = CopyOnWriteArrayList<String>()
     @Volatile private var verifyStatus = 200
+    @Volatile private var loginMethods = """{"methods":["telegram"]}"""
+    private val smsRequests = CopyOnWriteArrayList<String>()
     private val invalidCode = "Неверный код. Проверь и введи снова."
     private val temporaryWarning = "Не удалось проверить код. Попробуй ещё раз."
     private val storageWarning = "Не удалось сохранить вход на телефоне. Получи новый код и попробуй ещё раз."
@@ -128,7 +137,7 @@ class LoginFailureRecoveryTest {
         server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                    "/config/login-methods" -> response(200, """{"methods":["telegram"]}""")
+                    "/config/login-methods" -> response(200, loginMethods)
                         .setBodyDelay(100, java.util.concurrent.TimeUnit.MILLISECONDS)
                     "/auth/tg/start" -> response(200, """{"request_id":"request-${starts.incrementAndGet()}"}""")
                     "/auth/tg/verify" -> {
@@ -145,6 +154,10 @@ class LoginFailureRecoveryTest {
                                 response(200, session("B"))
                             }
                         }
+                    }
+                    "/auth/request-code" -> {
+                        smsRequests.add(JSONObject(request.body.readUtf8()).getString("phone"))
+                        response(200, "{}")
                     }
                     "/auth/verify" -> response(200, session("A"))
                     "/bookings/7/role", "/bookings/7/details", "/bookings/7/boarding-code" -> seedBooking(request)
@@ -206,6 +219,105 @@ class LoginFailureRecoveryTest {
         compose.onNodeWithText(invalidCode).assertDoesNotExist()
         assertEquals(0, continuations.get())
         assertFalse(ApiClient.isLoggedIn())
+    }
+
+    private var loginRegistry: SaveableStateRegistry? = null
+    private val restorableLanguage = mutableStateOf(AppLanguage.Ru)
+
+    private fun renderRestorableLogin(): StateRestorationTester {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides restorableLanguage.value) {
+                loginRegistry = LocalSaveableStateRegistry.current
+                LoginScreen(restorableLanguage.value, {}, { continuations.incrementAndGet() })
+            }
+        }
+        return restoration
+    }
+
+    private fun assertInputsNotSaved(vararg inputs: String) {
+        fun containsInput(value: Any?): Boolean = when (value) {
+            is State<*> -> containsInput(value.value)
+            is TextFieldValue -> containsInput(value.text)
+            is CharSequence -> inputs.any { it in value }
+            is Map<*, *> -> value.values.any(::containsInput)
+            is Iterable<*> -> value.any(::containsInput)
+            is Array<*> -> value.any(::containsInput)
+            else -> false
+        }
+
+        compose.runOnIdle {
+            val values = requireNotNull(loginRegistry).performSave()
+            assertTrue("Реестр состояния формы не пуст", values.isNotEmpty())
+            assertFalse("В реестр попал синтетический конфиденциальный ввод", containsInput(values))
+        }
+    }
+
+    private fun assertEmptyInput(placeholder: String) {
+        compose.onNodeWithText(placeholder).assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("")))
+    }
+
+    @Test fun telegramRestorationDropsEnteredCodeAndNameButKeepsOriginalChallenge() {
+        val restoration = renderRestorableLogin()
+        waitForText("Войти через Telegram")
+        compose.onNodeWithTag(TAG_LOGIN_TELEGRAM_BTN).performScrollTo().performClick()
+        waitForText("Код из Telegram")
+        compose.onNodeWithText("Твоё имя (необязательно)").performTextInput("SyntheticName112")
+        compose.onNodeWithText("Код из Telegram").performTextInput("111222")
+        compose.onNodeWithText("SyntheticName112").assertExists()
+        compose.onNodeWithText("111222").assertExists()
+        compose.runOnIdle { restorableLanguage.value = AppLanguage.Ba }
+        compose.onNodeWithText("SyntheticName112").assertExists()
+        compose.onNodeWithText("111222").assertExists()
+        compose.runOnIdle { restorableLanguage.value = AppLanguage.Ru }
+        assertInputsNotSaved("SyntheticName112", "111222")
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        waitForText("Код из Telegram")
+        assertEmptyInput("Твоё имя (необязательно)")
+        assertEmptyInput("Код из Telegram")
+        compose.onNodeWithText("SyntheticName112").assertDoesNotExist()
+        compose.onNodeWithText("111222").assertDoesNotExist()
+        assertEquals(1, starts.get())
+        assertTrue(attempts.isEmpty())
+        compose.onNodeWithText("Код из Telegram").performTextInput("123456")
+        compose.onNodeWithTag(TAG_LOGIN_TG_VERIFY_BTN).performScrollTo().performClick()
+        compose.waitUntil(20_000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            continuations.get() == 1
+        }
+        assertEquals(listOf("request-1:123456"), attempts.toList())
+        assertEquals(1, starts.get())
+    }
+
+    @Test fun smsRestorationReturnsToEmptyPhoneInsteadOfRestoringCodeStage() {
+        loginMethods = """{"methods":["sms"]}"""
+        val restoration = renderRestorableLogin()
+        waitForText("Войти по номеру телефона")
+        compose.onNodeWithText("Войти по номеру телефона").performScrollTo().performClick()
+        waitForText("Номер телефона")
+        compose.onNodeWithText("Номер телефона").performTextInput("+70000000112")
+        compose.onNodeWithTag(TAG_LOGIN_SMS_PRIMARY_BTN).performScrollTo().performClick()
+        waitForText("Код из SMS")
+        compose.onNodeWithText("Твоё имя (необязательно)").performTextInput("SyntheticSms112")
+        compose.onNodeWithText("Код из SMS").performTextInput("222333")
+        compose.onNodeWithText("SyntheticSms112").assertExists()
+        compose.onNodeWithText("222333").assertExists()
+        assertInputsNotSaved("+70000000112", "SyntheticSms112", "222333")
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        waitForText("Номер телефона")
+        assertEmptyInput("Номер телефона")
+        compose.onNodeWithText("Код из SMS").assertDoesNotExist()
+        compose.onNodeWithText("SyntheticSms112").assertDoesNotExist()
+        compose.onNodeWithText("222333").assertDoesNotExist()
+        compose.onNodeWithTag(TAG_LOGIN_SMS_PRIMARY_BTN).performScrollTo().performClick()
+        waitForText("Введи номер телефона")
+        assertEquals(listOf("+70000000112"), smsRequests.toList())
+        assertEquals(0, continuations.get())
     }
 
     @Test fun temporaryServerFailureCanRetrySameCodeWithoutFalseInvalidCodeWarning() {
