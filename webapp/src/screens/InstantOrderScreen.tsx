@@ -56,6 +56,7 @@ import { track } from "../analytics";
 import { SubHeader } from "./ConsentsScreen";
 import WeatherWarningCard, { useRouteWeather } from "../components/WeatherWarningCard";
 import ShareTripCard from "../components/ShareTripCard";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import TaxiTripActions, { isQueueSnapshot, WaitForCarCard } from "../components/TaxiTripActions";
 import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
 import PriceComplaint from "../components/PriceComplaint";
@@ -1692,9 +1693,10 @@ export function TrackingView({
               </>}
             </div>
           }
-          extra={
-            /* Никого в выбранном классе — предлагаем соседний. Решает пассажир, цену видит заранее. */
-            canSuggest && alts && alts.length > 0 ? (
+          extra={<>
+            {order.for_other && <TaxiGuestAccessCard orderId={order.id} />}
+            {/* Никого в выбранном классе — предлагаем соседний. Решает пассажир, цену видит заранее. */}
+            {canSuggest && alts && alts.length > 0 ? (
           <div className="act-card act-card--warn">
             <div className="act-card__title">
               <IconCar size={18} /> {appText("В твоём классе пока никого", "Һайлаған класта әлегә бер кем юҡ")}
@@ -1726,8 +1728,8 @@ export function TrackingView({
               </button>
             ))}
           </div>
-            ) : null
-          }
+            ) : null}
+          </>}
           footer={
             /* Во время поиска отмена бесплатна — но «почему» спрашиваем так же:
                «долго ждать» на этой фазе и есть самый ценный ответ. */
@@ -1783,6 +1785,7 @@ export function TrackingView({
           <div className="state__icon"><YuMoon size={34} /></div>
           <h2>{title}</h2>
           <p>{description}</p>
+          {order.for_other && <TaxiGuestAccessCard orderId={order.id} closed={!waiting} />}
           {/* Ждать — это ТРЕТИЙ ответ, между «попробовать снова» и «уехать попуткой».
               Ночью в райцентре машины освобождаются через десять минут, и человек
               обычно готов их дождаться, если ему не надо для этого сидеть в экране. */}
@@ -1816,6 +1819,7 @@ export function TrackingView({
           </h2>
           <p className="appear" style={{ "--i": 3 } as React.CSSProperties}>{passengerNote}</p>
           {details && <p className="ifinal__soft">{details}</p>}
+          {order.for_other && <TaxiGuestAccessCard orderId={order.id} closed />}
           {/* Телефон/чат уже открывались → мягко напоминаем завершать поездку в приложении. */}
           {order.contact_then_cancel && !boardingNoTrip && (
             <p className="ifinal__soft appear" style={{ "--i": 4 } as React.CSSProperties}>
@@ -1971,6 +1975,7 @@ export function TrackingView({
         }
         extra={
           <>
+      {order.for_other && <TaxiGuestAccessCard orderId={order.id} />}
       {/* Поделиться поездкой с близким: живая карта у него в браузере, без приложения */}
       {unlocked && <ShareTripCard orderId={order.id} />}
 

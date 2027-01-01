@@ -13,6 +13,7 @@ import TaxiReceiptRating from "../components/TaxiReceiptRating";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   markCashReceived,
@@ -401,6 +402,8 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
 
             {/* ─── Оценка второй стороны ─── */}
             {owner === getSessionGeneration() && <TaxiReceiptRating receipt={r} owner={owner} />}
+            {owner === getSessionGeneration() && r.role === "passenger" && r.for_other &&
+              <TaxiGuestAccessCard orderId={r.order_id} closed />}
 
             {/* ─── Ещё можно ─── */}
             <strong className="rcpt-more">{appText("Ещё можно", "Тағы мөмкин")}</strong>

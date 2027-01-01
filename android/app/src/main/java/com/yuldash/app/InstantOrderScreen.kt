@@ -1455,6 +1455,7 @@ private fun InstantOrderContent(
     var scheduledConfirmAt by rememberSaveable { mutableStateOf<String?>(null) }
     var scheduledConfirmFrom by rememberSaveable { mutableStateOf("") }
     var scheduledConfirmTo by rememberSaveable { mutableStateOf("") }
+    var scheduledForOther by rememberSaveable { mutableStateOf(false) }
     // ❄️ Зимний протокол в такси. Раньше он был только у попутки, хотя пассажир такси едет
     // те же четыре часа зимней трассы — и один с незнакомым водителем (аудит 2026-08-06).
     // Отсчёт ведём от момента, когда человек сел в машину: до посадки вопрос «доехал?»
@@ -1743,6 +1744,10 @@ private fun InstantOrderContent(
                     "checking" -> InstantCheckingSkeleton()
                     // Предзаказ «на время» создан → спокойное подтверждение + путь в «Мои предзаказы».
                     "scheduled" -> InstantScheduledCreatedCard(
+                        guestOrderId = scheduledConfirmId.takeIf { scheduledForOther },
+                        generation = generation,
+                        isCurrent = { scheduledConfirmId == it && scheduledForOther && order == null &&
+                            TaxiNavigationState.isScreenOwner(generation, publisher) },
                         scheduledAt = scheduledConfirmAt,
                         fromText = scheduledConfirmFrom,
                         toText = scheduledConfirmTo,
@@ -1792,6 +1797,7 @@ private fun InstantOrderContent(
                                 ApiClient.runIfCurrentSession(generation) {
                                     if (isCurrentPicker()) {
                                         scheduledConfirmId = scheduled.id
+                                        scheduledForOther = scheduled.forOther
                                         scheduledConfirmAt = scheduled.scheduledAt
                                         scheduledConfirmFrom = scheduled.fromText
                                         scheduledConfirmTo = scheduled.toText
@@ -3447,6 +3453,9 @@ private fun TimingChoiceChip(title: String, selected: Boolean, onClick: () -> Un
 // Предзаказ создан → спокойное подтверждение + путь в «Мои предзаказы».
 @Composable
 private fun InstantScheduledCreatedCard(
+    guestOrderId: Int?,
+    generation: Long,
+    isCurrent: (Int) -> Boolean,
     scheduledAt: String?,
     fromText: String,
     toText: String,
@@ -3455,7 +3464,7 @@ private fun InstantScheduledCreatedCard(
     onBack: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(CanonSpace.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -3477,6 +3486,10 @@ private fun InstantScheduledCreatedCard(
             color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(24.dp))
         AppButton(text = appText("Мои предзаказы", "Минең алдан заказдар"), onClick = onOpenScheduled, style = AppButtonStyle.Primary)
+        if (guestOrderId != null) {
+            Spacer(Modifier.height(CanonSpace.sm))
+            TaxiGuestAccess(guestOrderId, generation, driver = false) { isCurrent(guestOrderId) }
+        }
         Spacer(Modifier.height(8.dp))
         AppButton(text = appText("Новый заказ", "Яңы заказ"), onClick = onNewOrder, style = AppButtonStyle.Secondary)
         Spacer(Modifier.height(8.dp))
@@ -6775,6 +6788,11 @@ internal fun InstantDriverTripScreen(
                             onPaymentAck = { acknowledgePayment(current) },
                             onStopToggle = { changeStop(current) },
                         )
+                        if (current.forOther) {
+                            TaxiGuestAccess(current.id, driverSession, driver = true) {
+                                currentTripAction(current) && !review.locked && !busy
+                            }
+                        }
                     },
                     mapContent = mapContent,
                 )

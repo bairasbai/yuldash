@@ -30,7 +30,7 @@ from sqlmodel import Session, select
 from .antifraud import moderate_open_text
 from .errors import herr
 from .logs import log
-from .models import DriverProfile, Rating, User
+from .models import DriverProfile, InstantOrder, Rating, User
 from .safety_logic import account_paused, clean_tags
 from .timeutil import utcnow
 
@@ -173,6 +173,37 @@ class RatingResult:
     kept: bool = False
 
 
+def sync_driver_rating(session: Session, driver_id: int) -> tuple[float, int]:
+    from .services import driver_rating
+
+    profile = session.exec(
+        select(DriverProfile).where(DriverProfile.user_id == driver_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).first()
+    average, count = driver_rating(session, driver_id)
+    if profile and count:
+        profile.rating = round(average, 1)
+        session.add(profile)
+    return average, count
+
+
+def guest_taxi_rating(session: Session, order_id: int) -> Rating | None:
+    return session.exec(select(Rating).where(Rating.order_id == order_id, Rating.rater_id.is_(None))).first()
+
+
+def apply_guest_taxi_rating(session: Session, order: InstantOrder, stars: int) -> int:
+    """Save stars only. The caller holds the order lock and checks the guest's boarding proof."""
+    guard_rating_window(order.done_at or order.created_at)
+    previous = guest_taxi_rating(session, order.id)
+    if previous:
+        return previous.stars
+    session.add(Rating(order_id=order.id, rater_id=None, ratee_id=order.driver_id, stars=stars))
+    session.flush()
+    sync_driver_rating(session, order.driver_id)
+    session.commit()
+    return stars
+
+
 def apply_rating(session: Session, rater: User, ratee_id: int, *, stars: int,
                  text: str = "", tags: str = "", booking_id: Optional[int] = None,
                  order_id: Optional[int] = None, place: str = "rating",
@@ -190,7 +221,7 @@ def apply_rating(session: Session, rater: User, ratee_id: int, *, stars: int,
     пути (проверка плана 24.10.2026): водитель, только что высадивший человека, по такому пушу поймёт,
     кто поставил единицу, а пассажир, возможно, ещё на трассе. Балл и лестница считаются как обычно.
     """
-    from .services import driver_rating, rated_as_driver, user_rating
+    from .services import rated_as_driver, user_rating
 
     guard_rating_on_pause(session, rater.id, happened_at,
                           error_code="rating_paused" if with_outcome else None)
@@ -240,14 +271,7 @@ def apply_rating(session: Session, rater: User, ratee_id: int, *, stars: int,
     if rated_as_driver(session, ratee_id, booking_id=booking_id, order_id=order_id):
         # У разных поездок разные замки оценки. Перед чтением среднего
         # сериализуем пересчёт для одного профиля до конца транзакции.
-        prof = session.exec(
-            select(DriverProfile).where(DriverProfile.user_id == ratee_id)
-            .with_for_update().execution_options(populate_existing=True)
-        ).first()
-        d_avg, d_cnt = driver_rating(session, ratee_id)
-        if prof and d_cnt > 0:
-            prof.rating = round(d_avg, 1)
-            session.add(prof)
+        d_avg, d_cnt = sync_driver_rating(session, ratee_id)
 
     avg, cnt = user_rating(session, ratee_id)
     session.commit()

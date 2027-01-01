@@ -9,6 +9,7 @@ import { useLang } from "../i18n/lang";
 import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
 import { useAuth } from "../auth/AuthProvider";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { useTaxiRating } from "../utils/useTaxiRating";
 import { reportLostItem, type InstantOrder } from "../api/instant";
 import { IconCheckCircle, IconChevron, IconClose, IconGift, IconReceipt, IconSearch, IconShield, IconStar, IconStarOutline } from "../components/Icons";
@@ -187,6 +188,7 @@ function TaxiPassengerCompletedState({
       </header>
 
       <div className="tpc__body">
+        {order.for_other && <TaxiGuestAccessCard orderId={order.id} closed />}
         {/* TaxiCompletedPerson */}
         <div className="taxi-done__person tpc__person">
           <span className="taxi-done__avatar" aria-hidden>

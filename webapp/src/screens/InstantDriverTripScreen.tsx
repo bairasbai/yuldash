@@ -80,6 +80,7 @@ import { formatWhen, kopExactLabel, pluralRu } from "../utils/format";
 import DebtCard from "../components/DebtCard";
 import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
 import { serverMs } from "../utils/serverTime";
 import { arrivalFix, pickupPosition } from "../utils/taxiArrival";
@@ -1931,6 +1932,7 @@ function DriverTrip({
         tripControls={
           <>
             {!order.boarding_dispute_id && boardingCard}
+            {order.for_other && !boardingBlocked && <TaxiGuestAccessCard orderId={order.id} driver />}
             <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} />
           </>
         }

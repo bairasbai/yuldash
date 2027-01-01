@@ -351,6 +351,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
                         items(data.scheduled, key = { it.id }) { order ->
                             ScheduledOrderCard(
                                 order = order,
+                                generation = session,
+                                isCurrent = { canChangeSchedule(order.id) && busyId == 0 },
                                 nowMs = nowMs,
                                 busy = busyId == order.id,
                                 actionNote = actionNote?.takeIf { it.first == order.id }?.second,
@@ -425,6 +427,8 @@ internal fun ScheduledOrdersScreen(onBack: () -> Unit, onActivated: (Int) -> Uni
 @Composable
 private fun ScheduledOrderCard(
     order: InstantOrderDto,
+    generation: Long,
+    isCurrent: () -> Boolean,
     nowMs: Long,
     busy: Boolean,
     actionNote: String?,
@@ -469,6 +473,9 @@ private fun ScheduledOrderCard(
                 val total = formatTaxiKop(order.passengerPayKop)
                 Text(appText("К оплате $total", "Түләүгә $total"),
                     color = CanonMuted, fontSize = 14.sp)
+            }
+            if (order.forOther && !anyBusy) {
+                TaxiGuestAccess(order.id, generation, driver = false, isCurrent = isCurrent)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (order.priceConsent == null) AppButton(
