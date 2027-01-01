@@ -10,6 +10,11 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 
 export class TaxiAttemptUnknown extends Error {}
 
+export function taxiAttemptKeyForGeneration(generation: string): string | null {
+  const owner = getAccountSession();
+  return owner?.generation === generation ? marker(owner) : null;
+}
+
 export function requireNoPendingTaxiAttempt(generation: string | undefined): void {
   try {
     const owner = getAccountSession();

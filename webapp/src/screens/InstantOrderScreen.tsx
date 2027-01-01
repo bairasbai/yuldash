@@ -24,7 +24,7 @@ import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
 import { storageOperation } from "../utils/storageHealth";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
-import { requireNoPendingTaxiAttempt } from "../api/taxiAttempt";
+import { requireNoPendingTaxiAttempt, taxiAttemptKeyForGeneration } from "../api/taxiAttempt";
 import { useFeatures } from "../features";
 import {
   fetchTaxiAvailability,
@@ -128,6 +128,7 @@ export function taxiGateView({
   city,
   afterBreakdown = false,
   scheduledUnknown = false,
+  instantAttemptSeen = false,
 }: {
   appText: (ru: string, ba: string) => string;
   ru: boolean;
@@ -136,6 +137,7 @@ export function taxiGateView({
   city: string;
   afterBreakdown?: boolean;
   scheduledUnknown?: boolean;
+  instantAttemptSeen?: boolean;
 }) {
   return (
     <>
@@ -159,7 +161,7 @@ export function taxiGateView({
             "Ҡалаларҙы сиратлап тоташтырабыҙ — машиналар яҡында булһын өсөн. Ә юлдаш инде бөтә республикала эшләй."
           )}
         </p>
-        {afterBreakdown && <BreakdownOrderHelp notCreated={!scheduledUnknown} />}
+        {afterBreakdown && <BreakdownOrderHelp notCreated={!scheduledUnknown && !instantAttemptSeen} />}
         {scheduledUnknown && <BreakdownPreorderUnknown />}
 
         {/* Дверь вместо тупика: город включают, когда в нём набирается достаточно людей.
@@ -267,6 +269,36 @@ export default function InstantOrderScreen() {
     && Number.isSafeInteger(state.breakdownOrderId) && state.breakdownOrderId > 0
     ? state.breakdownOrderId : null;
   const preorderKey = pendingBreakdownPreorderKey(ownerGeneration, breakdownOrderId);
+  const [seenInstantSources, setSeenInstantSources] = useState<ReadonlySet<string>>(() => new Set());
+  const instantAttemptSeen = preorderKey !== null && seenInstantSources.has(preorderKey);
+  useEffect(() => {
+    if (preorderKey === null) return;
+    const scopedKey = taxiAttemptKeyForGeneration(ownerGeneration);
+    if (scopedKey === null) return;
+    const attemptKey = scopedKey;
+    const source = preorderKey;
+    function remember() {
+      if (taxiAttemptKeyForGeneration(ownerGeneration) !== attemptKey) return;
+      setSeenInstantSources(seen => seen.has(source) ? seen : new Set([...seen, source]));
+    }
+    function refresh() {
+      try { if (localStorage.getItem(attemptKey) !== null) remember(); }
+      catch { /* При сбое чтения экран сохраняет уже известное состояние. */ }
+    }
+    function syncStorage(event: StorageEvent) {
+      // При снятии отметки другая вкладка могла уже показать подтверждённый заказ.
+      if (event.storageArea === localStorage && event.key === attemptKey) remember();
+    }
+    refresh();
+    window.addEventListener("storage", syncStorage);
+    window.addEventListener("pageshow", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("storage", syncStorage);
+      window.removeEventListener("pageshow", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [ownerGeneration, preorderKey]);
   const [breakdownForOther, setBreakdownForOther] = useState(false);
   const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
   useLayoutEffect(() => {
@@ -569,7 +601,7 @@ export default function InstantOrderScreen() {
   const scheduledUnknown = hasPendingBreakdownPreorder(preorderKey);
   if (view === "compose" && !features.taxi) {
     if (!features.ready) return <LoadingList count={2} />;
-    return taxiGateView({ appText, ru, navigate, message: null, city: gateCity, afterBreakdown: breakdownOrderId !== null, scheduledUnknown });
+    return taxiGateView({ appText, ru, navigate, message: null, city: gateCity, afterBreakdown: breakdownOrderId !== null, scheduledUnknown, instantAttemptSeen });
   }
 
   // ---------------- Рендер по фазам ----------------
@@ -601,7 +633,7 @@ export default function InstantOrderScreen() {
   }
 
   if (view === "gate") {
-    return taxiGateView({ appText, ru, navigate, message: gateMsg, city: gateCity, afterBreakdown: breakdownOrderId !== null, scheduledUnknown });
+    return taxiGateView({ appText, ru, navigate, message: gateMsg, city: gateCity, afterBreakdown: breakdownOrderId !== null, scheduledUnknown, instantAttemptSeen });
   }
 
   if (view === "tracking" && order) {
@@ -640,6 +672,7 @@ export default function InstantOrderScreen() {
       breakdownOrderId={breakdownOrderId}
       preorderKey={preorderKey ?? pendingBreakdownPreorderKey(ownerGeneration, draft?.breakdownOrderId ?? null)}
       initiallyScheduledUnknown={scheduledUnknown}
+      instantAttemptSeen={instantAttemptSeen}
       onPendingDraft={boot}
       breakdownForOther={breakdownForOther}
       setFrom={(point, manual = true) => {
@@ -665,6 +698,7 @@ export function ComposeView({
   breakdownOrderId = null,
   preorderKey = null,
   initiallyScheduledUnknown = false,
+  instantAttemptSeen = false,
   onPendingDraft,
   breakdownForOther = false,
   from,
@@ -683,6 +717,7 @@ export function ComposeView({
   breakdownOrderId?: number | null;
   preorderKey?: string | null;
   initiallyScheduledUnknown?: boolean;
+  instantAttemptSeen?: boolean;
   onPendingDraft?: () => void;
   breakdownForOther?: boolean;
   setFrom: (p: Point | null, manual?: boolean) => void;
@@ -1110,13 +1145,13 @@ export function ComposeView({
                 appText("Такси сейчас недоступно.", "Такси әлегә эшләмәй.")
             : appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}
           onRetry={() => retryPickupCheck(attempt => attempt + 1)}
-          notCreated={!busy && !scheduledUnknown}
+          notCreated={!busy && !scheduledUnknown && !instantAttemptSeen}
         />
       )}
       {afterBreakdown && when === "now" && nearby?.length === 0 && (
         <BreakdownOrderHelp
           message={appText("Свободных машин рядом не видно.", "Яҡында буш машиналар күренмәй.")}
-          notCreated={!busy && !scheduledUnknown}
+          notCreated={!busy && !scheduledUnknown && !instantAttemptSeen}
         />
       )}
       {scheduledUnknown && <BreakdownPreorderUnknown />}
