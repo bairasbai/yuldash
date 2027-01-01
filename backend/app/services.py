@@ -18,7 +18,7 @@ import threading
 import time
 
 from fastapi import HTTPException
-from sqlalchemy import case, delete, or_
+from sqlalchemy import case, delete, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -1390,11 +1390,18 @@ def _rating_from_rows(rows) -> tuple[float, int]:
     return (sum(recent) / len(recent), len(entries))
 
 
+def _rating_pair_key():
+    # Гость не становится заказчиком. Идентификатор заказчика нужен только для прежнего
+    # ограничения числа гостевых оценок от одного источника заказов.
+    buyer = select(InstantOrder.passenger_id).where(InstantOrder.id == Rating.order_id).correlate(Rating).scalar_subquery()
+    return func.coalesce(Rating.rater_id, buyer)
+
+
 def user_rating(session: Session, user_id: int) -> tuple[float, int]:
     """Средний рейтинг пользователя (G6: по последним RATING_RECENT_WINDOW учтённым оценкам) +
     ПОЛНОЕ число учтённых. B8-5: повторные оценки одной пары сверх капа в агрегат не входят."""
     rows = list(session.exec(
-        select(Rating.rater_id, Rating.stars, Rating.created_at)
+        select(_rating_pair_key(), Rating.stars, Rating.created_at)
         .where(Rating.ratee_id == user_id, Rating.excluded == False)  # noqa: E712 — «щит рейтинга»: снятые оценки вне среднего
     ).all())
     return _rating_from_rows(rows)
@@ -1411,7 +1418,7 @@ def users_rating_agg(session: Session, user_ids: set) -> dict:
         return {}
     rows_by_user: dict = {}
     for ratee_id, rater_id, stars, at in session.exec(
-        select(Rating.ratee_id, Rating.rater_id, Rating.stars, Rating.created_at)
+        select(Rating.ratee_id, _rating_pair_key(), Rating.stars, Rating.created_at)
         .where(Rating.ratee_id.in_(user_ids), Rating.excluded == False)  # noqa: E712
     ).all():
         rows_by_user.setdefault(ratee_id, []).append((rater_id, stars, at))
@@ -1443,7 +1450,7 @@ def driver_rating(session: Session, driver_id: int) -> tuple[float, int]:
     где за рулём был он: быстрый заказ такси или рейс попутки.
     """
     taxi = list(session.exec(
-        select(Rating.rater_id, Rating.stars, Rating.created_at)
+        select(_rating_pair_key(), Rating.stars, Rating.created_at)
         .join(InstantOrder, Rating.order_id == InstantOrder.id)      # type: ignore[arg-type]
         .where(
             Rating.ratee_id == driver_id,

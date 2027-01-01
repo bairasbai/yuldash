@@ -93,6 +93,7 @@ class TaxiReceiptOwnerBoundaryTest {
                         p.endsWith("/tip") -> json("""{"already_thanked":$snapshotThanks}""")
                         p.endsWith("/cash-received") -> { paid = true; json("""{"status":"paid"}""") }
                         p.endsWith("/lost-item") -> json("""{"chat_open_until":"2026-10-12T10:00:00Z"}""")
+                        p.endsWith("/guest-access") -> json("""{"revision":1,"active":true,"issue_allowed":false,"revoke_allowed":true,"confirm_allowed":false,"confirmed":true}""")
                         p == "/incidents" -> json("""{"id":501,"respondent_id":22,"type":"rude","status":"open"}""")
                         p == "/health" -> json("""{"payments":"${if (online) "yookassa" else "mock"}"}""")
                         else -> json("{}")
@@ -133,6 +134,27 @@ class TaxiReceiptOwnerBoundaryTest {
     private fun count(suffix: String) = records.count { it[1]!!.endsWith(suffix) }
     private fun nextOwner(a: () -> Boolean, guest: Boolean = false) { compose.runOnIdle { if (guest) ApiClient.logout() else ApiClient.saveToken(tokenB); dispatch(a) }; pump(1000) }
     private fun heldDone() { release.countDown(); assertTrue(returned.await(8, TimeUnit.SECONDS)); pump(1500) }
+
+    @Test fun customerSeesGuestBoardingConfirmedInBothLanguages() {
+        compose.mainClock.autoAdvance = false
+        val generation = ApiClient.queueSessionGeneration()
+        compose.setContent {
+            val (language, dark) = appearance.value
+            CompositionLocalProvider(LocalAppLanguage provides language, LocalNightRide provides dark) {
+                YuldashTheme(darkTheme = dark) {
+                    TaxiGuestAccess(orderId = 91, generation = generation, driver = false, closed = true) { true }
+                }
+            }
+        }
+        pump()
+        click("Ссылка для пассажира")
+        await { compose.onAllNodesWithText("Посадка подтверждена").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Код из 8 знаков").assertDoesNotExist()
+        compose.runOnIdle { appearance.value = AppLanguage.Ba to true }
+        pump()
+        compose.onNodeWithText("Ултырыу раҫланды").assertIsDisplayed()
+        compose.onNodeWithText("8 билдәле код").assertDoesNotExist()
+    }
     /** Existing Robolectric WRAP_CONTENT + text-field fixture workaround; product window unchanged. */
     private fun openTextDialog(action: () -> Boolean) {
         val previous = ShadowDialog.getLatestDialog()

@@ -160,6 +160,16 @@ for (const [lang, finishName] of [["ru", "Завершить поездку"], [
     check(submitted === 1 && !all(idle.body).some(node => node.props?.role === "alert"),
       "штатное нажатие вызывает переданный обработчик один раз без предупреждения: " + lang);
 
+    const phone = "+70000000000";
+    for (const [viaCustomer, expected] of [
+      [true, lang === "ru" ? "Заказчик" : "Заказсы"],
+      [false, lang === "ru" ? "Звонок" : "Шылтыратыу"],
+    ]) {
+      view.props = { ...props, order: { ...props.order, passenger_phone: phone, contact_is_customer: viaCustomer } };
+      const call = all(view.render().props.body).find(node => node.props?.href === `tel:${phone}`);
+      check(call?.type === "a" && text(call) === expected, "видно, кому звонит водитель: " + lang);
+    }
+
     view.props = { ...props, busy: true };
     const pending = view.render().props.footer;
     check(pending.type === "button" && pending.props.disabled && pending.props.onClick === onFinish &&

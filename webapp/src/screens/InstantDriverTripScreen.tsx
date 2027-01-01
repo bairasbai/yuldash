@@ -80,6 +80,7 @@ import { formatWhen, kopExactLabel, pluralRu } from "../utils/format";
 import DebtCard from "../components/DebtCard";
 import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
 import { serverMs } from "../utils/serverTime";
 import { arrivalFix, pickupPosition } from "../utils/taxiArrival";
@@ -1677,7 +1678,11 @@ function OfferOverlay({
     const sum = kopExactLabel(gross);
     notes.push(pickupUnpriced
       ? appText(`Без доплаты за подачу: ${sum} · комиссия ${fee}`, `Килеп алыу өҫтәмәһенән тыш: ${sum} · комиссия ${fee}`)
-      : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
+      : order.for_other && order.promo_discount_kop > 0
+        ? appText(`До скидки ${sum} · комиссия ${fee}`, `Ташламаға тиклем ${sum} · комиссия ${fee}`)
+      : order.for_other
+        ? appText(`Заказчик платит ${sum} · комиссия ${fee}`, `Заказсы ${sum} түләй · комиссия ${fee}`)
+        : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
   }
   if ((order.pickup_fee_kop ?? 0) > 0)
     notes.push(appText(`Подача: ${kopExactLabel(order.pickup_fee_kop ?? 0)} тебе сверху, без комиссии`, `Килеп алыу: ${kopExactLabel(order.pickup_fee_kop ?? 0)} һиңә өҫтәмә, комиссияһыҙ`));
@@ -1690,6 +1695,9 @@ function OfferOverlay({
     const pay = kopExactLabel(passengerPayKop(order));
     notes.push(pickupUnpriced
       ? appText(`Со скидкой без доплаты: ${pay}. Скидку оплачивает Юлдаш`, `Ташлама менән, өҫтәмәһеҙ: ${pay}. Ташламаны Юлдаш түләй`)
+      : order.for_other
+        ? appText(`Заказчик отдаст ${pay}: скидку оплачивает Юлдаш, твой доход не меняется`,
+          `Заказсы ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`)
       : appText(`Пассажир отдаст ${pay}: скидку оплачивает Юлдаш, твой доход не меняется`,
         `Пассажир ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`));
   }
@@ -1779,7 +1787,10 @@ function OfferOverlay({
               <b>{income}</b>
               {order.promo_discount_kop > 0 && (
                 <span>
-                  {appText(
+                  {order.for_other ? appText(
+                    `У заказчика промокод −${kopExactLabel(order.promo_discount_kop)}. Разницу платит Юлдаш.`,
+                    `Заказсыла промокод −${kopExactLabel(order.promo_discount_kop)}. Айырманы Юлдаш түләй.`
+                  ) : appText(
                     `Наличными от пассажира меньше: у него промокод −${kopExactLabel(order.promo_discount_kop)}, разницу платит Юлдаш`,
                     `Пассажирҙан наличный менән аҙыраҡ: унда промокод −${kopExactLabel(order.promo_discount_kop)}, айырманы Юлдаш түләй`
                   )}
@@ -1819,8 +1830,11 @@ function OfferOverlay({
 
           {/* Не взяли и не поняли почему — худшее, что может быть за рулём. Говорим прямо. */}
           {order.price_consent_waiting && <p className="toffer__note" role="status">
-            {appText("Ждём согласия пассажира с ценой. Когда кнопка станет доступна, нажми «Принять» ещё раз.",
-              "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Төймә асылғас, «Ҡабул итеү»гә тағы баҫ.")}
+            {order.for_other
+              ? appText("Ждём согласия заказчика с ценой. Потом нажми «Принять» ещё раз.",
+                "Заказсының хаҡҡа ризалығын көтәбеҙ. Аҙаҡ «Ҡабул итеү»гә тағы баҫ.")
+              : appText("Ждём согласия пассажира с ценой. Когда кнопка станет доступна, нажми «Принять» ещё раз.",
+                "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Төймә асылғас, «Ҡабул итеү»гә тағы баҫ.")}
           </p>}
           {note && !order.price_consent_waiting && (
             <p ref={noteRef} tabIndex={-1} className="toffer__note" role="status"
@@ -1931,6 +1945,7 @@ function DriverTrip({
         tripControls={
           <>
             {!order.boarding_dispute_id && boardingCard}
+            {order.for_other && !boardingBlocked && <TaxiGuestAccessCard orderId={order.id} driver />}
             <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} />
           </>
         }
@@ -1977,15 +1992,16 @@ function DriverTrip({
                   {/* Заказ ДЛЯ ДРУГОГО: везём не заказчика — имя и телефон того, кого забираем. */}
                   {order.for_other && <em>{appText("заказ для другого", "икенсе кеше өсөн")}</em>}
                 </span>
+                {order.contact_is_customer && <small>{appText("Связь через заказчика", "Заказсы аша бәйләнеш")}</small>}
                 <small>
                   {order.from_text.trim() || appText("Точка А", "А нөктәһе")} → {order.to_text.trim() || appText("Точка Б", "Б нөктәһе")}
                 </small>
               </span>
-              <button type="button" className="ttrip-who__btn" onClick={onChat} aria-label={appText("Написать пассажиру", "Пассажирға яҙырға")}>
+              <button type="button" className="ttrip-who__btn" onClick={onChat} aria-label={order.for_other ? appText("Написать заказчику", "Заказсыға яҙырға") : appText("Написать пассажиру", "Пассажирға яҙырға")}>
                 <IconChat size={20} />
               </button>
               {order.passenger_phone && (
-                <a className="ttrip-who__btn ttrip-who__btn--call" href={`tel:${order.passenger_phone}`} aria-label={appText("Позвонить пассажиру", "Пассажирға шылтыратыу")}>
+                <a className="ttrip-who__btn ttrip-who__btn--call" href={`tel:${order.passenger_phone}`} aria-label={order.contact_is_customer ? appText("Позвонить заказчику", "Заказсыға шылтыратыу") : appText("Позвонить пассажиру", "Пассажирға шылтыратыу")}>
                   <IconPhone size={20} />
                 </a>
               )}
@@ -2004,8 +2020,8 @@ function DriverTrip({
 
             <p className="ttrip__pay">
               {appText(
-                `Пассажир платит: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} ожидание` : ""} · наличными/переводом`,
-                `Пассажир түләй: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} көтөү` : ""} · аҡсалата/күсереп`
+                `${order.for_other ? "Заказчик платит" : "Пассажир платит"}: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} ожидание` : ""} · наличными/переводом`,
+                `${order.for_other ? "Заказсы түләй" : "Пассажир түләй"}: ${payToDriver}${waitKop > 0 ? ` + ${kopExactLabel(waitKop)} көтөү` : ""} · аҡсалата/күсереп`
               )}
             </p>
             {/* TaxiPromoPayRow (forDriver) */}
@@ -2015,7 +2031,9 @@ function DriverTrip({
                   <IconGift size={18} />
                   <strong>{waitKop > 0
                     ? appText(`За поездку без ожидания: ${payToDriver}`, `Сәфәр өсөн (көтөүһеҙ): ${payToDriver}`)
-                    : appText(`Пассажир отдаёт на руки ${payToDriver}`, `Пассажир ҡулға ${payToDriver} бирә`)}</strong>
+                    : order.for_other
+                      ? appText(`К оплате водителю ${payToDriver}`, `Йөрөтөүсегә түләргә ${payToDriver}`)
+                      : appText(`Пассажир отдаёт на руки ${payToDriver}`, `Пассажир ҡулға ${payToDriver} бирә`)}</strong>
                   <s>{kopExactLabel(Math.max(0, order.price_final ?? order.price_estimate) * 100)}</s>
                 </span>
                 <small>
@@ -2109,7 +2127,10 @@ function DriverTrip({
       {confirmCancel && !boardingBlocked && (
         <AlertDialog
           title={appText("Отменить поездку?", "Сәфәрҙе кире алаһыңмы?")}
-          text={appText(
+          text={order.for_other ? appText(
+            "Заказ закроется у тебя. Заказчик увидит отмену или продолжение поиска. Если отменять принятые заказы часто, новые предложения могут на время приостановиться.",
+            "Заказ һиндә ябыла. Заказсы заказдың кире алыныуын йәки машина эҙләүҙең дауам итеүен күрер. Ҡабул ителгән заказҙарҙы йыш кире алһаң, яңы тәҡдимдәр бер аҙға килмәй торорға мөмкин."
+          ) : appText(
             "Заказ закроется у тебя. Пассажир увидит отмену или продолжение поиска. Если отменять принятые заказы часто, новые предложения могут на время приостановиться.",
             "Заказ һиндә ябыла. Пассажир заказдың кире алыныуын йәки машина эҙләүҙең дауам итеүен күрер. Ҡабул ителгән заказҙарҙы йыш кире алһаң, яңы тәҡдимдәр бер аҙға килмәй торорға мөмкин."
           )}
@@ -2129,7 +2150,10 @@ function DriverTrip({
       {confirmNoShow && noShowReady && (
         <AlertDialog
           title={appText("Пассажир не вышел?", "Пассажир сыҡманымы?")}
-          text={appText(
+          text={order.for_other ? appText(
+            "Заказ закроется. Заказчику зафиксируется плата за подачу. Уточни, успевает ли пассажир.",
+            "Заказ ябыла. Заказсыға килеү хаҡы яҙыла. Пассажир өлгөрәме — шуны асыҡла.",
+          ) : appText(
             "Заказ закроется, пассажиру зафиксируется плата за подачу. Позвони ему перед этим — вдруг уже бежит.",
             "Заказ ябыла, пассажирға килеү хаҡы яҙыла. Тәүҙә шылтыратып ҡара — бәлки, йүгереп килә лә."
           )}

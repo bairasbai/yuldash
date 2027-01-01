@@ -625,7 +625,7 @@ private fun TaxiReceiptBreakdown(r: InstantReceiptDto) {
             else String.format(java.util.Locale.US, "%.1f", r.driverFeePercent)
             Box(Modifier.fillMaxWidth().height(1.dp).background(CanonBorder))
             TaxiReceiptLine(
-                appText("Всего от пассажира", "Пассажирҙан барлығы"),
+                appText("До вычета комиссии", "Комиссия тотолғанға тиклем"),
                 kopToRub(r.driverGrossKop),
             )
             TaxiReceiptLine(
