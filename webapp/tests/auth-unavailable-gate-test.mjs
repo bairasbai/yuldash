@@ -12,7 +12,14 @@ const mocks={
 const b=await build({entryPoints:[fileURLToPath(new URL('../src/components/RequireAuth.tsx',import.meta.url))],bundle:true,write:false,format:'esm',platform:'node',jsx:'automatic',plugins:[{name:'boundary',setup(b){b.onResolve({filter:/.*/},a=>{const k=a.path.endsWith('/auth/AuthProvider')?'auth':a.path.endsWith('/i18n/lang')?'lang':a.path;return k in mocks?{path:k,namespace:'mock'}:null;});b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path]}));}}]});
 const {default:Gate}=await import('data:text/javascript;base64,'+Buffer.from(b.outputFiles[0].text).toString('base64'));
 for(const ba of [false,true]){h.ba=ba;const tree=Gate({children:'PRIVATE'});assert.equal(tree.type,'div');assert.ok(!JSON.stringify(tree).includes('PRIVATE'));const button=tree.props.children.find(c=>c.type==='button');assert.equal(button.props.children,ba?'Ҡабатлау':'Повторить');button.props.onClick();}assert.equal(h.retried,2);
-h.status='guest';assert.equal(Gate({children:'PRIVATE'}).type,'navigate');h.status='authed';assert.equal(Gate({children:'PRIVATE'}).props.children,'PRIVATE');
+h.status = 'guest';
+const privateContent = {type: 'p', props: {children: 'PRIVATE'}};
+assert.deepEqual(Gate({children: privateContent}), {
+  type: 'navigate',
+  props: {to: '/login', replace: true, state: {from: '/profile'}},
+}, 'A guest must receive only the login redirect, with no private children');
+h.status = 'authed';
+assert.equal(Gate({children: privateContent}).props.children, privateContent);
 
 const chat = globalThis.__chatSessionGate = { status: 'unavailable', retries: 0, reads: 0 };
 for (const lang of ['ru', 'ba']) {
@@ -64,6 +71,9 @@ for (const lang of ['ru', 'ba']) {
   const guest = mount(Screen);
   await guest.settle();
   assert.ok(button(guest.tree, loginLabel), text(guest.tree));
+  assert.equal(chat.reads, 1, 'The guest must not fetch private conversations');
+  assert.ok(!all(guest.tree).some(node => node.props.message === 'Synthetic message'),
+    'The guest must not render the previous conversation');
   guest.unmount();
 }
 console.log('Auth and chat session gates: 6 passed (RU/BA unavailable, retry, loading, restored account and guest)');
