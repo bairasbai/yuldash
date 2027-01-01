@@ -12,11 +12,12 @@ const mocks = {
     export function useState(v){const i=h.i++;if(!(i in h.values))h.values[i]=typeof v==='function'?v():v;return[h.values[i],v=>h.values[i]=typeof v==='function'?v(h.values[i]):v];}
     export function useRef(v){const i=h.i++;return h.values[i]??={current:v};}
     export function useCallback(fn,deps){const i=h.i++,p=h.values[i];if(!p||!same(p.deps,deps))h.values[i]={fn,deps};return h.values[i].fn;}
-    export function useEffect(fn,deps){const i=h.i++,p=h.values[i];if(!p||!same(p.deps,deps)){h.values[i]={deps};h.effects.push(()=>{h.cleanups[i]?.();h.cleanups[i]=fn()});}}`,
+    export function useEffect(fn,deps){const i=h.i++,p=h.values[i];if(!p||!same(p.deps,deps)){h.values[i]={deps};h.effects.push(()=>{h.cleanups[i]?.();h.cleanups[i]=fn()});}}
+    export const useLayoutEffect=useEffect;`,
   'react/jsx-runtime': `export const Fragment='fragment';export const jsx=(type,props,key)=>({type,props:props??{},key}),jsxs=jsx;`,
   lang: `export const useLang=()=>({appText:(ru,ba)=>globalThis.__roadsideNetwork.ba?ba:ru});`,
   icons: `export const IconWarn=()=>null;`,
-  analytics: `export const track=()=>{};`,
+  analytics: `export const track=name=>globalThis.__roadsideNetwork.events.push(name);`,
   dialog: `export default 'AlertDialog';`,
 };
 const compiled = await build({
@@ -48,7 +49,7 @@ function render(api, target = { kind: 'booking', id: 73 }) { h.i = 0; h.effects 
 function confirm(api, target) { nodes(render(api, target)).find(n => n.type === 'button').props.onClick(); return nodes(render(api, target)).find(n => n.type === 'AlertDialog').props.confirm.onClick; }
 function cleanup() { for (const fn of h.cleanups ?? []) fn?.(); }
 async function environment() {
-  cleanup(); Object.assign(h, { values: [], cleanups: [], i: 0, effects: [], ba: false, now: 1800000000000 }); Date.now = () => h.now;
+  cleanup(); Object.assign(h, { values: [], cleanups: [], i: 0, effects: [], events: [], ba: false, now: 1800000000000 }); Date.now = () => h.now;
   const store = new Map(); globalThis.localStorage = { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
   globalThis.indexedDB = new IDBFactory(); globalThis.window = { addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout };
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
@@ -185,7 +186,8 @@ await check('order and parcel adapters retain their original unkeyed body and do
   await api.prepareSosIntent(sosBody, owner); const original = store.get(pendingKey), calls = [];
   globalThis.fetch = async (url, init) => { calls.push({ path: new URL(url).pathname, init }); return ok({ contacts_notified: 2, contacts_total: 3 }); };
   const where = { lat: 54, lng: 55, note: 'Прежний контракт' };
-  await api.roadsideHelpOrder(8, where); await api.roadsideHelpParcel(9, where);
+  await api.roadsideHelpOrder(8, where, { _generation: owner, readWhere: () => where });
+  await api.roadsideHelpParcel(9, where);
   assert.deepEqual(calls.map(c => c.path), ['/instant/orders/8/stuck', '/parcels/9/stuck']);
   for (const { init } of calls) { assert.equal(init.headers['Idempotency-Key'], undefined); assert.deepEqual(JSON.parse(init.body), { note: where.note, lat: 54, lng: 55 }); }
   assert.equal(store.get(pendingKey), original);
@@ -218,8 +220,10 @@ function holdFirstDigest() {
 
 await check('actual roadside rechecks geolocation freshness after hash and never reuses expired coordinates', async ({ api }) => {
   let position; navigator.geolocation = { getCurrentPosition: ok => { position = ok; } };
+  navigator.permissions = { query: async () => ({ state: 'granted' }) };
   const digest = holdFirstDigest(), calls = []; globalThis.fetch = async (_u, init) => { calls.push(JSON.parse(init.body)); return ok({ contacts_notified: 0, contacts_total: 0 }); };
-  confirm(api)(); position({ coords: { latitude: 54, longitude: 55 }, timestamp: h.now });
+  confirm(api)(); await tick();
+  position({ coords: { latitude: 54, longitude: 55 }, timestamp: h.now });
   await until(digest.entered); h.now += 60_000; digest.release(); await until(() => calls.length === 1);
   assert.equal(calls[0].lat, null); assert.equal(calls[0].lng, null);
 });
@@ -282,6 +286,303 @@ for (const ba of [false, true]) for (const [scheduled, total] of [[0, 0], [0, 2]
   assert.ok(!text.includes('координат') && !text.includes('получил') && !text.includes('координаталарыңды алды'));
   assert.ok(sent.lat == null && sent.lng == null);
 });
+
+
+const carrying = { kind: 'parcel', id: 5 };
+const taxi = { kind: 'order', id: 8 };
+const parcelAck = { contacts_notified: 0, contacts_total: 0 };
+
+await check('parcel help releases a dialog from the previous signed-in session', async ({ api }) => {
+  const accept = confirm(api, carrying);
+  const calls = [];
+  globalThis.fetch = async (_url, init) => { calls.push(init); return ok(parcelAck); };
+  await api.setSession('access-B', 'refresh-B');
+  const next = render(api, carrying);
+  assert.equal(nodes(next).some(n => n.type === 'AlertDialog'), false);
+  accept();
+  await tick(); await tick();
+  assert.equal(calls.length, 0);
+});
+
+for (const retire of ['delivery', 'unmount']) {
+  await check('parcel help keeps position with its current opening after ' + retire, async ({ api }) => {
+    let deliverPosition;
+    const calls = [];
+    navigator.geolocation = { getCurrentPosition: handler => { deliverPosition = handler; } };
+    globalThis.fetch = async (_url, init) => { calls.push(init); return ok(parcelAck); };
+    confirm(api, carrying)();
+    if (retire === 'unmount') cleanup();
+    else render(api, { kind: 'parcel', id: 6 });
+    deliverPosition({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now });
+    await api.reconcileSession(); await tick(); await tick();
+    assert.equal(calls.length, 0);
+  });
+}
+
+await check('parcel help submits one explicitly confirmed action without a cached position', async ({ api }) => {
+  const calls = [];
+  navigator.geolocation = {
+    getCurrentPosition(handler) {
+      handler({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now - 60_000 });
+    },
+  };
+  globalThis.fetch = async (_url, init) => { calls.push(init); return ok(parcelAck); };
+  const accept = confirm(api, carrying);
+  accept(); accept();
+  await until(() => calls.length > 0);
+  await api.reconcileSession(); await tick(); await tick();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0].body), { note: '' });
+  assert.equal(calls[0].headers['Idempotency-Key'], undefined);
+});
+
+await check('parcel help with unresolved location permission sends without a point', async ({ api }) => {
+  const calls = [];
+  let decidePermission;
+  navigator.permissions = {
+    query: () => new Promise(resolve => { decidePermission = resolve; }),
+  };
+  navigator.geolocation = {
+    getCurrentPosition(handler) {
+      handler({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now });
+    },
+  };
+  globalThis.fetch = async (_url, init) => {
+    calls.push(JSON.parse(init.body));
+    return ok(parcelAck);
+  };
+  confirm(api, carrying)();
+  await until(() => calls.length === 1);
+  decidePermission({ state: 'denied' });
+  await until(() => nodes(render(api, carrying)).some(n => n.props.role === 'status'));
+  assert.deepEqual(calls, [{ note: '' }]);
+});
+
+for (const target of [carrying, taxi]) await check('help uses current permission and coordinates on an authenticated retry (' + target.kind + ')', async ({ api, owner }) => {
+  const calls = [];
+  const permission = { state: 'granted' };
+  let deliverPosition;
+  navigator.permissions = { query: async () => permission };
+  navigator.geolocation = { getCurrentPosition: handler => { deliverPosition = handler; } };
+  api.setRefreshHandler(async () => {
+    permission.state = 'denied';
+    return api.rotateSession('access-A-new', 'refresh-A-new', owner);
+  });
+  globalThis.fetch = async (_url, init) => {
+    calls.push(JSON.parse(init.body));
+    return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(parcelAck);
+  };
+  confirm(api, target)();
+  await tick();
+  deliverPosition({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now });
+  await until(() => nodes(render(api, target)).some(n => n.props.role === 'status'));
+  assert.deepEqual(calls, [{ note: '', lat: 1, lng: 2 }, { note: '' }]);
+});
+
+for (const target of [{ kind: 'booking', id: 73 }, carrying, taxi]) {
+  await check(`roadside help omits a fresh fix without a confirmed permission before and after refresh (${target.kind})`, async ({ api, owner }) => {
+    const calls = [];
+    let deliverPosition;
+    navigator.geolocation = { getCurrentPosition: handler => { deliverPosition = handler; } };
+    api.setRefreshHandler(() => api.rotateSession('access-A-new', 'refresh-A-new', owner));
+    globalThis.fetch = async (_url, init) => {
+      calls.push(JSON.parse(init.body));
+      return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(parcelAck);
+    };
+
+    confirm(api, target)();
+    deliverPosition({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now });
+    await until(() => nodes(render(api, target)).some(n => n.props.role === 'status'));
+
+    const withoutPoint = target.kind === 'booking' ? { note: '', lat: null, lng: null } : { note: '' };
+    assert.deepEqual(calls, [withoutPoint, withoutPoint]);
+  });
+}
+
+for (const target of [{ kind: 'booking', id: 73 }, carrying, taxi]) {
+  await check(`roadside help sends once without a point if geolocation throws (${target.kind})`, async ({ api }) => {
+    const calls = [];
+    navigator.permissions = { query: async () => ({ state: 'granted' }) };
+    navigator.geolocation = { getCurrentPosition: () => { throw new TypeError('fixture location unavailable'); } };
+    globalThis.fetch = async (url, init) => {
+      calls.push({ path: new URL(url).pathname, body: JSON.parse(init.body) });
+      return ok(parcelAck);
+    };
+
+    confirm(api, target)();
+    await until(() => nodes(render(api, target)).some(node => node.props.role === 'status'));
+
+    const group = { booking: 'bookings', parcel: 'parcels', order: 'instant/orders' }[target.kind];
+    const withoutPoint = target.kind === 'booking' ? { note: '', lat: null, lng: null } : { note: '' };
+    assert.deepEqual(calls, [{ path: `/${group}/${target.id}/stuck`, body: withoutPoint }]);
+    assert.equal(nodes(render(api, target)).find(node => node.type === 'button').props.disabled, false);
+  });
+}
+
+await check('taxi help prevents old location callbacks from sending to the previous order', async ({ api }) => {
+  let deliverPosition;
+  const calls = [];
+  navigator.permissions = { query: async () => ({ state: 'granted' }) };
+  navigator.geolocation = { getCurrentPosition: callback => { deliverPosition = callback; } };
+  globalThis.fetch = async (url) => { calls.push(new URL(url).pathname); return ok(parcelAck); };
+
+  confirm(api, taxi)();
+  await tick();
+  render(api, { kind: 'order', id: 9 });
+  deliverPosition({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now });
+  await tick(); await tick();
+
+  assert.deepEqual(calls, []);
+});
+
+await check('taxi endpoint omits the point when its permission is revoked on refresh', async ({ api, owner }) => {
+  const calls = [];
+  const initial = { lat: 1, lng: 2 };
+  let current = initial;
+  api.setRefreshHandler(async () => {
+    current = {};
+    return api.rotateSession('access-A-new', 'refresh-A-new', owner);
+  });
+  globalThis.fetch = async (url, init) => {
+    calls.push({ path: new URL(url).pathname, body: JSON.parse(init.body) });
+    return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(parcelAck);
+  };
+
+  await api.roadsideHelpOrder(8, initial, { _generation: owner, readWhere: () => current });
+
+  assert.deepEqual(calls, [
+    { path: '/instant/orders/8/stuck', body: { note: '', lat: 1, lng: 2 } },
+    { path: '/instant/orders/8/stuck', body: { note: '' } },
+  ]);
+});
+
+await check('taxi help skips the replay when the order changes during refresh', async ({ api, owner }) => {
+  const refresh = Promise.withResolvers();
+  let refreshing = false;
+  const calls = [];
+  navigator.permissions = { query: async () => ({ state: 'granted' }) };
+  let deliverPosition;
+  navigator.geolocation = { getCurrentPosition: callback => { deliverPosition = callback; } };
+  api.setRefreshHandler(async () => {
+    refreshing = true;
+    await refresh.promise;
+    return api.rotateSession('access-A-new', 'refresh-A-new', owner);
+  });
+  globalThis.fetch = async (url, init) => {
+    calls.push({ path: new URL(url).pathname, body: JSON.parse(init.body) });
+    return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(parcelAck);
+  };
+
+  confirm(api, taxi)();
+  await tick();
+  deliverPosition({ coords: { latitude: 1, longitude: 2 }, timestamp: h.now });
+  await until(() => refreshing);
+  render(api, { kind: 'order', id: 9 });
+  refresh.resolve();
+  await until(() => api.getToken() === 'access-A-new');
+  await tick(); await tick();
+
+  assert.deepEqual(calls, [{ path: '/instant/orders/8/stuck', body: { note: '', lat: 1, lng: 2 } }]);
+  assert.equal(nodes(render(api, { kind: 'order', id: 9 })).some(n => n.props.role === 'status'), false);
+});
+
+for (const coordinate of [
+  { coords: { latitude: 1, longitude: 2 }, age: 60_000 },
+  { coords: { latitude: 1, longitude: 2 }, age: -1 },
+  { coords: { latitude: 91, longitude: 2 }, age: 0 },
+]) await check('taxi help leaves an unverified point out of the request (' + coordinate.age + '/' + coordinate.coords.latitude + ')', async ({ api }) => {
+  const calls = [];
+  navigator.permissions = { query: async () => ({ state: 'granted' }) };
+  let deliverPosition;
+  navigator.geolocation = { getCurrentPosition: callback => { deliverPosition = callback; } };
+  globalThis.fetch = async (url, init) => {
+    calls.push({ path: new URL(url).pathname, body: JSON.parse(init.body) });
+    return ok(parcelAck);
+  };
+  confirm(api, taxi)();
+  await tick();
+  deliverPosition({ coords: coordinate.coords, timestamp: h.now - coordinate.age });
+  await until(() => nodes(render(api, taxi)).some(n => n.props.role === 'status'));
+  assert.deepEqual(calls, [{ path: '/instant/orders/8/stuck', body: { note: '' } }]);
+});
+
+await check('an acknowledgment belongs only to the parcel help that is still visible', async ({ api }) => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return held; };
+  confirm(api, carrying)();
+  await until(() => calls === 1);
+  const other = { kind: 'parcel', id: 6 };
+  render(api, other);
+  release(ok(parcelAck));
+  await api.reconcileSession(); await tick(); await tick();
+  assert.equal(nodes(render(api, other)).some(n => n.props.role === 'status'), false);
+  assert.deepEqual(h.events, []);
+});
+
+await check('parcel help never sends again on a network loss with unknown result', async ({ api }) => {
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; throw new TypeError('fixture offline'); };
+  confirm(api, carrying)();
+  await until(() => nodes(render(api, carrying)).some(n => n.props.role === 'status'));
+  assert.equal(calls, 1);
+});
+
+await check('booking help retires at the network boundary when the target closes during refresh', async ({ api, owner }) => {
+  const refresh = Promise.withResolvers();
+  let waitingForRefresh = false;
+  let active = true;
+  const calls = [];
+  const where = { lat: 1, lng: 2 };
+  api.setRefreshHandler(async () => {
+    waitingForRefresh = true;
+    await refresh.promise;
+    return api.rotateSession('access-A-new', 'refresh-A-new', owner);
+  });
+  globalThis.fetch = async (_url, init) => {
+    calls.push(JSON.parse(init.body));
+    return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(parcelAck);
+  };
+  const attempt = api.roadsideHelpBooking(73, where, {
+    _generation: owner,
+    readWhere: () => {
+      if (!active) throw new api.ApiError(409, 'Fixture scope ended');
+      return where;
+    },
+  }).then(() => 0, error => error.status);
+  await until(() => waitingForRefresh);
+  active = false;
+  refresh.resolve();
+  assert.equal(await attempt, 409);
+  assert.deepEqual(calls, [{ lat: 1, lng: 2, note: '' }]);
+});
+
+for (const revoke of [false, true]) await check(
+  revoke ? 'booking help drops revoked coordinates and changes the key after 401'
+    : 'booking help keeps the original body and key when refresh leaves the scope current',
+  async ({ api, owner }) => {
+    const calls = [];
+    let where = { lat: 1, lng: 2 };
+    api.setRefreshHandler(async () => {
+      if (revoke) where = {};
+      return api.rotateSession('access-A-new', 'refresh-A-new', owner);
+    });
+    globalThis.fetch = async (_url, init) => {
+      const body = JSON.parse(init.body);
+      const key = init.headers['Idempotency-Key'];
+      const recorded = await api.prepareSosIntent(body, owner, 'roadside-booking-73');
+      assert.equal(key, recorded.key);
+      calls.push({ body, key });
+      return calls.length === 1 ? new Response('{}', { status: 401 }) : ok(parcelAck);
+    };
+    await api.roadsideHelpBooking(73, where, { _generation: owner, readWhere: () => where });
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].body, { lat: 1, lng: 2, note: '' });
+    assert.deepEqual(calls[1].body, revoke ? { lat: null, lng: null, note: '' } : calls[0].body);
+    assert.equal(calls[1].key === calls[0].key, !revoke);
+  },
+);
 
 console.log(`Roadside network retry: ${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;
