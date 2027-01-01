@@ -43,7 +43,28 @@ function loginB(){return render().login('B','refresh-B',B,String(h.generation));
 function assertB(){const value=render();assert.equal(h.token,'B','B token must survive');assert.equal(value.status,'authed','B must stay authenticated');assert.equal(value.user?.id,202,'B must keep its own profile');}
 async function readyA(){mount();h.requests[0].resolve(A);await flush();assert.equal(render().user.id,101);}
 let failed=0,total=0;
-async function test(label,fn){total++;try{await fn();console.log('PASS '+label);}catch(e){failed++;console.error('FAIL '+label+': '+e.message);}finally{for(const fn of h.cleanups??[])fn?.();}}
+async function test(label, fn) {
+  const previousGlobals = ['caches', 'window', 'localStorage'].map(name => [
+    name, Object.getOwnPropertyDescriptor(globalThis, name),
+  ]);
+  total++;
+  try {
+    await fn();
+    console.log('PASS ' + label);
+  } catch (error) {
+    failed++;
+    console.error('FAIL ' + label + ': ' + error.message);
+  } finally {
+    try {
+      for (const cleanup of h.cleanups ?? []) cleanup?.();
+    } finally {
+      for (const [name, descriptor] of previousGlobals) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else delete globalThis[name];
+      }
+    }
+  }
+}
 
 // External tab has already committed shared storage before the browser emits storage.
 function externalSession(token, generation) {
