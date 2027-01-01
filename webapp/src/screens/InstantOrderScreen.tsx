@@ -748,6 +748,7 @@ export function ComposeView({
       entrance: entrance.trim() || undefined,
       for_name: forOther ? forName.trim() || undefined : undefined,
       for_phone: forOther ? forPhone.trim() || undefined : undefined,
+      for_other: forOther || undefined,
       women_only: womenOnly || undefined,
       payment_method: payMethod,
     };
@@ -1253,7 +1254,7 @@ export function ComposeView({
                 <span>{appText("Заказ для другого человека", "Башҡа кеше өсөн заказ")}</span>
               </label>
               <div className="taxi-details__note">
-                {appText("Водитель будет звонить ему, а не тебе", "Йөрөтөүсе уға шылтырата, һиңә түгел")}
+                {appText("Без номера пассажира водитель свяжется с тобой.", "Пассажирҙың номеры булмаһа, йөрөтөүсе һиңә шылтыратыр.")}
               </div>
 
               {forOther && (
@@ -1268,7 +1269,7 @@ export function ComposeView({
                     />
                   </label>
                   <label className="field">
-                    <span className="field__label">{appText("Телефон", "Телефон")}</span>
+                    <span className="field__label">{appText("Телефон пассажира (необязательно)", "Пассажирҙың телефоны (мотлаҡ түгел)")}</span>
                     <input
                       className="field__input"
                       type="tel"

@@ -3090,6 +3090,7 @@ private fun InstantDestinationPicker(
                                         comment = comment, entrance = entrance,
                                         forName = if (forOther) forName else "",
                                         forPhone = if (forOther) forPhone else "",
+                                        forOther = forOther,
                                         womenOnly = womenOnly,
                                         options = orderOptions.toList(),
                                         roundTrip = roundTrip,
@@ -3115,6 +3116,7 @@ private fun InstantDestinationPicker(
                                         comment = comment, entrance = entrance,
                                         forName = if (forOther) forName else "",
                                         forPhone = if (forOther) forPhone else "",
+                                        forOther = forOther,
                                         womenOnly = womenOnly,
                                         options = orderOptions.toList(),
                                         roundTrip = roundTrip,
@@ -3343,7 +3345,7 @@ private fun InstantOrderDetails(
                             Column(Modifier.weight(1f)) {
                                 Text(appText("Заказ для другого человека", "Икенсе кеше өсөн заказ"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(
-                                    appText("Водитель будет звонить ему, а не тебе", "Йөрөтөүсе һиңә түгел, уға шылтырата"),
+                                    appText("Без номера пассажира водитель свяжется с тобой.", "Пассажирҙың номеры булмаһа, йөрөтөүсе һиңә шылтыратыр."),
                                     color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp,
                                 )
                             }
@@ -3366,7 +3368,7 @@ private fun InstantOrderDetails(
                             OutlinedTextField(
                                 value = forPhone,
                                 onValueChange = onForPhone,
-                                label = { Text(appText("Его телефон", "Уның телефоны")) },
+                                label = { Text(appText("Телефон пассажира (необязательно)", "Пассажирҙың телефоны (мотлаҡ түгел)")) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                 modifier = Modifier.fillMaxWidth(),
@@ -6838,18 +6840,21 @@ internal fun InstantDriverTripScreen(
                                             }
                                         }
                                     }
+                                    if (current.contactIsCustomer) {
+                                        Text(appText("Связь через заказчика", "Заказсы аша бәйләнеш"), style = CanonCaption, color = CanonMuted)
+                                    }
                                     Text("${current.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${current.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}", color = CanonMuted, fontSize = 14.sp, maxLines = 1)
                                 }
                                 // «Написать» (B7b-1): чат заказа — водителю удобнее коротким текстом на месте.
                                 Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = {
                                     withCurrentTrip(current) { NavSignals.openInstantChat.value = it.id }
                                 }, shape = CircleShape, color = CanonMint) {
-                                    Icon(Icons.Default.ChatBubble, contentDescription = appText("Написать пассажиру", "Пассажирға яҙырға"), tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(20.dp))
+                                    Icon(Icons.Default.ChatBubble, contentDescription = if (current.forOther) appText("Написать заказчику", "Заказсыға яҙырға") else appText("Написать пассажиру", "Пассажирға яҙырға"), tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(20.dp))
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 if (current.passengerPhone.isNotBlank()) {
                                     Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { callPassenger(current) }, shape = CircleShape, color = CanonGreen2) {
-                                        Icon(Icons.Default.Phone, contentDescription = appText("Позвонить пассажиру", "Пассажирға шылтыратыу"), tint = CanonBg, modifier = Modifier.padding(12.dp).size(20.dp))
+                                        Icon(Icons.Default.Phone, contentDescription = if (current.contactIsCustomer) appText("Позвонить заказчику", "Заказсыға шылтыратыу") else appText("Позвонить пассажиру", "Пассажирға шылтыратыу"), tint = CanonBg, modifier = Modifier.padding(12.dp).size(20.dp))
                                     }
                                 }
                             }

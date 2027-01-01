@@ -1977,15 +1977,16 @@ function DriverTrip({
                   {/* Заказ ДЛЯ ДРУГОГО: везём не заказчика — имя и телефон того, кого забираем. */}
                   {order.for_other && <em>{appText("заказ для другого", "икенсе кеше өсөн")}</em>}
                 </span>
+                {order.contact_is_customer && <small>{appText("Связь через заказчика", "Заказсы аша бәйләнеш")}</small>}
                 <small>
                   {order.from_text.trim() || appText("Точка А", "А нөктәһе")} → {order.to_text.trim() || appText("Точка Б", "Б нөктәһе")}
                 </small>
               </span>
-              <button type="button" className="ttrip-who__btn" onClick={onChat} aria-label={appText("Написать пассажиру", "Пассажирға яҙырға")}>
+              <button type="button" className="ttrip-who__btn" onClick={onChat} aria-label={order.for_other ? appText("Написать заказчику", "Заказсыға яҙырға") : appText("Написать пассажиру", "Пассажирға яҙырға")}>
                 <IconChat size={20} />
               </button>
               {order.passenger_phone && (
-                <a className="ttrip-who__btn ttrip-who__btn--call" href={`tel:${order.passenger_phone}`} aria-label={appText("Позвонить пассажиру", "Пассажирға шылтыратыу")}>
+                <a className="ttrip-who__btn ttrip-who__btn--call" href={`tel:${order.passenger_phone}`} aria-label={order.contact_is_customer ? appText("Позвонить заказчику", "Заказсыға шылтыратыу") : appText("Позвонить пассажиру", "Пассажирға шылтыратыу")}>
                   <IconPhone size={20} />
                 </a>
               )}

@@ -109,7 +109,7 @@ export default function TaxiDriverOnboardNavigator({
               {order.passenger_phone && (
                 <a className="tdn-act" href={`tel:${order.passenger_phone}`}>
                   <span className="tdn-act__circle"><IconPhone size={19} /></span>
-                  <small>{appText("Звонок", "Шылтыратыу")}</small>
+                  <small>{order.contact_is_customer ? appText("Заказчик", "Заказсы") : appText("Звонок", "Шылтыратыу")}</small>
                 </a>
               )}
               <button type="button" className="tdn-act" onClick={onSafety}>

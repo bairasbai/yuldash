@@ -133,7 +133,7 @@ def test_taxi_both_sides_get_reminded(client, user_factory, reminder_on, pushes)
     )
 
 
-def test_guest_booking_reminds_only_the_buyer(client, user_factory, reminder_on, pushes):
+def test_guest_booking_does_not_remind_buyer_or_driver(client, user_factory, reminder_on, pushes):
     drv = user_factory("GuestRemDrv", role=UserRole.driver)
     pax = user_factory("GuestRemPax")
     with Session(engine) as s:
@@ -141,7 +141,7 @@ def test_guest_booking_reminds_only_the_buyer(client, user_factory, reminder_on,
         order.for_name = "Guest"
         s.commit()
         reminded = rate_reminder.rate_reminder_once(s)
-    assert _reminded_users(reminded, drv, pax) == {pax["id"]}
+    assert not _reminded_users(reminded, drv, pax)
 
 
 def test_taxi_person_who_already_rated_is_not_bothered(client, user_factory, reminder_on, pushes):

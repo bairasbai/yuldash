@@ -173,6 +173,7 @@ class OrderIn(EstimateIn):
     # водитель звонил заказчику в другой город, а мама стояла у ворот и не знала, приехала ли машина.
     for_name: str = Field("", max_length=120)
     for_phone: str = Field("", max_length=32)
+    for_other: bool = False
     # «Только женщина за рулём». В попутках такой выбор был с самого начала, а в такси —
     # нет, хотя ночью в чужую машину садятся именно здесь (аудит 2026-08-06). Фильтр
     # ЖЁСТКИЙ: молча подсунуть мужчину — обмануть в том, ради чего галочку и ставили.
@@ -578,6 +579,7 @@ def _create_now(body: OrderIn, user: User, session: Session, key: str | None = N
         entrance=(body.entrance or "").strip()[:60],
         for_name=(body.for_name or "").strip()[:120],
         for_phone=(body.for_phone or "").strip()[:32],
+        for_other=body.for_other,
         payment_method=_pay_method_or_default(body.payment_method),
         women_only=bool(body.women_only),
     )
@@ -715,6 +717,7 @@ def create_scheduled(body: ScheduleIn, user: User = Depends(current_user),
         entrance=(body.entrance or "").strip()[:60],
         for_name=(body.for_name or "").strip()[:120],
         for_phone=(body.for_phone or "").strip()[:32],
+        for_other=body.for_other,
         payment_method=_pay_method_or_default(body.payment_method),
         women_only=bool(body.women_only),
     )
@@ -1220,6 +1223,10 @@ def rate_order(order_id: int, body: RateIn, user: User = Depends(current_user),
         raise herr(403, "Эту поездку заказали для другого человека. Заказчика нельзя оценить.",
                    "Был сәфәрҙе икенсе кеше өсөн заказлағандар. Заказсыны баһалап булмай.",
                    code="taxi_cannot_rate_guest_booking")
+    if isv.booked_for_guest(order):
+        raise herr(403, "Оценку может оставить тот, кто ехал.",
+                   "Баһаны сәфәрҙә булған кеше ҡуя ала.",
+                   code="taxi_rating_requires_traveller")
     # Тот же срок и та же логика, что у попутки: обе двери зовут одну функцию, иначе они
     # снова разъедутся — здесь молча терялись отзыв и метки (волна 57).
     guard_rating_window(order.done_at or order.created_at)
@@ -1732,7 +1739,7 @@ def order_receipt(order_id: int, user: User = Depends(current_user),
     payable = promo_ride.payable_kop(order)   # цена минус скидка по промокоду
     role = "driver" if order.driver_id == user.id else "passenger"
     my_rating = None
-    if not isv.rating_would_target_guest_buyer(order, user.id):
+    if not isv.booked_for_guest(order):
         my_rating = session.exec(
             select(Rating).where(Rating.order_id == order.id, Rating.rater_id == user.id)
         ).first()

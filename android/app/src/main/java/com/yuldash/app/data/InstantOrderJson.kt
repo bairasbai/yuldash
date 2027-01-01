@@ -178,6 +178,7 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         comment = optString("comment"),
         entrance = optString("entrance"),
         forOther = optBoolean("for_other"),
+        contactIsCustomer = optBoolean("contact_is_customer"),
         lostItemUntil = if (isNull("lost_item_until")) null else optString("lost_item_until").ifBlank { null },
         thanked = optBoolean("thanked"),
         waitUntil = if (isNull("wait_until")) null else optString("wait_until").ifBlank { null },

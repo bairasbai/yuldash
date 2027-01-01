@@ -287,7 +287,7 @@ private fun DriverNavigatorPassengerCard(
             if (order.passengerPhone.isNotBlank()) {
                 DriverNavigatorAction(
                     icon = Icons.Default.Phone,
-                    label = appText("Звонок", "Шылтыратыу"),
+                    label = if (order.contactIsCustomer) appText("Заказчик", "Заказсы") else appText("Звонок", "Шылтыратыу"),
                     onClick = onCall,
                     modifier = Modifier.weight(1f),
                 )
