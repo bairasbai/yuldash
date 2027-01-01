@@ -20,14 +20,8 @@ import { ROOT, bundleComponent, button, checker, langMock, mount, ofType, text }
 import { openActiveTrip } from "./active-trip-fixture.mjs";
 
 const t = checker();
-/** Логика отправки точки; на старом коде модуля нет — каждая проверка ниже честно падает. */
-let S = null;
-try {
-  const lib = await build({ entryPoints: [ROOT + "src/utils/tripLocationShare.ts"], bundle: true, write: false, format: "esm", platform: "node", logLevel: "silent" });
-  S = await import("data:text/javascript;base64," + Buffer.from(lib.outputFiles[0].text).toString("base64"));
-} catch {
-  S = new Proxy({}, { get: () => { throw new Error("нет src/utils/tripLocationShare.ts — точку водителя сайт не отправляет"); } });
-}
+const transport = await build({ entryPoints: [ROOT + "src/utils/tripLocationShare.ts"], bundle: true, write: false, format: "esm", platform: "node", logLevel: "silent" });
+const S = await import("data:text/javascript;base64," + Buffer.from(transport.outputFiles[0].text).toString("base64"));
 
 // ---------------------------------------------------------------- подставной браузер
 function rig({ geo = true, current = () => true } = {}) {
