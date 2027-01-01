@@ -2,9 +2,11 @@ package com.yuldash.app
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasText
@@ -15,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.RequestWheelchairType
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import org.junit.Assert.assertEquals
@@ -275,7 +278,6 @@ class AccessibilityDeep4ContentTest {
         womenOnly: Boolean = false,
         childSeat: Boolean = false,
         pets: Boolean = false,
-        wheelchair: Boolean = false,
         baggage: Boolean = false,
         nonSmoking: Boolean = false,
         airConditioner: Boolean = false,
@@ -289,22 +291,24 @@ class AccessibilityDeep4ContentTest {
         onChildSeatChange: (Boolean) -> Unit = {},
         onPetsChange: (Boolean) -> Unit = {},
         onSubmit: () -> Unit = {},
+        wheelchairFields: (@Composable () -> Unit)? = null,
     ) {
         CompositionLocalProvider(LocalAppLanguage provides language) {
             CreatePassengerRequestContent(
                 from = from, to = to, time = time, seats = seats, category = category, price = price,
                 comment = comment, categories = categories, selectedCategoryText = selectedCategoryText,
-                womenOnly = womenOnly, childSeat = childSeat, pets = pets, wheelchair = wheelchair,
+                womenOnly = womenOnly, childSeat = childSeat, pets = pets,
                 baggage = baggage, nonSmoking = nonSmoking, airConditioner = airConditioner,
                 loading = loading,
                 onlyTrusted = false,
                 onCategoryChange = onCategoryChange, onSeatsChange = onSeatsChange, onPriceChange = onPriceChange,
                 onCommentChange = onCommentChange, onTimeChange = {},
                 onWomenOnlyChange = onWomenOnlyChange, onChildSeatChange = onChildSeatChange, onPetsChange = onPetsChange,
-                onWheelchairChange = {}, onBaggageChange = {}, onNonSmokingChange = {},
+                onBaggageChange = {}, onNonSmokingChange = {},
                 onOnlyTrustedChange = {},
                 onAirConditionerChange = {},
                 onSubmit = onSubmit,
+                wheelchairFields = wheelchairFields,
                 // Слоты полей адреса не передаём → Content рисует простые OutlinedTextField (без гео-сети).
             )
         }
@@ -334,6 +338,23 @@ class AccessibilityDeep4ContentTest {
         composeRule.onNodeWithText("Өҫтәмә").assertIsDisplayed()
         scrollTo("Тик ҡатын-ҡыҙ")
         composeRule.onNodeWithText("Тик ҡатын-ҡыҙ").assertIsDisplayed()
+    }
+
+    @Test
+    fun passenger_canChooseEitherWheelchairTypeAndSeeVehicleWarning() {
+        val type = mutableStateOf<RequestWheelchairType?>(null)
+        composeRule.setContent {
+            PassengerContent(language = AppLanguage.Ba, wheelchairFields = {
+                RequestWheelchairFields(type.value, enabled = true, onTypeChange = { type.value = it })
+            })
+        }
+        expandExtras("Өҫтәмә")
+        composeRule.onNodeWithText("Коляскаһыҙ").assertIsSelected()
+        composeRule.onNodeWithText("Бөкләнә торған коляска").performClick().assertIsSelected()
+        assertEquals(RequestWheelchairType.Folded, type.value)
+        composeRule.onNodeWithText("Коляскала барам").performClick().assertIsSelected()
+        assertEquals(RequestWheelchairType.Seated, type.value)
+        composeRule.onNodeWithText("Яраҡлы машина әлегә раҫланмаған").assertIsDisplayed()
     }
 
     @Test

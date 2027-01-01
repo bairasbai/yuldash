@@ -36,9 +36,12 @@ import { IconArrow, IconCar, IconCheck, IconCheckDouble, IconChevron, IconWarn }
 import {
   acknowledgeMessage, createOutboxId, enqueue, flushOutbox, isPermanentRejection, outboxCount, subscribeOutbox, watchOutbox,
 } from "../utils/outbox";
+import { completedContactsVisible, useCompletedContactExpiry } from "../utils/completedBookingPrivacy";
 import { sosPath } from "../utils/sosLink";
 import { useChatReceipts } from "../utils/useChatReceipts";
+import { SubHeader } from "./ConsentsScreen";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
+import { subscribeTripPassChanges } from "../utils/tripPassStore";
 import {
   NO_MARK,
   getSeen,
@@ -112,23 +115,68 @@ export default function TripChatScreen() {
   const bookingId = Number(id);
   const generation = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
 
-  // ---- Шапка: собеседник и маршрут (один запрос, ответ позднего экрана отбрасываем) ----
+  const ownerId = user?.id;
   const [header, setHeader] = useState<{ generation: string; details: BookingDetails } | null>(null);
+  const [refused, setRefused] = useState<{ bookingId: number; generation: string; ownerId?: number } | null>(null);
+  const authority = useRef({ bookingId, generation, ownerId, details: null as BookingDetails | null });
+  if (authority.current.bookingId !== bookingId || authority.current.generation !== generation || authority.current.ownerId !== ownerId) {
+    authority.current = { bookingId, generation, ownerId, details: null };
+  }
   useEffect(() => {
     if (!bookingId) return;
-    const ac = new AbortController();
-    setHeader(null);
-    fetchBookingDetails(bookingId, ac.signal)
-      .then((details) => {
-        if (!ac.signal.aborted && details.booking_id === bookingId && generation === getSessionGeneration()) {
-          setHeader({ generation, details });
-        }
-      })
-      .catch(() => {
-        /* шапка без имени — не беда: чат от неё не зависит */
-      });
-    return () => ac.abort();
-  }, [bookingId, generation]);
+    let stopped = false;
+    let request: AbortController | null = null;
+    const current = () => !stopped && generation === getSessionGeneration() &&
+      authority.current.bookingId === bookingId && authority.current.generation === generation && authority.current.ownerId === ownerId;
+    const publish = (details: BookingDetails | null) => {
+      authority.current.details = details;
+      setHeader(details ? { generation, details } : null);
+    };
+    publish(null);
+    const revoke = () => {
+      const pending = request;
+      request = null;
+      pending?.abort();
+      publish(null);
+      setRefused({ bookingId, generation, ownerId });
+    };
+
+    const refresh = async () => {
+      if (!current() || request) return;
+      const controller = new AbortController();
+      request = controller;
+      try {
+        const details = await fetchBookingDetails(bookingId, controller.signal);
+        if (!current() || request !== controller || controller.signal.aborted) return;
+        const valid = details.booking_id === bookingId && (details.role === "driver" || details.role === "passenger");
+        publish(valid ? details : null);
+        if (valid) setRefused(null);
+      } catch (error) {
+        if (current() && request === controller && !controller.signal.aborted &&
+          error instanceof ApiError && [401, 403, 404, 409].includes(error.status)) revoke();
+      } finally {
+        if (request === controller) request = null;
+      }
+    };
+    const unsubscribe = subscribeTripPassChanges(refusal => {
+      if (!current() || refusal?.bookingId !== bookingId || refusal.generation !== generation ||
+        refusal.userId !== ownerId || refusal.accessRevision === authority.current.details?.accessRevision) return;
+      revoke();
+    });
+    void refresh();
+    const tick = () => { if (globalThis.document?.visibilityState !== "hidden") void refresh(); };
+    const timer = globalThis.window?.setInterval(tick, 12_000);
+    globalThis.window?.addEventListener("online", tick);
+    globalThis.document?.addEventListener("visibilitychange", tick);
+    return () => {
+      stopped = true;
+      request?.abort();
+      unsubscribe();
+      if (timer !== undefined) globalThis.window?.clearInterval(timer);
+      globalThis.window?.removeEventListener("online", tick);
+      globalThis.document?.removeEventListener("visibilitychange", tick);
+    };
+  }, [bookingId, generation, ownerId]);
 
   const details = header?.generation === generation && header.details.booking_id === bookingId ? header.details : null;
   const peer =
@@ -138,6 +186,17 @@ export default function TripChatScreen() {
         // Имя пассажира — как в шапке чата приложения (приёмка попутки 24.10.2026: сайт писал «Пассажир»).
         ? details.passenger_name?.trim() || appText("Пассажир", "Юлсы")
         : details.driver_name || appText("Водитель", "Йөрөтөүсе");
+  const completed = details?.status === "done";
+  const deadline = completed ? details.completedContactDeadline : undefined;
+  useCompletedContactExpiry([deadline]);
+  const allowWrite = () => {
+    const known = authority.current;
+    if (known.bookingId !== bookingId || known.generation !== generation || known.ownerId !== ownerId ||
+      generation !== getSessionGeneration()) return false;
+    const details = known.details;
+    return details?.status != null && details.status !== "cancelled" &&
+      (details.status !== "done" || completedContactsVisible(details.completedContactDeadline));
+  };
   const route = details ? `${details.from_city} → ${details.to_city}` : "";
 
   // «Назад»: пришли изнутри приложения — на шаг назад (поездка или список чатов);
@@ -154,6 +213,18 @@ export default function TripChatScreen() {
     else navigate(`/trip/${bookingId}`, { replace: true });
   }
 
+  if (refused?.bookingId === bookingId && refused.generation === generation && refused.ownerId === ownerId) {
+    return (
+      <div className="tchat">
+        <SubHeader title={appText("Чат поездки", "Сәфәр чаты")} onBack={goBack} />
+        <section className="tchat__main">
+          <div className="chat__queued tchat__strip" role="alert">
+            {appText("Переписка недоступна.", "Яҙышыу мөмкин түгел.")}
+          </div>
+        </section>
+      </div>
+    );
+  }
   return (
     <TripChat
       key={`${generation}:${bookingId}`}
@@ -161,6 +232,7 @@ export default function TripChatScreen() {
       myId={user?.id ?? -1}
       peer={peer}
       route={route}
+      allowWrite={allowWrite}
       onBack={goBack}
       onOpenTrip={openTrip}
       onSos={() => navigate(sosPath(bookingId))}
@@ -173,13 +245,16 @@ interface TripChatProps {
   myId: number;
   peer?: string;
   route?: string;
+  allowWrite?: () => boolean;
   onBack?: () => void;
   onOpenTrip?: () => void;
   onSos?: () => void;
 }
 
 /** Сам чат: рамка, шапка, лента, низ со строкой ввода и вся логика переписки. */
-function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, onSos }: TripChatProps) {
+function TripChat({
+  bookingId, myId, peer = "", route = "", allowWrite = () => true, onBack, onOpenTrip, onSos,
+}: TripChatProps) {
   const { appText } = useLang();
   const peerInitial = (Array.from(peer.trim())[0] ?? "").toUpperCase();
 
@@ -201,6 +276,10 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   const [textBusy, setTextBusy] = useState(false);
   const textSending = useRef(false);
   const ownerSession = useRef(getSessionGeneration()).current;
+  const writePermission = useRef(allowWrite);
+  writePermission.current = allowWrite;
+  const writable = allowWrite();
+  const canWrite = () => ownerSession === getSessionGeneration() && writePermission.current();
   const voiceScopeRef = useRef({ bookingId, myId, live: true });
   if (voiceScopeRef.current.bookingId !== bookingId || voiceScopeRef.current.myId !== myId) {
     voiceScopeRef.current = { bookingId, myId, live: true };
@@ -262,6 +341,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   const [queuedRetrying, setQueuedRetrying] = useState(false);
   /** Вложение (голосовое или фото) не ушло — говорим об этом человеку. */
   const [attachNote, setAttachNote] = useState("");
+  const [historyActionError, setHistoryActionError] = useState("");
 
   // All history reads share one pump. A newer signal/receipt invalidates the held
   // snapshot; only an accepted read may suppress rows absent from its start baseline.
@@ -576,7 +656,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   // ---- Отправка ----
   // Общая отправка (поле ввода и быстрые ответы): живой сокет, фолбэк — REST.
   async function sendText(t: string, attachmentMessageKey?: string): Promise<boolean> {
-    if (!t || textSending.current || ownerSession !== getSessionGeneration()) return false;
+    if (!t || textSending.current || !canWrite()) return false;
     const currentSession = () => ownerSession === getSessionGeneration();
     textSending.current = true;
     setTextBusy(true);
@@ -602,8 +682,16 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
         intent.persisted = true;
       }
       try {
+        const currentIntent = intent;
+        const discardClosedIntent = async () => {
+          await acknowledgeMessage(bookingId, currentIntent.id, ownerSession).catch(() => {});
+          if (intentRef.current === currentIntent) intentRef.current = null;
+          return false;
+        };
+        if (!canWrite()) return await discardClosedIntent();
         const liveMessage = await chatRef.current?.send(t, intent.id);
         if (!currentSession()) return false;
+        if (!liveMessage && !intent.confirmed && !canWrite()) return await discardClosedIntent();
         const message = liveMessage ?? intent.confirmed ?? await Promise.race([
           sendMessageRest(bookingId, t, undefined, intent.id), intent.acknowledgment,
         ]);
@@ -643,7 +731,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
 
   async function uploadAttachment(attempt: Attachment) {
     const current = () => attempt.scope.live && voiceScopeRef.current === attempt.scope &&
-      attachment.current === attempt && ownerSession === getSessionGeneration();
+      attachment.current === attempt && canWrite();
     if (!current() || attempt.sending) return;
     attempt.sending = true;
     setAttachmentBusy(true);
@@ -689,7 +777,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
 
   async function attach(blob: Blob, filename: string, voice: boolean) {
     if (!voiceScope.live || voiceScopeRef.current !== voiceScope || attachment.current?.sending || (voice && voiceIntent.current) ||
-      ownerSession !== getSessionGeneration()) return;
+      !canWrite()) return;
     attachment.current?.abort.abort();
     const attempt: Attachment = { scope: voiceScope, blob, filename, voice, retryV1: null, sending: false,
       key: newChatMediaKey(), messageKey: createOutboxId(), abort: new AbortController() };
@@ -699,7 +787,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
 
   async function retryQueuedMessages() {
     const current = () => history.alive && ownerSession === getSessionGeneration();
-    if (!current() || queued === 0 || queuedRetrying || textSending.current) return;
+    if (!current() || !canWrite() || queued === 0 || queuedRetrying || textSending.current) return;
     setQueuedRetrying(true);
     setAttachNote("");
     try {
@@ -719,7 +807,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
   /** Голос уходит по REST: сокет передаёт только текст, а ссылку надо положить в поле. */
   async function sendVoice(voiceUrl: string) {
     const active = () => voiceScope.live && voiceScopeRef.current === voiceScope && ownerSession === getSessionGeneration();
-    if (!voiceUrl || !active() || voiceSending.current) return;
+    if (!voiceUrl || !active() || !canWrite() || voiceSending.current) return;
     let intent = voiceIntent.current;
     // Не затираем непроверенную запись новым диктантом. Сначала — подтверждение или уход из чата.
     if (intent && intent.voiceUrl !== voiceUrl) return;
@@ -776,7 +864,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
 
   /** Сохранить правку своего сообщения. Пустой текст = отмена, а не «стереть текст». */
   async function saveEdit(msgId: number) {
-    if (!history.alive || ownerSession !== getSessionGeneration()) return;
+    if (!history.alive || !canWrite()) return;
     const t = editText.trim();
     if (!t || busyId) {
       setEditId(null);
@@ -804,10 +892,10 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
 
   /** Удалить: у всех (только своё) или скрыть у себя. */
   async function removeMessage(msgId: number, scope: "all" | "me") {
-    if (busyId || !history.alive || ownerSession !== getSessionGeneration()) return;
+    if (busyId || !history.alive || ownerSession !== getSessionGeneration() || (scope === "all" && !canWrite())) return;
     setMenuId(null);
     setBusyId(msgId);
-    setAttachNote("");
+    setHistoryActionError("");
     history.version++;
     try {
       const m = await deleteMessage(bookingId, msgId, scope);
@@ -822,7 +910,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
       if (!history.alive || ownerSession !== getSessionGeneration()) return;
       // Сообщение осталось на месте — но человек нажал «удалить» и ждёт,
       // что оно исчезнет. Молчание он прочитает как «кнопка не работает».
-      setAttachNote(
+      setHistoryActionError(
         appText("Не удалось подтвердить удаление. Проверь связь и повтори.", "Юйыуҙы раҫлап булманы. Бәйләнеште тикшереп ҡабатла.")
       );
     } finally {
@@ -913,7 +1001,9 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
             )}
             {loaded && !loadError && messages.length === 0 && (
               <p className="chat__empty">
-                {appText("Напиши первым — обсудите детали встречи.", "Беренсе булып яҙ — осрашыуҙы һөйләшегеҙ.")}
+                {writable
+                  ? appText("Напиши первым — обсудите детали встречи.", "Беренсе булып яҙ — осрашыуҙы һөйләшегеҙ.")
+                  : appText("Сообщений пока нет.", "Әлегә хәбәрҙәр юҡ.")}
               </p>
             )}
             {olderCursor !== null && (
@@ -930,7 +1020,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
                   : appText("Отправлено", "Ебәрелгән");
               // Своё текстовое можно поправить, удалить у всех или скрыть у себя.
               // Чужое — только скрыть у себя: чужие слова не наши.
-              const canEdit = mine && !m.deleted && !m.voice_url;
+              const canEdit = writable && mine && !m.deleted && !m.voice_url;
               if (m.deleted) {
                 return (
                   <div key={m.id} data-history-id={m.id} className={"bubble bubble--gone" + (mine ? " bubble--mine" : "")}>
@@ -943,7 +1033,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
                   <div className={"bubble" + (mine ? " bubble--mine" : "")}>
                     {m.from_admin && <span className="bubble__admin">Юлдаш ✓</span>}
 
-                    {editId === m.id ? (
+                    {writable && editId === m.id ? (
                       <div className="bubble__edit">
                         <input
                           value={editText}
@@ -994,7 +1084,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
                             {appText("Поправить", "Төҙәтергә")}
                           </button>
                         )}
-                        {mine && (
+                        {writable && mine && (
                           <button
                             type="button"
                             role="menuitem"
@@ -1076,7 +1166,8 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
             </div>
           )}
           {/* Написал на трассе без связи — сообщение не пропало, ждёт сети */}
-          {queued > 0 && (
+          {historyActionError && <div className="chat__queued tchat__strip" role="status">{historyActionError}</div>}
+          {writable && queued > 0 && (
             <div className="chat__queued tchat__strip" role="status">
               <p>{appText(
                 `${queued} ${queuedWordRu(queued)} сети — отправим сами`,
@@ -1089,7 +1180,7 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
               </button>
             </div>
           )}
-          {(attachNote || canRetryAttachment) && (
+          {writable && (attachNote || canRetryAttachment) && (
             <div className="chat__queued tchat__strip tchat__attachment-status" role="status">
               {attachNote && <span>{attachNote}</span>}
               {canRetryAttachment && (
@@ -1100,34 +1191,41 @@ function TripChat({ bookingId, myId, peer = "", route = "", onBack, onOpenTrip, 
               )}
             </div>
           )}
-          {voiceUnknown && pendingVoice?.scope === voiceScope && ownerSession === getSessionGeneration() && (
+          {writable && voiceUnknown && pendingVoice?.scope === voiceScope && ownerSession === getSessionGeneration() && (
             <button type="button" className="btn-soft tchat__retry" disabled={voiceBusy}
               onClick={() => void sendVoice(pendingVoice.voiceUrl)}>
               {appText("Повторить отправку", "Ҡабат ебәреү")}
             </button>
           )}
-          {/* Быстрые ответы — один тап отправляет готовую фразу */}
-          <QuickReplies onPick={(t) => void sendText(t)} />
-          <div className="chat__input tchat__input">
-            <input
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void send();
-              }}
-              placeholder={appText("Сообщение…", "Хат…")}
-              maxLength={4000}
-              enterKeyHint="send"
-              aria-label={appText("Сообщение", "Хәбәр")}
-            />
-            <ChatPhotoButton disabled={attachmentBusy}
-              onAttachment={(file) => attach(file, file.name, false)} onProblem={setAttachNote} />
-            <ChatVoiceButton bookingId={bookingId} disabled={pendingVoice != null || attachmentBusy}
-              onAttachment={(blob, filename) => attach(blob, filename, true)} onProblem={setAttachNote} />
-            <button type="button" onClick={() => void send()} disabled={textBusy} aria-label={appText("Отправить", "Ебәреү")}>
-              <IconArrow size={20} />
-            </button>
-          </div>
+          {writable ? (
+            <>
+              <QuickReplies onPick={(t) => void sendText(t)} />
+              <div className="chat__input tchat__input">
+                <input
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void send();
+                  }}
+                  placeholder={appText("Сообщение…", "Хат…")}
+                  maxLength={4000}
+                  enterKeyHint="send"
+                  aria-label={appText("Сообщение", "Хәбәр")}
+                />
+                <ChatPhotoButton disabled={attachmentBusy}
+                  onAttachment={(file) => attach(file, file.name, false)} onProblem={setAttachNote} />
+                <ChatVoiceButton bookingId={bookingId} disabled={pendingVoice != null || attachmentBusy}
+                  onAttachment={(blob, filename) => attach(blob, filename, true)} onProblem={setAttachNote} />
+                <button type="button" onClick={() => void send()} disabled={textBusy} aria-label={appText("Отправить", "Ебәреү")}>
+                  <IconArrow size={20} />
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="chat__queued tchat__strip" role="status">
+              {appText("Переписка доступна для чтения.", "Яҙышыуҙы уҡырға мөмкин.")}
+            </div>
+          )}
         </div>
       </div>
     </div>

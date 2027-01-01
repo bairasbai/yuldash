@@ -131,6 +131,9 @@ internal data class LocalRequest(
     val canRequestChildRestraint: Boolean = false,
     val childSeat: Boolean = false,
     val childRestraintRequest: com.yuldash.app.data.ChildRestraintCount? = null,
+    val wheelchairType: com.yuldash.app.data.RequestWheelchairType? = null,
+    val wheelchair: Boolean = false,
+    val wheelchairVehicleUnconfirmed: Boolean = false,
 )
 
 internal data class LocalVoiceMessage(

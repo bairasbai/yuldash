@@ -110,7 +110,7 @@ internal object SessionKeys {
         "yuldash_secure" to (RidePublicationDraftStore.SESSION_KEYS + JointDetourCapPendingStore.PREF_KEY),
         SNAPSHOT_META_PREFS to listOf(SNAPSHOT_BARRIERS_KEY), // хэши запретов; снимать только после подтверждённой очистки payload
         SNAPSHOT_SECURE_PREFS to emptyList(), // динамические owner/scope namespace очищает владелец snapshot repository
-        "yuldash_trippass_v2" to listOf(OfflineMigration.JOURNAL, TripPassDeletion.KEY),
+        "yuldash_trippass_v2" to listOf(OfflineMigration.JOURNAL, TripPassDeletion.KEY, TripPassDeletion.REVOCATIONS),
         "yuldash_outbox_v2" to listOf(OfflineMigration.JOURNAL, "queue"),
         "yuldash_trippass" to listOf(OfflineMigration.JOURNAL, TripPassDeletion.KEY),
         "yuldash_outbox" to listOf(OfflineMigration.JOURNAL, "queue"),

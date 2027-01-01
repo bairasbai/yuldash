@@ -48,8 +48,10 @@ export function bookingRefusalMessage(appText: (ru: string, ba: string) => strin
     case "guardian_phone_invalid": return appText("Проверь номер телефона взрослого.", "Оло кешенең телефон номерын тикшер.");
     case "booking_traveler_women_only": return appText("В поездку «Только женщины» можно бронировать место только для себя.",
       "«Тик ҡатын-ҡыҙ» сәфәренә урынды үҙең өсөн генә бронларға була.");
-    case "booking_traveler_no_minors": return appText("Водитель не берёт пассажиров младше 18 без взрослого рядом.",
-      "Йөрөтөүсе оло кешеһеҙ 18-ҙән кесе юлсыларҙы алмай.");
+    case "booking_traveler_no_minors": return appText("Только 18+", "Тик 18+");
+    case "booking_minor_accompaniment_required": return appText(
+      "Подтверди, что взрослый едет вместе с подростком. Нужно минимум два пассажирских места.",
+      "Оло кешенең үҫмер менән бергә барғанын раҫла. Кәм тигәндә ике юлсы урыны кәрәк.");
     case BOOKING_TRAVELER_DETOUR_UNAVAILABLE: return appText("За другого пока можно забронировать только без заезда.",
       "Башҡа кеше өсөн әлегә юлдан ситкә инмәй генә бронларға була.");
     case "booking_traveler_count_unavailable": return appText("Указать число людей в этой брони пока нельзя.",

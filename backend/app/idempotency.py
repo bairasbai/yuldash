@@ -21,6 +21,7 @@ from .errors import herr
 from .logs import log
 from .meeting_points import booking_public_dto
 from .models import Booking, BookingStatus, CommandReceipt, Ride, RideStatus, User, UserRole
+from .request_traveler import MINOR_ACCOMPANIMENT_REFUSAL, MINOR_ACCOMPANIMENT_REQUIRED, TRAVELER_NO_MINORS
 from .ride_booking_policy import FINAL_REFUSALS as MANUAL_BOOKING_FINAL_REFUSALS
 from .ride_seats import BOARDING_CLOSED
 from .rideshare_detour import ROUTE_LOCKED, TRAVELER_DETOUR_UNAVAILABLE, TRAVELER_DETOUR_UNAVAILABLE_CODE
@@ -313,10 +314,6 @@ TRAVELER_WOMEN_ONLY = (
     409, "В поездку «Только женщины» можно бронировать место только для себя.",
     "«Тик ҡатын-ҡыҙ» сәфәренә урынды үҙең өсөн генә бронларға була.",
 )
-TRAVELER_NO_MINORS = (
-    409, "Водитель не берёт пассажиров младше 18 без сопровождения взрослого. Поищи другую поездку.",
-    "Водитель 18-ҙән кесе юлсыларҙы оло кеше оҙатыуынан башҡа алмай. Башҡа сәфәр эҙлә.",
-)
 TRAVELER_CONFLICT = (
     409, "У тебя уже есть бронь с другими данными пассажира. Открой её или отмени и забронируй заново.",
     "Һинең юлсы мәғлүмәттәре икенсе булған бронең бар. Уны ас йәки кире ал да яңынан бронла.",
@@ -343,6 +340,7 @@ _FINAL_REFUSALS = {
     TRAVELER_DETOUR_UNAVAILABLE_CODE: TRAVELER_DETOUR_UNAVAILABLE,
     "pay_method_not_accepted": METHOD_NOT_ACCEPTED,
     "guardian_phone_invalid": GUARDIAN_PHONE_INVALID,
+    MINOR_ACCOMPANIMENT_REQUIRED: MINOR_ACCOMPANIMENT_REFUSAL,
     "booking_traveler_women_only": TRAVELER_WOMEN_ONLY,
     "booking_traveler_no_minors": TRAVELER_NO_MINORS,
     "booking_traveler_conflict": TRAVELER_CONFLICT,

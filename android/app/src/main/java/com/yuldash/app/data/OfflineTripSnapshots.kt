@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
@@ -22,15 +21,14 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     override var gate = SnapshotAuthorityGate(active)
         private set
     private val jobs = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val diskAccess = Mutex()
-    @Volatile private var storageEpoch = 0L
-    @Volatile private var resetPending = false
+    private val disk = OfflineTripSnapshotDisk(this, ::changed, ::logoutCleanup) { store ->
+        OfflineTripSnapshotRepository(store, active, ::clock, gate, ::changed)
+    }
     private val owners = MutableStateFlow<SnapshotOwner?>(null)
     val owner = owners.asStateFlow()
     private val revisions = MutableStateFlow(0L)
     val version = revisions.asStateFlow()
-    private val writes = MutableStateFlow(SnapshotPersistence.UNCHANGED)
-    val persistence = writes.asStateFlow()
+    val persistence = disk.persistence
     private data class Live(val permit: SnapshotAuthorityPermit, val stamp: SnapshotClock)
     private val live = mutableMapOf<Int, Live>()
     private val details = mutableMapOf<Int, TripPrivateProjection>()
@@ -38,21 +36,19 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     private val histories = mutableMapOf<Int, Pair<TripReceiptDto, SnapshotOwner>>()
     private val warmFallbacks = mutableMapOf<Int, OfflineTripSnapshot>()
     private val terminals = mutableMapOf<Int, SnapshotTerminal>()
-    @Volatile private var app: Context? = null
-    @Volatile private var repository: OfflineTripSnapshotRepository? = null
     @Volatile private var durable = false
     private var transientIdentity: Triple<String, Int, Long>? = null
     private var transientScope: String? = null
     private val retiredNamespaces = mutableSetOf<String>()
     @Volatile private var suppliedClock: (() -> SnapshotClock?)? = null
 
-    fun init(context: Context) { app = context.applicationContext }
+    fun init(context: Context) = disk.init(context)
     private fun changed() { revisions.update { it + 1 } }
     override fun currentOwner(): SnapshotOwner? = active.get()?.takeIf {
         it.valid && ApiClient.isCurrentSession(it.generation) && ApiClient.myUserId() == it.userId &&
             snapshotOrigin(ApiClient.apiBase()) == it.origin
     }
-    override fun cacheEnabled(owner: SnapshotOwner): Boolean = durable && !resetPending && currentOwner() == owner
+    override fun cacheEnabled(owner: SnapshotOwner): Boolean = durable && !disk.resetPending && currentOwner() == owner
     fun current(value: SnapshotOwner): Boolean = currentOwner() == value
     fun ticket(): SnapshotTicket? = currentOwner()?.let { gate.ticket() }
     @Synchronized fun scopeRetired(scope: String): Boolean {
@@ -82,12 +78,12 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         active.set(null)
         live.clear(); details.clear(); driverCodes.clear(); histories.clear(); terminals.clear(); warmFallbacks.clear()
         active.set(next); durable = nextDurable; owners.value = next; changed()
-        val existing = repository
+        val existing = disk.opened
         // A healthy identity with bad optional scope must perform NO old-cache IO. Explicit
         // logout uses its ordered exact-file cleanup; a new durable session retires its old scope.
         if (old != null && oldDurable && nextDurable && existing != null && old.namespace != next?.namespace) {
-            val epoch = storageEpoch
-            jobs.launch { publish(epoch) { existing.retire(old) } }
+            val epoch = disk.epoch
+            jobs.launch { disk.publish(epoch) { existing.retire(old) } }
         }
     }
     @Synchronized fun suspendTrust() {
@@ -96,55 +92,31 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         activate(value?.userId, null, value?.generation ?: ApiClient.queueSessionGeneration())
     }
 
-    private fun repo(owner: SnapshotOwner): OfflineTripSnapshotRepository? {
-        if (!cacheEnabled(owner)) return null
-        repository?.let { return it }
-        return synchronized(this) {
-            repository ?: app?.let { context -> runCatching {
-                val cleanup = SnapshotLogoutCleanup(context)
-                if (cleanup.pending() != false) {
-                    if (cleanup.pending() == true) logoutCleanup()
-                    return@runCatching null
-                }
-                OfflineTripSnapshotRepository(SnapshotPreferencesDisk.open(context), active, ::clock, gate, ::changed)
-                    .also { repository = it }
-            }.getOrNull() }
-        }
-    }
+    private fun repo(owner: SnapshotOwner): OfflineTripSnapshotRepository? =
+        if (cacheEnabled(owner)) disk.repository() else null
+
     fun clock(): SnapshotClock? {
         suppliedClock?.let { return it() }
-        return app?.let(::readBootSnapshotClock)
+        return disk.context?.let(::readBootSnapshotClock)
     }
     /** Memory projections cannot cross a boot/process. No optional BOOT_COUNT read is needed. */
     fun processClock(): SnapshotClock = clockInBoot(0).let { if (it.boot == 0) it else it.copy(boot = 0) }
     fun clockInBoot(boot: Int): SnapshotClock = suppliedClock?.invoke() ?: sampleSnapshotClock(boot)
-    private suspend fun publish(epoch: Long = storageEpoch, durableAck: Boolean = false, action: suspend () -> SnapshotPersistence): SnapshotPersistence {
-        val write: suspend () -> SnapshotPersistence = {
-            diskAccess.withLock {
-                if (epoch != storageEpoch) SnapshotPersistence.STALE
-                else runCatching { action() }.getOrDefault(SnapshotPersistence.NOT_DURABLE)
-            }
-        }
-        val result = if (durableAck) withContext(NonCancellable) { write() } else write()
-        writes.value = result
-        changed()
-        return result
-    }
     suspend fun load(owner: SnapshotOwner, bookingId: Int): OfflineTripSnapshot? = withContext(Dispatchers.IO) {
-        val epoch = storageEpoch
-        diskAccess.withLock { if (epoch != storageEpoch) null else repo(owner)?.load(owner, bookingId) }
+        val epoch = disk.epoch
+        disk.access.withLock { if (epoch != disk.epoch) null else repo(owner)?.load(owner, bookingId) }
     }
     suspend fun historicalSummaries(): List<HistoricalTripSummary> = withContext(Dispatchers.IO) {
         val owner = currentOwner() ?: return@withContext emptyList()
         if (!cacheEnabled(owner)) return@withContext emptyList()
-        val epoch = storageEpoch
-        diskAccess.withLock {
-            if (epoch != storageEpoch || !cacheEnabled(owner)) emptyList()
+        val epoch = disk.epoch
+        disk.access.withLock {
+            if (epoch != disk.epoch || !cacheEnabled(owner)) emptyList()
             else repo(owner)?.historical(owner).orEmpty().takeIf { cacheEnabled(owner) }.orEmpty()
         }
     }
     fun canDrawHistorical(value: HistoricalTripSummary): Boolean = coldPassport.canDrawHistorical(value) { epoch, summary ->
-        publish(epoch, durableAck = true) {
+        disk.publish(epoch, durableAck = true) {
             repo(summary.owner)?.persistObservedExpiry(summary) ?: SnapshotPersistence.STALE
         }
     }
@@ -152,10 +124,10 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         gate.allowsSnapshot(value.owner, value.bookingId, value.state, value.rideId, value.route)
 
     internal val coldPassport = ColdTripPassportCoordinator(
-        diskAccess, { app }, { storageEpoch }, ::repo, { details[it] }, ::proofCurrent, ::changed, jobs,
-        { writes.value = it; changed() }, { owner, booking -> !current(owner) || resetPending ||
-            (cacheEnabled(owner) && repository?.privateCommandHeld(owner, booking) == true) },
-    ) { revocation, store -> publish(durableAck = true) { store.revokeCold(revocation) } }
+        disk.access, { disk.context }, { disk.epoch }, ::repo, { details[it] }, ::proofCurrent, ::changed, jobs,
+        { disk.record(it); changed() }, { owner, booking -> !current(owner) || disk.resetPending ||
+            (cacheEnabled(owner) && disk.opened?.privateCommandHeld(owner, booking) == true) },
+    ) { revocation, store -> disk.publish(durableAck = true) { store.revokeCold(revocation) } }
 
     suspend fun saveColdPassport(context: Context, pass: TripPass, retryMigration: Boolean = false,
         expectedGeneration: Long? = null, shouldContinue: () -> Boolean = { true }): SnapshotPersistence =
@@ -243,13 +215,17 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             revoked
         }
         val store = repo(owner) ?: return SnapshotPersistence.NOT_DURABLE
-        return publish(durableAck = true) { store.revokeCold(revocation) }
+        return disk.publish(durableAck = true) { store.revokeCold(revocation) }
     }
     suspend fun revokeColdDurably(owner: SnapshotOwner, bookingId: Int): SnapshotPersistence =
         coldPassport.revokeColdDurably(owner, bookingId)
     fun retryRemovedPassports(bookingIds: Set<Int>) = coldPassport.retryRemovedPassports(bookingIds)
 
-    override fun revoked(owner: SnapshotOwner, bookingId: Int) = synchronized(this) {
+    @Synchronized override fun denied(request: SnapshotReadTicket, status: Int) {
+        gate.denied(request, status)
+        revoked(request.ticket.owner, request.bookingId)
+    }
+    @Synchronized fun revoked(owner: SnapshotOwner, bookingId: Int) {
         if (current(owner)) { live.remove(bookingId); details.remove(bookingId); driverCodes.remove(bookingId); histories.remove(bookingId); terminals.remove(bookingId); warmFallbacks.remove(bookingId); changed() }
     }
     override suspend fun coldDenied(ticket: SnapshotTicket, bookingId: Int): SnapshotPersistence =
@@ -286,7 +262,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             val revocation = gate.revokeCold(ticket, bookingId)
             val store = repo(ticket.owner)
             if (revocation != null && store != null) {
-                jobs.launch { publish(durableAck = true) { store.revokeCold(revocation) } }
+                jobs.launch { disk.publish(durableAck = true) { store.revokeCold(revocation) } }
             }
         }
     }
@@ -308,22 +284,20 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     suspend fun acceptRole(proof: SnapshotNetworkProof, value: TripStateDto): Boolean {
         val id = proof.request.bookingId
         if (value.status in setOf("done", "cancelled")) {
-            if (!proofCurrent(proof)) return false
-            terminal(proof.request.ticket, id, value.status, value.role, value.cancelledInTransit)
-            return true
+            return acceptTerminalRead(proof, value.status, value.role, value.cancelledInTransit)
         }
         if (value.status == "pending") {
             val accepted = synchronized(this) { if (olderThanPublished(proof) || !proofCurrent(proof)) false else {
                 gate.invalidate(proof.request.ticket, id); revoked(proof.owner, id); true
             } }
             if (accepted && value.role == "passenger") revokeColdDurably(proof.owner, id)
-            return accepted
+            return accepted && matchesReadEpoch(proof, proof.request.epoch + 1)
         }
         val state = snapshotState(value.role, value.status, value.driverPhase, value.boardingUndo)
         val permit = synchronized(this) {
             gate.acceptRead(proof, state)?.also { live[id] = Live(it, processClock()); warmFallbacks.remove(id); changed() }
         } ?: return false
-        repo(proof.owner)?.let { store -> publish(durableAck = true) { store.observe(permit.ticket, id, state, permit = permit) } }
+        repo(proof.owner)?.let { store -> disk.publish(durableAck = true) { store.observe(permit.ticket, id, state, permit = permit) } }
         if (state.role == "passenger" && state.status == "onboard") coldPassport.clearConsumedBoardingCode(proof.owner, id) {
             gate.canObserve(permit, permit.ticket, id, state)
         }
@@ -332,24 +306,18 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     suspend fun acceptDetails(proof: SnapshotNetworkProof, value: BookingDetailsDto): Boolean {
         if (!proof.verified() || !current(proof.owner) || proof.request.bookingId != value.bookingId) return false
         if (value.status in setOf("done", "cancelled")) {
-            if (!proofCurrent(proof)) return false
-            terminal(proof.request.ticket, value.bookingId, value.status, value.role, value.cancelledInTransit)
-            if (current(proof.owner)) synchronized(this) {
-                details[value.bookingId] = TripPrivateProjection(proof.owner, value, tripPassFromDetails(value), proof, null, processClock()); changed()
-            }
-            return true
-        }
-        if (value.status == "pending") synchronized(this) {
-            if (olderThanPublished(proof) || !proofCurrent(proof)) return false
-            gate.invalidate(proof.request.ticket, value.bookingId); revoked(proof.owner, value.bookingId)
+            return acceptTerminalRead(proof, value.status, value.role, value.cancelledInTransit, value)
         }
         val state = snapshotState(value.role, value.status, null, value.boardingUndo)
         val route = SnapshotRoute(value.fromCity, value.toCity, value.departAt, value.pickupStop, value.dropoffStop, value.rideHasStops)
         val pass = tripPassFromDetails(value)
         var permit: SnapshotAuthorityPermit? = null
         synchronized(this) {
-            val old = details[value.bookingId]
-            if (old != null && old.proof.request.ticket.sequence > proof.request.ticket.sequence) return false
+            if (value.status == "pending") {
+                if (olderThanPublished(proof) || !proofCurrent(proof)) return false
+                gate.invalidate(proof.request.ticket, value.bookingId); revoked(proof.owner, value.bookingId)
+            }
+            if (hasNewerDetails(proof.request)) return false
             permit = gate.acceptRead(proof, state, value.rideId, route.takeIf { it.valid }, value.contactUnlocked,
                 privateTripFingerprint(value, pass).takeIf { value.contactUnlocked })
             // pending grants only current own-details UI; no live/private/cache permission.
@@ -361,7 +329,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             changed()
         }
         val accepted = permit
-        if (accepted != null) repo(proof.owner)?.let { store -> publish(durableAck = true) {
+        if (accepted != null) repo(proof.owner)?.let { store -> disk.publish(durableAck = true) {
             store.observe(accepted.ticket, value.bookingId, state, value.rideId, route.takeIf { it.valid }, permit = accepted)
         } }
         if (accepted != null && state.role == "passenger" && state.status == "onboard") {
@@ -386,7 +354,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             accepted
         } ?: return SnapshotPersistence.STALE
         val store = repo(expected.owner) ?: return SnapshotPersistence.NOT_DURABLE
-        return publish(durableAck = true) { store.revokeCold(revocation) }
+        return disk.publish(durableAck = true) { store.revokeCold(revocation) }
     }
 
     @Synchronized fun attachCode(expected: TripPrivateProjection, code: String, proof: SnapshotNetworkProof): Boolean {
@@ -442,13 +410,13 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             if (gate.beginMutation(request.bookingId)?.epoch == request.epoch + 1) {
                 synchronized(this) {
                     if (!allowsLive(request.bookingId)) { live.remove(request.bookingId); details.remove(request.bookingId); driverCodes.remove(request.bookingId) }
-                    writes.value = SnapshotPersistence.NOT_DURABLE; changed()
+                    disk.record(SnapshotPersistence.NOT_DURABLE); changed()
                 }
                 if (known?.role == "passenger") {
                     val revocation = gate.revokeCold(request.ticket, request.bookingId)
                     val store = repo(request.ticket.owner)
                     if (revocation != null && store != null) {
-                        publish(durableAck = true) {
+                        disk.publish(durableAck = true) {
                             val persisted = store.revokeCold(revocation)
                             if (persisted == SnapshotPersistence.COMMITTED) SnapshotPersistence.NOT_DURABLE else persisted
                         }
@@ -465,7 +433,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
                 changed()
             }
         }
-        repo(request.ticket.owner)?.let { store -> publish(durableAck = true) {
+        repo(request.ticket.owner)?.let { store -> disk.publish(durableAck = true) {
             store.observe(permit.ticket, request.bookingId, state, acknowledgement = true, permit = permit)
         } }
     }
@@ -477,14 +445,44 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
                 terminals[value.bookingId] = SnapshotTerminal(it.owner, value.role, "done", false, processClock(), it.ticket.sequence); changed()
             }
         } ?: return false
-        repo(permit.owner)?.let { store -> publish(durableAck = true) { store.close(permit.ticket, value.bookingId) } }
+        repo(permit.owner)?.let { store -> disk.publish(durableAck = true) { store.close(permit.ticket, value.bookingId) } }
         return true
     }
     @Synchronized fun allowsHistory(value: TripReceiptDto): Boolean = histories[value.bookingId]?.let {
         it.first === value && gate.allowsHistory(it.second, value.bookingId, receiptFingerprint(value))
     } == true
-    private fun proofCurrent(proof: SnapshotNetworkProof): Boolean = proof.verified() && current(proof.owner) &&
-        gate.current(proof.request.ticket) && gate.beginRead(proof.request.bookingId, proof.request.kind)?.epoch == proof.request.epoch
+    private fun proofCurrent(proof: SnapshotNetworkProof): Boolean = matchesReadEpoch(proof, proof.request.epoch)
+
+    private fun matchesReadEpoch(proof: SnapshotNetworkProof, epoch: Long): Boolean =
+        proof.verified() && current(proof.owner) && gate.current(proof.request.ticket) &&
+            gate.beginRead(proof.request.bookingId, proof.request.kind)?.takeIf { it.ticket.owner == proof.owner }?.epoch == epoch
+
+    private fun hasNewerDetails(request: SnapshotReadTicket): Boolean =
+        (details[request.bookingId]?.proof?.request?.ticket?.sequence ?: 0L) > request.ticket.sequence
+
+    private suspend fun acceptTerminalRead(
+        proof: SnapshotNetworkProof, status: String, role: String, inTransit: Boolean,
+        terminalDetails: BookingDetailsDto? = null,
+    ): Boolean {
+        val request = proof.request
+        val id = request.bookingId
+        val epoch = synchronized(this) {
+            if (!proofCurrent(proof) || (terminalDetails != null && hasNewerDetails(request))) return false
+            if (!recordTerminal(request.ticket, id, status, role, inTransit)) return false
+            // Our first terminal read can advance the epoch itself. A later denial still supersedes it.
+            gate.beginRead(id, request.kind)?.epoch ?: return false
+        }
+        closeWithPersistence(request.ticket, id, false)
+        return synchronized(this) {
+            if (!matchesReadEpoch(proof, epoch)) return false
+            terminalDetails?.let {
+                if (hasNewerDetails(request)) return false
+                details[id] = TripPrivateProjection(proof.owner, it, tripPassFromDetails(it), proof, null, processClock())
+                changed()
+            }
+            true
+        }
+    }
     @Synchronized fun terminal(bookingId: Int): SnapshotTerminal? = terminals[bookingId]?.takeIf {
         timeCurrent(it.owner, bookingId, it.stamp, "terminal:$bookingId:${it.stamp}")
     }
@@ -493,17 +491,23 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
     }
     suspend fun terminalWithPersistence(ticket: SnapshotTicket?, bookingId: Int, status: String, role: String?, inTransit: Boolean = false): SnapshotPersistence {
         ticket ?: return SnapshotPersistence.STALE
-        if (!gate.current(ticket) || status !in setOf("done", "cancelled")) return SnapshotPersistence.STALE
-        val actualRole = role ?: synchronized(this) { live[bookingId]?.permit?.state?.role }
-        if (!gate.close(ticket, bookingId)) return SnapshotPersistence.STALE
-        if (current(ticket.owner) && actualRole in setOf("driver", "passenger")) synchronized(this) {
+        if (!synchronized(this) { recordTerminal(ticket, bookingId, status, role, inTransit) }) return SnapshotPersistence.STALE
+        return closeWithPersistence(ticket, bookingId, false)
+    }
+
+    /** Caller holds the same monitor as the header-time access denial. */
+    private fun recordTerminal(ticket: SnapshotTicket, bookingId: Int, status: String, role: String?, inTransit: Boolean): Boolean {
+        if (!gate.current(ticket) || status !in setOf("done", "cancelled")) return false
+        val actualRole = role ?: live[bookingId]?.permit?.state?.role
+        if (!gate.close(ticket, bookingId)) return false
+        if (current(ticket.owner) && actualRole in setOf("driver", "passenger")) {
             terminals[bookingId] = SnapshotTerminal(
                 ticket.owner, requireNotNull(actualRole), status, inTransit, processClock(), ticket.sequence,
                 gate.beginRead(bookingId, SnapshotAuthorityKind.ROLE)?.epoch,
             )
             changed()
         }
-        return closeWithPersistence(ticket, bookingId, false)
+        return true
     }
     /** The passenger list can close a known terminal booking. It cannot grant trip authority. */
     suspend fun closeListedTerminalBookings(ticket: SnapshotTicket?, bookingIds: Set<Int>) {
@@ -516,7 +520,7 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             known
         }
         withContext(NonCancellable + Dispatchers.IO) {
-            val storedIds = diskAccess.withLock {
+            val storedIds = disk.access.withLock {
                 val store = repo(ticket.owner) ?: return@withLock emptySet()
                 store.storedBookings(ticket, bookingIds) ?: bookingIds
             }
@@ -524,11 +528,21 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
         }
     }
 
-    override suspend fun close(ticket: SnapshotTicket?, bookingId: Int) { close(ticket, bookingId, false) }
+    override suspend fun persistDenial(ticket: SnapshotTicket?, bookingId: Int) {
+        ticket ?: return
+        if (closeWithPersistence(ticket, bookingId, false, revokeStoredPass = true) != SnapshotPersistence.NOT_DURABLE) return
+        // If both closure writes fail, retain the independent cold barrier without reopening live authority.
+        val revocation = gate.revokeCold(ticket, bookingId) ?: return
+        val store = repo(ticket.owner) ?: return
+        disk.publish(durableAck = true) { store.revokeCold(revocation) }
+    }
+    suspend fun close(ticket: SnapshotTicket?, bookingId: Int) { close(ticket, bookingId, false) }
     suspend fun closeBookingWithPersistence(ticket: SnapshotTicket?, bookingId: Int): SnapshotPersistence =
         closeWithPersistence(ticket, bookingId, false)
     suspend fun close(ticket: SnapshotTicket?, id: Int, ride: Boolean) { closeWithPersistence(ticket, id, ride) }
-    private suspend fun closeWithPersistence(ticket: SnapshotTicket?, id: Int, ride: Boolean): SnapshotPersistence {
+    private suspend fun closeWithPersistence(
+        ticket: SnapshotTicket?, id: Int, ride: Boolean, revokeStoredPass: Boolean = false,
+    ): SnapshotPersistence {
         ticket ?: return SnapshotPersistence.STALE
         synchronized(this) {
             if (!current(ticket.owner) || !gate.close(ticket, id, ride)) return SnapshotPersistence.STALE
@@ -541,57 +555,45 @@ internal object OfflineTripSnapshots : SnapshotTransportAuthority {
             changed()
         }
         val store = repo(ticket.owner)
-        return when {
-            store != null -> publish(durableAck = true) { store.close(ticket, id, ride) }
-            !current(ticket.owner) || resetPending -> SnapshotPersistence.STALE
+        val noStore = when {
+            !current(ticket.owner) || disk.resetPending -> SnapshotPersistence.STALE
             durable -> SnapshotPersistence.NOT_DURABLE
             else -> SnapshotPersistence.UNCHANGED
+        }
+        if (store == null && !revokeStoredPass) return noStore
+        return disk.publish(durableAck = true) {
+            val saved = store?.close(ticket, id, ride) ?: noStore
+            if (revokeStoredPass && saved != SnapshotPersistence.STALE) {
+                ApiClient.runIfCurrentSession(ticket.owner.generation) {
+                    if (cacheEnabled(ticket.owner) && gate.current(ticket)) TripPassStore.revokeStoredCopy(id)
+                }
+            }
+            saved
         }
     }
     /** Explicit logout/auth-reset only. No encrypted preferences/key is opened or inspected. */
     fun logoutCleanup() {
-        val context = app ?: return
+        val context = disk.context ?: return
         val epoch = synchronized(this) {
             active.get()?.let { gate.retire(it); retiredNamespaces += it.namespace }
             live.clear(); details.clear(); driverCodes.clear(); histories.clear(); terminals.clear(); warmFallbacks.clear()
             active.set(null); owners.value = null; durable = false
-            resetPending = true; storageEpoch++; changed()
-            storageEpoch
+            disk.beginReset()
         }
-        jobs.launch {
-            diskAccess.withLock {
-                if (epoch != storageEpoch) return@withLock
-                writes.value = SnapshotLogoutCleanup(context).run()
-                repository = null
-                if (epoch == storageEpoch) resetPending = writes.value != SnapshotPersistence.COMMITTED
-                changed()
-            }
-        }
+        jobs.launch { disk.finishReset(context, epoch) }
     }
-    fun ensureResetCommitted(): Boolean {
-        if (resetPending) return false
-        val context = app ?: return true
-        val cleanup = SnapshotLogoutCleanup(context)
-        return when (cleanup.pending()) {
-            false -> true
-            true -> {
-                val result = cleanup.run(); writes.value = result
-                result == SnapshotPersistence.COMMITTED
-            }
-            null -> false
-        }
-    }
+    fun ensureResetCommitted(): Boolean = disk.ensureResetCommitted()
+
     internal fun resetForTest() {
         jobs.coroutineContext.cancelChildren()
         synchronized(this) {
-            active.set(null); gate = SnapshotAuthorityGate(active); durable = false; repository = null; app = null
-            resetPending = false; storageEpoch++
+            active.set(null); gate = SnapshotAuthorityGate(active); durable = false; disk.resetForTest()
             transientIdentity = null; transientScope = null; suppliedClock = null; retiredNamespaces.clear()
-            live.clear(); details.clear(); driverCodes.clear(); histories.clear(); terminals.clear(); warmFallbacks.clear(); owners.value = null; writes.value = SnapshotPersistence.UNCHANGED; changed()
+            live.clear(); details.clear(); driverCodes.clear(); histories.clear(); terminals.clear(); warmFallbacks.clear(); owners.value = null; disk.record(SnapshotPersistence.UNCHANGED); changed()
         }
     }
     internal fun installForTest(disk: SnapshotDisk, clock: () -> SnapshotClock?) {
         resetForTest(); suppliedClock = clock
-        repository = OfflineTripSnapshotRepository(disk, active, { this.clock() }, gate, ::changed)
+        this.disk.installForTest(OfflineTripSnapshotRepository(disk, active, { this.clock() }, gate, ::changed))
     }
 }

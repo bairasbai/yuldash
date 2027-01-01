@@ -13,6 +13,7 @@ export interface GuestBookingOptions {
   payMethod?: PayMethod;
   frontSeat?: boolean;
   minor?: boolean;
+  minorAccompanied?: true;
   forAnother?: boolean;
   largeBaggage?: boolean;
   baggageSeats?: number;
@@ -75,6 +76,7 @@ function validate(raw: unknown): GuestBookingDraft | null {
         (v.payMethod !== undefined && !["cash", "sbp", "negotiate"].includes(v.payMethod)) ||
         (v.frontSeat !== undefined && typeof v.frontSeat !== "boolean") ||
         (v.minor !== undefined && typeof v.minor !== "boolean") ||
+        (v.minorAccompanied !== undefined && (v.minorAccompanied !== true || v.minor !== true)) ||
         (v.forAnother !== undefined && typeof v.forAnother !== "boolean") ||
         (v.baggageSeats !== undefined && (v.forAnother || !validBaggageSeats(v.baggageSeats, v.seats, v.largeBaggage === true))) ||
         [v.largeBaggage, v.routeDetour, v.boardingAssistance].some(value => value !== undefined && typeof value !== "boolean")) return null;
@@ -84,6 +86,7 @@ function validate(raw: unknown): GuestBookingDraft | null {
       seats: v.seats, pickupStop: stop(v.pickupStop), dropoffStop: stop(v.dropoffStop),
       meeting: point(v.meeting), alighting: point(v.alighting),
       ...(v.frontSeat && { frontSeat: true }), ...(v.minor && { minor: true }),
+      ...(v.minorAccompanied === true && { minorAccompanied: true }),
       ...(v.forAnother && { forAnother: true }), ...(v.payMethod && { payMethod: v.payMethod }),
       ...(v.largeBaggage && { largeBaggage: true }), ...(v.routeDetour && { routeDetour: true }),
       ...(v.baggageSeats !== undefined && { baggageSeats: v.baggageSeats }),
@@ -143,6 +146,7 @@ export function consumeGuestBookingDraft(nonce: unknown, rideId: number, owner: 
     return { seats: draft.seats, pickupStop: draft.pickupStop, dropoffStop: draft.dropoffStop,
       meeting: draft.meeting, alighting: draft.alighting,
       ...(draft.frontSeat && { frontSeat: true }), ...(draft.minor && { minor: true }),
+      ...(draft.minorAccompanied === true && { minorAccompanied: true }),
       ...(draft.forAnother && { forAnother: true }), ...(draft.payMethod && { payMethod: draft.payMethod }),
       ...(draft.largeBaggage && { largeBaggage: true }), ...(draft.routeDetour && { routeDetour: true }),
       ...(draft.baggageSeats !== undefined && { baggageSeats: draft.baggageSeats }),

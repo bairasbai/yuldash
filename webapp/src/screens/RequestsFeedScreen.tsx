@@ -38,6 +38,8 @@ import PartialFeedNotice from "../components/PartialFeedNotice";
 import { BookingChildRestraintSummary } from "../components/BookingChildRestraint";
 import { RestraintOfferStatus, useRestraintOfferCapability } from "../components/RequestChildRestraint";
 import { validChildRestraintCount } from "../utils/childRestraint";
+import RequestWheelchairNotice from "../components/RequestWheelchairNotice";
+import { requestNeedsWheelchairVehicle, requestWheelchairLabels } from "../utils/requestWheelchair";
 
 const PREF_LABEL: Record<string, [string, string]> = {
   women: ["Только женщины", "Тик ҡатын-ҡыҙ"],
@@ -85,6 +87,7 @@ export default function RequestsFeedScreen() {
   /** Сколько заявок показано сейчас — растёт по кнопке «Показать ещё». */
   const [shown, setShown] = useState(PAGE);
   const [respondTo, setRespondTo] = useState<RequestFeedItem | null>(null);
+  const selectedRequest = respondTo && items.find(item => item.id === respondTo.id);
   const features = useFeatures();
   const [filter, setFilter] = useState<FeedFilter>("all");
   const onRoute = filter === "along";
@@ -310,6 +313,8 @@ export default function RequestsFeedScreen() {
                 { label: appText("Категория", "Төр"), value: appText(categoryRu, categoryBa), icon: "Badge" },
               ];
               const prefs = Array.isArray(it.prefs) ? it.prefs.filter(key => Object.prototype.hasOwnProperty.call(PREF_LABEL, key)) : [];
+              const wheelchairBlocked = requestNeedsWheelchairVehicle(it);
+              if (it.wheelchair_type && !prefs.includes("wheelchair")) prefs.push("wheelchair");
               return <article key={it.id} className="ride-card request-card" style={{ animationDelay: `${Math.min(i, 6) * 40}ms` }}>
                 <header className="request-card__head">
                   <h2>{routeCityNames(it.from_city, it.to_city)}</h2>
@@ -357,16 +362,19 @@ export default function RequestsFeedScreen() {
                 {prefs.length > 0 && <div className="request-card__prefs">
                   {prefs.map(key => <span className="badge badge--mint" key={key}>
                     {key === "nosmoke" ? <RequestFeedIcon name="SmokeFree" size={14} />
-                      : <AmenityIcon amenity={key === "wheelchair" ? "accessible" : key} size={14} />}{appText(...PREF_LABEL[key])}
+                      : <AmenityIcon amenity={key === "wheelchair" ? "accessible" : key} size={14} />}
+                    {appText(...(key === "wheelchair" && it.wheelchair_type
+                      ? requestWheelchairLabels[it.wheelchair_type] ?? PREF_LABEL[key] : PREF_LABEL[key]))}
                   </span>)}
                 </div>}
+                {wheelchairBlocked && <RequestWheelchairNotice />}
                 {it.responded === true ? <div className="request-feed__response">
                   <span className="request-feed__sent"><RequestFeedIcon name="CheckCircle" size={18} />{appText("Отклик отправлен", "Яуап ебәрелде")}</span>
                   {validRequestId(it.id) && validRequestId(it.my_response_id) &&
                     <button type="button" className="btn-ghost danger-text" onClick={() => openWithdrawal(it)}>
                       {appText("Отозвать", "Кире алыу")}
                     </button>}
-                </div> : <button type="button" className="btn-primary request-card__offer" onClick={() => setRespondTo(it)}>
+                </div> : !wheelchairBlocked && <button type="button" className="btn-primary request-card__offer" onClick={() => setRespondTo(it)}>
                   {appText("Предложить поездку", "Сәфәр тәҡдим итеү")}
                 </button>}
               </article>;
@@ -401,17 +409,17 @@ export default function RequestsFeedScreen() {
       >
         {withdrawError && <p className="auth__error" role="alert">{withdrawError}</p>}
       </AlertDialog>}
-      {respondTo && isRideCategoryOpen(respondTo.category, features) && (
+      {selectedRequest && !requestNeedsWheelchairVehicle(selectedRequest) && isRideCategoryOpen(selectedRequest.category, features) && (
         <RespondSheet
-          key={`${generation}:${respondTo.id}`}
-          item={respondTo}
+          key={`${generation}:${selectedRequest.id}`}
+          item={selectedRequest}
           onClose={() => setRespondTo(null)}
           onRefresh={load}
           onDone={(id) => {
             // Шторку не убираем: она уходит сама и по концу движения зовёт onClose.
             setItems((prev) =>
               prev.map((x) =>
-                x.id === respondTo.id ? { ...x, responded: true, my_response_id: id } : x
+                x.id === selectedRequest.id ? { ...x, responded: true, my_response_id: id } : x
               )
             );
           }}
@@ -449,6 +457,8 @@ export function RespondSheet({
   const [error, setError] = useState<string | null>(null);
   const [tripChoice, setTripChoice] = useState<"ride" | "separate" | null>(null);
   const [needsRefresh, setNeedsRefresh] = useState(false);
+  const [wheelchairRejected, setWheelchairRejected] = useState(false);
+  const wheelchairBlocked = wheelchairRejected || requestNeedsWheelchairVehicle(item);
   const restraintCapability = useRestraintOfferCapability();
   const restraintRequired = item.child_seat === true || item.child_restraint_request != null;
   const restraintDetails = restraintRequired && validChildRestraintCount(item.child_restraint_request) &&
@@ -463,7 +473,7 @@ export function RespondSheet({
   useEffect(() => {
     const ac = new AbortController();
     setRestraintPreview(null); setRestraintConsent(null); setPreviewError(null);
-    if (!restraintRequired || !restraintDetails || restraintCapability.state !== "on" ||
+    if (wheelchairBlocked || !restraintRequired || !restraintDetails || restraintCapability.state !== "on" ||
         tripChoice !== "ride" || !item.matched_ride_id || offerPrice === null) return () => ac.abort();
     fetchChildRestraintOffer(item.id, item.matched_ride_id, offerPrice, ac.signal).then(data => {
       if (ac.signal.aborted || generation !== getSessionGeneration()) return;
@@ -477,7 +487,7 @@ export function RespondSheet({
         "Не удалось проверить устройства и машину. Повтори проверку.", "Ҡулайламаларҙы һәм машинаны тикшереп булманы. Ҡабат тикшер."));
     });
     return () => ac.abort();
-  }, [restraintScope, restraintCapability.state, restraintDetails, restraintRequired, previewAttempt, lang]);
+  }, [restraintScope, restraintCapability.state, restraintDetails, restraintRequired, previewAttempt, lang, wheelchairBlocked]);
   const mounted = useRef(true);
   const inFlight = useRef(false);
   const requestAbort = useRef<AbortController | null>(null);
@@ -492,12 +502,13 @@ export function RespondSheet({
     if (identity.current !== key) {
       inFlight.current = false;
       identity.current = key; setTripChoice(null); setNeedsRefresh(false); setPrice(""); setComment(""); setError(null); setBusy(false);
+      setWheelchairRejected(false);
     }
     return () => { mounted.current = false; requestAbort.current?.abort(); };
   }, [generation, item.id]);
 
   async function submit() {
-    if (offerPrice === null || exit.leaving || inFlight.current || !mounted.current || generation !== getSessionGeneration() ||
+    if (wheelchairBlocked || offerPrice === null || exit.leaving || inFlight.current || !mounted.current || generation !== getSessionGeneration() ||
         identity.current !== `${generation}:${item.id}` || !isRideCategoryOpen(item.category, getFeatures())) return;
     if (matched && tripChoice === null) {
       setError(appText("Выбери свой рейс или отдельную поездку.", "Үҙ сәфәреңде йәки айырым сәфәрҙе һайла.")); return;
@@ -523,6 +534,12 @@ export function RespondSheet({
       exit.close(); // кнопка остаётся «Отправляем…» (busy не сбрасываем), пока шторка уходит
     } catch (e) {
       if (!mounted.current || ac.signal.aborted || generation !== getSessionGeneration()) return;
+      if (e instanceof ApiError && e.code === "request_wheelchair_vehicle_unconfirmed") {
+        setWheelchairRejected(true);
+        setNeedsRefresh(true);
+        setBusy(false);
+        return;
+      }
       // 409 бывает по разным причинам (рейс не подходит, заявка закрыта, пассажир на паузе, отклик уже
       // отправлен с другим рейсом) — показываем слово сервера. Выбор рейса не запираем: сервер каждый
       // раз проверяет заново, а «Обновить заявки» даёт свежие данные. Выбор снимаем — выбрать надо осознанно.
@@ -624,10 +641,11 @@ export function RespondSheet({
           />
         </label>
         {error && <div className="auth__error">{error}</div>}
+        {wheelchairBlocked && <RequestWheelchairNotice />}
         {needsRefresh && <button type="button" className="btn-soft" onClick={() => { if (!inFlight.current) { if (onRefresh) onRefresh(); else onClose(); } }}>{appText("Обновить заявки", "Заявкаларҙы яңыртыу")}</button>}
-        <button type="button" className="btn-primary sheet__cta" onClick={submit} disabled={busy || offerPrice === null || exit.leaving || (matched && tripChoice === null) || (restraintRequired && !restraintAccepted)}>
+        {!wheelchairBlocked && <button type="button" className="btn-primary sheet__cta" onClick={submit} disabled={busy || offerPrice === null || exit.leaving || (matched && tripChoice === null) || (restraintRequired && !restraintAccepted)}>
           {busy ? appText("Отправляем…", "Ебәрәбеҙ…") : appText("Отправить отклик", "Яуап ебәрергә")}
-        </button>
+        </button>}
       </div>
     </div>
   );

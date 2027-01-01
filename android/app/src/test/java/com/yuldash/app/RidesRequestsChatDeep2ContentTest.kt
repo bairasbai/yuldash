@@ -5,6 +5,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Woman
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -190,6 +191,42 @@ class RidesRequestsChatDeep2ContentTest {
             }
         }
         composeRule.onNodeWithText("иң яҡыны").assertIsDisplayed()
+    }
+
+    @Test
+    fun nearbyRideCard_appliesWomenOnlyCondition_ru() {
+        assertNearbyWomenOnlyCondition(AppLanguage.Ru, "Только женщины", "За рулём женщина", "Поехать")
+    }
+
+    @Test
+    fun nearbyRideCard_appliesWomenOnlyCondition_ba() {
+        assertNearbyWomenOnlyCondition(AppLanguage.Ba, "Тик ҡатын-ҡыҙ", "Рулдә ҡатын-ҡыҙ", "Барырға")
+    }
+
+    private fun assertNearbyWomenOnlyCondition(
+        language: AppLanguage,
+        condition: String,
+        driverBadge: String,
+        action: String,
+    ) {
+        val dto = mutableStateOf(rideDto(online = true).copy(womenOnly = true, driverIsWoman = true))
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides language) {
+                NearbyRideCard(dto = dto.value, soonest = true, onOpen = {})
+            }
+        }
+        composeRule.onNodeWithText(condition).assertIsDisplayed()
+        composeRule.onNodeWithText(driverBadge).assertDoesNotExist()
+        composeRule.onNodeWithText("4.9").assertIsDisplayed()
+        composeRule.onNodeWithText(action).assertIsDisplayed()
+
+        composeRule.runOnIdle { dto.value = dto.value.copy(womenOnly = false) }
+        composeRule.onNodeWithText(condition).assertDoesNotExist()
+        composeRule.onNodeWithText(driverBadge).assertIsDisplayed()
+
+        composeRule.runOnIdle { dto.value = dto.value.copy(driverIsWoman = false) }
+        composeRule.onNodeWithText(condition).assertDoesNotExist()
+        composeRule.onNodeWithText(driverBadge).assertDoesNotExist()
     }
 
     @Test

@@ -5,9 +5,9 @@ internal interface SnapshotTransportAuthority {
     val gate: SnapshotAuthorityGate
     fun currentOwner(): SnapshotOwner?
     fun cacheEnabled(owner: SnapshotOwner): Boolean
-    fun revoked(owner: SnapshotOwner, bookingId: Int)
+    fun denied(request: SnapshotReadTicket, status: Int)
     suspend fun coldDenied(ticket: SnapshotTicket, bookingId: Int): SnapshotPersistence
-    suspend fun close(ticket: SnapshotTicket?, bookingId: Int)
+    suspend fun persistDenial(ticket: SnapshotTicket?, bookingId: Int)
 }
 
 /** Per logical GET. Only ApiClient's actual wire path calls these methods. */
@@ -19,7 +19,9 @@ internal class SnapshotTransportRead(
     private val owner = authority.currentOwner()?.takeIf { it.generation == generation }
     private var request = owner?.let { authority.gate.beginRead(bookingId, kind) }
     private var renew = false
-    val trace = SnapshotReadTrace { authority.close(request?.ticket, bookingId) }
+    var terminalDenial = false
+        private set
+    val trace = SnapshotReadTrace { authority.persistDenial(request?.ticket, bookingId) }
     val ticket: SnapshotTicket? get() = request?.ticket
     fun attempt() {
         trace.attempt()
@@ -32,10 +34,11 @@ internal class SnapshotTransportRead(
     fun startWire(authorized: Boolean) { trace.startWire(authorized && owner != null && authority.currentOwner() == owner) }
     suspend fun status(status: Int) {
         trace.status(status)
+        val deniesAccess = status in setOf(403, 404, 410)
+        if (deniesAccess) terminalDenial = true
         request?.let {
             // In particular 401 MUST run before body IO and before token refresh.
-            authority.gate.denied(it, status)
-            if (status in setOf(401, 403, 404, 410)) authority.revoked(it.ticket.owner, bookingId)
+            if (deniesAccess || status == 401) authority.denied(it, status)
             if (status == 401) authority.coldDenied(it.ticket, bookingId)
         }
         if (status == 401) renew = true

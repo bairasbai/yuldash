@@ -12,6 +12,7 @@ import { useLang } from "../i18n/lang";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   fetchRequestResponses,
+  fetchMyRequests,
   isResponseBookingId,
   fetchMatchRides,
   acceptResponse,
@@ -33,6 +34,8 @@ import { priceLabel } from "../utils/format";
 import { track } from "../analytics";
 import PartialFeedNotice from "../components/PartialFeedNotice";
 import RequestTravelerForm from "../components/RequestTravelerForm";
+import RequestWheelchairNotice from "../components/RequestWheelchairNotice";
+import { requestNeedsWheelchairVehicle, wheelchairUnavailableText } from "../utils/requestWheelchair";
 
 export default function RequestResponsesScreen() {
   const { appText, lang } = useLang();
@@ -53,6 +56,7 @@ export default function RequestResponsesScreen() {
 
   const [status, setStatus] = useState<"loading" | "error" | "ready">("loading");
   const [items, setItems] = useState<ResponseItem[]>([]);
+  const [requestDetail, setRequestDetail] = useState<"loading" | "error" | "ordinary" | "wheelchair">("loading");
   const [accepting, setAccepting] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [travelerFor, setTravelerFor] = useState<number | null>(null);
@@ -66,6 +70,7 @@ export default function RequestResponsesScreen() {
   const [bargaining, setBargaining] = useState(false);
   const [declining, setDeclining] = useState(false);
   const busy = accepting !== null || bargaining || declining;
+  const wheelchairBlocked = requestDetail === "wheelchair" || items.some(item => item.wheelchair_vehicle_unconfirmed);
 
   useEffect(() => {
     mounted.current = true;
@@ -85,8 +90,9 @@ export default function RequestResponsesScreen() {
         return;
       }
       setStatus("loading");
+      setRequestDetail("loading");
       fetchRequestResponses(requestId, signal)
-        .then((list) => {
+        .then(async (list) => {
           if (!current() || signal.aborted) return;
           setItems(list);
           setStatus("ready");
@@ -95,6 +101,17 @@ export default function RequestResponsesScreen() {
             && (pending.status === "declined" || isResponseBookingId(r.accepted_booking_id)))) {
             unconfirmedAction.current = null;
             setError(null);
+          }
+          if (list.some(row => row.status === "offered" || row.status === "countered" || row.status === "accepted")) {
+            setRequestDetail("ordinary");
+            return;
+          }
+          try {
+            const request = (await fetchMyRequests(signal)).find(row => row.id === requestId);
+            if (!current() || signal.aborted) return;
+            setRequestDetail(!request ? "error" : requestNeedsWheelchairVehicle(request) ? "wheelchair" : "ordinary");
+          } catch {
+            if (current() && !signal.aborted) setRequestDetail("error");
           }
         })
         .catch((e) => {
@@ -126,6 +143,7 @@ export default function RequestResponsesScreen() {
   }, [requestId, generation]);
 
   async function accept(response: ResponseItem) {
+    if (response.wheelchair_vehicle_unconfirmed) return;
     if ((response.child_seat || response.child_restraint_request != null) &&
         (restraintCapability.state !== "on" || !canAcceptRestraintOffer(response))) return;
     const responseId = response.id;
@@ -141,6 +159,11 @@ export default function RequestResponsesScreen() {
       navigate(`/trip/${res.booking_id}`);
     } catch (e) {
       if (!current()) return;
+      if (e instanceof ApiError && e.code === "request_wheelchair_vehicle_unconfirmed") {
+        setError(appText(...wheelchairUnavailableText));
+        load();
+        return;
+      }
       if (e instanceof ApiError && e.code === "request_traveler_confirmation_required") {
         setTravelerFor(responseId);
         setAccepting(null);
@@ -166,7 +189,7 @@ export default function RequestResponsesScreen() {
   /** Встречная цена пассажира: «а за 400 поедешь?». Ходят по очереди — сервер решает, чей ход. */
   async function sendCounter(r: ResponseItem) {
     const value = Number(counterPrice);
-    if (!Number.isFinite(value) || value <= 0 || !current() || actionBusy.current) return;
+    if (r.wheelchair_vehicle_unconfirmed || !Number.isFinite(value) || value <= 0 || !current() || actionBusy.current) return;
     actionBusy.current = true;
     unconfirmedAction.current = null;
     const ac = new AbortController(); acting.current = ac;
@@ -218,7 +241,8 @@ export default function RequestResponsesScreen() {
     <>
       <SubHeader
         title={appText("Отклики водителей", "Йөрөтөүселәр яуабы")}
-        subtitle={appText("Выбери, с кем поедешь", "Кем менән барырыңды һайла")}
+        subtitle={status === "ready" && !wheelchairBlocked && items.some(item => item.status === "offered")
+          ? appText("Выбери, с кем поедешь", "Кем менән барырыңды һайла") : undefined}
         onBack={() => navigate(-1)}
       />
 
@@ -231,14 +255,17 @@ export default function RequestResponsesScreen() {
         <IconPencil size={17} /> {appText("Редактировать заявку", "Заявканы үҙгәртеү")}
       </button>
 
-      {status === "loading" && <LoadingList count={3} />}
-      {status === "error" && <ErrorState onRetry={() => load()} />}
+      {(status === "loading" || (status === "ready" && items.length === 0 && requestDetail === "loading")) && <LoadingList count={3} />}
+      {(status === "error" || (status === "ready" && requestDetail === "error")) && <ErrorState onRetry={load} />}
+      {status === "ready" && items.length > 0 && requestDetail === "wheelchair" && <RequestWheelchairNotice />}
       {status === "ready" &&
-        (items.length === 0 ? (
+        (items.length === 0 ? (requestDetail === "wheelchair" || requestDetail === "ordinary") && (
           <div className="state">
             <div className="state__icon"><IconClock size={34} /></div>
             <h2>{appText("Пока нет откликов", "Әле яуап юҡ")}</h2>
-            <p>{appText("Водители ещё думают. Мы сообщим, как только кто-то предложит поездку.", "Йөрөтөүселәр уйлай әле. Кемдер тәҡдим итһә, хәбәр итәбеҙ.")}</p>
+            {wheelchairBlocked ? <RequestWheelchairNotice /> : (
+              <p>{appText("Водители ещё думают. Мы сообщим, как только кто-то предложит поездку.", "Йөрөтөүселәр уйлай әле. Кемдер тәҡдим итһә, хәбәр итәбеҙ.")}</p>
+            )}
           </div>
         ) : (
           <div className="list">
@@ -246,7 +273,8 @@ export default function RequestResponsesScreen() {
               const isAccepted = r.status === "accepted";
               const bookingId = r.accepted_booking_id;
               const canOpenBooking = isResponseBookingId(bookingId);
-              const isOffered = r.status === "offered";
+              const wheelchairBlocked = r.wheelchair_vehicle_unconfirmed === true;
+              const isOffered = r.status === "offered" || (wheelchairBlocked && r.status === "countered");
               return (
                 <div key={r.id} className="offer-card">
                   <div className="offer-card__top">
@@ -275,9 +303,9 @@ export default function RequestResponsesScreen() {
                   <BargainTrail
                     history={parseBargainHistory(r.bargain_history)}
                     mine="passenger"
-                    rounds={isOffered ? r.bargain_rounds : undefined}
+                    rounds={isOffered && !wheelchairBlocked ? r.bargain_rounds : undefined}
                   />
-                  {isOffered && (
+                  {isOffered && (wheelchairBlocked ? <RequestWheelchairNotice /> : (
                     <span
                       className={"bargain-turn" + (r.can_accept || r.can_counter ? " bargain-turn--mine" : "")}
                     >
@@ -291,12 +319,12 @@ export default function RequestResponsesScreen() {
                         appText("Ход водителя — ждём ответа", "Йөрөтөүсе сираты — яуап көтәбеҙ")
                       )}
                     </span>
-                  )}
+                  ))}
 
                   {isAccepted ? (
                     <div className="offer-card__accepted">
                       <IconCheck size={18} /> {appText("Принят", "Ҡабул ителгән")}
-                      {(canOpenBooking || r.can_confirm_traveler) && <button type="button" className="btn-soft" disabled={busy} onClick={() => {
+                      {(canOpenBooking || (!wheelchairBlocked && r.can_confirm_traveler)) && <button type="button" className="btn-soft" disabled={busy} onClick={() => {
                         if (!current() || actionBusy.current) return;
                         if (canOpenBooking) navigate(`/trip/${bookingId}`);
                         else setTravelerFor(r.id);
@@ -314,7 +342,7 @@ export default function RequestResponsesScreen() {
                         ? appText("Заявка закрылась — человек уже уехал", "Заявка ябылған — кеше киткән инде")
                         : appText("Отклик закрыт", "Яуап ябылған")}
                     </p>
-                  ) : counterFor === r.id ? (
+                  ) : wheelchairBlocked ? null : counterFor === r.id ? (
                     <div style={{ marginTop: 12 }}>
                       <label className="field">
                         <span className="field__label">{appText("Твоя цена, ₽", "Һинең хаҡ, һ")}</span>
@@ -384,11 +412,11 @@ export default function RequestResponsesScreen() {
                     </div>
                   )}
 
-                  {travelerFor === r.id && <RequestTravelerForm key={`${ownerKey}:${r.id}`}
+                  {!wheelchairBlocked && travelerFor === r.id && <RequestTravelerForm key={`${ownerKey}:${r.id}`}
                     responseId={r.id} generation={generation} onClose={() => setTravelerFor(null)}
                     onAccepted={(bookingId) => { if (current()) navigate(`/trip/${bookingId}`); }} />}
 
-                  {isOffered && counterFor !== r.id && (
+                  {isOffered && (wheelchairBlocked || counterFor !== r.id) && (
                     <button
                       type="button"
                       className="link-btn"
@@ -408,7 +436,7 @@ export default function RequestResponsesScreen() {
       {error && <div className="auth__error" role="alert">{error}</div>}
 
       {/* Мэтчинг: готовые поездки по маршруту заявки. Эндпоинта нет/ошибка → блок скрыт. */}
-      {status === "ready" && matches !== null && (
+      {status === "ready" && requestDetail === "ordinary" && !wheelchairBlocked && matches !== null && (
         <>
           <h2 className="section-title">
             {appText("Подходящие поездки", "Тап килгән сәфәрҙәр")}

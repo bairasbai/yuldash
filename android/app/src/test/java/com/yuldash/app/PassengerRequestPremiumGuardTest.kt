@@ -8,12 +8,12 @@ import java.io.File
 /** Сторож утверждённого варианта B «быстро и симметрично». */
 class PassengerRequestPremiumGuardTest {
 
-    private fun source(): String {
+    private fun source(fileName: String = "AccessibilityScreens.kt"): String {
         var dir = File("").absoluteFile
         repeat(6) {
-            val direct = File(dir, "app/src/main/java/com/yuldash/app/AccessibilityScreens.kt")
+            val direct = File(dir, "app/src/main/java/com/yuldash/app/$fileName")
             if (direct.isFile) return direct.readText()
-            val nested = File(dir, "android/app/src/main/java/com/yuldash/app/AccessibilityScreens.kt")
+            val nested = File(dir, "android/app/src/main/java/com/yuldash/app/$fileName")
             if (nested.isFile) return nested.readText()
             dir = dir.parentFile ?: return ""
         }
@@ -45,7 +45,10 @@ class PassengerRequestPremiumGuardTest {
         assertTrue(screen.contains("PrefToggleRow(R.drawable.yu_women_only"))
         assertTrue(screen.contains("PrefToggleRow(R.drawable.yu_child_seat"))
         assertTrue(screen.contains("PrefToggleRow(R.drawable.yu_pet"))
-        assertTrue(screen.contains("PrefToggleRow(R.drawable.yu_accessible"))
+        val requestScreen = source("CreatePassengerRequestScreen.kt")
+        assertTrue(screen.contains("wheelchairFields?.invoke()"))
+        assertTrue(requestScreen.contains("wheelchairFields = if (isPassengerRequestCategory(category))"))
+        assertTrue(requestScreen.contains("RequestWheelchairFields(wheelchairType, !submitting, { wheelchairType = it })"))
         assertTrue(screen.contains("PrefToggleRow(R.drawable.yu_ac"))
         assertTrue(screen.contains("appText(\"Опубликовать заявку\", \"Заявканы баҫтырыу\")"))
     }

@@ -20,7 +20,8 @@ globalThis.window = {
 };
 function reset() {
   Object.assign(h, {
-    generation: "synthetic-owner-A", server: [{ ...original }], gets: 0, inFlight: 0, maxConcurrent: 0,
+    generation: "synthetic-owner-A", bookingDetails: undefined, accessRefusal: undefined,
+    server: [{ ...original }], gets: 0, inFlight: 0, maxConcurrent: 0,
     posts: [], deletes: [], edits: [], acknowledgements: [], enqueues: [], intervals: new Map(), timerSerial: 0, events: new Map(),
     fetch: () => clone(h.server), post: async () => { throw Error("Unexpected send"); },
     edit: async () => { throw Error("Unexpected edit"); },
@@ -31,8 +32,12 @@ const mocks = lang => ({
   "/i18n/lang": langMock(lang),
   "react-router-dom": `export const useNavigate=()=>()=>{},useParams=()=>({id:'42'}),useLocation=()=>({key:'default',state:null});`,
   "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
-  "/api/client": `export class ApiError extends Error {}; export const getSessionGeneration=()=>globalThis.__chatHistoryLive.generation;`,
-  "/api/bookings": `export const fetchBookingDetails=async()=>({role:'passenger',driver_name:'Synthetic driver',from_city:'Сибай',to_city:'Акъяр'});`,
+  "/api/client": `export class ApiError extends Error {}; globalThis.__chatHistoryLive.ApiError=ApiError;
+    export const getSessionGeneration=()=>globalThis.__chatHistoryLive.generation;`,
+  "/utils/tripPassStore": `export const subscribeTripPassChanges=fn=>{
+    const h=globalThis.__chatHistoryLive;h.accessRefusal=fn;return()=>{delete h.accessRefusal;};
+  };`,
+  "/api/bookings": `export const fetchBookingDetails=async()=>globalThis.__chatHistoryLive.bookingDetails ?? ({booking_id:42,status:'confirmed',role:'passenger',driver_name:'Synthetic driver',from_city:'Сибай',to_city:'Акъяр'});`,
   "/api/chatMedia": `export const newChatMediaKey=()=> 'history-media-fixture';
     export const chatMediaRetrySupported=async()=>false, uploadBookingChatMedia=async blob=>blob.text();`,
   "/api/chat": `export const IMG_PREFIX='[img]'; export const fetchChatMessagePage=(booking)=>{const h=globalThis.__chatHistoryLive;h.gets++;h.inFlight++;h.maxConcurrent=Math.max(h.maxConcurrent,h.inFlight);let result;
@@ -62,13 +67,133 @@ async function hide(s, lang) {
 }
 
 for (const lang of ["ru", "ba"]) {
-  const Screen = await bundleComponent("src/screens/TripChatScreen.tsx", { mocks: mocks(lang), real: ["/utils/tripChat.js"] });
+  const Screen = await bundleComponent("src/screens/TripChatScreen.tsx", { mocks: mocks(lang), real: ["/utils/tripChat.js", "/utils/completedBookingPrivacy"] });
   async function open() {
     const outer = mount(Screen); await outer.settle(); const child = outer.tree; outer.unmount();
     assert.equal(typeof child.type, "function");
     const s = mount(child.type, child.props); await s.settle();
     assert.deepEqual(bodies(s), [original.text]); assert.equal(h.gets, 1); return s;
   }
+  await tests.test(`${lang}: cold chat waits for trip status and refreshes active status into expired history`, async () => {
+    reset();
+    const held = deferred();
+    h.bookingDetails = held.promise;
+    const s = mount(Screen);
+    try {
+      await s.settle();
+      assert.equal(s.tree.props.allowWrite(), false, "a cold route is not writable before the booking status");
+      held.resolve({ booking_id: 42, status: "confirmed", role: "passenger" });
+      await s.settle();
+      assert.equal(s.tree.props.allowWrite(), true);
+      const refresh = [...h.intervals.values()].find(timer => timer.ms === 12_000);
+      assert.ok(refresh);
+      const retained = s.tree.props.allowWrite;
+      const denial = deferred();
+      h.bookingDetails = denial.promise;
+      refresh.fn();
+      denial.reject(Object.assign(new h.ApiError("synthetic refusal"), { status: 403 }));
+      await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+      assert.equal(retained(), false, "the retained permission is revoked before the next render");
+      await s.settle();
+      h.bookingDetails = { booking_id: 42, status: "confirmed", role: "passenger" };
+      refresh.fn();
+      await s.settle();
+      assert.equal(s.tree.props.allowWrite(), true);
+      h.bookingDetails = { booking_id: 42, status: "done", role: "passenger", completed_contact_remaining_ms: 0 };
+      refresh.fn();
+      await s.settle();
+      assert.equal(s.tree.props.allowWrite(), false);
+    } finally { s.unmount(); }
+  });
+  await tests.test(`${lang}: cancellation closes the editor and preserves history on reopening`, async () => {
+    for (const role of ["passenger", "driver"]) {
+      reset();
+      h.bookingDetails = { booking_id: 42, status: "confirmed", role };
+      const guard = mount(Screen);
+      await guard.settle();
+      const originalProps = guard.tree.props;
+      assert.equal(originalProps.allowWrite(), true);
+      const refresh = [...h.intervals.values()].find(timer => timer.ms === 12_000);
+      try {
+        h.bookingDetails = { booking_id: 42, status: "cancelled", role };
+        refresh.fn();
+        await guard.settle();
+        assert.equal(originalProps.allowWrite(), false);
+      } finally { guard.unmount(); }
+
+      const reopened = await open();
+      try {
+        assert.deepEqual(bodies(reopened), [original.text]);
+        assert.equal(all(reopened.tree).some(node => node.type === "input" && node.props.enterKeyHint === "send"), false);
+        assert.match(text(reopened.tree), lang === "ru" ? /Переписка доступна для чтения/ : /Яҙышыуҙы уҡырға мөмкин/);
+        assert.equal(h.enqueues.length + h.posts.length, 0);
+      } finally { reopened.unmount(); }
+    }
+  });
+  await tests.test(`${lang}: same-owner 403 from another tab defeats an earlier trip response and retained send`, async () => {
+    reset();
+    const guard = mount(Screen);
+    await guard.settle();
+    const props = guard.tree.props;
+    assert.equal(props.allowWrite(), true);
+    const chat = mount(guard.tree.type, props);
+    const held = deferred();
+    try {
+      await chat.settle();
+      all(chat.tree).find(n => n.type === "input" && n.props.enterKeyHint === "send")
+        .props.onChange({ target: { value: "case for the revoked booking" } });
+      await chat.settle();
+      const sendLabel = lang === "ru" ? "Отправить" : "Ебәреү";
+      const retained = all(chat.tree).find(n => n.type === "button" && n.props["aria-label"] === sendLabel).props.onClick;
+      h.bookingDetails = held.promise;
+      const refresh = [...h.intervals.values()].find(timer => timer.ms === 12_000);
+      refresh.fn();
+      h.accessRefusal({kind: "access-refused", bookingId: 42, generation: h.generation, userId: 8, accessRevision: "denied"});
+      assert.equal(props.allowWrite(), true, "another account cannot revoke this screen");
+      h.accessRefusal({kind: "access-refused", bookingId: 42, generation: h.generation, userId: 7, accessRevision: "denied"});
+      assert.equal(props.allowWrite(), false, "cross-tab refusal is synchronous");
+      retained();
+      held.resolve({ booking_id: 42, status: "confirmed", role: "passenger", accessRevision: "previous" });
+      await chat.settle();
+      globalThis.__sh = guard.state;
+      await guard.settle();
+      assert.equal(props.allowWrite(), false);
+      assert.equal(h.enqueues.length + h.posts.length, 0);
+      assert.ok(all(guard.tree).some(node => node.props.role === "alert"));
+      assert.ok(!text(guard.tree).includes(original.text));
+    } finally { held.resolve(null); chat.unmount(); guard.unmount(); }
+  });
+  await tests.test(`${lang}: expired completed chat keeps history and does not start a send from a retained callback`, async () => {
+    for (const role of ["passenger", "driver"]) {
+      reset();
+      const now = Date.now();
+      h.bookingDetails = { booking_id: 42, role, status: "done", driver_name: "Synthetic driver", passenger_name: "Synthetic passenger",
+        from_city: "Сибай", to_city: "Акъяр", completedContactDeadline: { monotonic: performance.now() + 60_000, wall: now + 60_000 } };
+      const s = await open();
+      const realNow = Date.now;
+      const sendLabel = lang === "ru" ? "Отправить" : "Ебәреү";
+      const sender = () => all(s.tree).find(n => n.type === "button" && n.props["aria-label"] === sendLabel);
+      try {
+        assert.ok(sender());
+        const input = all(s.tree).find(n => n.type === "input" && n.props.enterKeyHint === "send");
+        input.props.onChange({ target: { value: "synthetic late draft" } });
+        await s.settle();
+        const retained = sender().props.onClick;
+        Date.now = () => now + 120_000;
+        retained();
+        await s.settle();
+        assert.equal(h.enqueues.length + h.posts.length, 0);
+        s.render();
+        assert.equal(sender(), undefined);
+        assert.deepEqual(bodies(s), [original.text]);
+        assert.equal(h.enqueues.length + h.posts.length, 0);
+        h.remove = async () => { throw Error("synthetic hide connection loss"); };
+        await hide(s, lang);
+        assert.deepEqual(bodies(s), [original.text]);
+        assert.match(text(s.tree), lang === "ru" ? /Не удалось подтвердить удаление/ : /Юйыуҙы раҫлап булманы/);
+      } finally { Date.now = realNow; s.unmount(); }
+    }
+  });
   await tests.test(`${lang}: live edit and delete-all reload the authorized history instead of replacing a duplicate frame`, async () => {
     reset(); const s = await open();
     try {

@@ -24,6 +24,7 @@ from . import rideshare_disruption
 from .config import settings
 from .db import engine
 from .models import DeviceToken, RequestResponse, RideRequest
+from .request_segments import wheelchair_vehicle_unconfirmed
 from .request_traveler import request_traveler_mode
 from .rideshare_codriver_models import RideCodriverInvitation
 from .rideshare_participation import active_codriver_commitments
@@ -125,7 +126,7 @@ def automatch_once(session: Session, dry_run: bool = False) -> list[tuple[int, i
     rides_requiring_consent = {commitment.ride_id for commitment in commitments}
     for req in active:
         # Только пассажир БЕЗ приложения: сам принять не может → это «помощь». Есть приложение → выбирает сам.
-        if req.passenger_id in with_device:
+        if req.passenger_id in with_device or wheelchair_vehicle_unconfirmed(req):
             continue
         offers = offers_by_request.get(req.id) or []
         # Отстранённого и заблокированного отсеиваем ЗДЕСЬ, а не полагаемся на отказ при приёме:

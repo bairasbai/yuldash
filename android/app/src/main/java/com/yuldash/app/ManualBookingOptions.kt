@@ -64,7 +64,7 @@ internal fun BoardingAssistanceOption(selected: Boolean, available: Boolean, ena
 }
 
 @Composable
-private fun ManualBookingToggle(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+internal fun ManualBookingToggle(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = CanonSpace.huge)
             .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),

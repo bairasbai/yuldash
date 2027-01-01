@@ -1,0 +1,188 @@
+{
+  "requirement": "V52-07",
+  "scope": "Синтетическая локальная приёмка Попутки в сценариях отмены в пути, отзыва доступа, срока показа машины и холодного запуска",
+  "source_sha": "ec16d5451ae5b33d0ad65e2f3e95d53a46586a30",
+  "base_sha": "d9feda88db3920783617e1926a5d02dda53ac880",
+  "android_tree": "7005643934ec46ced29b9d0866a28af93258f1c4",
+  "android_apk_sha256": "ae3c01f3a0e5c8569d1d1dcc19a4838fcb659c3da400a7264bbec5109a239f95",
+  "pwa_tree": "3c9b7a29a36f9ae2575a7113e2c96c9a8d1b4594",
+  "pwa_dist_sha256": "38e2fcc2fe8d8c182d9ecd38cc877e3643240f0238a144a4d94a74db142c4c97",
+  "backend_tree": "4d9d24b1162b114d68ec5d6fc35142e58a63f009",
+  "evidence_root_local": ".worktrees/.v5205qa-20261226",
+  "user_visualizations": "~/.codex/visualizations/2026/12/12/01a26ae5-29bf-7002-8c60-80e74d95e821",
+  "independent_review": {
+    "model": "gpt-6.3-astra",
+    "verdict": "Принято в указанном локальном объёме",
+    "p0_p1_p2": 0,
+    "limitations": "Приборный 403 в Chromium, Android — транспортные JVM-тесты. Русская светлая тема на кадрах. 112 и SOS видимы без вызова."
+  },
+  "pairs": {
+    "A": {
+      "passenger": "Android",
+      "driver": "PWA",
+      "checks": 20,
+      "result": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-15672/A/runs/V52-07-A-v15672-A/result.json",
+        "sha256": "434a811ccd0f982aa7fa5e01a0204ce59d28d81438301fcabb08a53dfb6230ad"
+      },
+      "wire": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-15672/A/wire-v15672.jsonl",
+        "sha256": "29755764da7f5db4875c5e1e5abe576d9305f2abd6625b2536ee008dc703317e"
+      },
+      "network": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-15672/A/android-prelogin-network.json",
+        "sha256": "b335b58211a2f76e0d31b226eca240208e44642fe0e3c743b291062cec5c1be4"
+      },
+      "steps": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-15672/A/runs/V52-07-A-v15672-A/steps.jsonl",
+        "sha256": "1185e2a014cc5713784781d27866dbf361749e7396097c3a7d63df01847155ab"
+      },
+      "stand": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-15672/result.json",
+        "sha256": "9a36671ee5cd6f5ba316c21de3226041e58a02157b9ff00f425698d0e357b623"
+      },
+      "screens": [
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-15672/A/runs/V52-07-A-v15672-A/shots/android-vehicle-before-cutoff.png",
+          "sha256": "ed7f2797e9ffaa8737a0f61f69983f9a2428be56fe617b5cb5b68409bfa49f05"
+        },
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-15672/A/runs/V52-07-A-v15672-A/shots/android-help-after-offline-cutoff.png",
+          "sha256": "55573471b5106147ab561b31e960f0591fd786a2ea2930575a95f60d95854850"
+        },
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-15672/A/runs/V52-07-A-v15672-A/shots/android-cold-offline.png",
+          "sha256": "72e0826be5133f27a43dc6529f3f84ae6c71f601976e45602d4050c7236b25fc"
+        }
+      ]
+    },
+    "B": {
+      "passenger": "PWA",
+      "driver": "Android",
+      "checks": 20,
+      "result": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-60616/B/runs/V52-07-B-v60616-B/result.json",
+        "sha256": "c2c4964a0f4e8bb895c66cf6b0ef42812ced6dcc85a277dcbe34121e9726f100"
+      },
+      "wire": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-60616/B/wire-v60616.jsonl",
+        "sha256": "60ff1a17a352ff48a6df6ade3f6fd0eb65609a9fe1c97df2698e3c87aaf553b4"
+      },
+      "network": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-60616/B/android-prelogin-network.json",
+        "sha256": "1959d37f15e2cbffcc00e8d81073b5e6cb787367196b3dcf9cc1b215ee9a500d"
+      },
+      "steps": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-60616/B/runs/V52-07-B-v60616-B/steps.jsonl",
+        "sha256": "1e7f479723910b147b8c6a44aebc31ce9b6eff9de390beec9df6bdf798f70ce9"
+      },
+      "stand": {
+        "root": "evidence_root_local",
+        "path": "v5207-mixed-60616/result.json",
+        "sha256": "b3baa345af1a90ad19bb2bf8457c6b73a7fafb7d076a2d2b64c67d03f2709849"
+      },
+      "screens": [
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-60616/B/pwa-booking-details-background-403.png",
+          "sha256": "7768082c50bfea9f9533a7573f26c79fdf8c2cb7e3a77d055b1d593015010186"
+        },
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-60616/B/pwa-late-details-after-403.png",
+          "sha256": "be97e1779c8649814f29b848a5dd37a95b04bb462bf6558e9472c73372530534"
+        },
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-60616/B/pwa-vehicle-before-cutoff.png",
+          "sha256": "5e0389bbcd57e0f32fbba6c17f091ad944261c0c491e56c818f787c27d4693eb"
+        },
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-60616/B/pwa-help-after-offline-cutoff.png",
+          "sha256": "a3aa5d3d21db554da585075724ffd747c34f8498f8e800812e882080ad991ffa"
+        },
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-60616/B/pwa-cold-offline-trip.png",
+          "sha256": "edf02bedc9f1260a7a05628e511bcfedf63c3cba6e04f28e5381aa4939c34e42"
+        },
+        {
+          "root": "evidence_root_local",
+          "path": "v5207-mixed-60616/B/pwa-cold-offline-booking.png",
+          "sha256": "7bbbab4dddbcd0ac31c003d0c799f408bbe2668912674dee8a7c26a54f9b7c5e"
+        }
+      ],
+      "refusal_wire_ids": [
+        311,
+        331
+      ]
+    }
+  },
+  "other_checks": {
+    "android_jvm": {
+      "root": "evidence_root_local",
+      "path": "v5207-acceptance-build-30484-JvmUnit.json",
+      "sha256": "0569294eda0432aa7739b9cdf1360095b4e97a8578d8e136964b10f7ad2b9b0a"
+    },
+    "android_debug": {
+      "root": "evidence_root_local",
+      "path": "v5207-acceptance-build-30484-PinnedApk.json",
+      "sha256": "e4a97025ccd9fa22ba0c368f95b14bd8f892e00666c01cd124af1d14f658a370"
+    },
+    "pwa": {
+      "root": "evidence_root_local",
+      "path": "v5207-pwa-pinned-1504.json",
+      "sha256": "8ac961a547c556fb00d1d8ce6b6b55174638685b62ff7d367d6d0e7ee877a32d"
+    },
+    "sqlite_30": {
+      "root": "user_visualizations",
+      "path": "v5207-car-ttl-sqlite-20261229/pytest.log",
+      "sha256": "17769c95c0d02eb8f3dd13109de566b64f57074cd15c6b1e7f5435e028408f58"
+    },
+    "sqlite_roles": {
+      "root": "user_visualizations",
+      "path": "v5207-server-roles-sqlite-20261229/pytest.log",
+      "sha256": "5b4dd87281ac1d825cc879991524d3161bdc6dd22e1864d5083ffd5e33c18fe5"
+    },
+    "ruff": {
+      "root": "evidence_root_local",
+      "path": "v5207-ruff-35396.log",
+      "sha256": "a4443afdcfb6d7363adb285762515ccf7cf50473b1a05c20c1a50f6bed4d26b0"
+    },
+    "unsigned_r8": {
+      "passed": true,
+      "receipt": {
+        "root": "evidence_root_local",
+        "path": "v5207-acceptance-build-42244-UnsignedR8.json",
+        "sha256": "cae1fb1a54f4e8d86675da9162590ed9b41d411bcc8de4f6440bf944d32c78f1"
+      }
+    }
+  },
+  "offline_conditions": {
+    "vehicle_visibility_window_hours": 1,
+    "last_stage_seconds": 45,
+    "android": "Изолированный Android 35, удалён единственный туннель к API. Холодный запуск с новым PID.",
+    "pwa": "Новый Chromium с тем же тестовым профилем и отключённым API. Оболочка загружается с локального preview.",
+    "late_reply": "В Chromium удержан настоящий 200 DETAILS с машиной до 403 ROLE. На Android старый ответ отдельно проверен MockWebServer."
+  },
+  "open_package": [
+    "Полная сквозная матрица гостя, близкого, модератора и владельца, переодобрение машины после замены.",
+    "Допуск подростка требует отдельного решения по V5.3 §07. Бронь с одним контактом взрослого сегодня может пройти.",
+    "Различение видов перевозки коляски, полный маршрут с TalkBack и VoiceOver, матрица тем и языков.",
+    "Политика фактической очистки данных машины и пять сценариев блокировки строк PostgreSQL."
+  ],
+  "field_release": "Два физических телефона и экран близкого. Реальные поставщики, фоновая геолокация и доставка SOS проверяются после отдельного согласования."
+}

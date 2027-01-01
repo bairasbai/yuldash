@@ -7,6 +7,11 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
+/** Inspect the current snapshot disk in tests without opening or replacing it. */
+internal fun offlineSnapshotDiskForTest(): OfflineTripSnapshotDisk =
+    OfflineTripSnapshots::class.java.getDeclaredField("disk")
+        .apply { isAccessible = true }.get(OfflineTripSnapshots) as OfflineTripSnapshotDisk
+
 /** Test-only helpers for the four offline-write fixtures; no process-global safety claim. */
 internal fun awaitOfflineWriteSnapshotReset02() = runBlocking {
     withTimeout(5_000) {
@@ -83,10 +88,9 @@ internal class OfflinePassportFixture03(private val context: android.content.Con
         org.junit.Assert.assertSame(context.applicationContext, apiField("appCtx"))
         org.junit.Assert.assertNull(OfflineTripSnapshots::class.java.getDeclaredField("suppliedClock")
             .apply { isAccessible = true }.get(OfflineTripSnapshots))
-        org.junit.Assert.assertSame(context.applicationContext, OfflineTripSnapshots::class.java.getDeclaredField("app")
-            .apply { isAccessible = true }.get(OfflineTripSnapshots))
-        val repository = OfflineTripSnapshots::class.java.getDeclaredField("repository")
-            .apply { isAccessible = true }.get(OfflineTripSnapshots)
+        val snapshotDisk = offlineSnapshotDiskForTest()
+        org.junit.Assert.assertSame(context.applicationContext, snapshotDisk.context)
+        val repository = snapshotDisk.opened
         if (repository != null) {
             val disk = repository.javaClass.getDeclaredField("disk").apply { isAccessible = true }.get(repository)
             org.junit.Assert.assertTrue("Only the default production disk may be selected", disk is SnapshotPreferencesDisk)

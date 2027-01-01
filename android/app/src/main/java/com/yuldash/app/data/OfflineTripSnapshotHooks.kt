@@ -69,7 +69,8 @@ internal object OfflineTripSnapshotHooks {
         }
         if (result.isFailure && result.exceptionOrNull() !is java.io.IOException && result.exceptionOrNull() !is ApiException) read.invalid()
         navigation?.checkOpen()
-        if (result.isFailure) OfflineTripSnapshots.failedDetails(read.ticket, bookingId, read.fallbackAllowed)
+        // An explicit access closure has already revoked this booking and handled its disk barrier.
+        if (result.isFailure && !read.terminalDenial) OfflineTripSnapshots.failedDetails(read.ticket, bookingId, read.fallbackAllowed)
         result.getOrNull()?.takeIf(shouldObserve)?.let { value -> read.proof()?.let {
             if (!OfflineTripSnapshots.acceptDetails(it, value)) {
                 OfflineTripSnapshots.failedDetails(it)
@@ -85,7 +86,7 @@ internal object OfflineTripSnapshotHooks {
         val result = ApiClient.readTripSnapshotJson("/bookings/$bookingId/role", read).mapCatching { parseState(it) }
         if (result.isFailure && result.exceptionOrNull() !is java.io.IOException && result.exceptionOrNull() !is ApiException) read.invalid()
         navigation?.checkOpen()
-        if (result.isFailure) OfflineTripSnapshots.failedRead(read.ticket, bookingId, read.fallbackAllowed)
+        if (result.isFailure && !read.terminalDenial) OfflineTripSnapshots.failedRead(read.ticket, bookingId, read.fallbackAllowed)
         val value = result.getOrNull()
         val proof = value?.let { read.proof() }
         val accepted = if (proof != null && value != null) AcceptedRoleRead.accept(proof, value) else null
@@ -137,7 +138,7 @@ internal object OfflineTripSnapshotHooks {
             }
             if (code != null && proof != null && OfflineTripSnapshots.attachCode(projection, code, proof)) return result
             if (result.isFailure) {
-                OfflineTripSnapshots.failedRead(read.ticket, bookingId, read.fallbackAllowed)
+                if (!read.terminalDenial) OfflineTripSnapshots.failedRead(read.ticket, bookingId, read.fallbackAllowed)
                 return result
             }
             // Refresh/revision change needs another actual DETAILS+code GET, never an old blob.

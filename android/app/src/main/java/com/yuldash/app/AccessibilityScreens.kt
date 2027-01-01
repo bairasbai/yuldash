@@ -769,7 +769,6 @@ internal fun CreatePassengerRequestContent(
     womenOnly: Boolean,
     childSeat: Boolean,
     pets: Boolean,
-    wheelchair: Boolean,
     baggage: Boolean,
     nonSmoking: Boolean,
     airConditioner: Boolean,
@@ -784,7 +783,6 @@ internal fun CreatePassengerRequestContent(
     onWomenOnlyChange: (Boolean) -> Unit,
     onChildSeatChange: (Boolean) -> Unit,
     onPetsChange: (Boolean) -> Unit,
-    onWheelchairChange: (Boolean) -> Unit,
     onBaggageChange: (Boolean) -> Unit,
     onNonSmokingChange: (Boolean) -> Unit,
     onAirConditionerChange: (Boolean) -> Unit,
@@ -797,6 +795,7 @@ internal fun CreatePassengerRequestContent(
     childRestraintFields: (@Composable () -> Unit)? = null,
     showLegacyChildSeat: Boolean = true,
     childRestraintReady: Boolean = true,
+    wheelchairFields: (@Composable () -> Unit)? = null,
 ) {
     // Вариант B: маршрут — одна смысловая карточка, четыре главных параметра — строгая сетка 2×2,
     // итог и действие закреплены снизу. Остальные условия не потеряны, но не перегружают первый экран.
@@ -1117,7 +1116,7 @@ internal fun CreatePassengerRequestContent(
                                 }
                                 childRestraintFields?.invoke()
                                 PrefToggleRow(R.drawable.yu_pet, appText("Еду с животным", "Хайуан менән"), pets, onPetsChange)
-                                PrefToggleRow(R.drawable.yu_accessible, appText("Инвалидная коляска", "Инвалид коляскаһы"), wheelchair, onWheelchairChange)
+                                wheelchairFields?.invoke()
                                 PrefToggleRow(R.drawable.yu_ac, appText("Нужен кондиционер", "Кондиционер кәрәк"), airConditioner, onAirConditionerChange)
                                 OutlinedTextField(
                                     value = comment,

@@ -28,9 +28,11 @@ export async function openActiveTrip({ lang = "ru", role = "passenger", status =
   intercept, userId = 1, tripStorage = new IDBFactory() } = {}) {
   globalThis.indexedDB = tripStorage;
   globalThis.window ??= new EventTarget();
+  globalThis.window.setTimeout ??= (...args) => setTimeout(...args).unref();
+  globalThis.window.clearTimeout ??= clearTimeout;
   globalThis.document ??= new EventTarget();
   const Screen = await bundleComponent("src/screens/ActiveTripScreen.tsx", {
-    real: ["/api/bookings", "/utils/tripLocationShare", "/utils/tripDetailsSync.js", "/utils/offlineTripPass", "/utils/useStoredTripData", "/components/PassengerCancellation"],
+    real: ["/api/bookings", "/utils/tripLocationShare", "/utils/tripDetailsSync.js", "/utils/completedBookingPrivacy", "/utils/offlineTripPass", "/utils/useStoredTripData", "/components/PassengerCancellation"],
     mocks: {
       "/utils/useDriverStages": `export const useDriverStages=()=>({ready:true,busy:false,pending:[],advance:async(id,stage)=>{
         const at=globalThis.__at;
