@@ -23,14 +23,17 @@ from app.models import Notification, UserRole
 from test_api import _ride
 
 
-def _notes(user_id: int) -> list[Notification]:
+def _last_note_id(user_id: int) -> int:
     with Session(engine) as s:
-        return list(s.exec(select(Notification).where(Notification.user_id == user_id)).all())
+        return s.exec(select(Notification.id).where(Notification.user_id == user_id)
+                      .order_by(Notification.id.desc()).limit(1)).first() or 0
 
 
-def _new_notes(user_id: int, before: int) -> list[Notification]:
-    """Уведомления, появившиеся после отметки `before` (число прежних)."""
-    return _notes(user_id)[before:]
+def _new_notes(user_id: int, after_id: int) -> list[Notification]:
+    with Session(engine) as s:
+        return list(s.exec(select(Notification).where(
+            Notification.user_id == user_id, Notification.id > after_id,
+        ).order_by(Notification.id)).all())
 
 
 def _confirmed(client, user_factory, tag):
@@ -48,7 +51,7 @@ def _confirmed(client, user_factory, tag):
 def test_водитель_отменил_поездку_пассажир_узнал(client, user_factory):
     """Худший сценарий: человек уже собрался и вышел к дороге."""
     driver, pax, ride_id, bid = _confirmed(client, user_factory, "TellRideCancel")
-    before = len(_notes(pax["id"]))
+    before = _last_note_id(pax["id"])
 
     cancelled = client.post(f"/rides/{ride_id}/cancel", headers=driver["auth"])
     assert cancelled.status_code == 200, f"отмена не прошла: {cancelled.status_code} {cancelled.text[:200]}"
@@ -62,7 +65,7 @@ def test_водитель_отменил_поездку_пассажир_узн�
 def test_пассажир_отменил_бронь_водитель_узнал(client, user_factory):
     """Водителю это тоже важно: место освободилось, можно взять другого попутчика."""
     driver, pax, ride_id, bid = _confirmed(client, user_factory, "TellBookCancel")
-    before = len(_notes(driver["id"]))
+    before = _last_note_id(driver["id"])
 
     cancelled = client.post(f"/bookings/{bid}/cancel", headers=pax["auth"], json={"reason": ""})
     assert cancelled.status_code == 200, f"отмена брони не прошла: {cancelled.text[:200]}"
@@ -78,7 +81,7 @@ def test_водитель_подтвердил_бронь_пассажир_уз�
     pax = user_factory("TellConfirmPax")
     bid = client.post("/bookings", headers=pax["auth"],
                       json={"ride_id": ride_id, "seats": 1}).json()["id"]
-    before = len(_notes(pax["id"]))
+    before = _last_note_id(pax["id"])
 
     assert client.post(f"/bookings/{bid}/confirm", headers=driver["auth"]).status_code == 200
     assert _new_notes(pax["id"], before), "бронь подтвердили, а пассажир об этом не узнал"
@@ -88,7 +91,7 @@ def test_новая_бронь_доходит_до_водителя(client, user
     driver = user_factory("TellNewBookDrv", role=UserRole.driver)
     ride_id = _ride(client, driver, seats=3)
     pax = user_factory("TellNewBookPax")
-    before = len(_notes(driver["id"]))
+    before = _last_note_id(driver["id"])
 
     assert client.post("/bookings", headers=pax["auth"],
                        json={"ride_id": ride_id, "seats": 1}).status_code == 200
@@ -105,13 +108,14 @@ def test_отклик_на_заявку_доходит_до_пассажира(c
         "from_city": "Сибай", "to_city": "Уфа", "seats": 1,
     }).json()["id"]
     driver = user_factory("TellRespDrv", role=UserRole.driver)
-    before = len(_notes(pax["id"]))
+    before = _last_note_id(pax["id"])
 
     assert client.post(f"/requests/{rid}/respond", headers=driver["auth"],
                        json={"price": 500}).status_code == 200
-    assert _new_notes(pax["id"], before), (
-        "водитель откликнулся, а пассажир не узнал — заявка провисит, человек не уедет"
-    )
+    note, = _new_notes(pax["id"], before)
+    assert (note.type, note.ref_kind, note.ref_id) == ("ride", "request", rid)
+    assert (note.title_ru, note.title_ba) == ("Отклик на заявку", "Заявкаға яуап")
+    assert note.body_ru == note.body_ba == "TellRespDrv: Сибай → Уфа, 500₽"
 
 
 def test_встречная_цена_доходит_до_второй_стороны(client, user_factory):
@@ -123,13 +127,15 @@ def test_встречная_цена_доходит_до_второй_сторо
     driver = user_factory("TellBargainDrv", role=UserRole.driver)
     resp_id = client.post(f"/requests/{rid}/respond", headers=driver["auth"],
                           json={"price": 500}).json()["id"]
-    before = len(_notes(driver["id"]))
+    before = _last_note_id(driver["id"])
 
     assert client.post(f"/responses/{resp_id}/counter", headers=pax["auth"],
                        json={"price": 400}).status_code == 200
-    assert _new_notes(driver["id"], before), (
-        "пассажир предложил свою цену, а водитель не узнал — торг встанет"
-    )
+    note, = _new_notes(driver["id"], before)
+    assert (note.type, note.ref_kind, note.ref_id) == ("ride", "request", rid)
+    assert (note.title_ru, note.title_ba) == ("Встречная цена", "Ҡаршы хаҡ")
+    assert note.body_ru == "Сибай → Уфа · 400 ₽ — ответь или прими"
+    assert note.body_ba == "Сибай → Уфа · 400 һ — яуап бир йәки ҡабул ит"
 
 
 # ---------- Доставка ----------
@@ -143,13 +149,15 @@ def test_курьер_взял_посылку_отправитель_узнал(
         "receiver_phone": "+79990009911", "rules_accepted": True,
     }).json()["id"]
     courier = user_factory("TellParcelCourier", role=UserRole.driver)
-    before = len(_notes(sender["id"]))
+    before = _last_note_id(sender["id"])
 
     taken = client.post(f"/parcels/{pid}/accept", headers=courier["auth"])
     assert taken.status_code == 200, f"курьер не смог взять посылку: {taken.text[:200]}"
-    assert _new_notes(sender["id"], before), (
-        "посылку взяли, а отправитель не узнал — он не знает, кому её отдавать"
-    )
+    note, = _new_notes(sender["id"], before)
+    assert (note.type, note.ref_kind, note.ref_id) == ("parcel", "parcel", pid)
+    assert (note.title_ru, note.title_ba) == ("Курьер найден 📦", "Курьер табылды 📦")
+    assert "TellParcelCourier" in note.body_ru and "Баймак → Сибай" in note.body_ru
+    assert "TellParcelCourier" in note.body_ba and "Баймак → Сибай" in note.body_ba
 
 
 # ---------- Такси ----------
@@ -196,11 +204,13 @@ def test_водитель_отменил_принятый_заказ_пасса�
         "from_text": "Баймак", "to_text": "Сибай",
     }).json()["id"]
     assert client.post(f"/instant/orders/{oid}/accept", headers=driver["auth"]).status_code == 200
-    before = len(_notes(passenger["id"]))
+    before = _last_note_id(passenger["id"])
 
     cancelled = client.post(f"/instant/orders/{oid}/cancel", headers=driver["auth"],
                             json={"reason": "сломался"})
     assert cancelled.status_code == 200, f"отмена заказа водителем не прошла: {cancelled.text[:200]}"
-    assert _new_notes(passenger["id"], before), (
-        "водитель отменил уже принятый заказ, а пассажир не узнал — стоит и ждёт машину"
-    )
+    note, = _new_notes(passenger["id"], before)
+    assert (note.type, note.ref_kind, note.ref_id) == ("ride", "instant", oid)
+    assert (note.title_ru, note.title_ba) == ("Ищем другую машину", "Башҡа машина эҙләйбеҙ")
+    assert "Водитель отменил заказ" in note.body_ru and "адрес и цена те же" in note.body_ru
+    assert "Водитель заказды кире алды" in note.body_ba and "адрес та, хаҡ та шул уҡ" in note.body_ba
