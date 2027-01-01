@@ -11,6 +11,7 @@ import { useTaxiRating } from "../utils/useTaxiRating";
 import { type InstantOrder } from "../api/instant";
 import { setDriverOnline } from "../api/driver";
 import { sendReport } from "../api/safety";
+import { TAXI_EARLY_EXIT_COMPLETED } from "../components/TaxiEarlyExit";
 import { IconCheck, IconCheckCircle, IconChevron, IconReceipt, IconStar, IconStarOutline } from "../components/Icons";
 import { kopExactLabel, pluralRu } from "../utils/format";
 
@@ -57,6 +58,7 @@ function TaxiDriverCompletedState({
 }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
+  const earlyExit = order.early_finish_reason === "passenger_request";
   const rating = useTaxiRating(order);
   const { stars, setStars, tags, setTags, sending, sent } = rating;
   const [shiftEnding, setShiftEnding] = useState(false);
@@ -110,20 +112,20 @@ function TaxiDriverCompletedState({
     <div className="tdc">
       <div className="tdc__scroll">
         <h1 className="tdc__title appear" style={{ "--i": 0 } as React.CSSProperties}>
-          {appText("Поездка завершена", "Сәфәр тамамланды")}
+          {earlyExit ? appText(...TAXI_EARLY_EXIT_COMPLETED) : appText("Поездка завершена", "Сәфәр тамамланды")}
         </h1>
 
         {/* TaxiDriverIncomeHero: мятная карточка, зелёный круг с галочкой, сумма Display. */}
-        <section className="tdc-hero appear" style={{ "--i": 1 } as React.CSSProperties}>
+        {!earlyExit && <section className="tdc-hero appear" style={{ "--i": 1 } as React.CSSProperties}>
           <span className="tdc-hero__icon" aria-hidden><IconCheck size={28} /></span>
           <span className="tdc-hero__label">
             {hasBreakdown ? appText("Чистыми за поездку", "Сәфәрҙән таҙа килем") : appText("Сумма поездки", "Сәфәр хаҡы")}
           </span>
           <span className="tdc-hero__amount">{kopExactLabel(income)}</span>
-        </section>
+        </section>}
 
         {/* TaxiDriverMoneySummary: три ячейки через вертикальные разделители 1×64. */}
-        <section className="tdc-money appear" style={{ "--i": 2 } as React.CSSProperties}>
+        {!earlyExit && <section className="tdc-money appear" style={{ "--i": 2 } as React.CSSProperties}>
           <div className="tdc-money__cell">
             <small>{order.for_other ? appText("Сумма для заказчика", "Заказсы өсөн сумма")
               : appText("Сумма для пассажира", "Пассажир өсөн сумма")}</small>
@@ -139,9 +141,9 @@ function TaxiDriverCompletedState({
             <small>{appText("Оплата", "Түләү")}</small>
             <strong>{payMethodShortLabel(order.payment_method, appText)}</strong>
           </div>
-        </section>
+        </section>}
 
-        {order.promo_discount_kop > 0 && (
+        {!earlyExit && order.promo_discount_kop > 0 && (
           <p className="tdc-promo appear" style={{ "--i": 3 } as React.CSSProperties}>
             {order.for_other
               ? appText("Скидку по заказу оплатил Юлдаш — твой доход не уменьшился.",

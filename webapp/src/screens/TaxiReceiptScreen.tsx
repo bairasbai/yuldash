@@ -14,6 +14,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
+import { TAXI_EARLY_EXIT_COMPLETED } from "../components/TaxiEarlyExit";
 import { ApiError, getSessionGeneration } from "../api/client";
 import {
   markCashReceived,
@@ -330,6 +331,7 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
                 "Поездка завершена досрочно. Машина сломалась.",
                 "Сәфәр иртәрәк тамамланды. Машина ватылды.",
               )}</p>}
+              {r.early_finish_reason === "passenger_request" && <p>{appText(...TAXI_EARLY_EXIT_COMPLETED)}</p>}
               <b className="rcpt__amount">{kopExactLabel(r.amount_kop)}</b>
               <span className="rcpt__pay">
                 {payMethodLabel(r.payment_method, ru)}

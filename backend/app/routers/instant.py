@@ -28,7 +28,7 @@ from .referral import reward_driver_referral
 from .. import car_class
 from .. import taxi_attempts
 from .. import taxi_boarding_dispute
-from .. import taxi_breakdown
+from .. import taxi_breakdown, taxi_early_exit
 from .. import rating_service
 from ..rating_service import guard_rating_window
 from .. import debt as debt_mod
@@ -1559,6 +1559,23 @@ def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
     isv.notify_pay_now_debt(session, debt) or isv.notify_debt_near_block(session, debt)
     return {"ok": True, "finished_early": True,
             "order": isv.order_payload(session, order, user)}
+
+
+@router.post("/instant/orders/{order_id}/early-exit")
+def change_early_exit(order_id: int, body: taxi_early_exit.EarlyExitIn,
+                      user: User = Depends(current_user), session: Session = Depends(get_session)):
+    order = _locked_order(session, order_id)
+    customer_action = body.action in ("request", "withdraw")
+    if order is None or user.id != (order.passenger_id if customer_action else order.driver_id):
+        raise herr(404, "Заказ не найден", "Заказ табылманы")
+    _guard_order_write(session, order, body.boarding_revision)
+    if session.get_bind().dialect.name == "sqlite":
+        session.refresh(order)
+    if (body.reassigns != order.reassigns or body.boarding_revision != order.boarding_revision
+            or user.id != (order.passenger_id if customer_action else order.driver_id)):
+        raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
+    taxi_early_exit.apply(session, order, body)
+    return isv.order_payload(session, order, user)
 
 
 @router.post("/instant/orders/{order_id}/breakdown")

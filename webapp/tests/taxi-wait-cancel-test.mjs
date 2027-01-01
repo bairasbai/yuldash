@@ -11,6 +11,7 @@ Object.assign(h,await load(`
   export { taxiRequest } from "./src/utils/taxiRequest";
   export { validTaxiPoints } from "./src/utils/taxiPoints";
   export { isOlderBoardingSnapshot } from "./src/components/TaxiBoardingDispute";
+  export { isOlderEarlyExitSnapshot } from "./src/components/TaxiEarlyExit";
 `,[[/^react$/,REACT], [/^react\/jsx-runtime$/,JSX], [/\/i18n\/lang$/,LANG], [/\/client$/, `
   export const apiPost = (path,body,opts) => ({path,body,opts});
   export const getSessionGeneration = () => globalThis.__waitCard.generation;
@@ -72,7 +73,7 @@ h.wait=async()=>({ok:true,wait_until:queued.wait_until,wait_minutes:20});
 // Exercise the parent's POST handler while the follow-up GET remains in flight.
 const refreshSource = screen.match(/const refreshOrder = useCallback\([\s\S]*?\}, \[order, applyRefresh, ownerGeneration\]\);/)[0];
 const refreshCode = await transform(`
-const {taxiRequest,validTaxiPoints,isQueueSnapshot,isOlderBoardingSnapshot}=globalThis.__waitCard;
+const {taxiRequest,validTaxiPoints,isQueueSnapshot,isOlderBoardingSnapshot,isOlderEarlyExitSnapshot}=globalThis.__waitCard;
 ${screen.match(/function canRefreshOrder\([\s\S]*?\n}/)[0]}
 export function parent(initial,fetchInstantOrder) {
   let order=initial;

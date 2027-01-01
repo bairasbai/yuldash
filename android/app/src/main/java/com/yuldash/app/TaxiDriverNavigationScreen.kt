@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,12 +69,17 @@ internal fun TaxiDriverOnboardNavigator(
     onOpenExternalNavigator: () -> Unit,
     onFinish: () -> Unit,
     tripControls: @Composable () -> Unit = {},
-    reviewLocked: Boolean = false,
-    boardingAction: @Composable () -> Unit = {},
+    review: TaxiBoardingReview? = null,
+    generation: Long? = null,
+    canUpdateTrip: () -> Boolean = { false },
+    onTripUpdated: (InstantOrderDto) -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
     finishBlocked: Boolean = false,
     breakdownActions: @Composable () -> Unit = {},
 ) {
+    val earlyExit = if (generation != null) rememberTaxiEarlyExitReview(order, generation) else null
+    val earlyFinishLocked by rememberUpdatedState(order.hasPendingEarlyExit || earlyExit?.locked == true)
+    val reviewLocked = review?.locked == true
     var stop by remember(order.id) { mutableStateOf(TaxiSheetStop.Half) }
     var following by rememberSaveable(order.id) { mutableStateOf(true) }
     var recenterTick by remember(order.id) { mutableIntStateOf(0) }
@@ -117,6 +123,10 @@ internal fun TaxiDriverOnboardNavigator(
             // Держим слот первым в прокручиваемой части: срочное действие не теряется
             // за обычными сведениями о пассажире и остаётся доступно в полной шторке.
             val boardingConfirmed = !reviewLocked && order.boardingDisputeId == null
+            if (boardingConfirmed && generation != null && earlyExit != null) {
+                TaxiEarlyExitActions(order, generation, earlyExit, !finishBlocked && canUpdateTrip(),
+                    current = { canUpdateTrip() && !finishBlocked }, onOrder = onTripUpdated)
+            }
             if (boardingConfirmed) tripControls()
             if (boardingConfirmed) breakdownActions()
             if (!actionError.isNullOrBlank()) {
@@ -146,7 +156,9 @@ internal fun TaxiDriverOnboardNavigator(
                     color = CanonGreen2,
                 )
             }
-            if (order.boardingDisputeId == null) boardingAction()
+            if (order.boardingDisputeId == null && generation != null && review != null) {
+                TaxiBoardingAction(order, generation, review, canUpdateTrip(), canUpdateTrip, onTripUpdated)
+            }
         },
         extra = {
             Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
@@ -177,9 +189,9 @@ internal fun TaxiDriverOnboardNavigator(
         footer = {
             AppButton(
                 text = appText("Завершить поездку", "Сәфәрҙе тамамлау"),
-                onClick = onFinish,
+                onClick = { if (!earlyFinishLocked) onFinish() },
                 loading = busy,
-                enabled = !busy && !reviewLocked && !finishBlocked,
+                enabled = !busy && !reviewLocked && !finishBlocked && !earlyFinishLocked,
                 style = AppButtonStyle.Primary,
                 height = 54.dp,
             )

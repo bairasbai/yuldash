@@ -1363,6 +1363,7 @@ class InstantOrder(SQLModel, table=True):
     early_finish_reason: str = ""
     # Только добровольно переданная свежая точка для следующего заказа. Видит заказчик.
     breakdown_stop: Optional[dict] = Field(default=None, exclude=True, sa_column=Column(JSON(none_as_null=True)))
+    early_exit_request: Optional[dict] = Field(default=None, exclude=True, sa_column=Column(JSON(none_as_null=True)))
     # ПОЛНЫЙ множитель, по которому реально посчитана цена: спрос × ночь × погода × дальняя
     # подача. `surge_k` выше — только спрос, он показывается пассажиру как «наценка за спрос»
     # и менять его смысл нельзя. А для ЛЮБОГО пересчёта цены на живом заказе нужен именно

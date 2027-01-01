@@ -6027,8 +6027,8 @@ data class InstantOrderDto(
     val cancelFeeParts: TaxiCancelFeeParts? = null,
     val arrivingAt: String? = null, // ISO UTC — отметка водителя, может быть раньше подтверждения
     private val pendingWithoutVersion: Boolean = false,
-    // Водитель завершил поездку досрочно и почему: shift_end|out_of_zone|no_fuel|other.
     val earlyFinishReason: String = "",
+    val earlyExit: TaxiEarlyExit? = null,
     val breakdownStop: TaxiStop? = null,
     // Остановки по пути и признак «сейчас стоим на остановке» (тикает ожидание).
     val stops: List<TaxiStop> = emptyList(),

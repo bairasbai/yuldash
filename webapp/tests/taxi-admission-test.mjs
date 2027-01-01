@@ -61,6 +61,7 @@ async function loadScreen(relative) {
   delete stubs["../utils/serverTime"];
   delete stubs["../utils/taxiPoints"];
   delete stubs["../components/TaxiBoardingDispute"];
+  delete stubs["../components/TaxiEarlyExit"];
   const runtime = {
     ...stubs,
     react,
@@ -71,6 +72,7 @@ async function loadScreen(relative) {
     "../api/client": fixtureSource +
       "export const getSessionGeneration = () => f().generation;" +
       "export const getAccountSession = () => ({generation: f().generation, userId: f().userId});" +
+      "export const isAccountSession = owner => owner.generation === f().generation && owner.userId === f().userId;" +
       "export class ApiError extends Error {constructor(status,message){super(message);this.status=status;}}" +
       "globalThis.taxiAdmissionApiError = ApiError;",
   };
@@ -79,6 +81,8 @@ async function loadScreen(relative) {
       .map(name => "export const " + name + " = (...args) => f()." + name + "(...args);").join("\n");
   }
   runtime["../api/instant"] += "\nexport function openBoardingDispute() { throw new Error('Unexpected boarding dispute'); }";
+  runtime["../api/instant"] += "\nexport function changeTaxiEarlyExit() { throw new Error('Unexpected early exit'); }";
+  runtime["../api/instant"] += "\nexport function isPassengerOrderSnapshot() { return false; }";
   const result = await build({
     entryPoints: [entry], bundle: true, write: false, platform: "node", format: "esm", jsx: "automatic",
     plugins: [{

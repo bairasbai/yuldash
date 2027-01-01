@@ -62,6 +62,7 @@ import ShareTripCard from "../components/ShareTripCard";
 import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import TaxiTripActions, { isQueueSnapshot, WaitForCarCard } from "../components/TaxiTripActions";
 import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
+import { isOlderEarlyExitSnapshot, useTaxiEarlyExit } from "../components/TaxiEarlyExit";
 import PriceComplaint from "../components/PriceComplaint";
 import PriceFactors from "../components/PriceFactors";
 import TaxiPriceConsent from "../components/TaxiPriceConsent";
@@ -512,7 +513,7 @@ export default function InstantOrderScreen() {
       if (!current || current.id !== next.id || !canRefreshOrder(current)) return current;
       if ((current.status === "expired" || current.wait_until) && !isQueueSnapshot(next, current.id)) return current;
       if ((next.reassigns ?? 0) < (current.reassigns ?? 0)) return current;
-      if (isOlderBoardingSnapshot(next, current)) return current;
+      if (isOlderBoardingSnapshot(next, current) || isOlderEarlyExitSnapshot(next, current)) return current;
       return next;
     });
   }, [ownerGeneration]);
@@ -575,7 +576,7 @@ export default function InstantOrderScreen() {
         if (ownerGeneration !== getSessionGeneration() || sequence <= applied.current ||
             o?.id !== order.id || o.role !== "passenger" || !validTaxiPoints(o) ||
             (o.reassigns ?? 0) < (order.reassigns ?? 0) ||
-            isOlderBoardingSnapshot(o, order) ||
+            isOlderBoardingSnapshot(o, order) || isOlderEarlyExitSnapshot(o, order) ||
             (queue && !isQueueSnapshot(o, order.id))) return false;
         applyRefresh(o, sequence);
         return true;
@@ -1836,6 +1837,7 @@ export function TrackingView({
   const navigate = useNavigate();
   const [generation] = useState(getSessionGeneration);
   const boarding = useTaxiBoardingDispute(order, generation, onClosed);
+  const earlyExit = useTaxiEarlyExit(order, generation, boarding.canChange, onClosed);
   // «В твоём классе никого нет» — что предложить взамен. null = предлагать нечего.
   const [alts, setAlts] = useState<FallbackOption[] | null>(null);
   const [altBusy, setAltBusy] = useState(false);
@@ -2288,6 +2290,7 @@ export function TrackingView({
       {/* Всё, что человек может сделать в пути: «уже выхожу», новый адрес, остановки,
           способ расчёта, помощь на трассе. Что именно показать — решает сам блок
           по статусу заказа. */}
+      {earlyExit.card}
       <TaxiTripActions order={order} onChanged={onRefresh} boardingBlocked={boarding.blocked} />
 
       {enRoute && !boarding.blocked && (

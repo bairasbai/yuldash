@@ -207,6 +207,7 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         pendingAskedAt = pendingVersion(),
         pendingWithoutVersion = !isNull("pending_destination") && pendingVersion() == null,
         earlyFinishReason = optString("early_finish_reason"),
+        earlyExit = optJSONObject("early_exit")?.toTaxiEarlyExit(),
         breakdownStop = optJSONObject("breakdown_stop")?.takeIf {
             opt("role") == "passenger" && opt("status") == "done" && opt("early_finish_reason") == TaxiBreakdownReason
         }?.toTaxiBreakdownStop(),

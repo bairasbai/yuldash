@@ -122,7 +122,7 @@ internal fun TaxiPassengerCompletedScreen(
             verticalArrangement = Arrangement.spacedBy(CanonSpace.lg),
         ) {
             TaxiCompletedPerson(order)
-            TaxiBreakdownReasonNote(order.earlyFinishReason)
+            TaxiEarlyFinishReasonNote(order.earlyFinishReason)
             if (onRebookBreakdown != null) {
                 AppButton(
                     text = appText("Новый заказ", "Яңы заказ"),
@@ -173,16 +173,21 @@ internal fun TaxiPassengerCompletedScreen(
                 }
             }
 
-            TaxiCompletedMoney(order)
-            TaxiPromoPayRow(order = order, forDriver = false)
+            if (!order.hasPassengerEarlyExit) {
+                TaxiCompletedMoney(order)
+                TaxiPromoPayRow(order = order, forDriver = false)
+            }
             ClosedTaxiGuestAccess(order, generation, ownsOrder)
 
             AppButton(
-                text = if (canSubmit) appText("Отправить оценку", "Баһаны ебәреү")
-                else appText("Готово", "Әҙер"),
+                text = when {
+                    canSubmit -> appText("Отправить оценку", "Баһаны ебәреү")
+                    order.hasPassengerEarlyExit -> appText("Чек и детали", "Чек һәм ентеклектәр")
+                    else -> appText("Готово", "Әҙер")
+                },
                 onClick = {
                     if (!canSubmit) {
-                        actions.leave(onNewOrder)
+                        actions.leave(if (order.hasPassengerEarlyExit) onOpenReceipt else onNewOrder)
                     } else if (stars > 0 && !sending) {
                         val submittedStars = stars
                         val submittedTags = selectedTags.joinToString(",")
@@ -200,7 +205,8 @@ internal fun TaxiPassengerCompletedScreen(
             )
 
             if (canSubmit) {
-                TextButton(onClick = { actions.leave(onNewOrder) }, enabled = !sending, modifier = Modifier.heightIn(min = 48.dp)) {
+                TextButton(onClick = { actions.leave(if (order.hasPassengerEarlyExit) onOpenReceipt else onNewOrder) },
+                    enabled = !sending, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(appText("Пропустить", "Үткәреп ебәреү"), style = CanonBodyStrong, color = CanonGreen2)
                 }
             }
@@ -220,13 +226,15 @@ internal fun TaxiPassengerCompletedScreen(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),
             ) {
-                TaxiCompletedActionRow(
-                    icon = Icons.Default.ReceiptLong,
-                    label = appText("Чек и детали", "Чек һәм ентеклектәр"),
-                    description = appText("Сумма, маршрут и помощь", "Сумма, юл һәм ярҙам"),
-                    busy = sending,
-                    onClick = { if (!sending) actions.leave(onOpenReceipt) },
-                )
+                if (canSubmit || !order.hasPassengerEarlyExit) {
+                    TaxiCompletedActionRow(
+                        icon = Icons.Default.ReceiptLong,
+                        label = appText("Чек и детали", "Чек һәм ентеклектәр"),
+                        description = appText("Сумма, маршрут и помощь", "Сумма, юл һәм ярҙам"),
+                        busy = sending,
+                        onClick = { if (!sending) actions.leave(onOpenReceipt) },
+                    )
+                }
                 TaxiCompletedActionRow(
                     icon = Icons.Default.Search,
                     label = appText("Забыл вещь?", "Әйбер оноттоңмо?"),

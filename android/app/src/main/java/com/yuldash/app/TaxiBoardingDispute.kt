@@ -19,10 +19,11 @@ import com.yuldash.app.data.disputeBoarding
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-/** Открытие и решение спора меняют версию даже при прежнем статусе onboard. */
+/** Версии посадки, назначения и досрочной высадки опережают старые снимки onboard. */
 internal fun InstantOrderDto.canReplaceTaxiOrder(current: InstantOrderDto?): Boolean =
-    current != null && id == current.id && (boardingRevision > current.boardingRevision ||
+    current != null && id == current.id && reassigns >= current.reassigns && (boardingRevision > current.boardingRevision ||
         (boardingRevision == current.boardingRevision && boardingDisputeId == current.boardingDisputeId &&
+            (reassigns > current.reassigns || (earlyExit?.version ?: 0) >= (current.earlyExit?.version ?: 0)) &&
             (!current.boardingReviewed || boardingReviewed)))
 
 internal class TaxiBoardingReview {

@@ -30,6 +30,12 @@ export type InstantStatus =
 /** standard = Эконом, comfort = Комфорт. */
 export type TaxiCategory = "standard" | "comfort";
 
+export type TaxiEarlyExitAction = "request" | "withdraw" | "decline" | "confirm";
+export type TaxiEarlyExit = {
+  version: number;
+  state: "pending" | "withdrawn" | "declined" | "confirmed" | "route_changed" | null;
+};
+
 // ------------------------------- Заказ -------------------------------
 /** Витрина заказа (instant_service.order_payload). Приватные поля — только после accept. */
 export interface InstantOrder {
@@ -147,6 +153,7 @@ export interface InstantOrder {
   } | null;
   /** Водитель завершил поездку досрочно и почему — пассажир видит причину словами. */
   early_finish_reason?: string;
+  early_exit?: TaxiEarlyExit;
   breakdown_stop?: { lat: number; lng: number } | null;
 
   // --- остановки по пути ---
@@ -428,6 +435,14 @@ export async function fetchMyOrders(limit = 20, signal?: AbortSignal, activeFirs
 /** GET /instant/orders/{id} — детали заказа (обе стороны + кандидат-оффер). */
 export function fetchInstantOrder(id: number, signal?: AbortSignal, generation?: string): Promise<InstantOrder> {
   return apiGet<InstantOrder>(`/instant/orders/${id}`, { signal, _generation: generation, cache: "no-store" });
+}
+
+export function changeTaxiEarlyExit(
+  id: number, body: { action: TaxiEarlyExitAction; version: number; boarding_revision: number; reassigns: number },
+  generation: string, signal: AbortSignal, beforePost: () => void,
+): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(`/instant/orders/${id}/early-exit`, body,
+    { _generation: generation, signal, oneShot: true, beforePost });
 }
 
 function boardingCommand(id: number, action: string, revision = 0): string {

@@ -10,6 +10,7 @@ import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } f
 import { useAuth } from "../auth/AuthProvider";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
+import { TAXI_EARLY_EXIT_COMPLETED } from "../components/TaxiEarlyExit";
 import { useTaxiRating } from "../utils/useTaxiRating";
 import { reportLostItem, type InstantOrder } from "../api/instant";
 import { IconCheckCircle, IconChevron, IconClose, IconGift, IconReceipt, IconSearch, IconShield, IconStar, IconStarOutline } from "../components/Icons";
@@ -59,6 +60,7 @@ function TaxiPassengerCompletedState({
 }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
+  const earlyExit = order.early_finish_reason === "passenger_request";
   const rating = useTaxiRating(order);
   const { stars, setStars, tags, setTags, sending, sent } = rating;
   const auth = useAuth();
@@ -132,7 +134,7 @@ function TaxiPassengerCompletedState({
 
   async function primary() {
     if (sent) {
-      leaveCompleted(onNewOrder);
+      leaveCompleted(earlyExit ? onClose : onNewOrder);
       return;
     }
     await rating.submit();
@@ -184,7 +186,7 @@ function TaxiPassengerCompletedState({
         <button type="button" className="tpc__close" onClick={() => leaveCompleted(onClose)} aria-label={appText("Закрыть", "Ябыу")}>
           <IconClose size={22} />
         </button>
-        <span>{appText("Поездка завершена", "Сәфәр тамамланды")}</span>
+        <span>{earlyExit ? appText(...TAXI_EARLY_EXIT_COMPLETED) : appText("Поездка завершена", "Сәфәр тамамланды")}</span>
       </header>
 
       <div className="tpc__body">
@@ -266,15 +268,15 @@ function TaxiPassengerCompletedState({
         )}
 
         {/* TaxiCompletedMoney */}
-        <div className="tpc-money">
+        {!earlyExit && <div className="tpc-money">
           <span className="tpc-money__text">
             <strong>{appText("Итого", "Бөтәһе")}</strong>
             <small>{payMethodLabel(order.payment_method ?? "", ru)}</small>
           </span>
           <b>{kopExactLabel(passengerPayKop(order))}</b>
-        </div>
+        </div>}
         {/* TaxiPromoPayRow (пассажиру) */}
-        {order.promo_discount_kop > 0 && (
+        {!earlyExit && order.promo_discount_kop > 0 && (
           <div className="ttrip-promo">
             <span className="ttrip-promo__row">
               <IconGift size={18} />
@@ -294,7 +296,7 @@ function TaxiPassengerCompletedState({
           {sending ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : sent ? appText("Готово", "Әҙер") : appText("Отправить оценку", "Баһаны ебәреү")}
         </button>
         {!sent && (
-          <button type="button" className="tdc__text-btn" onClick={() => leaveCompleted(onNewOrder)}>
+          <button type="button" className="tdc__text-btn" onClick={() => leaveCompleted(earlyExit ? onClose : onNewOrder)}>
             {appText("Пропустить", "Үткәреп ебәреү")}
           </button>
         )}

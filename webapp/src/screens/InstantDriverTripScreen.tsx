@@ -83,6 +83,7 @@ import WorkZoneCard from "../components/WorkZoneCard";
 import TaxiDriverTripActions from "../components/TaxiDriverTripActions";
 import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { isOlderBoardingSnapshot, useTaxiBoardingDispute } from "../components/TaxiBoardingDispute";
+import { isOlderEarlyExitSnapshot, pendingTaxiEarlyExit, useTaxiEarlyExit } from "../components/TaxiEarlyExit";
 import { serverMs } from "../utils/serverTime";
 import { arrivalFix, pickupPosition } from "../utils/taxiArrival";
 import { taxiRequest as assignmentRequest } from "../utils/taxiRequest";
@@ -342,7 +343,8 @@ export default function InstantDriverTripScreen() {
   const setCurrentActive = useCallback((order: InstantOrder | null, sequence?: number) => {
     const previous = latestTrip.current;
     if (previous && order?.id === previous.id &&
-        ((order.reassigns ?? 0) < (previous.reassigns ?? 0) || isOlderBoardingSnapshot(order, previous))) return;
+        ((order.reassigns ?? 0) < (previous.reassigns ?? 0) ||
+          isOlderBoardingSnapshot(order, previous) || isOlderEarlyExitSnapshot(order, previous))) return;
     if (previous && (previous.id !== order?.id || previous.status !== order.status ||
         (previous.reassigns ?? 0) !== (order.reassigns ?? 0) ||
         (previous.boarding_revision ?? 0) !== (order.boarding_revision ?? 0) ||
@@ -361,6 +363,12 @@ export default function InstantDriverTripScreen() {
     }
   }, []);
   const boarding = useTaxiBoardingDispute(active, generation, fresh => {
+    if (account && currentDriver() && activeIdRef.current === fresh.id &&
+        driverOrderState(fresh, fresh.id, account.userId) !== "unknown") setCurrentActive(fresh);
+  });
+  const earlyExit = useTaxiEarlyExit(active, generation, () =>
+    !tripBusy && !cancelRequest.current && unverifiedBreakdown.current === null && boarding.canChange() && currentDriver(),
+  fresh => {
     if (account && currentDriver() && activeIdRef.current === fresh.id &&
         driverOrderState(fresh, fresh.id, account.userId) !== "unknown") setCurrentActive(fresh);
   });
@@ -642,7 +650,8 @@ export default function InstantDriverTripScreen() {
       fetchInstantOrder(orderId, undefined, generation)
         .then((o) => {
           if (!alive || getSessionGeneration() !== generation || !currentOrder() ||
-              (latestTrip.current && isOlderBoardingSnapshot(o, latestTrip.current)) ||
+              (latestTrip.current && (isOlderBoardingSnapshot(o, latestTrip.current) ||
+                isOlderEarlyExitSnapshot(o, latestTrip.current))) ||
               driverOrderState(o, orderId, account.userId) === "unknown") return;
           if (isReleasedDriverOrderStatus(o.status)) {
             clearStoredDriverOrder(localStorage, ACTIVE_KEY, orderId);
@@ -943,6 +952,7 @@ export default function InstantDriverTripScreen() {
   async function advance(next: "arrived" | "onboard" | "done") {
     if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id || !boarding.canChange() ||
         (active.boarding_revision ?? 0) !== (latestTrip.current?.boarding_revision ?? 0)) return;
+    if (next === "done" && (!earlyExit.canFinishNormally() || pendingTaxiEarlyExit(latestTrip.current))) return;
     if (unverifiedCancel.current === active.id) return void cancelActive();
     if (unverifiedBreakdown.current === active.id || cancelRequest.current) return;
     if (next === "arrived") return markArrival(active, account.userId);
@@ -1235,6 +1245,8 @@ export default function InstantDriverTripScreen() {
         busy={tripBusy}
         boardingBlocked={boarding.blocked}
         boardingCard={boarding.card}
+        earlyExitCard={earlyExit.card}
+        earlyExitFinishBlocked={earlyExit.finishBlocked}
         locating={locating}
         onAdvance={advance}
         breakdownNeedsRead={breakdownReadId === active.id}
@@ -1983,6 +1995,8 @@ function DriverTrip({
   busy,
   boardingBlocked,
   boardingCard,
+  earlyExitCard,
+  earlyExitFinishBlocked,
   locating,
   onAdvance,
   breakdownNeedsRead,
@@ -2003,6 +2017,8 @@ function DriverTrip({
   busy: boolean;
   boardingBlocked?: boolean;
   boardingCard?: ReturnType<typeof useTaxiBoardingDispute>["card"];
+  earlyExitCard?: ReturnType<typeof useTaxiEarlyExit>["card"];
+  earlyExitFinishBlocked?: boolean;
   locating: boolean;
   onAdvance: (n: "arrived" | "onboard" | "done") => void;
   breakdownNeedsRead: boolean;
@@ -2058,6 +2074,7 @@ function DriverTrip({
           pos={pos}
           busy={busy}
           finishBlocked={boardingBlocked}
+          earlyExitFinishBlocked={earlyExitFinishBlocked}
           finishNeedsRead={breakdownNeedsRead}
           actionError={note}
           onBack={() => navigate("/driver")}
@@ -2069,6 +2086,7 @@ function DriverTrip({
           tripControls={
             <>
               {!order.boarding_dispute_id && boardingCard}
+              {earlyExitCard}
               {order.for_other && !boardingBlocked && <TaxiGuestAccessCard orderId={order.id} driver />}
               <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked || breakdownNeedsRead || busy} />
               {breakdownNeedsRead ? (
