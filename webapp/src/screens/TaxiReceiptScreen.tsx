@@ -11,7 +11,7 @@
 import { fetchReceiptAfterRating } from "../utils/useTaxiRating";
 import TaxiReceiptRating from "../components/TaxiReceiptRating";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { ApiError, getSessionGeneration } from "../api/client";
@@ -100,13 +100,16 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
   const { appText, lang, t } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
+  const { state: navigation } = useLocation();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [thanked, setThanked] = useState(false);
   const [busy, setBusy] = useState<"cash" | "lost" | "thanks" | "dispute" | null>(null);
   const [lostOpened, setLostOpened] = useState(false);
   const [errText, setErrText] = useState("");
   const [successText, setSuccessText] = useState("");
-  const [problem, setProblem] = useState<"none" | "choice" | "dispute">("none");
+  const [problem, setProblem] = useState<"none" | "choice" | "dispute">(
+    navigation?.generation === owner && navigation.disputeOrderId === id ? "choice" : "none",
+  );
   const [disputeFiled, setDisputeFiled] = useState(false);
   // Чем поблагодарить: тёплое «рәхмәт» всегда, деньги — только если водитель
   // сам их включил. null = сервер ещё не ответил или чаевые выключены.
@@ -258,6 +261,7 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
 
   const r = state.kind === "ready" ? state.r : null;
   const isDriver = r?.role === "driver";
+  const breakdown = r?.early_finish_reason === "breakdown";
   const distanceText = r && r.distance_km != null && r.distance_km > 0 ? `${r.distance_km.toFixed(1).replace(".", ",")} ${appText("км", "км")}` : "";
   const meta = r ? [r.done_at ? formatWhen(r.done_at, ru) : "", distanceText].filter(Boolean).join("  ·  ") : "";
   const feeLabel = r?.driver_fee_percent != null ? (Number.isInteger(r.driver_fee_percent) ? String(r.driver_fee_percent) : r.driver_fee_percent.toFixed(1)) : "";
@@ -322,6 +326,10 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
               <span className="rcpt__stamp">
                 <IconCheck size={18} /> {appText("Поездка завершена", "Сәфәр тамамланды")}
               </span>
+              {breakdown && <p>{appText(
+                "Поездка завершена досрочно. Машина сломалась.",
+                "Сәфәр иртәрәк тамамланды. Машина ватылды.",
+              )}</p>}
               <b className="rcpt__amount">{kopExactLabel(r.amount_kop)}</b>
               <span className="rcpt__pay">
                 {payMethodLabel(r.payment_method, ru)}
@@ -458,9 +466,22 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
               onClick={() => void lostItem(r)}
             />
 
+            {breakdown && r.role === "passenger" && (
+              <ActionRow
+                icon={<IconClock size={20} />}
+                title={appText("Новый заказ", "Яңы заказ")}
+                text={appText("Проверить маршрут и цену", "Маршрутты һәм хаҡты тикшерергә")}
+                onClick={() => {
+                  if (currentReceipt()) navigate("/taxi", { state: { generation: owner, breakdownOrderId: r.order_id } });
+                }}
+              />
+            )}
+
             <ActionRow
               icon={<IconWarn size={20} />}
-              title={appText("Проблема с поездкой", "Сәфәр менән проблема")}
+              title={breakdown
+                ? appText("Оспорить итог", "Йомғаҡҡа ҡаршы сығырға")
+                : appText("Проблема с поездкой", "Сәфәр менән проблема")}
               text={disputeFiled ? appText("Разбор уже открыт", "Ҡарау асылған") : appText("Сообщить или открыть разбор", "Хәбәр итеү йәки ҡарау асыу")}
               onClick={() => setProblem("choice")}
             />

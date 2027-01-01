@@ -147,6 +147,7 @@ export interface InstantOrder {
   } | null;
   /** Водитель завершил поездку досрочно и почему — пассажир видит причину словами. */
   early_finish_reason?: string;
+  breakdown_stop?: { lat: number; lng: number } | null;
 
   // --- остановки по пути ---
   /** Точки, куда заезжаем. `done` = уже проехали, трогать нельзя. */
@@ -542,6 +543,19 @@ export function doneOrder(id: number, boardingRevision = 0, generation?: string)
     { _generation: generation, oneShot: boardingRevision > 0 });
 }
 
+export type BreakdownStop = { lat: number; lng: number; measured_at: string; shared: true };
+
+export function finishBreakdownOrder(
+  id: number, boardingRevision: number, reassigns: number, stop: BreakdownStop | null,
+  generation: string, signal: AbortSignal,
+): Promise<InstantOrder> {
+  return apiPost<InstantOrder>(`/instant/orders/${id}/breakdown`, {
+    boarding_revision: boardingRevision,
+    reassigns,
+    ...(stop ? { stop } : {}),
+  }, { _generation: generation, signal, oneShot: true });
+}
+
 /** GET /instant/nearby-drivers — анонимные свободные машины рядом (для карты пассажира). */
 export interface NearbyDriver {
   lat: number;
@@ -805,6 +819,7 @@ export function fetchWorkday(signal?: AbortSignal): Promise<Workday> {
 // ------------------------------- Чек за такси -------------------------------
 /** GET /instant/orders/{id}/receipt. Телефонов в чеке нет — только факт поездки. */
 export interface TaxiReceipt {
+  early_finish_reason?: string;
   for_other?: boolean;
   can_rate?: boolean;
   order_id: number;

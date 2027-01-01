@@ -166,6 +166,7 @@ internal fun TaxiDriverCompletedScreen(
                     .appearIn(0),
             )
 
+            TaxiBreakdownReasonNote(order.earlyFinishReason)
             TaxiDriverIncomeHero(order, Modifier.appearIn(1))
             TaxiDriverMoneySummary(order, Modifier.appearIn(2))
 

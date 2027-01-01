@@ -167,6 +167,9 @@ import com.yuldash.app.data.GeocoderClient
 import com.yuldash.app.data.InstantAlternativeDto
 import com.yuldash.app.data.InstantEstimateDto
 import com.yuldash.app.data.InstantOrderDto
+import com.yuldash.app.data.TaxiArrivalFix
+import com.yuldash.app.data.TaxiBreakdownReason
+import com.yuldash.app.data.finishTaxiBreakdown
 import com.yuldash.app.data.TaxiOrderAttempt
 import com.yuldash.app.data.TaxiDeclineEvent
 import com.yuldash.app.data.instantArrived
@@ -1413,8 +1416,12 @@ private fun InstantOrderContent(
     val scope = rememberCoroutineScope()
     val loggedIn = ApiClient.isCurrentSession(generation)
     var order by remember { mutableStateOf<InstantOrderDto?>(null) }
+    var breakdownRebook by rememberSaveable(stateSaver = TaxiBreakdownRebookSaver) {
+        mutableStateOf<TaxiBreakdownRebook?>(null)
+    }
     fun receive(delivery: TaxiOrderAttempt.Delivery?, keepDraft: Boolean = false) {
         if (delivery != null && !keepDraft) ApiClient.taxiDraft(generation)?.discard()
+        if (delivery != null) breakdownRebook = null
         order = delivery?.order
         if (delivery != null) scope.launch { delivery.acknowledge() }
     }
@@ -1534,8 +1541,11 @@ private fun InstantOrderContent(
         if (!loggedIn || !TaxiNavigationState.isScreenOwner(generation, publisher)) { checking = false; return@LaunchedEffect }
         checking = true
         restoreError = false
-        val lat = LocationPrefs.lastLat ?: InstantDefaultPoint.latitude
-        val lng = LocationPrefs.lastLng ?: InstantDefaultPoint.longitude
+        val rebook = breakdownRebook
+        val lat = if (rebook != null) rebook.pickup?.lat ?: InstantDefaultPoint.latitude
+            else LocationPrefs.lastLat ?: InstantDefaultPoint.latitude
+        val lng = if (rebook != null) rebook.pickup?.lng ?: InstantDefaultPoint.longitude
+            else LocationPrefs.lastLng ?: InstantDefaultPoint.longitude
         // Общий бюджет для двух параллельных запросов. UUID подтверждаем только после принятия
         // заказа экраном, чтобы тайм-аут доступности не потерял результат другого запроса.
         val restored = withTimeoutOrNull(BOOT_BUDGET_MS) {
@@ -1669,7 +1679,7 @@ private fun InstantOrderContent(
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             val current = order
-            val av = taxiOff ?: availability
+            val av = taxiOff ?: availability.takeIf { breakdownRebook == null }
             // Фаза заказа как ОДНО значение: и порядок веток тот же, что был, и есть чем кормить
             // AnimatedContent. Раньше `when` менял полэкрана мгновенно — человек, который стоит
             // на морозе, видел рывок вместо перехода «ищем → нашли».
@@ -1762,9 +1772,11 @@ private fun InstantOrderContent(
                             payMethod = payMethod,
                             onOpenPayments = onOpenPayments,
                             renderNativeMap = renderNativeMap,
+                            breakdownRebook = breakdownRebook,
                             onScheduled = { scheduled ->
                                 ApiClient.runIfCurrentSession(generation) {
                                     if (isCurrentPicker()) {
+                                        breakdownRebook = null
                                         scheduledConfirmId = scheduled.id
                                         scheduledForOther = scheduled.forOther
                                         scheduledConfirmAt = scheduled.scheduledAt
@@ -1858,9 +1870,13 @@ private fun InstantOrderContent(
                             order = o, generation = generation,
                             ownsOrder = { TaxiNavigationState.isScreenOwner(generation, publisher) && order?.id == o.id && order?.status == "done" },
                             onClose = onBack,
-                            onNewOrder = { order = null },
+                            onNewOrder = { breakdownRebook = null; order = null },
                             onOpenReceipt = { NavSignals.openTaxiReceipt.value = o.id },
                             onOpenChat = { NavSignals.openInstantChat.value = o.id },
+                            onRebookBreakdown = if (o.earlyFinishReason == TaxiBreakdownReason) ({
+                                breakdownRebook = o.toTaxiBreakdownRebook()
+                                order = null
+                            }) else null,
                         )
                     }
                 }
@@ -2143,27 +2159,32 @@ private fun InstantDestinationPicker(
     payMethod: String = PayMethods.CASH,
     onOpenPayments: () -> Unit = {},
     renderNativeMap: Boolean = true,
+    breakdownRebook: TaxiBreakdownRebook? = null,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     fun isCurrentAction(): Boolean = scope.isActive && ApiClient.isCurrentSession(generation) && isCurrentParent()
-    val myLocationFix by rememberMyLocationFix(active = true)
+    val useMyPickup = breakdownRebook == null
+    val myLocationFix = if (useMyPickup) rememberMyLocationFix().value else null
     val myPoint = myLocationFix?.point
 
     // Подача: сейчас (null) или «на время» (epoch ms выбранного времени). ≤7 суток, не в прошлом.
-    val saved = draft?.initial
+    val saved = draft?.initial.takeIf { breakdownRebook == null }
     var keepDraft by remember { mutableStateOf(saved != null) }
     var scheduledAtMs by rememberSaveable { mutableStateOf<Long?>(saved?.scheduled) }
 
-    var fromPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(saved?.pickup?.mapPoint()) }
-    var fromText by rememberSaveable { mutableStateOf(saved?.pickup?.text.orEmpty()) }
+    val initialPickup = breakdownRebook?.pickup ?: saved?.pickup
+    val initialDestination = breakdownRebook?.destination ?: saved?.destination
+    val pickupLabelText = appText("Место остановки", "Туҡтаған урын")
+    var fromPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(initialPickup?.mapPoint()) }
+    var fromText by rememberSaveable { mutableStateOf(if (breakdownRebook?.pickup != null) pickupLabelText else initialPickup?.text.orEmpty()) }
     // A по умолчанию = моя позиция (пока пользователь не выбрал вручную).
-    var fromManual by rememberSaveable { mutableStateOf(saved?.pickup != null) }
+    var fromManual by rememberSaveable { mutableStateOf(!useMyPickup || initialPickup != null) }
     LaunchedEffect(myPoint) { if (!fromManual && myPoint != null) fromPoint = myPoint }
-    val effFrom = fromPoint ?: myPoint
+    val effFrom = fromPoint ?: myPoint.takeUnless { fromManual }
 
-    var toPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(saved?.destination?.mapPoint()) }
-    var toText by rememberSaveable { mutableStateOf(saved?.destination?.text.orEmpty()) }
+    var toPoint by rememberSaveable(saver = InstantPointStateSaver) { mutableStateOf<Point?>(initialDestination?.mapPoint()) }
+    var toText by rememberSaveable { mutableStateOf(initialDestination?.text.orEmpty()) }
     var query by rememberSaveable { mutableStateOf("") }
     var suggestions by remember { mutableStateOf<List<com.yuldash.app.data.GeoHit>>(emptyList()) }
     // Идёт ли сейчас поиск адреса. Без этого флага «ничего не нашли» мигало бы во время
@@ -2220,7 +2241,7 @@ private fun InstantDestinationPicker(
         keepDraft = enabled && draft?.save(route) == true
         if (!enabled) draft?.save(null)
     }
-    var forOther by rememberSaveable { mutableStateOf(false) } // заказ ДЛЯ ДРУГОГО человека
+    var forOther by rememberSaveable { mutableStateOf(breakdownRebook?.forOther == true) }
     var forName by rememberSaveable { mutableStateOf("") }
     var forPhone by rememberSaveable { mutableStateOf("") }
 
@@ -2426,13 +2447,14 @@ private fun InstantDestinationPicker(
                 // задан — показывает всю поездку целиком. Механизм внутри карты сам разбирает,
                 // какой случай; кнопке остаётся его позвать.
                 val hasRoute = toPoint != null
-                Surface(
+                if (useMyPickup || hasRoute) Surface(
                     onClick = {
                         // Ровно как в попутке: выключена — включаем (спросив разрешение),
                         // включена — ведём карту. Выключить кнопкой нельзя намеренно:
                         // её жмут, чтобы найти себя, а не чтобы потеряться. Выключение —
                         // в Профиль → Конфиденциальность, где оно осознанное.
                         when {
+                            !useMyPickup -> mapRecenterTick++
                             LocationPrefs.sharingEnabled -> mapRecenterTick++
                             hasLocPerm -> LocationPrefs.sharingEnabled = true
                             else -> askMyLocation()
@@ -2484,6 +2506,7 @@ private fun InstantDestinationPicker(
                         },
                         text = when {
                             fromManual && fromText.isNotBlank() -> fromText
+                            !useMyPickup -> appText("Выбери точку подачи", "Килеү нөктәһен һайла")
                             effFrom != null -> appText("Моя позиция", "Минең урын")
                             hasLocPerm -> appText("Определяем…", "Билдәләйбеҙ…")
                             else -> appText("Включи геолокацию", "Геолокацияны ҡабыҙ")
@@ -6444,13 +6467,15 @@ internal fun InstantDriverTripScreen(
     val activeGeneration by ApiClient.sessionChanges.collectAsState()
     val currentOrderId by rememberUpdatedState(orderId)
     var checkingCancel by remember(orderId) { mutableStateOf(false) }
+    var breakdownReadRequired by remember(orderId, driverSession) { mutableStateOf(false) }
     fun ownsTrip(snapshot: InstantOrderDto) = ApiClient.isCurrentSession(driverSession) &&
         snapshot.matchesDriverTrip(orderId, ApiClient.myUserId())
     val review = rememberTaxiBoardingReview(order, driverSession)
     fun canAct(shown: InstantOrderDto) = !checkingCancel && shown.isActive && ownsTrip(shown) &&
         order?.let { it.status == shown.status && it.reassigns == shown.reassigns &&
             it.boardingRevision == shown.boardingRevision && it.boardingDisputeId == shown.boardingDisputeId && ownsTrip(it) } == true
-    fun canChange(shown: InstantOrderDto) = canAct(shown) && shown.boardingDisputeId == null && !review.locked
+    fun canChange(shown: InstantOrderDto) =
+        canAct(shown) && shown.boardingDisputeId == null && !review.locked && !breakdownReadRequired
     val latestOrder by rememberUpdatedState(order)
     var decidingRoute by remember(orderId) { mutableStateOf(false) }
     var changingStop by remember(orderId) { mutableStateOf(false) }
@@ -6520,6 +6545,10 @@ internal fun InstantDriverTripScreen(
                     result.onSuccess { detail ->
                         if (order != null && !detail.canReplaceTaxiOrder(order)) return@onSuccess
                         order = detail.takeIf(::ownsTrip)
+                        if (order != null && breakdownReadRequired) {
+                            breakdownReadRequired = false
+                            actionError = if (detail.isActive) actionFailMsg else null
+                        }
                         loadError = order == null
                     }.onFailure { e ->
                         if (order?.isActive == true && e is ApiException && e.status in setOf(403, 404)) {
@@ -6704,6 +6733,35 @@ internal fun InstantDriverTripScreen(
         }
     }
 
+    val breakdownReadMessage = appText("Уточняем состояние поездки. Проверь связь.", "Сәфәр торошон асыҡлайбыҙ. Бәйләнеште тикшер.")
+    fun finishBreakdown(shown: InstantOrderDto, stop: TaxiArrivalFix?) {
+        fun current() = currentTripAction(shown) && canChange(shown) && shown.status == "onboard"
+        if (busy || decidingRoute || changingStop || !current()) return
+        val revision = ++orderReadRevision
+        busy = true
+        actionError = null
+        scope.launch {
+            try {
+                val updated = ApiClient.finishTaxiBreakdown(
+                    shown, driverSession, stop, canSubmit = { revision == orderReadRevision && current() },
+                    canShareStop = { ctx.hasPreciseTaxiLocation() },
+                ).getOrNull()
+                if (!isActive || revision != orderReadRevision || !current()) return@launch
+                if (updated != null && ownsTrip(updated) && updated.canReplaceTaxiOrder(order)) {
+                    order = updated
+                    loadError = false
+                    if (updated.isActive) actionError = actionFailMsg
+                } else {
+                    breakdownReadRequired = true
+                    actionError = breakdownReadMessage
+                    reloadTick++
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     Scaffold(
         containerColor = CanonBg,
         topBar = {
@@ -6782,6 +6840,25 @@ internal fun InstantDriverTripScreen(
                         }
                     },
                     mapContent = mapContent,
+                    finishBlocked = breakdownReadRequired,
+                    breakdownActions = {
+                        val available = !busy && !changingStop && !decidingRoute && canChange(current)
+                        if (breakdownReadRequired) {
+                            AppButton(
+                                text = appText("Проверить статус поездки", "Сәфәр торошон тикшерергә"),
+                                onClick = { if (currentTripAction(current)) reloadTick++ },
+                                enabled = !busy && !checkingCancel,
+                                style = AppButtonStyle.Secondary,
+                            )
+                        } else TaxiBreakdownAction(current, available) { finishBreakdown(current, it) }
+                        TextButton(
+                            onClick = { confirmCancel = true },
+                            enabled = available,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text(appText("Экстренная отмена", "Ашығыс кире алыу"), style = CanonBodyStrong, color = CanonRed)
+                        }
+                    },
                 )
                 else -> {
                     val pickup = taxiOrderMapPoint(current.fromLat, current.fromLng)
@@ -7079,111 +7156,6 @@ private fun openNavigator(ctx: Context, lat: Double, lng: Double) {
     for (u in uris) {
         val ok = runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) }.isSuccess
         if (ok) return
-    }
-}
-
-
-// ------------------------------ круговой рейс ------------------------------
-// Зачем он есть. Дальняя поездка ломается о пустую дорогу назад: водитель везёт человека
-// 450 км и столько же едет обратно ни с кем. Это его день и его бензин, а платят за половину.
-// Поднять цену всем — наказать и тех, у кого обратный заказ есть. Поэтому предлагаем выбор:
-// берёшь машину в обе стороны — обратная дорога со скидкой. Пассажиру дешевле двух отдельных
-// заказов, водителю — второй конец без поиска клиента. Так делает и рынок межгорода.
-//
-// Карточка появляется ТОЛЬКО когда сервер сказал, что рейс доступен (межгород). В городе
-// порожняка нет, и предлагать нечего.
-
-/** Сколько водитель ждёт на месте. Часы, а не минуты: человек мыслит «на часок» / «до вечера». */
-private val ROUND_TRIP_WAIT_HOURS = listOf(1, 2, 3, 4)
-
-@Composable
-private fun InstantRoundTripCard(
-    estimate: com.yuldash.app.data.InstantEstimateDto?,
-    checked: Boolean,
-    onChecked: (Boolean) -> Unit,
-    waitMin: Int,
-    onWaitMin: (Int) -> Unit,
-) {
-    val discount = estimate?.roundTripDiscountPercent ?: 0
-    val maxHours = (estimate?.roundTripMaxWaitHours ?: 4).coerceAtLeast(1)
-    Surface(color = CanonSurface, shape = CanonItemShape) {
-        Column {
-            SettingSwitchRow(
-                icon = Icons.Default.SwapHoriz,
-                title = appText("Обратно тоже", "Кире лә"),
-                subtitle = if (discount > 0) appText(
-                    "Водитель довезёт, подождёт и вернёт обратно. Обратная дорога — на $discount% дешевле.",
-                    "Йөрөтөүсе илтә, көтә һәм кире ҡайтара. Кире юл $discount% арзаныраҡ.",
-                ) else appText(
-                    "Водитель довезёт, подождёт и вернёт обратно.",
-                    "Йөрөтөүсе илтә, көтә һәм кире ҡайтара.",
-                ),
-                checked = checked,
-                onCheckedChange = onChecked,
-            )
-            // Выбор времени показываем только включённым: пока переключатель выключен, эти
-            // кнопки — лишний шум на и без того плотном экране заказа.
-            AnimatedVisibility(
-                visible = checked,
-                enter = expandVertically(tween(CanonMotion.NORMAL)) + fadeIn(tween(CanonMotion.NORMAL)),
-                exit = shrinkVertically(tween(CanonMotion.QUICK)) + fadeOut(tween(CanonMotion.QUICK)),
-            ) {
-                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                    Text(
-                        appText("Сколько ждать на месте", "Урында күпме көтөргә"),
-                        color = CanonMuted, style = CanonCaption,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ROUND_TRIP_WAIT_HOURS.filter { it <= maxHours }.forEach { h ->
-                            RoundTripWaitChip(
-                                hours = h,
-                                selected = waitMin == h * 60,
-                                onClick = { onWaitMin(h * 60) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    // Ожидание отдельно не оплачивается — оно уже оплачено тем, что второй конец
-                    // достался водителю без поиска пассажира. Но человек должен понимать рамку:
-                    // это не «жди сколько хочешь», у водителя есть смена.
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        appText(
-                            "Ждать дольше водитель не сможет — у него смена. Задержишься — поездку придётся заказать заново.",
-                            "Йөрөтөүсе оҙағыраҡ көтә алмай — уның сменаһы бар. Һуңлаһаң, сәфәрҙе яңынан заказ итергә тура килә.",
-                        ),
-                        color = CanonMuted, style = CanonMicro,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RoundTripWaitChip(
-    hours: Int,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    // CanonGreen2, а не CanonGreen: второй в тёмной теме превращается в светлую мяту, и белая
-    // надпись на нём становится нечитаемой. CanonGreen2 затемнён специально под белый текст.
-    val bg by animateColorAsState(if (selected) CanonGreen2 else CanonMint, tween(CanonMotion.QUICK), label = "rtChipBg")
-    val fg by animateColorAsState(if (selected) CanonOnAccent else CanonText, tween(CanonMotion.QUICK), label = "rtChipFg")
-    Surface(
-        color = bg,
-        shape = CanonTinyShape,
-        modifier = modifier.heightIn(min = 48.dp).clickable(onClick = onClick),   // тач-цель ≥48dp
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                appText("$hours ч", "$hours сәғ"),
-                color = fg,
-                style = if (selected) CanonBodyStrong else CanonBody,
-            )
-        }
     }
 }
 

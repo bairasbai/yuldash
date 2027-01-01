@@ -55,6 +55,76 @@ class ApiClientTaxiCourierTest {
 
     private fun json(body: String) = MockResponse().setResponseCode(200).setBody(body)
 
+    private fun breakdownOrder(role: String = "driver", status: String = "done") = JSONObject(
+        """{"id":21,"driver_id":11,"status":"$status","role":"$role","from_lat":54.73,"from_lng":55.95,
+            "to_lat":54.80,"to_lng":56.01,"boarding_revision":3,"reassigns":2}""",
+    ).apply { if (status == "done") put("early_finish_reason", "breakdown") }
+
+    @Test
+    fun taxiBreakdownReadsAfterLostReplyWithoutASecondPost() = runBlocking {
+        val shown = breakdownOrder(status = "onboard").toInstantOrderSnapshot()
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(json(breakdownOrder().toString()))
+
+        val ended = ApiClient.finishTaxiBreakdown(shown, ApiClient.queueSessionGeneration(), null, { true }, { false })
+            .getOrThrow()
+        val post = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        val read = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("POST", post.method)
+        assertEquals("/instant/orders/21/breakdown", post.path)
+        assertEquals("GET", read.method)
+        assertEquals("/instant/orders/21", read.path)
+        assertEquals(2, server.requestCount)
+        val body = JSONObject(post.body.readUtf8())
+        assertEquals(setOf("boarding_revision", "reassigns"), body.keys().asSequence().toSet())
+        assertEquals(3, body.getInt("boarding_revision"))
+        assertEquals(2, body.getInt("reassigns"))
+        assertEquals("done", ended.status)
+        assertEquals("breakdown", ended.earlyFinishReason)
+    }
+
+    @Test
+    fun taxiBreakdownSendsOnlyConsentedFreshStopAndKeepsItPassengerOnly() = runBlocking {
+        val shown = breakdownOrder(status = "onboard").toInstantOrderSnapshot()
+        val point = JSONObject().put("lat", 54.75).put("lng", 55.98)
+        val ended = breakdownOrder().put("breakdown_stop", point)
+        server.enqueue(json(ended.toString()))
+        val fix = TaxiArrivalFix(54.75, 55.98, System.currentTimeMillis(), android.os.SystemClock.elapsedRealtimeNanos())
+
+        val driver = ApiClient.finishTaxiBreakdown(shown, ApiClient.queueSessionGeneration(), fix, { true }, { true })
+            .getOrThrow()
+        val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("/instant/orders/21/breakdown", request.path)
+        val stop = JSONObject(request.body.readUtf8()).getJSONObject("stop")
+        assertEquals(fix.lat, stop.getDouble("lat"), 0.0)
+        assertEquals(fix.lng, stop.getDouble("lng"), 0.0)
+        assertEquals(true, stop.get("shared"))
+        assertEquals(java.time.Instant.ofEpochMilli(fix.measuredAtMs), java.time.Instant.parse(stop.getString("measured_at")))
+        assertNull(driver.breakdownStop)
+        val passenger = ended.put("role", "passenger").toInstantOrderSnapshot()
+        assertEquals(TaxiStop(fix.lat, fix.lng, ""), passenger.breakdownStop)
+        assertNull(ended.put("breakdown_stop", point.put("lat", "54.75")).toInstantOrderSnapshot().breakdownStop)
+        assertNull(ended.put("breakdown_stop", point.put("lat", 91)).toInstantOrderSnapshot().breakdownStop)
+    }
+
+    @Test
+    fun taxiBreakdownWithAnExpiredStopOnlyReadsTheCurrentOrder() = runBlocking {
+        val onboard = breakdownOrder(status = "onboard")
+        val shown = onboard.toInstantOrderSnapshot()
+        val expired = TaxiArrivalFix(
+            54.75, 55.98, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(2),
+            android.os.SystemClock.elapsedRealtimeNanos(),
+        )
+        server.enqueue(json(onboard.toString()))
+        val current = ApiClient.finishTaxiBreakdown(shown, ApiClient.queueSessionGeneration(), expired, { true }, { true })
+            .getOrThrow()
+        val read = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("GET", read.method)
+        assertEquals("/instant/orders/21", read.path)
+        assertEquals(1, server.requestCount)
+        assertEquals("onboard", current.status)
+    }
+
     @Test
     fun taxiReceiptChecksTheAuthoritativeMinorUnitTotal() = runBlocking {
         val cases = listOf(
@@ -79,6 +149,19 @@ class ApiClientTaxiCourierTest {
             }
             assertEquals("/instant/orders/71/receipt", server.takeRequest().path)
         }
+    }
+
+    @Test
+    fun taxiReceiptRestoresBreakdownReasonForBothRoles() = runBlocking {
+        for (role in listOf("driver", "passenger")) {
+            server.enqueue(json("""{"order_id":71,"role":"$role","amount_kop":11000,"early_finish_reason":"breakdown"}"""))
+            val receipt = ApiClient.getInstantReceipt(orderId = 71).getOrThrow()
+            assertEquals("breakdown", receipt.earlyFinishReason)
+            assertEquals(11000, receipt.amountKop)
+            assertEquals("/instant/orders/71/receipt", server.takeRequest().path)
+        }
+        server.enqueue(json("""{"order_id":71,"role":"passenger","amount_kop":11000}"""))
+        assertEquals("", ApiClient.getInstantReceipt(orderId = 71).getOrThrow().earlyFinishReason)
     }
 
     @Test fun taxiRatingLostReplyReadsTheSameOrderWithoutRepeatingTheWrite() = runBlocking {

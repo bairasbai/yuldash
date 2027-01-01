@@ -201,6 +201,10 @@ export default function InstantOrderScreen() {
   const scheduledOrderId: number | null = state?.generation === ownerGeneration
     && Number.isSafeInteger(state.scheduledOrderId) && state.scheduledOrderId > 0
     ? state.scheduledOrderId : null;
+  const breakdownOrderId: number | null = state?.generation === ownerGeneration
+    && Number.isSafeInteger(state.breakdownOrderId) && state.breakdownOrderId > 0
+    ? state.breakdownOrderId : null;
+  const [breakdownForOther, setBreakdownForOther] = useState(false);
   const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
   useLayoutEffect(() => {
     sosTrip.current = view === "tracking" && order && isUnlocked(order.status)
@@ -247,6 +251,18 @@ export default function InstantOrderScreen() {
       .catch(() => {});
   }, [appText]);
 
+  const seedBreakdownRoute = useCallback((completed: InstantOrder) => {
+    const stop = taxiMapPoint(completed.breakdown_stop?.lat, completed.breakdown_stop?.lng);
+    const destination = taxiMapPoint(completed.to_lat, completed.to_lng);
+    // GPS заказчика здесь не подменяет фактическую точку остановки машины.
+    manualPickup.current = Boolean(stop);
+    setFrom(stop ? { ...stop, text: appText("Место остановки", "Туҡтаған урын") } : null);
+    setTo(destination ? { ...destination, text: completed.to_text } : null);
+    setBreakdownForOther(Boolean(completed.for_other));
+    setDraft(null);
+    return stop;
+  }, [appText]);
+
   // ---------------- boot: восстановление активного заказа, затем форма нового ----------------
   const bootController = useRef<AbortController | null>(null);
   const boot = useCallback(() => {
@@ -267,6 +283,17 @@ export default function InstantOrderScreen() {
             discardTaxiRoute(ownerGeneration, bootRevision);
             setOrder(live);
             setView("tracking");
+            return;
+          }
+          if (breakdownOrderId !== null) {
+            const owner = getAccountSession();
+            if (!owner || owner.generation !== ownerGeneration) throw new Error("Session changed");
+            const completed = await taxiRequest(signal => fetchInstantOrder(breakdownOrderId, signal, ownerGeneration), controller.signal);
+            if (!current()) return;
+            if (getAccountSession()?.userId !== owner.userId || completed?.id !== breakdownOrderId ||
+                !isPassengerOrderSnapshot(completed, owner.userId) || completed.status !== "done" ||
+                completed.early_finish_reason !== "breakdown") throw new Error("Unexpected breakdown order");
+            checkAvailability(seedBreakdownRoute(completed));
             return;
           }
           if (scheduledOrderId !== null) {
@@ -341,7 +368,7 @@ export default function InstantOrderScreen() {
       return;
     }
     restoreTrip(true);
-  }, [ownerGeneration, scheduledOrderId, seedPickupPoint]);
+  }, [ownerGeneration, scheduledOrderId, breakdownOrderId, seedBreakdownRoute, seedPickupPoint]);
 
   useEffect(() => {
     boot();
@@ -385,6 +412,7 @@ export default function InstantOrderScreen() {
   function backToCompose() {
     if (getSessionGeneration() !== ownerGeneration) return;
     setDraft(null);
+    setBreakdownForOther(false);
     setActiveTaxiOrder(null);
     setOrder(null);
     setTo(null);
@@ -478,6 +506,18 @@ export default function InstantOrderScreen() {
   }
 
   if (view === "tracking" && order) {
+    const newOrder = () => {
+      if (order.role !== "passenger" || order.status !== "done" || order.early_finish_reason !== "breakdown") {
+        backToCompose();
+        return;
+      }
+      if (getSessionGeneration() !== ownerGeneration) return;
+      bootController.current?.abort();
+      seedBreakdownRoute(order);
+      setActiveTaxiOrder(null);
+      setOrder(null);
+      setView("compose");
+    };
     return (
       <TrackingView
         key={order.id}
@@ -490,7 +530,7 @@ export default function InstantOrderScreen() {
         }}
         onClosed={applyRefresh}
         onCancelled={backToCompose}
-        onNewOrder={backToCompose}
+        onNewOrder={newOrder}
         onRefresh={refreshOrder}
         onOpenChat={() => navigate(`/taxi-chat/${order.id}`)}
       />
@@ -502,6 +542,7 @@ export default function InstantOrderScreen() {
       from={from}
       to={to}
       draft={draft}
+      breakdownForOther={breakdownForOther}
       setFrom={(point, manual = true) => {
         if (!manual && manualPickup.current) return;
         manualPickup.current = manual && !!point;
@@ -514,6 +555,7 @@ export default function InstantOrderScreen() {
         bootController.current?.abort();
         setOrder(o);
         setView("tracking");
+        if (breakdownOrderId !== null) navigate("/taxi", { replace: true });
       }}
       onUnknown={() => setView("error")}
       ownerGeneration={ownerGeneration}
@@ -527,6 +569,7 @@ export default function InstantOrderScreen() {
 // ================================================================
 export function ComposeView({
   draft,
+  breakdownForOther = false,
   from,
   to,
   setFrom,
@@ -540,6 +583,7 @@ export function ComposeView({
   from: Point | null;
   to: Point | null;
   draft?: ReturnType<typeof loadTaxiRoute>;
+  breakdownForOther?: boolean;
   setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
   onPickupInteraction?: () => void;
@@ -577,7 +621,7 @@ export function ComposeView({
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [entrance, setEntrance] = useState("");
   const [comment, setComment] = useState("");
-  const [forOther, setForOther] = useState(false);
+  const [forOther, setForOther] = useState(breakdownForOther);
   const [forName, setForName] = useState("");
   const [forPhone, setForPhone] = useState("");
   const [womenOnly, setWomenOnly] = useState(draft?.womenOnly ?? false);
@@ -826,7 +870,7 @@ export function ComposeView({
           onEdit={markPickupInteraction}
           onPick={(p) => { markPickupInteraction(); setGeoNote(""); setManual(!!p); setFrom(p); }}
           onUseMyLocation={
-            from
+            from || (breakdownForOther && forOther)
               ? undefined
               : () => {
                   markPickupInteraction();
@@ -1842,7 +1886,7 @@ export function TrackingView({
 
   // --- Завершено: водитель, оценка, «Итого», чек, «забыл вещь» (TaxiPassengerCompletedScreen) ---
   if (s === "done") {
-    return (
+    const completed = (
       <TaxiPassengerCompleted
         order={order}
         onClose={() => navigate(-1)}
@@ -1851,6 +1895,19 @@ export function TrackingView({
         onOpenChat={onOpenChat}
       />
     );
+    if (order.early_finish_reason !== "breakdown") return completed;
+    return <>
+      <div className="notice" role="status">
+        <p>{appText("Поездка завершена досрочно. Машина сломалась.", "Сәфәр иртәрәк тамамланды. Машина ватылды.")}</p>
+        <button type="button" className="btn-soft" onClick={onNewOrder}>
+          {appText("Новый заказ", "Яңы заказ")}
+        </button>
+        <button type="button" className="btn-ghost" onClick={() => navigate(`/taxi-receipt/${order.id}`, { state: { generation: getSessionGeneration(), disputeOrderId: order.id } })}>
+          {appText("Оспорить итог", "Йомғаҡҡа ҡаршы сығырға")}
+        </button>
+      </div>
+      {completed}
+    </>;
   }
 
   // --- Водитель едет / в пути ---

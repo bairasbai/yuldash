@@ -1350,10 +1350,12 @@ class InstantOrder(SQLModel, table=True):
     boarding_reviewed: bool = Field(default=False, sa_column=Column(Boolean, nullable=False, server_default=false()))
     boarding_wait_elapsed_s: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     # Водитель завершил поездку досрочно («Не смогу ехать по новому адресу») и почему:
-    # shift_end | out_of_zone | no_fuel | other. Пустое = обычное завершение.
+    # shift_end | out_of_zone | no_fuel | other | breakdown. Пустое = обычное завершение.
     # Пассажиру показываем причину словами: «просто завершено» посреди поездки звучит как
     # произвол, а названная причина превращает отказ в понятную ситуацию.
     early_finish_reason: str = ""
+    # Только добровольно переданная свежая точка для следующего заказа. Видит заказчик.
+    breakdown_stop: Optional[dict] = Field(default=None, exclude=True, sa_column=Column(JSON(none_as_null=True)))
     # ПОЛНЫЙ множитель, по которому реально посчитана цена: спрос × ночь × погода × дальняя
     # подача. `surge_k` выше — только спрос, он показывается пассажиру как «наценка за спрос»
     # и менять его смысл нельзя. А для ЛЮБОГО пересчёта цены на живом заказе нужен именно

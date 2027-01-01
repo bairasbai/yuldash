@@ -5170,6 +5170,7 @@ object ApiClient {
                 driverGrossKop = o.optInt("driver_gross_kop"),
                 driverNetKop = o.optInt("driver_net_kop"),
                 commissionFreeKop = o.optInt("commission_free_kop"),
+                earlyFinishReason = o.opt("early_finish_reason") as? String ?: "",
             )
         }
 
@@ -6025,6 +6026,7 @@ data class InstantOrderDto(
     private val pendingWithoutVersion: Boolean = false,
     // Водитель завершил поездку досрочно и почему: shift_end|out_of_zone|no_fuel|other.
     val earlyFinishReason: String = "",
+    val breakdownStop: TaxiStop? = null,
     // Остановки по пути и признак «сейчас стоим на остановке» (тикает ожидание).
     val stops: List<TaxiStop> = emptyList(),
     val standing: Boolean = false,
@@ -7101,6 +7103,7 @@ data class InstantReceiptDto(
     val commissionFreeKop: Int = 0,
     val ratingAllowed: Boolean = role == "passenger",
     val cashMarkAvailable: Boolean? = null,
+    val earlyFinishReason: String = "",
 )
 
 /** Квитанция за доставку (GET /parcels/{id}/receipt). Телефонов и адресов в чеке нет.

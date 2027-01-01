@@ -2160,21 +2160,14 @@ EARLY_FINISH_TEXT = {
 }
 
 
-def finish_early(session: Session, order: InstantOrder, reason: str = "other",
-                 now: Optional[datetime] = None) -> InstantOrder:
-    """Завершить поездку там, где стоит машина. Пассажир платит за проеденное.
-
-    Это ЗАВЕРШЕНИЕ, а не отмена. Работа сделана: человека везли, километры накрутили, деньги
-    за них причитаются, и комиссию с них водитель платит как обычно. Иначе появился бы способ
-    возить бесплатно — «поменяй адрес, я откажусь, поездки как будто не было».
-    """
-    from .services import push_notification   # локальный импорт: в шапке был бы цикл
-    now = now or utcnow()
-    reason = reason if reason in EARLY_FINISH_REASONS else "other"
+def prepare_early_finish(session: Session, order: InstantOrder, reason: str,
+                         now: datetime) -> None:
+    """Рассчитать пройденный участок в текущей транзакции."""
     taxi_boarding_dispute.guard_order(order)
     driven_min = max(_priced_minutes_on_board(session, order, now), 0.1)
     claim = update(InstantOrder).where(
         InstantOrder.id == order.id, InstantOrder.status == S.onboard,
+        InstantOrder.driver_id == order.driver_id, InstantOrder.reassigns == order.reassigns,
         InstantOrder.boarding_revision == order.boarding_revision,
         InstantOrder.boarding_dispute_id.is_(None),
     ).values(status=S.done, done_at=now)
@@ -2206,6 +2199,15 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
     order.early_finish_reason = reason
     _clear_pending_destination(order)
     session.add(order)
+
+
+def finish_early(session: Session, order: InstantOrder, reason: str = "other",
+                 now: Optional[datetime] = None) -> InstantOrder:
+    """Завершить поездку досрочно с расчётом за фактический участок."""
+    from .services import push_notification
+
+    reason = reason if reason in EARLY_FINISH_REASONS else "other"
+    prepare_early_finish(session, order, reason, now or utcnow())
     session.commit()
     session.refresh(order)
     # Цена по факту может оказаться ниже обещанной — потолок скидки по промокоду чиним ТОЛЬКО
@@ -2977,7 +2979,7 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     # аккаунта, и сжечь его из-за того, что водитель не приехал, было бы нечестно.
     promo_ride.release(session, fresh)
     fresh = session.get(InstantOrder, order_id)
-    _notify_cancel(session, fresh, actor)
+    _notify_cancel(session, fresh, actor, after_boarding=прежний_статус == S.onboard)
     return fresh
 
 
@@ -3948,7 +3950,7 @@ def _notify_reassign(session: Session, order: InstantOrder) -> None:
         pass
 
 
-def _notify_cancel(session: Session, order: InstantOrder, actor: Actor) -> None:
+def _notify_cancel(session: Session, order: InstantOrder, actor: Actor, *, after_boarding: bool) -> None:
     """Отмена (B9b-2): водитель отменил → пассажиру; пассажир отменил → водителю.
 
     Через push_notification, а не send_push: кроме пуша остаётся запись в Центре уведомлений.
@@ -3968,13 +3970,18 @@ def _notify_cancel(session: Session, order: InstantOrder, actor: Actor) -> None:
                 "Водитель ждал, но не дождался. Частые несостоявшиеся поездки ставят такси на паузу",
                 "Водитель көттө, ләкин көтөп ала алманы. Йыш ҡабатланһа — такси паузаға ҡуйыла",
                 ref_kind="instant", ref_id=order.id, data=_status_data(order, "cancelled"))
+        elif after_boarding:
+            push_notification(
+                session, order.passenger_id, "ride",
+                "Поездка прервана", "Сәфәр өҙөлдө",
+                "Водитель прервал поездку. Новый заказ не создан. Если нужна помощь, обратись в поддержку.",
+                "Йөрөтөүсе сәфәрҙе өҙҙө. Яңы заказ булдырылманы. Ярзам кәрәкһә, ярҙам хеҙмәтенә мөрәжәғәт ит.",
+                ref_kind="instant", ref_id=order.id, data=_status_data(order, "cancelled"))
         else:
             push_notification(
                 session, order.passenger_id, "ride",
                 "Заказ отменён", "Заказ кире алынды",
-                # Сюда доходят только те случаи, где заказ уже не вернуть в поиск: пассажир
-                # был в машине, либо круги переназначения кончились. Обещать поиск нельзя —
-                # ровно этим старый текст («Ищем другого?») и врал.
+                # До посадки сюда доходит окончательная отмена после лимита переназначений.
                 "Водитель отменил заказ. Другую машину найти не вышло — попробуй заказать снова.",
                 "Водитель заказды кире алды. Машина табылманы — ҡабаттан заказ итеп ҡара.",
                 ref_kind="instant", ref_id=order.id, data=_status_data(order, "cancelled"))
@@ -4315,6 +4322,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         } if order.pending_to_lat is not None and not blur else None),
         # Поездку завершил водитель досрочно и почему — пассажир должен видеть причину словами.
         "early_finish_reason": order.early_finish_reason or "",
+        "breakdown_stop": order.breakdown_stop if is_passenger and order.early_finish_reason == "breakdown" else None,
         # Точные остановки открываются водителю вместе с точками маршрута после accept.
         "stops": [] if blur else parse_waypoints(order.waypoints_json),
         "standing": order.stop_started_at is not None,
