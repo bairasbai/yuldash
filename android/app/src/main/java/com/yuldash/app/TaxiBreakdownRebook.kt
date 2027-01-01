@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
@@ -27,6 +28,7 @@ import com.yuldash.app.data.InstantOrderDto
 import com.yuldash.app.data.InstantReceiptDto
 import com.yuldash.app.data.TaxiAvailabilityDto
 import com.yuldash.app.data.TaxiBreakdownReason
+import com.yuldash.app.data.TaxiOrderAttempt
 import com.yuldash.app.data.TaxiStop
 import com.yuldash.app.data.draftPoint
 import com.yuldash.app.data.draftStop
@@ -35,6 +37,7 @@ import kotlinx.coroutines.isActive
 import org.json.JSONObject
 
 internal data class TaxiBreakdownRebook(
+    val sourceOrderId: Int,
     val pickup: TaxiStop?,
     val destination: TaxiStop?,
     val forOther: Boolean,
@@ -43,13 +46,14 @@ internal data class TaxiBreakdownRebook(
 internal val TaxiBreakdownRebookSaver = Saver<TaxiBreakdownRebook?, String>(
     save = { draft ->
         draft?.let {
-            JSONObject().put("pickup", it.pickup?.draftPoint())
+            JSONObject().put("source_order_id", it.sourceOrderId).put("pickup", it.pickup?.draftPoint())
                 .put("destination", it.destination?.draftPoint()).put("for_other", it.forOther).toString()
         }
     },
     restore = { raw -> runCatching {
         val draft = JSONObject(raw)
         TaxiBreakdownRebook(
+            sourceOrderId = draft.getInt("source_order_id"),
             pickup = draft.optJSONArray("pickup")?.draftStop(),
             destination = draft.optJSONArray("destination")?.draftStop(),
             forOther = draft.getBoolean("for_other"),
@@ -62,6 +66,7 @@ internal fun InstantOrderDto.toTaxiBreakdownRebook(requestedId: Int, ownerId: In
         (passengerId != null && passengerId != ownerId) || status != "done" || earlyFinishReason != TaxiBreakdownReason
     ) return null
     return TaxiBreakdownRebook(
+        sourceOrderId = requestedId,
         pickup = breakdownStop,
         destination = taxiOrderMapPoint(toLat, toLng)?.let { TaxiStop(toLat, toLng, toText) },
         forOther = forOther,
@@ -205,6 +210,36 @@ internal fun TaxiBreakdownHelpButton(openHelp: () -> Unit) {
 internal fun taxiScheduleReplyNeedsReview(failure: Throwable): Boolean {
     val status = (failure as? ApiException)?.status ?: return true
     return status !in 400..499 || status == 408 || status == 429
+}
+
+internal class TaxiBreakdownScheduleReview(initial: Boolean, private val persist: (Boolean) -> Boolean) {
+    var pending by mutableStateOf(initial)
+        private set
+
+    fun update(value: Boolean): Boolean {
+        if (value == pending) return true
+        if (!persist(value)) return false
+        pending = value
+        return true
+    }
+
+    fun isConfirmedFailure(failure: Throwable): Boolean {
+        if (pending && taxiScheduleReplyNeedsReview(failure)) return false
+        update(false)
+        return true
+    }
+}
+
+@Composable
+internal fun rememberTaxiBreakdownScheduleReview(rebook: TaxiBreakdownRebook?, generation: Long): TaxiBreakdownScheduleReview {
+    val context = LocalContext.current
+    val sourceId = rebook?.sourceOrderId
+    return remember(generation, sourceId) {
+        val pending = sourceId != null && TaxiOrderAttempt.breakdownSchedulePending(context, generation, sourceId)
+        TaxiBreakdownScheduleReview(pending) { value ->
+            sourceId == null || TaxiOrderAttempt.setBreakdownSchedulePending(context, generation, sourceId, value)
+        }
+    }
 }
 
 @Composable

@@ -64,6 +64,7 @@ class TaxiPassengerJourneyTest {
     private val rebookAvailabilityChecks = CopyOnWriteArrayList<String>()
     private val replacementChecks = CopyOnWriteArrayList<String>()
     @Volatile private var loseReplacementReplies = false
+    @Volatile private var rejectReplacementPriceOnce = false
     @Volatile private var committedReplacementKey: String? = null
     private val scheduledReplacements = CopyOnWriteArrayList<String>()
     @Volatile private var loseScheduledReply = false
@@ -120,7 +121,11 @@ class TaxiPassengerJourneyTest {
                         path == "/instant/orders/attempt/v2" && request.method == "POST" -> {
                             val body = request.body.readUtf8()
                             creates.add(body)
-                            if (loseReplacementReplies && JSONObject(body).optDouble("from_lat") == 54.744) {
+                            val isReplacement = JSONObject(body).optDouble("from_lat") == 54.744
+                            if (rejectReplacementPriceOnce && isReplacement) {
+                                rejectReplacementPriceOnce = false
+                                json("""{"detail":{"code":"price_changed"}}""", 409)
+                            } else if (loseReplacementReplies && isReplacement) {
                                 committedReplacementKey = JSONObject(body).getString("request_key")
                                 MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
                             } else if (changedPrice && creates.size == 1) json("""{"detail":{"code":"price_changed"}}""", 409)
@@ -394,13 +399,12 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithContentDescription(details).performClick()
         waitForText("12 $trip", substring = true)
         compose.onNodeWithText(later).performScrollTo().performClick()
-        compose.runOnIdle {
-            (ShadowDialog.getLatestDialog() as DatePickerDialog).getButton(BUTTON_POSITIVE).performClick()
+        pickTomorrow()
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.mainClock.advanceTimeBy(100)
+            estimates.any { JSONObject(it).has("scheduled_at") }
         }
-        compose.runOnIdle {
-            (ShadowDialog.getLatestDialog() as TimePickerDialog).getButton(BUTTON_POSITIVE).performClick()
-        }
-        compose.waitUntil(15000) { estimates.any { JSONObject(it).has("scheduled_at") } }
         waitForText("12 $trip", substring = true)
         compose.onAllNodesWithText(mapBadge, useUnmergedTree = true).assertCountEquals(0)
         // The quote still describes a 12-minute trip, but not a car arriving in 2/7/9 minutes.
@@ -566,6 +570,15 @@ class TaxiPassengerJourneyTest {
         assertEquals(listOf("lat=54.744&lng=55.979", "lat=54.744&lng=55.979"), rebookAvailabilityChecks.toList())
         assertEquals(1, creates.size)
 
+        rejectReplacementPriceOnce = true
+        compose.onNodeWithText("Заказать").performClick()
+        waitForText("Цена изменилась. Проверь сумму и нажми ещё раз.")
+        compose.onNodeWithText("Новый заказ не создан.").assertExists()
+        val requestsBeforeLostReply = creates.size
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodes(hasText("Заказать") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
         loseReplacementReplies = true
         compose.onNodeWithText("Заказать").performClick()
         waitForText("Статус заказа неизвестен.", substring = true)
@@ -573,7 +586,7 @@ class TaxiPassengerJourneyTest {
         compose.onNodeWithText("Поддержка").assertExists()
         val recordedRequests = creates.size
         val replacementKey = checkNotNull(committedReplacementKey)
-        assertEquals(setOf(replacementKey), creates.drop(1).map { JSONObject(it).getString("request_key") }.toSet())
+        assertEquals(setOf(replacementKey), creates.drop(requestsBeforeLostReply).map { JSONObject(it).getString("request_key") }.toSet())
 
         loseReplacementReplies = false
         compose.onNodeWithText("Заказать").performClick()
@@ -591,12 +604,7 @@ class TaxiPassengerJourneyTest {
         waitForText("Место остановки")
         compose.onNodeWithContentDescription("Детали заказа").performClick()
         compose.onNodeWithText("На время").performScrollTo().performClick()
-        compose.runOnIdle {
-            (ShadowDialog.getLatestDialog() as DatePickerDialog).getButton(BUTTON_POSITIVE).performClick()
-        }
-        compose.runOnIdle {
-            (ShadowDialog.getLatestDialog() as TimePickerDialog).getButton(BUTTON_POSITIVE).performClick()
-        }
+        pickTomorrow()
         compose.waitUntil(15000) {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             compose.onAllNodes(hasText("Заказать на", substring = true) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
@@ -619,6 +627,19 @@ class TaxiPassengerJourneyTest {
         advanceDriver("accepted", "Тестовый водитель едет")
         advanceDriver("onboard", "В пути")
         advanceDriver("done", "Поездка завершена досрочно. Машина сломалась.")
+    }
+
+    private fun pickTomorrow() {
+        compose.runOnIdle {
+            val tomorrow = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_YEAR, 1) }
+            val dialog = ShadowDialog.getLatestDialog() as DatePickerDialog
+            dialog.datePicker.updateDate(tomorrow.get(java.util.Calendar.YEAR), tomorrow.get(java.util.Calendar.MONTH),
+                tomorrow.get(java.util.Calendar.DAY_OF_MONTH))
+            dialog.getButton(BUTTON_POSITIVE).performClick()
+        }
+        compose.runOnIdle {
+            (ShadowDialog.getLatestDialog() as TimePickerDialog).getButton(BUTTON_POSITIVE).performClick()
+        }
     }
 
     private fun mountSelectedReservation() {

@@ -20,6 +20,7 @@ import { useLang } from "../i18n/lang";
 import { usePassengerCancellation } from "../components/usePassengerCancellation";
 import { BOARDING_NO_TRIP_TITLE, closedWithoutBoarding, taxiCancellation } from "../utils/taxiCancellation";
 import { preorderTimedOut, PREORDER_TIMEOUT_TITLE, PREORDER_TIMEOUT_BODY } from "../utils/taxiPreorder";
+import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
@@ -124,6 +125,7 @@ export function taxiGateView({
   message,
   city,
   afterBreakdown = false,
+  scheduledUnknown = false,
 }: {
   appText: (ru: string, ba: string) => string;
   ru: boolean;
@@ -131,6 +133,7 @@ export function taxiGateView({
   message: { ru: string; ba: string } | null;
   city: string;
   afterBreakdown?: boolean;
+  scheduledUnknown?: boolean;
 }) {
   return (
     <>
@@ -154,7 +157,8 @@ export function taxiGateView({
             "Ҡалаларҙы сиратлап тоташтырабыҙ — машиналар яҡында булһын өсөн. Ә юлдаш инде бөтә республикала эшләй."
           )}
         </p>
-        {afterBreakdown && <BreakdownOrderHelp />}
+        {afterBreakdown && <BreakdownOrderHelp notCreated={!scheduledUnknown} />}
+        {scheduledUnknown && <BreakdownPreorderUnknown />}
 
         {/* Дверь вместо тупика: город включают, когда в нём набирается достаточно людей.
             Оставленный номер — это и есть тот набор, а для человека — обещание позвать. */}
@@ -165,6 +169,37 @@ export function taxiGateView({
         </button>
       </div>
     </>
+  );
+}
+
+function pendingBreakdownPreorderKey(generation: string | undefined, orderId: number | null) {
+  if (!generation || orderId === null) return null;
+  const owner = getAccountSession();
+  return owner?.generation === generation
+    ? `${TAXI_ATTEMPT_PREFIX}scheduled.${generation}.${owner.userId}.${orderId}`
+    : null;
+}
+
+function hasPendingBreakdownPreorder(key: string | null) {
+  try { return key !== null && sessionStorage.getItem(key) === "1"; }
+  catch { return false; }
+}
+
+function clearPendingBreakdownPreorder(key: string | null) {
+  try { if (key !== null) sessionStorage.removeItem(key); }
+  catch { /* При недоступном хранилище сохраняем возможность сверки. */ }
+}
+
+function BreakdownPreorderUnknown() {
+  const { appText } = useLang();
+  const navigate = useNavigate();
+  return (
+    <div className="notice">
+      <p role="status">{appText("Статус заказа неизвестен.", "Заказдың хәле билдәһеҙ.")}</p>
+      <button type="button" className="btn-soft" onClick={() => navigate("/scheduled")}>
+        {appText("Предзаказы", "Алдан заказдар")}
+      </button>
+    </div>
   );
 }
 
@@ -229,6 +264,7 @@ export default function InstantOrderScreen() {
   const breakdownOrderId: number | null = state?.generation === ownerGeneration
     && Number.isSafeInteger(state.breakdownOrderId) && state.breakdownOrderId > 0
     ? state.breakdownOrderId : null;
+  const preorderKey = pendingBreakdownPreorderKey(ownerGeneration, breakdownOrderId);
   const [breakdownForOther, setBreakdownForOther] = useState(false);
   const sosTrip = useRef<{ id: number; orderId: number | null } | null>(null);
   useLayoutEffect(() => {
@@ -518,9 +554,10 @@ export default function InstantOrderScreen() {
   }, [deadline]);
 
   // Живой заказ сохраняется; отсутствие флага закрывает только новую форму.
+  const scheduledUnknown = hasPendingBreakdownPreorder(preorderKey);
   if (view === "compose" && !features.taxi) {
     if (!features.ready) return <LoadingList count={2} />;
-    return taxiGateView({ appText, ru, navigate, message: null, city: gateCity, afterBreakdown: breakdownOrderId !== null });
+    return taxiGateView({ appText, ru, navigate, message: null, city: gateCity, afterBreakdown: breakdownOrderId !== null, scheduledUnknown });
   }
 
   // ---------------- Рендер по фазам ----------------
@@ -545,13 +582,14 @@ export default function InstantOrderScreen() {
             {appText("Повторить", "Ҡабатлау")}
           </button>
           {(view === "attemptUnknown" || breakdownOrderId !== null) && <BreakdownOrderHelp notCreated={false} />}
+          {scheduledUnknown && <BreakdownPreorderUnknown />}
         </div>
       </>
     );
   }
 
   if (view === "gate") {
-    return taxiGateView({ appText, ru, navigate, message: gateMsg, city: gateCity, afterBreakdown: breakdownOrderId !== null });
+    return taxiGateView({ appText, ru, navigate, message: gateMsg, city: gateCity, afterBreakdown: breakdownOrderId !== null, scheduledUnknown });
   }
 
   if (view === "tracking" && order) {
@@ -588,6 +626,8 @@ export default function InstantOrderScreen() {
       to={to}
       draft={draft}
       breakdownOrderId={breakdownOrderId}
+      preorderKey={preorderKey}
+      initiallyScheduledUnknown={scheduledUnknown}
       breakdownForOther={breakdownForOther}
       setFrom={(point, manual = true) => {
         if (!manual && manualPickup.current) return;
@@ -610,6 +650,8 @@ export default function InstantOrderScreen() {
 export function ComposeView({
   draft,
   breakdownOrderId = null,
+  preorderKey = null,
+  initiallyScheduledUnknown = false,
   breakdownForOther = false,
   from,
   to,
@@ -625,6 +667,8 @@ export function ComposeView({
   to: Point | null;
   draft?: ReturnType<typeof loadTaxiRoute>;
   breakdownOrderId?: number | null;
+  preorderKey?: string | null;
+  initiallyScheduledUnknown?: boolean;
   breakdownForOther?: boolean;
   setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
@@ -658,7 +702,7 @@ export function ComposeView({
   const [when, setWhen] = useState<"now" | "later">(draft?.when ?? "now");
   const [schedAt, setSchedAt] = useState(draft?.schedAt ?? "");
   const [busy, setBusy] = useState(false);
-  const [scheduledUnknown, setScheduledUnknown] = useState(false);
+  const [scheduledUnknown, setScheduledUnknown] = useState(initiallyScheduledUnknown);
   const submitting = useRef(false);
 
   // «Как меня найти» — свёрнуто по умолчанию: большинству хватает адреса,
@@ -875,7 +919,14 @@ export function ComposeView({
     let scheduledSent = false;
     try {
       if (quoteInput.scheduled_at) {
-        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, () => { scheduledSent = true; });
+        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, afterBreakdown ? () => {
+          if (preorderKey === null || sessionStorage.getItem(preorderKey) !== null) {
+            throw new Error("Breakdown pre-order is outside the current attempt scope");
+          }
+          sessionStorage.setItem(preorderKey, "1");
+          scheduledSent = true;
+        } : undefined);
+        if (scheduledSent) clearPendingBreakdownPreorder(preorderKey);
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         track("instant_order_schedule", { category });
@@ -896,10 +947,13 @@ export function ComposeView({
       }
       submitting.current = false;
       const uncertain = !(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status >= 500;
-      if (afterBreakdown && scheduledSent && uncertain) {
-        setScheduledUnknown(true);
-        setBusy(false);
-        return;
+      if (scheduledSent) {
+        if (uncertain) {
+          setScheduledUnknown(true);
+          setBusy(false);
+          return;
+        }
+        clearPendingBreakdownPreorder(preorderKey);
       }
       if (e instanceof ApiError && e.status === 409 && e.code === "price_changed") {
         setChangedQuote(quoteInput);
@@ -1014,14 +1068,7 @@ export function ComposeView({
           notCreated={!busy && !scheduledUnknown}
         />
       )}
-      {scheduledUnknown && (
-        <div className="notice">
-          <p role="status">{appText("Статус заказа неизвестен.", "Заказдың хәле билдәһеҙ.")}</p>
-          <button type="button" className="btn-soft" onClick={onScheduled}>
-            {appText("Предзаказы", "Алдан заказдар")}
-          </button>
-        </div>
-      )}
+      {scheduledUnknown && <BreakdownPreorderUnknown />}
       {draft && saving && (
         <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>
       )}

@@ -2220,7 +2220,7 @@ private fun InstantDestinationPicker(
     var estimateTick by remember { mutableIntStateOf(0) }
     var creating by remember { mutableStateOf(false) }
     var replacementSubmitted by rememberSaveable { mutableStateOf(false) }
-    var scheduleNeedsReview by rememberSaveable { mutableStateOf(false) }
+    val scheduleReview = rememberTaxiBreakdownScheduleReview(breakdownRebook, generation)
     var errorText by remember { mutableStateOf<String?>(null) }
     var category by rememberSaveable { mutableStateOf(saved?.category ?: "standard") }   // standard | comfort | business | minivan
     // Класс, который человек хотел, но в его городе ещё не набралось водителей. Держим, чтобы
@@ -2342,6 +2342,7 @@ private fun InstantDestinationPicker(
     var priceChanged by remember(generation) { mutableStateOf(false) }
     fun showCreationFailure(error: Throwable) {
         if (!isCurrentAction()) return
+        replacementSubmitted = replacementSubmitted && taxiScheduleReplyNeedsReview(error)
         if (error is ApiException && error.status == 409 && error.detailCode == "price_changed") {
             acceptedEstimateInputs = null
             priceChanged = true
@@ -3031,9 +3032,9 @@ private fun InstantDestinationPicker(
         hasFooter = toPoint != null || rebookCheck != null,
         footer = {
             if (rebookCheck != null) TaxiBreakdownAvailabilityNote(
-                rebookCheck, nearbyPickupRecent && nearbySnapshot?.second?.isEmpty() == true, replacementSubmitted,
+                rebookCheck, nearbyPickupRecent && nearbySnapshot?.second?.isEmpty() == true, replacementSubmitted || scheduleReview.pending,
             ) { if (isCurrentAction()) DeepLink.pendingSupport.value = true }
-            if (scheduleNeedsReview && !creating) TaxiBreakdownCheckScheduled { if (isCurrentAction()) onOpenScheduled() }
+            if (scheduleReview.pending && !creating) TaxiBreakdownCheckScheduled { if (isCurrentAction()) onOpenScheduled() }
             // Главное действие экрана — вне прокрутки и видно в любом положении
             // шторки. Раньше кнопка жила в «полном» положении: в среднем её просто
             // не было, а это единственное, ради чего сюда пришли.
@@ -3095,15 +3096,15 @@ private fun InstantDestinationPicker(
                     }
                     Button(
                         onClick = {
-                            if (!isCurrentAction() || !estimateCurrent || creating || scheduleNeedsReview || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
+                            if (!isCurrentAction() || !estimateCurrent || creating || scheduleReview.pending || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
                             val cap = visibleKop ?: return@Button
                             if (acceptedEstimateInputs != estimateInputs || estimate?.visiblePriceKop(category) != cap) return@Button
                             priceChanged = false
                             val f = effFrom ?: return@Button
                             val t = toPoint ?: return@Button
+                            if (scheduled && breakdownRebook != null && !scheduleReview.update(true)) { errorText = createFailMsg; return@Button }
                             creating = true; errorText = null
                             if (breakdownRebook != null) replacementSubmitted = true
-                            scheduleNeedsReview = breakdownRebook != null && scheduled
                             val fText = fromText.ifBlank { myPosText }
                             val tText = toText.ifBlank { mapPointText }
                             scope.launch {
@@ -3128,16 +3129,14 @@ private fun InstantDestinationPicker(
                                         .onSuccess {
                                             ApiClient.runIfCurrentSession(generation) {
                                                 if (isCurrentAction()) {
+                                                    scheduleReview.update(false)
                                                     ApiClient.fireAddRecentPlace(tText, t.latitude, t.longitude, generation)
                                                     ApiClient.taxiDraft(generation)?.discard()
                                                     onScheduled(it)
                                                 }
                                             }
                                         }
-                                        .onFailure {
-                                            scheduleNeedsReview = scheduleNeedsReview && taxiScheduleReplyNeedsReview(it)
-                                            if (!scheduleNeedsReview) showCreationFailure(it)
-                                        }
+                                        .onFailure { if (scheduleReview.isConfirmedFailure(it)) showCreationFailure(it) }
                                 } else {
                                     ApiClient.createInstantOrder(
                                         f.latitude, f.longitude, t.latitude, t.longitude, fText, tText, category,
@@ -3169,7 +3168,7 @@ private fun InstantDestinationPicker(
                                 if (isCurrentAction()) creating = false
                             }
                         },
-                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime && !scheduleNeedsReview,
+                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime && !scheduleReview.pending,
                         // heightIn: на крупном системном шрифте фиксированные 54dp срезали надпись с ценой.
                         modifier = Modifier.weight(1f).heightIn(min = 54.dp),
                         contentPadding = PaddingValues(CanonSpace.sm),

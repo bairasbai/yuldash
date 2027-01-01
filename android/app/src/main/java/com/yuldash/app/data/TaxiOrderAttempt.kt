@@ -30,6 +30,12 @@ internal object TaxiOrderAttempt {
         context.getSharedPreferences("taxi_attempt_v1", Context.MODE_PRIVATE).edit().clear().apply()
     }
 
+    fun breakdownSchedulePending(context: Context, generation: Long, sourceOrderId: Int): Boolean =
+        runCatching { Marker(context, generation).schedulePending(sourceOrderId) }.getOrDefault(true)
+
+    fun setBreakdownSchedulePending(context: Context, generation: Long, sourceOrderId: Int, pending: Boolean): Boolean =
+        runCatching { Marker(context, generation).setSchedulePending(sourceOrderId, pending) }.getOrDefault(false)
+
     // Передача результата холодному старту или сетевой корутине ещё не означает показ.
     class Delivery(val order: InstantOrderDto, val acknowledge: suspend () -> Unit = {})
 
@@ -56,6 +62,20 @@ internal object TaxiOrderAttempt {
         fun write(value: String?) = synchronized(storageLock) {
             current()
             check(store.edit().putString(key, value).commit())
+        }
+
+        private fun scheduleKey(sourceOrderId: Int) = "$key:breakdown-schedule:$sourceOrderId"
+
+        fun schedulePending(sourceOrderId: Int): Boolean = synchronized(storageLock) {
+            current()
+            store.getBoolean(scheduleKey(sourceOrderId), false)
+        }
+
+        fun setSchedulePending(sourceOrderId: Int, pending: Boolean): Boolean = synchronized(storageLock) {
+            current()
+            val edit = store.edit()
+            if (pending) edit.putBoolean(scheduleKey(sourceOrderId), true) else edit.remove(scheduleKey(sourceOrderId))
+            edit.commit()
         }
         fun verified(order: InstantOrderDto, expected: Int = order.id): InstantOrderDto {
             current()

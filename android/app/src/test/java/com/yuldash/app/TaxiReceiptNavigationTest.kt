@@ -12,6 +12,7 @@ import androidx.lifecycle.*
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.TaxiOrderAttempt
 import okhttp3.mockwebserver.*
 import org.json.JSONObject
 import com.yuldash.app.data.toInstantOrderDto
@@ -117,6 +118,8 @@ class TaxiReceiptNavigationTest {
             "from_lat":54.73,"from_lng":55.95,"to_lat":54.75,"to_lng":56.01}"""
         firstReceiptBody = JSONObject(receipt()).put("early_finish_reason", "breakdown").toString()
         ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(TaxiOrderAttempt.setBreakdownSchedulePending(context, ApiClient.queueSessionGeneration(), 71, true))
         compose.setContent {
             if (mounted.value) CompositionLocalProvider(LocalViewModelStoreOwner provides owner,
                 LocalAppLanguage provides AppLanguage.Ru, LocalPoolingNativeMapEnabled provides false) { YuldashApp() }
@@ -128,6 +131,8 @@ class TaxiReceiptNavigationTest {
         compose.onNodeWithText("Новый заказ").performScrollTo().performClick()
         waitForText("Выбери точку подачи")
         waitForText("Адрес из прочитанного заказа")
+        waitForText("Мои предзаказы")
+        compose.onNodeWithText("Новый заказ не создан.").assertDoesNotExist()
         waitOrExplain("доступность проверена без подстановки GPS") { availabilityQueries.isNotEmpty() }
         assertTrue(availabilityQueries.all { it.isEmpty() })
         assertEquals(1, requests.count { it == "GET /instant/orders/71" })
@@ -144,6 +149,7 @@ class TaxiReceiptNavigationTest {
         compose.onNodeWithText("Новый заказ").performScrollTo().performClick()
         waitForText("Второй пункт назначения")
         compose.onNodeWithText("Адрес из прочитанного заказа").assertDoesNotExist()
+        compose.onNodeWithText("Мои предзаказы").assertDoesNotExist()
         waitOrExplain("доступность проверена по точке второго заказа") {
             availabilityQueries.contains("lat=54.748&lng=55.98")
         }
