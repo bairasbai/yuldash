@@ -81,10 +81,19 @@ class RideshareSmallFixesTest {
 
     private fun sharedText(button: String): String? {
         val shareControl = hasContentDescription(button)
-        if (!compose.onNode(shareControl).isDisplayed()) {
-            compose.onNode(hasScrollAction()).performScrollToNode(shareControl)
+        val share = compose.onNode(shareControl)
+        val list = compose.onNode(hasScrollAction())
+        compose.waitUntil(timeoutMillis = 10_000) {
+            if (!share.isDisplayed()) {
+                try {
+                    list.performScrollToNode(shareControl)
+                } catch (_: AssertionError) {
+                    return@waitUntil false
+                }
+            }
+            share.isDisplayed()
         }
-        compose.onNode(shareControl).assertIsDisplayed().performClick()
+        share.assertIsDisplayed().performClick()
         val application = ApplicationProvider.getApplicationContext<Application>()
         val chooser = Shadows.shadowOf(application).nextStartedActivity
         assertEquals(Intent.ACTION_CHOOSER, chooser.action)
