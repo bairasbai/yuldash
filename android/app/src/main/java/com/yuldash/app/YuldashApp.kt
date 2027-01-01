@@ -1255,6 +1255,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 screen = scr,
                 instantTripOrderId = instantTripOrderId,
                 taxiOrderEntry = taxiOrderEntry,
+                onResetTaxiOrderState = { screenStates.removeState("$screenStateOwner:${Screen.InstantOrder.name}") },
                 instantChatOrderId = instantChatOrderId,
                 taxiReceiptOrderId = taxiReceiptOrderId,
                 isCurrentReceipt = { id -> screen == Screen.TaxiReceipt && taxiReceiptOrderId == id },

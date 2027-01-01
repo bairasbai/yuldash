@@ -53,6 +53,7 @@ internal fun OrdersNav(
     /** «Найти попутку» с заглушки «Скоро в Юлдаше»: на главную, в режим попутки. */
     onFindRide: () -> Unit = onBack,
     taxiOrderEntry: PassengerTaxiOrderEntry? = null,
+    onResetTaxiOrderState: () -> Unit = {},
 ) {
     when (screen) {
         Screen.InstantOrder -> InstantOrderScreen(
@@ -88,6 +89,7 @@ internal fun OrdersNav(
             // «Забыл вещь» открыл чат заказа на 48 часов → ведём прямо туда.
             onOpenChat = { id -> onOpenTaxiChat(id) },
             onRebookBreakdown = taxiOrderEntry?.let { entry -> { id ->
+                onResetTaxiOrderState()
                 entry.fromBreakdown(id)
                 onOpen(Screen.InstantOrder)
             } },

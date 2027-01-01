@@ -661,7 +661,7 @@ export function ComposeView({
   /** Круговой рейс: отвезти, подождать, вернуть обратно. Только межгород. */
   const [roundTrip, setRoundTrip] = useState(draft?.roundTrip ?? false);
   const [returnWaitMin, setReturnWaitMin] = useState(draft?.returnWaitMin ?? 60);
-  const [manual, setManual] = useState(!!draft?.from);
+  const [manual, setManual] = useState(!!draft?.from || (afterBreakdown && from != null));
   const pickupEdit = useRef(0);
   function markPickupInteraction() {
     pickupEdit.current++;
@@ -981,10 +981,14 @@ export function ComposeView({
                 appText("Такси сейчас недоступно.", "Такси әлегә эшләмәй.")
             : appText("Не получилось загрузить такси. Проверь сеть и повтори.", "Таксиҙы йөкләп булманы. Селтәрҙе тикшереп ҡабатла.")}
           onRetry={() => retryPickupCheck(attempt => attempt + 1)}
+          notCreated={!busy}
         />
       )}
       {afterBreakdown && when === "now" && nearby?.length === 0 && (
-        <BreakdownOrderHelp message={appText("Свободных машин рядом не видно.", "Яҡында буш машиналар күренмәй.")} />
+        <BreakdownOrderHelp
+          message={appText("Свободных машин рядом не видно.", "Яҡында буш машиналар күренмәй.")}
+          notCreated={!busy}
+        />
       )}
       {draft && saving && (
         <p role="status">{appText("Черновик восстановлен. Проверь маршрут.", "Ҡаралама тергеҙелде. Маршрутты тикшер.")}</p>

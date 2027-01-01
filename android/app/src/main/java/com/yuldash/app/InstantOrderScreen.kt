@@ -1882,16 +1882,16 @@ private fun InstantOrderContent(
                         )
                     }
                     else -> current?.let { o ->   // done
+                        val replacement = o.toTaxiBreakdownRebook(o.id, ApiClient.myUserId())
+                        val nextOrder = { breakdownRebook = replacement; order = null }
                         TaxiPassengerCompletedScreen(
                             order = o, generation = generation,
                             ownsOrder = { TaxiNavigationState.isScreenOwner(generation, publisher) && order?.id == o.id && order?.status == "done" },
                             onClose = onBack,
-                            onNewOrder = { breakdownRebook = o.toTaxiBreakdownRebook(o.id, ApiClient.myUserId()); order = null }
+                            onNewOrder = nextOrder,
                             onOpenReceipt = { NavSignals.openTaxiReceipt.value = o.id },
                             onOpenChat = { NavSignals.openInstantChat.value = o.id },
-                            onRebookBreakdown = o.toTaxiBreakdownRebook(o.id, ApiClient.myUserId())?.let { draft ->
-                                { breakdownRebook = draft; order = null }
-                            },
+                            onRebookBreakdown = nextOrder.takeIf { replacement != null },
                         )
                     }
                 }
