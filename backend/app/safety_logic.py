@@ -20,9 +20,9 @@ from .cancel_reason_text import (
 )
 from .config import settings
 from .errors import herr
-from .models import (Booking, BookingStatus, DriverProfile, Incident, Rating, Ride, RideStatus,
+from .models import (Booking, BookingStatus, Incident, Rating, Ride, RideStatus,
                      SafetyProfile, User)
-from .services import driver_rating, is_blocked
+from .services import is_blocked, refresh_driver_rating
 from .timeutil import utcnow
 
 # Коды типов инцидентов. Клиент локализует по коду.
@@ -631,9 +631,12 @@ def _exclude_linked_ratings(session: Session, incident: Incident) -> None:
     if поле is None:
         return
     pair = (incident.reporter_id, incident.respondent_id)
+    linked_author = Rating.rater_id.in_(pair)
+    if поле == "order_id":
+        linked_author = or_(linked_author, Rating.rater_id.is_(None))
     ratings = list(session.exec(select(Rating).where(
         getattr(Rating, поле) == значение,
-        Rating.rater_id.in_(pair),
+        linked_author,
         Rating.ratee_id.in_(pair),
     )).all())
     affected: set[int] = set()
@@ -648,14 +651,9 @@ def _exclude_linked_ratings(session: Session, incident: Incident) -> None:
             session.add(r)
             affected.add(r.ratee_id)
     session.flush()
-    for ratee_id in affected:
-        # Водительским баллом, а не общим (волна 194): это число читает matcher, и в общий
-        # балл человека входят ещё и оценки, полученные им как пассажиром.
-        avg, cnt = driver_rating(session, ratee_id)   # уже фильтрует excluded (фаза 1)
-        prof = session.exec(select(DriverProfile).where(DriverProfile.user_id == ratee_id)).first()
-        if prof:
-            prof.rating = round(avg, 1) if cnt > 0 else 5.0   # все сняты → нейтральный сид
-            session.add(prof)
+    # Два профиля всегда берём в одном порядке.
+    for ratee_id in sorted(affected):
+        refresh_driver_rating(session, ratee_id, reset_empty=True)
 
 
 def apply_incident_resolution(

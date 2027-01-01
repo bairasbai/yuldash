@@ -6,7 +6,7 @@ import re
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
 from typing import List, Literal, Optional
@@ -27,8 +27,9 @@ from ..security import current_user, require_telegram_admin
 from ..services import (booking_and_ride_for_user, notify_admin_telegram, pick_lang, push_bilingual,
                         sms_lang_of, push_notification, send_text, sms_will_reach)
 from ..timeutil import utcnow
-from ..visibility import booking_contacts_open, transit_cancel_car_open
-from .. import quality, trip_wake
+from ..taxi_guest import booked_for_guest, guest_order_condition
+from ..visibility import booking_contacts_open, cancelled_in_transit
+from .. import boarding_vehicle, quality, trip_wake
 
 router = APIRouter(tags=["safety"])
 
@@ -101,7 +102,13 @@ def _car_of(session: Session, driver_id: "int | None", *, with_plate: bool = Tru
     return " ".join(x for x in (prof.car_color, марка, модель, номер) if x).strip()
 
 
-def _ride_context_line(session: Session, ride: "Ride | None") -> str:
+def _recorded_rideshare_vehicle_label(color: str, make: str, model: str, plate: str) -> str:
+    if make and model and model.lower().startswith(make.lower()):
+        make = ""
+    return " ".join(part for part in (color, make, model, plate) if part).strip()
+
+
+def _ride_context_line(session: Session, ride: "Ride | None", *, recorded_car: str | None = None) -> str:
     """Строка «с кем и на чём человек уехал» для SOS из попутки — админу в Telegram.
 
     Отдаётся ТОЛЬКО админу и только в момент сигнала: это тот случай, когда данные второй
@@ -110,7 +117,7 @@ def _ride_context_line(session: Session, ride: "Ride | None") -> str:
     if ride is None:
         return ""
     driver = session.get(User, ride.driver_id)
-    car = _car_of(session, ride.driver_id)
+    car = _car_of(session, ride.driver_id) if recorded_car is None else recorded_car
     return (f"Попутка: #{ride.id} {ride.from_city or '?'} → {ride.to_city or '?'}\n"
             f"Водитель: {(driver.name if driver else None) or '—'}, тел {(driver.phone if driver else None) or '—'}"
             f"{(', ' + car) if car else ''}\n")
@@ -140,7 +147,7 @@ def _taxi_requester_ordered_for_another(session: Session, order_id: int, user_id
     # Без блокировки проверяем только роль заказчика. Его GPS не указывает, где искать гостя.
     return session.exec(select(InstantOrder.id).where(
         InstantOrder.id == order_id, InstantOrder.passenger_id == user_id,
-        or_(func.trim(InstantOrder.for_name) != "", func.trim(InstantOrder.for_phone) != ""),
+        guest_order_condition(),
     )).first() is not None
 
 
@@ -163,9 +170,9 @@ def _кто_в_беде(order, нажал: User) -> str:
     и заведено. Мама звонит: «везут не туда», сын жмёт SOS. Близкие получали «СЫН просит
     срочной помощи», хотя сын дома и в безопасности, а в машине мама (волна 192).
     """
-    если_везут_другого = ((getattr(order, "for_name", "") or "").strip()
-                          if _нажал_заказчик(order, нажал.id) else "")
-    return если_везут_другого or (нажал.name or нажал.phone or "")
+    if _нажал_заказчик(order, нажал.id) and booked_for_guest(order):
+        return order.for_name.strip() or "Пассажир"
+    return нажал.name or нажал.phone or ""
 
 
 def _место_беды(order, booking_id, нажал_lat, нажал_lng, *,
@@ -385,8 +392,7 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
                     and booking.passenger_id == user.id)
     такси_за_другого = False
     if order is not None:
-        такси_за_другого = (_нажал_заказчик(order, user.id)
-                            and bool((order.for_name or "").strip() or (order.for_phone or "").strip()))
+        такси_за_другого = _нажал_заказчик(order, user.id) and booked_for_guest(order)
     elif body.order_id is not None and not неоднозначно:
         такси_за_другого = _taxi_requester_ordered_for_another(session, body.order_id, user.id)
     без_gps_отправителя = неоднозначно or за_пассажира or такси_за_другого
@@ -430,12 +436,17 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
     # был обходным ходом: забронировал чужую поездку, нажал SOS — номер машины пришёл SMS-кой.
     # До подтверждения родным уходят цвет, марка и модель. Водитель жмёт в своей поездке —
     # машина его собственная, номер его родным отдаём всегда. Дежурному — всё (`_ride_context_line`).
+    recorded_car = None
     if ride is not None:
-        # …и после отмены в пути (23.10.2026): бронь была подтверждена и пассажир сидел в машине,
-        # а номер нужен ровно сейчас — родным и полиции искать машину (в окне связи после поездки).
-        номер_открыт = (ride.driver_id == user.id or booking_contacts_open(booking, ride)
-                        or transit_cancel_car_open(booking))
-        car = _car_of(session, ride.driver_id, with_plate=номер_открыт)
+        if cancelled_in_transit(booking):
+            vehicle = boarding_vehicle.after_cancellation(booking, utcnow())
+            recorded_car = _recorded_rideshare_vehicle_label(
+                vehicle.get("color", ""), vehicle.get("make", ""), vehicle.get("model", ""), vehicle.get("plate", ""),
+            )
+            car = recorded_car
+        else:
+            номер_открыт = ride.driver_id == user.id or booking_contacts_open(booking, ride)
+            car = _car_of(session, ride.driver_id, with_plate=номер_открыт)
     # Телефоны доверенных контактов собираем ПОКА сессия открыта, рассылку SMS — в фон (после ответа).
     contacts = session.exec(select(TrustedContact).where(TrustedContact.user_id == user.id)).all()
     phones_all = [c.phone for c in contacts if c.phone]
@@ -474,7 +485,7 @@ def sos(body: SosIn, background: BackgroundTasks, user: User = Depends(current_u
     # выбрасывался: из такси админ узнавал маршрут и вторую сторону, а из попутки — ничего,
     # хотя именно там человек садится в машину к незнакомцу. Первый вопрос спасателя —
     # «с кем и на чём уехали», ответ должен быть в самом сигнале, а не искаться потом руками.
-    ride_line = _ride_context_line(session, ride)
+    ride_line = _ride_context_line(session, ride, recorded_car=recorded_car)
     booking_line = "Сигнал от заказчика за пассажира попутки. Перезвони заказчику.\n" if за_пассажира else ""
     background.add_task(
         notify_admin_telegram,
@@ -1800,7 +1811,7 @@ def winter_check_order(
         watch_user_id=order.passenger_id,
         contact_phones=phones,
         # Кого везём, если это заказ для другого человека (сын вызвал маме).
-        ask_for_name=(order.for_name or "").strip(),
+        ask_for_name=(order.for_name.strip() or "Пассажир") if booked_for_guest(order) else "",
     )
 
 

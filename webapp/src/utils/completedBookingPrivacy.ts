@@ -17,13 +17,15 @@ export function readContactClock(): Clock {
   return { monotonic: performance.now(), wall: Date.now() };
 }
 
+export function contactDeadline(remaining: number | null | undefined, started: Clock): Clock | undefined {
+  if (typeof remaining !== "number" || !Number.isSafeInteger(remaining) || remaining <= 0) return undefined;
+  return { monotonic: started.monotonic + remaining, wall: started.wall + remaining };
+}
+
 export function setCompletedContactDeadline(value: CompletedContactWindow, started: Clock): void {
-  const remaining = value.completed_contact_remaining_ms;
-  if (typeof remaining === "number" && Number.isSafeInteger(remaining) && remaining > 0) {
-    value.completedContactDeadline = { monotonic: started.monotonic + remaining, wall: started.wall + remaining };
-  } else {
-    delete value.completedContactDeadline;
-  }
+  const deadline = contactDeadline(value.completed_contact_remaining_ms, started);
+  if (deadline) value.completedContactDeadline = deadline;
+  else delete value.completedContactDeadline;
 }
 
 function remainingTime(deadline: Clock | undefined, now: Clock): number {

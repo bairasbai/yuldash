@@ -36,7 +36,7 @@ class RequestResponsesGuardTest {
         val screen = source("RidesRequestsChatScreens.kt")
         assertTrue(screen.contains("canAccept = canTake"))
         assertTrue(screen.contains("canCounter = response.canCounter"))
-        assertTrue(screen.contains("else if (response.status == \"offered\")"))
+        assertTrue(screen.contains("else if (response.status == \"offered\" || response.wheelchairVehicleUnconfirmed)"))
         assertTrue(screen.contains("LocalDensity.current.fontScale <= 1.15f"))
         assertTrue(screen.contains("appText(\"Отказаться\", \"Баш тартыу\")"))
         assertTrue(screen.contains("appText(\"Своя цена\", \"Үҙ хаҡым\")"))

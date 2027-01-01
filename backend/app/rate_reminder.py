@@ -116,12 +116,10 @@ def _заказы(session: Session) -> list:
 
 
 def _стороны_заказа(_спр, order: InstantOrder) -> tuple:
-    from .instant_service import booked_for_guest
+    from .taxi_guest import booked_for_guest
 
-    if order.driver_id is None:
+    if order.driver_id is None or booked_for_guest(order):
         return ()
-    if booked_for_guest(order):
-        return (order.passenger_id,)
     return order.passenger_id, order.driver_id
 
 

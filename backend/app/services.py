@@ -18,7 +18,7 @@ import threading
 import time
 
 from fastapi import HTTPException
-from sqlalchemy import case, delete, or_
+from sqlalchemy import case, delete, func, or_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
@@ -1390,11 +1390,18 @@ def _rating_from_rows(rows) -> tuple[float, int]:
     return (sum(recent) / len(recent), len(entries))
 
 
+def _rating_pair_key():
+    # Гость не становится заказчиком. Идентификатор заказчика нужен только для прежнего
+    # ограничения числа гостевых оценок от одного источника заказов.
+    buyer = select(InstantOrder.passenger_id).where(InstantOrder.id == Rating.order_id).correlate(Rating).scalar_subquery()
+    return func.coalesce(Rating.rater_id, buyer)
+
+
 def user_rating(session: Session, user_id: int) -> tuple[float, int]:
     """Средний рейтинг пользователя (G6: по последним RATING_RECENT_WINDOW учтённым оценкам) +
     ПОЛНОЕ число учтённых. B8-5: повторные оценки одной пары сверх капа в агрегат не входят."""
     rows = list(session.exec(
-        select(Rating.rater_id, Rating.stars, Rating.created_at)
+        select(_rating_pair_key(), Rating.stars, Rating.created_at)
         .where(Rating.ratee_id == user_id, Rating.excluded == False)  # noqa: E712 — «щит рейтинга»: снятые оценки вне среднего
     ).all())
     return _rating_from_rows(rows)
@@ -1411,7 +1418,7 @@ def users_rating_agg(session: Session, user_ids: set) -> dict:
         return {}
     rows_by_user: dict = {}
     for ratee_id, rater_id, stars, at in session.exec(
-        select(Rating.ratee_id, Rating.rater_id, Rating.stars, Rating.created_at)
+        select(Rating.ratee_id, _rating_pair_key(), Rating.stars, Rating.created_at)
         .where(Rating.ratee_id.in_(user_ids), Rating.excluded == False)  # noqa: E712
     ).all():
         rows_by_user.setdefault(ratee_id, []).append((rater_id, stars, at))
@@ -1443,7 +1450,7 @@ def driver_rating(session: Session, driver_id: int) -> tuple[float, int]:
     где за рулём был он: быстрый заказ такси или рейс попутки.
     """
     taxi = list(session.exec(
-        select(Rating.rater_id, Rating.stars, Rating.created_at)
+        select(_rating_pair_key(), Rating.stars, Rating.created_at)
         .join(InstantOrder, Rating.order_id == InstantOrder.id)      # type: ignore[arg-type]
         .where(
             Rating.ratee_id == driver_id,
@@ -1464,6 +1471,21 @@ def driver_rating(session: Session, driver_id: int) -> tuple[float, int]:
     # Два набора складываем ДО расчёта: кап на пару и окно свежести должны видеть всю
     # водительскую историю разом, иначе постоянный попутчик обойдёт кап через второй сервис.
     return _rating_from_rows(taxi + pooling)
+
+
+def refresh_driver_rating(session: Session, driver_id: int, *, reset_empty: bool) -> tuple[float, int]:
+    """Пересчитать балл после захвата профиля. Транзакцию завершает вызывающий код."""
+    # Отзывы за разные поездки имеют разные замки. Если считать до ожидания
+    # профиля, запоздалый отзыв затрёт среднее, уже учитывающее второго пассажира.
+    profile = session.exec(
+        select(DriverProfile).where(DriverProfile.user_id == driver_id)
+        .with_for_update().execution_options(populate_existing=True)
+    ).first()
+    avg, count = driver_rating(session, driver_id)
+    if profile and (count or reset_empty):
+        profile.rating = round(avg, 1) if count else 5.0
+        session.add(profile)
+    return avg, count
 
 
 def passenger_rating(session: Session, passenger_id: int) -> tuple[float, int]:
@@ -2190,8 +2212,11 @@ async def _chat_subscribe_loop(redis_client):
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001 — Redis-блип: НЕ роняем цикл навсегда
-                capture(e)   # H2/H3: иначе WS-доставка между воркерами тихо умирает без алерта
-                log.warning(f"[REDIS] WS sub reconnect: {type(e).__name__}: {e}")
+                error_type = type(e).__name__
+                # Сохраняем сигнал и место сбоя, исключая текст ответа Redis.
+                incident = RuntimeError(f"Redis chat subscription interrupted ({error_type})")
+                capture(incident.with_traceback(e.__traceback__))
+                log.warning("[REDIS] WS sub reconnect: %s", error_type)
                 await asyncio.sleep(2.0)
                 try:
                     await pubsub.subscribe(_CHAT_CHANNEL)
@@ -2228,7 +2253,7 @@ async def init_chat_redis():
         _sub_task = asyncio.create_task(_chat_subscribe_loop(sub_client))   # H3: держим ссылку (иначе GC)
         log.info("[REDIS] WS pub/sub активен")
     except Exception as e:  # noqa: BLE001 — Redis недоступен → локальный режим, не падаем
-        log.warning(f"[REDIS] WS pub/sub недоступен ({e}) → локальный режим")
+        log.warning("[REDIS] WS pub/sub недоступен (%s) → локальный режим", type(e).__name__)
         _redis_pub = None
 
 

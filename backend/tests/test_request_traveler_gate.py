@@ -9,6 +9,7 @@ from sqlmodel import Session, select
 
 from app.db import engine
 from app.models import Booking, BookingStatus, RequestResponse, Ride, RideRequest, UserRole
+from app.request_traveler import TravelerConfirmationIn, _sign, traveler_acceptance_hash
 from app.routers import requests as requests_mod
 
 
@@ -24,6 +25,55 @@ def test_request_dedup_keeps_explicit_and_legacy_passenger_origins_separate(clie
     with Session(engine) as session:
         assert session.get(RideRequest, old.json()["id"]).traveler_origin is None
         assert session.get(RideRequest, new.json()["id"]).traveler_origin == "other"
+
+
+@pytest.mark.parametrize("seats", [1, 2])
+def test_minor_offer_needs_accompaniment_and_two_places(client, user_factory, seats):
+    owner = user_factory()
+    driver = user_factory(role=UserRole.driver)
+    request = client.post("/requests/for-another", headers=owner["auth"], json={
+        "from_city": "Уфа", "to_city": "Сибай", "for_relative_name": "Тест Пассажир", "seats": seats,
+    })
+    assert request.status_code == 200
+    request_id = request.json()["id"]
+    offer = client.post(f"/requests/{request_id}/respond", headers=driver["auth"], json={"price": 300})
+    assert offer.status_code == 200
+    offer_id = offer.json()["id"]
+    confirmation = f"/responses/{offer_id}/traveler-confirmation"
+    version = client.get(confirmation, headers=owner["auth"]).json()["version"]
+    body = {"version": version, "for_another": True, "traveler_name": "Тест Пассажир",
+            "minor_passenger": True, "minor_guardian_name": "Тест Взрослый",
+            "minor_guardian_phone": "+12025550118"}
+    headers = {**owner["auth"], "Idempotency-Key": "minor-traveler-offer"}
+    refused = client.post(confirmation, headers=headers, json=body)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "booking_minor_accompaniment_required"
+    with Session(engine) as session:
+        assert session.get(RideRequest, request_id).status == "active"
+        assert session.get(RequestResponse, offer_id).status == "offered"
+        assert session.get(RequestResponse, offer_id).booking_id is None
+
+    accompanied = {**body, "minor_accompanied": True}
+    applied = client.post(confirmation, headers=headers, json=accompanied)
+    if seats == 1:
+        assert applied.status_code == 409
+        assert applied.json()["detail"]["code"] == "booking_minor_accompaniment_required"
+    else:
+        assert applied.status_code == 200
+        assert client.post(confirmation, headers=headers, json=accompanied).json() == applied.json()
+        assert client.post(confirmation, headers=headers, json=body).status_code == 409
+        with Session(engine) as session:
+            booking = session.get(Booking, applied.json()["booking_id"])
+            assert booking.seats == 2 and booking.minor_passenger
+
+
+def test_request_traveler_legacy_acceptance_hash_stays_valid():
+    legacy = {"version": "a" * 64, "for_another": True, "traveler_name": "Тест Пассажир",
+              "minor_passenger": True, "minor_guardian_name": "Тест Взрослый",
+              "minor_guardian_phone": "+12025550118"}
+    saved_hash = _sign("request-traveler-accept-v1", (123, legacy))
+    assert traveler_acceptance_hash(123, TravelerConfirmationIn(**legacy)) == saved_hash
+    assert traveler_acceptance_hash(123, TravelerConfirmationIn(**legacy, minor_accompanied=True)) != saved_hash
 
 
 def test_legacy_named_request_cannot_create_a_booking_without_owner_choice(client, user_factory):
@@ -183,7 +233,8 @@ def test_owner_confirms_once_and_driver_must_consent_to_the_exact_counter_offer(
     assert client.post(confirmation, headers={**driver["auth"], "Idempotency-Key": "test-driver-forbidden"},
                        json=body).status_code == 403
     invalid_minor = client.post(confirmation, headers=headers, json={**body, "minor_passenger": True})
-    assert invalid_minor.status_code == 400
+    assert invalid_minor.status_code == 409
+    assert invalid_minor.json()["detail"]["code"] == "booking_minor_accompaniment_required"
     created = client.post(confirmation, headers=headers, json=body)
     assert created.status_code == 200, created.text
     assert client.post(confirmation, headers=headers, json=body).json() == created.json()

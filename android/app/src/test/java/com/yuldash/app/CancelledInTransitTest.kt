@@ -3,11 +3,16 @@ package com.yuldash.app
 import android.app.Application
 import android.content.Context
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.MemoryDiskPreferences
@@ -49,7 +54,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -98,6 +105,8 @@ class CancelledInTransitTest {
     @Volatile private var reportSec = 3600
     @Volatile private var offline = false   // трасса без связи: каждое соединение рвётся
     @Volatile private var roleBody: String? = null   // ответ /role вместо обычного (пустой 200 — сбой прокси или сервера)
+    @Volatile private var detailsBody: String? = null
+    @Volatile private var carRemainingMs = 3_600_000L
     @Volatile private var detailsGate: CountDownLatch? = null   // детали брони отвечают только после открытия
     @Volatile private var detailsAfterRole = false   // детали отвечают позже первого опроса /role
     @Volatile private var roleAfterDetails = false   // опрос /role отвечает позже первых деталей
@@ -116,7 +125,7 @@ class CancelledInTransitTest {
     private fun detailsJson() = """{"booking_id":42,"ride_id":7,"role":"$role","status":"cancelled","contact_unlocked":false,""" +
         """"from_city":"Город А","to_city":"Город Б","driver_name":"Ринат","driver_car":"Лада Веста",""" +
         """"driver_car_color":"серая","driver_plate":"М555ОР102","driver_phone":"","cancelled_in_transit":$detailsFlag,""" +
-        """"can_rate":$canRate,"my_stars":$myStars}"""
+        """"cancelled_car_remaining_ms":$carRemainingMs,"can_rate":$canRate,"my_stars":$myStars}"""
 
     @Before fun setup() {
         cleanupGuard.requireHealthy()
@@ -131,6 +140,8 @@ class CancelledInTransitTest {
                 override fun peek(): MockResponse =
                     if (offline) MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START) else super.peek()
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    // A connection established before the link drops can reuse its socket.
+                    if (offline) return MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)
                     if (request.path?.startsWith("/bookings/42/") == true &&
                         request.getHeader("Authorization") != "Bearer " + TripPassAuthorityFixture.jwt(11)) return MockResponse().setResponseCode(403)
                     if (preparingEntryRole && request.path == "/bookings/42/role") {
@@ -152,7 +163,7 @@ class CancelledInTransitTest {
                         "/bookings/42/details" -> {
                             detailsGate?.await(10, TimeUnit.SECONDS)
                             if (detailsAfterRole) { responseOrderGate.await(10, TimeUnit.SECONDS); Thread.sleep(300) }
-                            detailsJson().also { detailsServed.countDown() }
+                            (detailsBody ?: detailsJson()).also { detailsServed.countDown() }
                                 .also { if (roleAfterDetails) responseOrderGate.countDown() }
                         }
                         "/bookings/42/messages" -> """{"items":[]}"""
@@ -283,12 +294,16 @@ class CancelledInTransitTest {
     }
     private fun savePass() = savePreparedPass(preparePassThroughHttp())
 
-    private fun openTrip(language: AppLanguage = AppLanguage.Ru, hint: ActiveTripTerminalHint? = null) {
+    private fun fixtureCar(car: String, plate: String) = InTransitCar(car, plate, SystemClock.elapsedRealtime() + carRemainingMs)
+
+    private fun openTrip(language: AppLanguage = AppLanguage.Ru, hint: ActiveTripTerminalHint? = null,
+        lifecycleOwner: LifecycleOwner? = null) {
         mounted.value = true
         contentSet = true
         compose.setContent {
             if (mounted.value) {
-                CompositionLocalProvider(LocalAppLanguage provides language) {
+                CompositionLocalProvider(LocalAppLanguage provides language,
+                    LocalLifecycleOwner provides (lifecycleOwner ?: LocalLifecycleOwner.current)) {
                     // Без поездки и координат городов настоящий MapKit не поднимается.
                     ActiveTripScreen(ride = null, contacts = emptyList(), bookingId = 42, terminalHint = hint,
                         onBack = {}, onTripEnd = { tripEndCalls++; mounted.value = false },
@@ -307,6 +322,7 @@ class CancelledInTransitTest {
         waitForText("Поездку отменили в пути")
         // Паспорт с телефоном водителя всё равно удаляется — остаются машина и номер.
         waitFor("паспорт не удалён") { !secure.restarted().contains("pass_42") }
+        waitForText("серая Лада Веста")
         repeat(20) { settle() }
         compose.waitForIdle()
         assertEquals("экран отмены в пути закрылся сам", 0, tripEndCalls)
@@ -389,7 +405,7 @@ class CancelledInTransitTest {
                         car = "Лада Веста", price = 500, seats = 1, rating = 4.9, verified = true, boosted = false),
                     bookingId = 42, ads = emptyList(), adStats = emptyMap(), onBack = {}, onMessage = {},
                     onAdImpression = {}, onAdClick = {}, bookingStatus = "cancelled", onSos = { sosCalls++ },
-                    onConfirmRide = { _, _, _, _, _, _, _ -> fail("история брони не создаёт бронь") },
+                    onConfirmRide = { _, _, _, _, _, _, _, _ -> fail("история брони не создаёт бронь") },
                 )
             }
         }
@@ -412,6 +428,36 @@ class CancelledInTransitTest {
         waitForText("Сәфәр юлда кире алынды")
         compose.onAllNodesWithText("Башҡа сәфәр табыу").assertCountEquals(0)
         compose.onNodeWithText("SOS — ярҙам кәрәк").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun openBookingDetailsUseTheNewAcceptedVehicleData() {
+        val first = runBlocking { ApiClient.getBookingDetails(42).getOrThrow() }
+        assertTrue(OfflineTripSnapshots.freshDetails(first))
+        val displayed = mutableStateOf(first)
+        mounted.value = true
+        contentSet = true
+        compose.setContent {
+            if (mounted.value) CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                bookingCancelledOverride(displayed.value, "cancelled", false, { sosCalls++ }, {})
+            }
+        }
+        waitForText(first.driverPlate)
+        compose.onNodeWithText(first.driverPlate).performScrollTo().assertIsDisplayed()
+
+        detailsBody = JSONObject(detailsJson())
+            .put("driver_car", "")
+            .put("driver_car_color", "")
+            .put("driver_plate", "")
+            .toString()
+        val second = runBlocking { ApiClient.getBookingDetails(42).getOrThrow() }
+        assertTrue(OfflineTripSnapshots.currentAcceptedDetails(second))
+        assertEquals(first.bookingId, second.bookingId)
+        compose.runOnIdle { displayed.value = second }
+
+        compose.onAllNodesWithText(first.driverPlate).assertCountEquals(0)
+        compose.onAllNodesWithText("серая Лада Веста").assertCountEquals(0)
+        compose.onNodeWithText("SOS — нужна помощь").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(1, sosCalls)
     }
 
     @Test fun `обычная отмена в деталях брони — «Найти другую поездку», как раньше`() {
@@ -454,22 +500,46 @@ class CancelledInTransitTest {
         assertEquals(9, state.driverId)
         assertEquals(60, state.reportSec)
         val pass = TripPass.fromJson(JSONObject().put("booking_id", 42).put("driver_car", "серая Лада Веста")
-            .put("driver_plate", "М555ОР102").put("driver_phone", "+79990001122"))
+            .put("driver_plate", "М555ОР102").put("driver_phone", "+79990001122").put("driver_name", "Ринат"))
         state.keep(pass)
-        assertEquals(InTransitCar("серая Лада Веста", "М555ОР102"), state.car)
+        assertEquals("Ринат", state.driverName)
+        assertNull(state.car)
     }
 
     @Test fun `ответы сервера — признак разбирается, старый сервер даёт false`() {
-        val details = parseBookingDetailsDto(JSONObject(detailsJson()))
+        val started = SystemClock.elapsedRealtime()
+        val details = parseBookingDetailsDto(JSONObject(detailsJson()), started)
         assertTrue(details.cancelledInTransit)
         assertTrue(showsCancelledInTransit(details))
-        assertEquals(InTransitCar("серая Лада Веста", "М555ОР102"), inTransitCarOf(details))
+        assertEquals(InTransitCar("серая Лада Веста", "М555ОР102", started + carRemainingMs), inTransitCarOf(details))
         assertFalse(parseBookingDetailsDto(JSONObject("""{"booking_id":42,"status":"cancelled"}""")).cancelledInTransit)
         assertFalse("водителю экрана нет", showsCancelledInTransit(details.copy(role = "driver")))
         assertTrue(parseBookingMineDto(JSONObject("""{"id":42,"status":"cancelled","cancelled_in_transit":true}""")).cancelledInTransit)
         assertFalse(parseBookingMineDto(JSONObject("""{"id":42,"status":"cancelled"}""")).cancelledInTransit)
         assertEquals(7, parseDriverBookingDto(JSONObject("""{"booking_id":42,"ride_id":7,"status":"onboard"}""")).rideId)
         assertEquals("старый сервер без ride_id", 0, parseDriverBookingDto(JSONObject("""{"booking_id":42}""")).rideId)
+    }
+
+    @Test fun cancellationCarUsesRequestStartAndExpiresAtExactElapsedDeadline() {
+        val started = SystemClock.elapsedRealtime()
+        val body = JSONObject(detailsJson()).put("cancelled_car_remaining_ms", 100)
+        val details = parseBookingDetailsDto(body, started)
+        assertEquals(started + 100L, details.cancelledCarUntilElapsedMs)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(99))
+        val cached = inTransitCarOf(details)
+        assertTrue(cached.visible())
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+        assertEquals(started + 100L, SystemClock.elapsedRealtime())
+        assertFalse(cached.visible())
+        assertFalse(inTransitCarOf(details).known)
+
+        for (invalid in listOf(JSONObject.NULL, 0, -1, "100", 1.5, Long.MAX_VALUE)) {
+            val parsed = parseBookingDetailsDto(body.put("cancelled_car_remaining_ms", invalid), started + 1L)
+            assertNull(parsed.cancelledCarUntilElapsedMs)
+            assertFalse(inTransitCarOf(parsed).known)
+        }
+        body.remove("cancelled_car_remaining_ms")
+        assertFalse(inTransitCarOf(parseBookingDetailsDto(body, SystemClock.elapsedRealtime())).known)
     }
 
     // ── Приёмка PR207: поездка гаснет сразу, экран помощи переживает уход и сеть, признак из одной ручки ──
@@ -517,6 +587,42 @@ class CancelledInTransitTest {
 
     @Test fun `SOS и назад без сети — и когда сигнал снимка потерялся`() = sosAndBackWithoutNetwork(true)
 
+    @Test fun expiredCancellationCarStaysHiddenWithoutNetworkAfterResumeAndReturnFromSos() {
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        carRemainingMs = 60_000L
+        savePass()
+        leaveOnSos = true
+        openTrip(lifecycleOwner = owner)
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        waitForText("М555ОР102")
+        val deadline = requireNotNull(OfflineTripSnapshots.projection(42)?.details?.cancelledCarUntilElapsedMs)
+        compose.onNodeWithText("М555ОР102").performScrollTo().assertIsDisplayed()
+        val detailsBeforeOffline = requests.count { it == "GET /bookings/42/details" }
+        offline = true
+        compose.runOnIdle {
+            owner.registry.currentState = Lifecycle.State.STARTED
+            val left = deadline - SystemClock.elapsedRealtime()
+            assertTrue(left > 0)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(left))
+            owner.registry.currentState = Lifecycle.State.RESUMED
+        }
+        waitForText("Машина и госномер недоступны")
+        compose.onAllNodesWithText("М555ОР102").assertCountEquals(0)
+        compose.onAllNodesWithText("серая Лада Веста").assertCountEquals(0)
+        compose.onNodeWithText("SOS — нужна помощь").performScrollTo().performClick()
+        waitFor("не ушли на SOS") { !mounted.value }
+        compose.runOnIdle { mounted.value = true }
+        waitForText("Поездку отменили в пути")
+        compose.onAllNodesWithText("М555ОР102").assertCountEquals(0)
+        compose.onAllNodesWithText("серая Лада Веста").assertCountEquals(0)
+        assertEquals(detailsBeforeOffline, requests.count { it == "GET /bookings/42/details" })
+        assertEquals(1, sosCalls)
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.DESTROYED }
+    }
+
     @Test fun `ответ сервера без роли не убирает экран помощи`() {
         // Пустой 200 на опрос (сбой прокси или сервера) стирал роль пассажира — и с ней экран помощи (CI PR207).
         roleBody = "{}"
@@ -532,7 +638,7 @@ class CancelledInTransitTest {
 
     @Test fun `чужой вход не видит запомненную отмену в пути`() {
         val owner = ApiClient.queueSessionGeneration()
-        InTransitCancels.record(42, owner, InTransitCar("серая Лада Веста", "М555ОР102"), "Ринат")
+        InTransitCancels.record(42, owner, fixtureCar("серая Лада Веста", "М555ОР102"), "Ринат")
         assertEquals(knownTerminalTripHint(42, "cancelled", "passenger", inTransit = true), InTransitCancels.hint(42, owner))
         assertNull("другой вход", InTransitCancels.hint(42, owner + 1))
         assertNull("запись прошлого входа стёрта", InTransitCancels.hint(42, owner))
@@ -543,7 +649,7 @@ class CancelledInTransitTest {
     }
 
     @Test fun `выход из аккаунта стирает запомненную отмену в пути`() {
-        InTransitCancels.record(42, ApiClient.queueSessionGeneration(), InTransitCar("серая Лада Веста", "М555ОР102"), "Ринат")
+        InTransitCancels.record(42, ApiClient.queueSessionGeneration(), fixtureCar("серая Лада Веста", "М555ОР102"), "Ринат")
         ApiClient.logout()
         // Смотрим саму память, а не hint(): hint() со свежим входом стёр бы чужую запись и без выхода.
         assertEquals("", InTransitCancels.describeForTest())
@@ -644,6 +750,61 @@ class CancelledInTransitTest {
         waitForText("Поездку отменили в пути")
         waitForText("Оценить водителя")
         assertTrue(requests.contains("GET /bookings/42/details"))
+    }
+
+    @Test fun cancelledDetailsWithoutVehicleStopShowingTheCachedPlate() {
+        canRate = true
+        val pass = preparePassThroughHttp()
+        savePreparedPass(pass)
+        val cancelledRole = runBlocking { ApiClient.getTripState(42).getOrThrow() }
+        assertEquals("passenger", cancelledRole.role)
+        assertEquals("cancelled", cancelledRole.status)
+        assertTrue(OfflineTripSnapshots.terminal(42)?.inTransit == true)
+        InTransitCancels.record(42, ApiClient.queueSessionGeneration(), fixtureCar(pass.driverCar, pass.driverPlate), pass.driverName)
+        detailsBody = JSONObject(detailsJson())
+            .put("driver_car", "")
+            .put("driver_car_color", "")
+            .put("driver_plate", "")
+            .toString()
+        val response = CountDownLatch(1)
+        detailsGate = response
+        leaveOnSos = true
+        openTrip()
+        waitForText("Поездку отменили в пути")
+        waitForText(pass.driverPlate)
+        assertEquals(1L, detailsServed.count)
+        response.countDown()
+        waitForText("Оценить водителя")  // Состояние получено из нового ответа деталей отменённой брони.
+        compose.onAllNodesWithText(pass.driverPlate).assertCountEquals(0)
+
+        compose.onNodeWithText("SOS — нужна помощь").performScrollTo().performClick()
+        waitFor("не ушли на SOS") { !mounted.value }
+        offline = true
+        compose.runOnIdle { mounted.value = true }
+        waitForText("Поездку отменили в пути")
+        compose.onAllNodesWithText(pass.driverPlate).assertCountEquals(0)
+    }
+
+    @Test fun terminalDetailsOverrideTheOldPassportAndProcessMemory() {
+        val owner = ApiClient.queueSessionGeneration()
+        val details = parseBookingDetailsDto(JSONObject(detailsJson()), SystemClock.elapsedRealtime())
+        val previous = inTransitCarOf(details)
+        val pass = TripPass.fromJson(JSONObject().put("booking_id", 42)
+            .put("driver_car", previous.car).put("driver_plate", previous.plate))
+        InTransitCancels.record(42, owner, previous, details.driverName)
+
+        val state = CancelledInTransitState(false)
+        InTransitCancels.restoreInto(42, owner, state)
+        assertEquals(previous, state.car)
+        state.accept(details.copy(driverCar = "", driverCarColor = "", driverPlate = ""))
+        state.keep(pass)
+        state.accept(details.copy(status = "confirmed"))
+        InTransitCancels.record(42, owner, state.car, state.driverName)
+
+        val reopened = CancelledInTransitState(false)
+        InTransitCancels.restoreInto(42, owner, reopened)
+        assertTrue(reopened.keepsScreen("passenger"))
+        assertEquals(InTransitCar("", ""), reopened.car)
     }
 
     @Test fun `оценка по-башкирски`() {

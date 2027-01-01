@@ -13,7 +13,8 @@ const mocks = lang => ({
   "react-router-dom": `export const useNavigate=()=>()=>{},useParams=()=>({id:'42'}),useLocation=()=>({key:'default',state:null});`,
   "/auth/AuthProvider": `export const useAuth=()=>({user:{id:7}});`,
   "/api/client": `export class ApiError extends Error {}; export const getSessionGeneration=()=> 'synthetic-owner';`,
-  "/api/bookings": `export const fetchBookingDetails=async()=>({role:'passenger',driver_name:'Синтетический водитель',from_city:'Сибай',to_city:'Акъяр'});`,
+  "/utils/tripPassStore": `export const subscribeTripPassChanges=()=>()=>{};`,
+  "/api/bookings": `export const fetchBookingDetails=async id=>({booking_id:Number(id),status:'confirmed',role:'passenger',driver_name:'Синтетический водитель',from_city:'Сибай',to_city:'Акъяр'});`,
   "/api/chat": `export const IMG_PREFIX='[img]'; export const fetchChatMessagePage=async()=>({messages:[{...globalThis.__chatMutationUnknown.initial}],has_more:false});
     export const openBookingChat=()=>({close(){},send:async()=>null}),sendMessageRest=async()=>{throw Error('unexpected send');};
     export const editMessage=(booking,id,value)=>{const h=globalThis.__chatMutationUnknown;h.edits.push({booking,id,value});return h.edit(value);};

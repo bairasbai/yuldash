@@ -565,7 +565,7 @@ def _set_trip_status(booking_id: int, body: TripStatusIn, user: User, session: S
         moved = session.execute(update(Booking).where(
             Booking.id == booking.id, Booking.status == BookingStatus.onboard,
             Booking.control_call_review_pending.is_(False),
-        ).values(status=BookingStatus.done, done_at=now,
+        ).values(status=BookingStatus.done, done_at=now, boarding_vehicle=None,
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
         if moved and review_unanswered:
             session.refresh(booking)

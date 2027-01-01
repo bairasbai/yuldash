@@ -21,7 +21,7 @@ from app.timeutil import utcnow
 
 
 TRAVELER = "Ҡунаҡ Һынау"
-GUARDIAN = {"minor_passenger": True, "minor_guardian_name": "Тест Взрослый",
+GUARDIAN = {"seats": 2, "minor_passenger": True, "minor_accompanied": True, "minor_guardian_name": "Тест Взрослый",
             "minor_guardian_phone": "+1 (202) 555-0118"}
 COMMAND = "/bookings/for-another/commands/v1"
 
@@ -352,7 +352,7 @@ def test_existing_booking_does_not_change_traveler_or_adult_contact(client, scen
         result = post(client, owner, ride_id, "/bookings/commands/v1", "cmd1_"+uuid4().hex, **fields)
         assert result.status_code == 409 and result.json()["detail"]["booking_id"] == booking_id
         assert result.json()["detail"]["code"] == "booking_traveler_conflict"
-    assert bookings_and_seats(ride_id) == (1, 2)
+    assert bookings_and_seats(ride_id) == (1, 1)
 
 
 def test_rejected_repeat_points_only_to_original_active_booking(client, scene):
@@ -415,7 +415,7 @@ def test_legacy_race_rechecks_changed_ride_before_reusing_or_reserving(
             resume.set()
         rejected = pending.result(timeout=20)
     assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == code
-    assert bookings_and_seats(ride_id) == ((1, 2) if existing else (0, 3))
+    assert bookings_and_seats(ride_id) == ((1, 3 - traveler.get("seats", 1)) if existing else (0, 3))
 
 
 def test_applied_key_returns_same_booking_after_ride_changes_and_keeps_name_private(client, scene):

@@ -558,6 +558,7 @@ class RideRequest(SQLModel, table=True):
     child_restraint_request_boosters: int = Field(default=0, exclude=True, sa_column=Column(Integer, nullable=False, server_default="0"))
     pets: bool = False              # еду с животным
     wheelchair: bool = False        # нужна доступность для инвалидной коляски
+    wheelchair_type: str | None = Field(default=None, max_length=6)
     non_smoking: bool = False       # некурящий салон
     air_conditioner: bool = False   # нужен кондиционер
     only_trusted: bool = False      # «только для своих»: заявку видят/берут лишь водители L3 (свои)
@@ -663,6 +664,9 @@ class Booking(SQLModel, table=True):
     # освобождается само, без отдельного кода в каждой двери. Прод — миграция bw_seat_options.
     __table_args__ = (
         Index("ix_booking_status_rate_reminded", "status", "rate_reminded"),
+        Index("ix_booking_boarding_vehicle_present", "id",
+              sqlite_where=text("boarding_vehicle IS NOT NULL"),
+              postgresql_where=text("boarding_vehicle IS NOT NULL")),
         Index("ix_booking_pending_schedule_due", "schedule_offer_pickup_at", "ride_id",
               sqlite_where=text("schedule_offer_state = 'pending'"),
               postgresql_where=text("schedule_offer_state = 'pending'")),
@@ -736,6 +740,9 @@ class Booking(SQLModel, table=True):
     # Нужна для «Отменить» в первые минуты — промахнулся карточкой (`bookings.BOARDING_UNDO_WINDOW`).
     # Пусто у «в пути», поставленного старым пассажирским «Я сел»: такую посадку водитель не отменяет.
     onboard_at: Optional[datetime] = None
+    boarding_vehicle: Optional[dict[str, str]] = Field(
+        default=None, exclude=True, sa_column=Column(JSON(none_as_null=True)),
+    )
     # Исправление посадки требует согласия пассажира. Запрос одноразовый для этой отметки:
     # ответ сохраняем для безопасного повтора; новая посадка очищает запрос и ответ.
     boarding_undo_request_id: Optional[str] = None
@@ -1071,11 +1078,20 @@ class Rating(SQLModel, table=True):
     Звёзды идут в средний рейтинг СРАЗУ. Текстовый отзыв (`text`, необязателен, ≤500)
     появляется в публичном профиле ТОЛЬКО после модерации — как AppReview: `text_published`
     по умолчанию False, админ одобряет. Пустой текст модерации не требует."""
+    __table_args__ = (
+        CheckConstraint(
+            "rater_id IS NOT NULL OR (order_id IS NOT NULL AND booking_id IS NULL AND parcel_id IS NULL)",
+            name="ck_rating_guest_taxi_order",
+        ),
+        Index("uq_rating_guest_order", "order_id", unique=True,
+              sqlite_where=text("rater_id IS NULL"), postgresql_where=text("rater_id IS NULL")),
+    )
+
     id: Optional[int] = Field(default=None, primary_key=True)
     booking_id: Optional[int] = Field(default=None, index=True, foreign_key="booking.id")
     order_id: Optional[int] = Field(default=None, index=True, foreign_key="instantorder.id")
     parcel_id: Optional[int] = Field(default=None, index=True, foreign_key="parceldelivery.id")  # C3: оценка доставки курьера
-    rater_id: int = Field(index=True, foreign_key="user.id")        # кто оценил
+    rater_id: Optional[int] = Field(default=None, index=True, foreign_key="user.id")
     ratee_id: int = Field(index=True, foreign_key="user.id")        # кого оценили (водитель или пассажир)
     stars: int = 5                           # 1..5
     text: str = ""                           # текстовый отзыв (опц., ≤500) — идёт на модерацию
@@ -1089,7 +1105,6 @@ class Rating(SQLModel, table=True):
     # рейтинг (агрегат фильтрует excluded=False). Защита оболганного: месть-оценка не рушит рейтинг.
     excluded: bool = False
     created_at: datetime = Field(default_factory=utcnow)
-
 
 class RequestResponse(SQLModel, table=True):
     """Отклик водителя на заявку пассажира: предлагает поездку (цена/коммент).
@@ -1139,6 +1154,20 @@ class InstantOrderStatus(str, Enum):
     done = "done"              # поездка завершена
     cancelled = "cancelled"    # отменён (пассажиром или водителем)
     expired = "expired"        # никто не принял / рядом никого
+
+
+class TaxiGuestAccess(SQLModel, table=True):
+    order_id: int = Field(primary_key=True, foreign_key="instantorder.id", ondelete="CASCADE")
+    revision: int = 0
+    key_digest: Optional[str] = Field(default=None, unique=True, max_length=64)
+    customer_managed: bool = False
+    issuing_driver_id: Optional[int] = None
+    claim_digest: Optional[str] = Field(default=None, max_length=64)
+    claim_until: Optional[datetime] = None
+    claim_driver_id: Optional[int] = None
+    claim_boarding_revision: Optional[int] = None
+    confirmed_driver_id: Optional[int] = None
+    confirmed_boarding_revision: Optional[int] = None
 
 
 class Tariff(SQLModel, table=True):
@@ -1207,6 +1236,7 @@ class InstantOrder(SQLModel, table=True):
     # водителю в карточке показываем это имя и ЭТОТ телефон (иначе он звонит заказчику в другой город).
     for_name: str = ""
     for_phone: str = ""
+    for_other: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
     # «Только женщина за рулём» (opt-in пассажира). В попутках выбор был всегда, в такси
     # появился аудитом 2026-08-06. Фильтр жёсткий: подобрать мужчину «раз никого нет» —
     # значит обмануть в том единственном, ради чего галочку и ставили.

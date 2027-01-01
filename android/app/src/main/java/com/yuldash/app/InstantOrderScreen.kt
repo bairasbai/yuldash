@@ -256,37 +256,6 @@ private fun InstantTripPhaseBar(step: Int, modifier: Modifier = Modifier) {
     }
 }
 
-// ------------------------------ Время сервера (UTC ISO) ------------------------------
-/** Сервер обычно шлёт наивный UTC ISO, но принимаем также Z/offset и безопасно отвергаем мусор. */
-internal fun isoUtcToEpochMs(iso: String): Long? {
-    val value = iso.trim()
-    if (value.isEmpty()) return null
-    return runCatching { java.time.Instant.parse(value).toEpochMilli() }.getOrNull()
-        ?: runCatching { java.time.OffsetDateTime.parse(value).toInstant().toEpochMilli() }.getOrNull()
-        ?: runCatching {
-            java.time.LocalDateTime.parse(value.removeSuffix("Z"))
-                .toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
-        }.getOrNull()
-}
-
-/**
- * Остаток серверного окна оффера. null/пустая/битая дата = 0: в спорной ситуации заказ
- * не принимаем, потому что сервер мог уже отдать его другому водителю.
- */
-internal fun instantOfferRemainingMillis(offerExpiresAt: String?, nowMillis: Long): Long {
-    val expiresAt = offerExpiresAt?.let(::isoUtcToEpochMs) ?: return 0L
-    if (expiresAt <= nowMillis) return 0L
-    return expiresAt - nowMillis
-}
-
-/** Целые секунды для UI, округлённые вверх, чтобы «1 с» не исчезала раньше дедлайна. */
-internal fun instantOfferSecondsLeft(offerExpiresAt: String?, nowMillis: Long): Int {
-    val remaining = instantOfferRemainingMillis(offerExpiresAt, nowMillis)
-    if (remaining <= 0L) return 0
-    val seconds = remaining / 1_000L + if (remaining % 1_000L == 0L) 0L else 1L
-    return seconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-}
-
 /** Денежный формат такси хранит и показывает копейки без потери точности. */
 internal fun formatTaxiKop(kop: Int): String {
     val safe = kop.coerceAtLeast(0)
@@ -715,7 +684,7 @@ internal fun TaxiPromoPayRow(
                     if (waitingShownSeparately) appText(
                         "За поездку без ожидания: ${formatTaxiKop(order.passengerPayKop)}",
                         "Сәфәр өсөн (көтөүһеҙ): ${formatTaxiKop(order.passengerPayKop)}",
-                    ) else if (forDriver) appText(
+                    ) else if (forDriver && !order.forOther) appText(
                         "Пассажир отдаёт на руки ${formatTaxiKop(order.passengerPayKop)}",
                         "Пассажир ҡулға ${formatTaxiKop(order.passengerPayKop)} бирә",
                     ) else appText(
@@ -1455,6 +1424,7 @@ private fun InstantOrderContent(
     var scheduledConfirmAt by rememberSaveable { mutableStateOf<String?>(null) }
     var scheduledConfirmFrom by rememberSaveable { mutableStateOf("") }
     var scheduledConfirmTo by rememberSaveable { mutableStateOf("") }
+    var scheduledForOther by rememberSaveable { mutableStateOf(false) }
     // ❄️ Зимний протокол в такси. Раньше он был только у попутки, хотя пассажир такси едет
     // те же четыре часа зимней трассы — и один с незнакомым водителем (аудит 2026-08-06).
     // Отсчёт ведём от момента, когда человек сел в машину: до посадки вопрос «доехал?»
@@ -1743,6 +1713,10 @@ private fun InstantOrderContent(
                     "checking" -> InstantCheckingSkeleton()
                     // Предзаказ «на время» создан → спокойное подтверждение + путь в «Мои предзаказы».
                     "scheduled" -> InstantScheduledCreatedCard(
+                        guestOrderId = scheduledConfirmId.takeIf { scheduledForOther },
+                        generation = generation,
+                        isCurrent = { scheduledConfirmId == it && scheduledForOther && order == null &&
+                            TaxiNavigationState.isScreenOwner(generation, publisher) },
                         scheduledAt = scheduledConfirmAt,
                         fromText = scheduledConfirmFrom,
                         toText = scheduledConfirmTo,
@@ -1792,6 +1766,7 @@ private fun InstantOrderContent(
                                 ApiClient.runIfCurrentSession(generation) {
                                     if (isCurrentPicker()) {
                                         scheduledConfirmId = scheduled.id
+                                        scheduledForOther = scheduled.forOther
                                         scheduledConfirmAt = scheduled.scheduledAt
                                         scheduledConfirmFrom = scheduled.fromText
                                         scheduledConfirmTo = scheduled.toText
@@ -3090,6 +3065,7 @@ private fun InstantDestinationPicker(
                                         comment = comment, entrance = entrance,
                                         forName = if (forOther) forName else "",
                                         forPhone = if (forOther) forPhone else "",
+                                        forOther = forOther,
                                         womenOnly = womenOnly,
                                         options = orderOptions.toList(),
                                         roundTrip = roundTrip,
@@ -3115,6 +3091,7 @@ private fun InstantDestinationPicker(
                                         comment = comment, entrance = entrance,
                                         forName = if (forOther) forName else "",
                                         forPhone = if (forOther) forPhone else "",
+                                        forOther = forOther,
                                         womenOnly = womenOnly,
                                         options = orderOptions.toList(),
                                         roundTrip = roundTrip,
@@ -3343,7 +3320,7 @@ private fun InstantOrderDetails(
                             Column(Modifier.weight(1f)) {
                                 Text(appText("Заказ для другого человека", "Икенсе кеше өсөн заказ"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(
-                                    appText("Водитель будет звонить ему, а не тебе", "Йөрөтөүсе һиңә түгел, уға шылтырата"),
+                                    appText("Без номера пассажира водитель свяжется с тобой.", "Пассажирҙың номеры булмаһа, йөрөтөүсе һиңә шылтыратыр."),
                                     color = CanonMuted, fontSize = 12.sp, lineHeight = 17.sp,
                                 )
                             }
@@ -3366,7 +3343,7 @@ private fun InstantOrderDetails(
                             OutlinedTextField(
                                 value = forPhone,
                                 onValueChange = onForPhone,
-                                label = { Text(appText("Его телефон", "Уның телефоны")) },
+                                label = { Text(appText("Телефон пассажира (необязательно)", "Пассажирҙың телефоны (мотлаҡ түгел)")) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                 modifier = Modifier.fillMaxWidth(),
@@ -3445,6 +3422,9 @@ private fun TimingChoiceChip(title: String, selected: Boolean, onClick: () -> Un
 // Предзаказ создан → спокойное подтверждение + путь в «Мои предзаказы».
 @Composable
 private fun InstantScheduledCreatedCard(
+    guestOrderId: Int?,
+    generation: Long,
+    isCurrent: (Int) -> Boolean,
     scheduledAt: String?,
     fromText: String,
     toText: String,
@@ -3453,7 +3433,7 @@ private fun InstantScheduledCreatedCard(
     onBack: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(CanonSpace.xl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -3475,6 +3455,10 @@ private fun InstantScheduledCreatedCard(
             color = CanonMuted, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(24.dp))
         AppButton(text = appText("Мои предзаказы", "Минең алдан заказдар"), onClick = onOpenScheduled, style = AppButtonStyle.Primary)
+        if (guestOrderId != null) {
+            Spacer(Modifier.height(CanonSpace.sm))
+            TaxiGuestAccess(guestOrderId, generation, driver = false) { isCurrent(guestOrderId) }
+        }
         Spacer(Modifier.height(8.dp))
         AppButton(text = appText("Новый заказ", "Яңы заказ"), onClick = onNewOrder, style = AppButtonStyle.Secondary)
         Spacer(Modifier.height(8.dp))
@@ -4912,7 +4896,9 @@ internal fun ContactCancelSoftBanner(modifier: Modifier = Modifier) {
  * поездку) → пассажиру страйк по механике §5/§9 + пометка на заказе. Повторный тап безопасен.
  */
 @Composable
-internal fun UnpaidReportButton(orderId: Int? = null, bookingId: Int? = null, modifier: Modifier = Modifier) {
+internal fun UnpaidReportButton(
+    orderId: Int? = null, bookingId: Int? = null, modifier: Modifier = Modifier, forOther: Boolean = false,
+) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     var sent by remember(orderId, bookingId) { mutableStateOf(false) }
@@ -4927,8 +4913,10 @@ internal fun UnpaidReportButton(orderId: Int? = null, bookingId: Int? = null, mo
             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                appText("Отмечено: пассажир не заплатил. Мы разберёмся.",
-                        "Билдәләнде: пассажир түләмәгән. Беҙ тикшерербеҙ."),
+                if (forOther) appText("Отмечено: заказчик не заплатил. Мы разберёмся.",
+                    "Билдәләнде: заказсы түләмәгән. Беҙ тикшерербеҙ.")
+                else appText("Отмечено: пассажир не заплатил. Мы разберёмся.",
+                    "Билдәләнде: пассажир түләмәгән. Беҙ тикшерербеҙ."),
                 color = CanonGreen2, fontSize = 14.sp, lineHeight = 20.sp,
             )
         }
@@ -4948,7 +4936,11 @@ internal fun UnpaidReportButton(orderId: Int? = null, bookingId: Int? = null, mo
             border = BorderStroke(1.dp, CanonRed),
             modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-            Text(appText("Пассажир не заплатил", "Пассажир түләмәне"), color = CanonRed, fontWeight = FontWeight.Bold)
+            Text(
+                if (forOther) appText("Заказчик не заплатил", "Заказсы түләмәне")
+                else appText("Пассажир не заплатил", "Пассажир түләмәне"),
+                color = CanonRed, fontWeight = FontWeight.Bold,
+            )
         }
     }
 }
@@ -6153,7 +6145,9 @@ internal fun InstantOfferOverlay(
                 }
 
                 if (order.priceConsentWaiting) Text(
-                    appText("Ждём согласия пассажира с ценой. Потом нажми «Принять» ещё раз.",
+                    if (order.forOther) appText("Ждём согласия заказчика с ценой. Потом нажми «Принять» ещё раз.",
+                        "Заказсының хаҡҡа ризалығын көтәбеҙ. Аҙаҡ «Ҡабул итеү»гә тағы баҫ.")
+                    else appText("Ждём согласия пассажира с ценой. Потом нажми «Принять» ещё раз.",
                         "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Аҙаҡ «Ҡабул итеү»гә тағы баҫ."),
                     style = CanonBody, color = CanonText,
                 ) else if (order.pickupPending) Text(
@@ -6298,7 +6292,10 @@ private fun InstantOfferMoneyAndClass(order: InstantOrderDto) {
                 // заказ, а не в машине, где это выглядит как обман.
                 if (order.hasPromoDiscount) {
                     Text(
-                        appText(
+                        if (order.forOther) appText(
+                            "У заказчика промокод −${formatTaxiKop(order.promoDiscountKop)}. Разницу платит Юлдаш.",
+                            "Заказсыла промокод −${formatTaxiKop(order.promoDiscountKop)}. Айырманы Юлдаш түләй.",
+                        ) else appText(
                             "Наличными от пассажира меньше: у него промокод −${formatTaxiKop(order.promoDiscountKop)}, разницу платит Юлдаш",
                             "Пассажирҙан наличный менән аҙыраҡ: унда промокод −${formatTaxiKop(order.promoDiscountKop)}, айырманы Юлдаш түләй",
                         ),
@@ -6357,7 +6354,9 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
             add(if (order.pickupPending) appText(
                 "Без доплаты за подачу: $sum · комиссия $fee",
                 "Килеп алыу өҫтәмәһенән тыш: $sum · комиссия $fee",
-            ) else appText("Пассажир платит $sum · комиссия $fee", "Пассажир $sum түләй · комиссия $fee"))
+            ) else if (order.forOther && order.hasPromoDiscount) appText("До скидки $sum · комиссия $fee", "Ташламаға тиклем $sum · комиссия $fee")
+            else if (order.forOther) appText("Заказчик платит $sum · комиссия $fee", "Заказсы $sum түләй · комиссия $fee")
+            else appText("Пассажир платит $sum · комиссия $fee", "Пассажир $sum түләй · комиссия $fee"))
         }
         if (order.pickupFeeKop > 0) add(
             appText(
@@ -6385,6 +6384,9 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
             add(if (order.pickupPending) appText(
                 "Со скидкой без доплаты: $pay. Скидку оплачивает Юлдаш",
                 "Ташлама менән, өҫтәмәһеҙ: $pay. Ташламаны Юлдаш түләй",
+            ) else if (order.forOther) appText(
+                "Заказчик отдаст $pay: скидку оплачивает Юлдаш, твой доход не меняется",
+                "Заказсы $pay бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
             ) else appText(
                 "Пассажир отдаст $pay: скидку оплачивает Юлдаш, твой доход не меняется",
                 "Пассажир $pay бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
@@ -6773,6 +6775,11 @@ internal fun InstantDriverTripScreen(
                             onPaymentAck = { acknowledgePayment(current) },
                             onStopToggle = { changeStop(current) },
                         )
+                        if (current.forOther) {
+                            TaxiGuestAccess(current.id, driverSession, driver = true) {
+                                currentTripAction(current) && !review.locked && !busy
+                            }
+                        }
                     },
                     mapContent = mapContent,
                 )
@@ -6838,18 +6845,21 @@ internal fun InstantDriverTripScreen(
                                             }
                                         }
                                     }
+                                    if (current.contactIsCustomer) {
+                                        Text(appText("Связь через заказчика", "Заказсы аша бәйләнеш"), style = CanonCaption, color = CanonMuted)
+                                    }
                                     Text("${current.fromText.ifBlank { appText("Точка А", "А нөктәһе") }} → ${current.toText.ifBlank { appText("Точка Б", "Б нөктәһе") }}", color = CanonMuted, fontSize = 14.sp, maxLines = 1)
                                 }
                                 // «Написать» (B7b-1): чат заказа — водителю удобнее коротким текстом на месте.
                                 Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = {
                                     withCurrentTrip(current) { NavSignals.openInstantChat.value = it.id }
                                 }, shape = CircleShape, color = CanonMint) {
-                                    Icon(Icons.Default.ChatBubble, contentDescription = appText("Написать пассажиру", "Пассажирға яҙырға"), tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(20.dp))
+                                    Icon(Icons.Default.ChatBubble, contentDescription = if (current.forOther) appText("Написать заказчику", "Заказсыға яҙырға") else appText("Написать пассажиру", "Пассажирға яҙырға"), tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(20.dp))
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 if (current.passengerPhone.isNotBlank()) {
                                     Surface(modifier = Modifier.minimumInteractiveComponentSize(), onClick = { callPassenger(current) }, shape = CircleShape, color = CanonGreen2) {
-                                        Icon(Icons.Default.Phone, contentDescription = appText("Позвонить пассажиру", "Пассажирға шылтыратыу"), tint = CanonBg, modifier = Modifier.padding(12.dp).size(20.dp))
+                                        Icon(Icons.Default.Phone, contentDescription = if (current.contactIsCustomer) appText("Позвонить заказчику", "Заказсыға шылтыратыу") else appText("Позвонить пассажиру", "Пассажирға шылтыратыу"), tint = CanonBg, modifier = Modifier.padding(12.dp).size(20.dp))
                                     }
                                 }
                             }
@@ -6880,10 +6890,12 @@ internal fun InstantDriverTripScreen(
                             // промокод, он отдаст меньше полной цены, и водитель обязан узнать об
                             // этом ЗДЕСЬ, а не у машины (объяснение — в карточке ниже).
                             val payToDriver = formatTaxiKop(current.passengerPayKop)
+                            val payer = if (current.forOther) appText("Заказчик платит", "Заказсы түләй")
+                                else appText("Пассажир платит", "Пассажир түләй")
                             Text(
                                 appText(
-                                    "Пассажир платит: $payToDriver" + (if (waitKop > 0) " + ${formatTaxiKop(waitKop)} ожидание" else "") + " · наличными/переводом",
-                                    "Пассажир түләй: $payToDriver" + (if (waitKop > 0) " + ${formatTaxiKop(waitKop)} көтөү" else "") + " · аҡсалата/күсереп",
+                                    "$payer: $payToDriver" + (if (waitKop > 0) " + ${formatTaxiKop(waitKop)} ожидание" else "") + " · наличными/переводом",
+                                    "$payer: $payToDriver" + (if (waitKop > 0) " + ${formatTaxiKop(waitKop)} көтөү" else "") + " · аҡсалата/күсереп",
                                 ),
                                 color = CanonMuted, fontSize = 14.sp,
                             )
@@ -7001,6 +7013,7 @@ internal fun InstantDriverTripScreen(
         TaxiDriverCancellationDialog(
             noShow = noShow,
             onboard = activeOrder.status == "onboard",
+            forOther = activeOrder.forOther,
             enabled = !busy && !decidingRoute && !changingStop,
             onDismiss = { confirmCancel = false; confirmNoShow = false },
             onConfirm = confirm@{

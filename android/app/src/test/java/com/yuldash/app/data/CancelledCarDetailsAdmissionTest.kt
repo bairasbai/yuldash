@@ -107,7 +107,7 @@ internal class CancelledCarDetailsAdmissionTest : SnapshotWiringFixture() {
         .put("booking_id", 11).put("ride_id", 33).put("role", "passenger").put("status", "cancelled")
         .put("contact_unlocked", false).put("cancelled_in_transit", flag).put("driver_phone", "")
         .put("driver_name", "QA Driver").put("driver_car", "QA car-" + plate).put("driver_car_color", "gray")
-        .put("driver_plate", plate).toString()
+        .put("driver_plate", plate).put("cancelled_car_remaining_ms", 60_000).toString()
 
     private fun scenario(mode: Int, flag: Boolean = true) = runBlocking {
         check(ApiClient.testTimeoutMs == 500) { "CONTROL_NETWORK_TIMEOUT_CHANGED" }
@@ -134,7 +134,7 @@ internal class CancelledCarDetailsAdmissionTest : SnapshotWiringFixture() {
             } finally { active.decrementAndGet() }
         }
         try {
-            var state = CancelledInTransitState(false).apply { accept(role()) }
+            var state = CancelledInTransitState(false, InTransitCancels.access(11, ApiClient.queueSessionGeneration())).apply { accept(role()) }
             val originalOwner = owner()
             var replay: Result<BookingDetailsDto>? = null
             var original: TripPrivateProjection? = null
@@ -161,7 +161,7 @@ internal class CancelledCarDetailsAdmissionTest : SnapshotWiringFixture() {
                     }
                     5 -> {
                         ApiClient.saveToken(jwt(8))
-                        state = CancelledInTransitState(false).apply { accept(role()) }
+                        state = CancelledInTransitState(false, InTransitCancels.access(11, ApiClient.queueSessionGeneration())).apply { accept(role()) }
                         assertNotEquals(originalOwner, owner())
                         assertEquals(8, owner().userId)
                         assertFalse(OfflineTripSnapshots.current(projection.owner))

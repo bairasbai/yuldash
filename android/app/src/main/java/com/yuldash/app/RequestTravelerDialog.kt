@@ -67,6 +67,7 @@ internal fun RequestTravelerDialog(
     var other by remember(responseId, owner) { mutableStateOf<Boolean?>(null) }
     var name by remember(responseId, owner) { mutableStateOf("") }
     var minor by remember(responseId, owner) { mutableStateOf(false) }
+    var minorAccompanied by remember(responseId, owner, minor, other, name) { mutableStateOf(false) }
     var guardian by remember(responseId, owner) { mutableStateOf("") }
     var phone by remember(responseId, owner) { mutableStateOf("") }
     var original by remember(responseId, owner) { mutableStateOf<Pair<String, JSONObject>?>(null) }
@@ -90,7 +91,7 @@ internal fun RequestTravelerDialog(
             if (lastVersion != fresh.optString("version")) {
                 original = null
                 other = true.takeIf { fresh.optBoolean("for_another") }
-                name = ""; minor = false; guardian = ""; phone = ""
+                name = ""; minor = false; minorAccompanied = false; guardian = ""; phone = ""
             }
             lastVersion = fresh.optString("version")
             offer = fresh
@@ -102,7 +103,8 @@ internal fun RequestTravelerDialog(
     val canSubmit = !loading && !busy && row != null && other != null &&
         (row.optString("last_offer_by") != "passenger" || row.optBoolean("driver_consented")) &&
         (other == false || normalizedBookingTravelerName(name) != null) &&
-        (!minor || (!row.optBoolean("no_minors") && guardian.isNotBlank() && phone.isNotBlank()))
+        (original != null || !minor || (!row.optBoolean("no_minors") && minorAccompanied &&
+            row.optInt("seats") >= 2 && guardian.isNotBlank() && phone.isNotBlank()))
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(appText("Подтверждение пассажира", "Юлсыны раҫлау")) },
@@ -147,7 +149,11 @@ internal fun RequestTravelerDialog(
                         checked = minor, guardianName = guardian, guardianPhone = phone,
                         onChecked = { if (editable) { minor = it; if (!it) { guardian = ""; phone = "" } } },
                         onName = { if (editable) guardian = it }, onPhone = { if (editable) phone = it },
-                    )
+                        accompanied = minorAccompanied,
+                        onAccompanied = { if (editable) minorAccompanied = it },
+                        accompaniedSeats = row.optInt("seats") >= 2,
+                        editable = editable,
+                    ) else Text(appText("Только 18+", "Тик 18+"))
                 }
                 TextButton(onClick = { reload++ }, enabled = !busy && !loading) {
                     Text(appText("Проверить отклик", "Яуапты тикшереү"))
@@ -161,7 +167,11 @@ internal fun RequestTravelerDialog(
                     .put("version", row.optString("version")).put("for_another", other == true)
                     .put("minor_passenger", minor).apply {
                         if (other == true) put("traveler_name", normalizedBookingTravelerName(name))
-                        if (minor) { put("minor_guardian_name", guardian.trim()); put("minor_guardian_phone", phone.trim()) }
+                        if (minor) {
+                            put("minor_accompanied", minorAccompanied)
+                            put("minor_guardian_name", guardian.trim())
+                            put("minor_guardian_phone", phone.trim())
+                        }
                     })
                 original = attempt
                 busy = true

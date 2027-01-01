@@ -18,10 +18,11 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from sqlmodel import Session
 
-from app.db import get_session
+from app.db import engine
 from app.models import MedicalPartner, SafetyProfile, UserRole
-from app.timeutil import utcnow
+from app.timeutil import local_date, utcnow
 
 from test_api import _ride
 
@@ -29,13 +30,13 @@ from test_api import _ride
 @pytest.fixture
 def clinic():
     """Клиника-партнёр в справочнике (в тестовой базе он пуст)."""
-    s = next(get_session())
-    mp = MedicalPartner(name="РКБ им. Куватова", city="Уфа", address="ул. Достоевского, 132",
-                        lat=54.7261, lng=55.9475, description="тест")
-    s.add(mp)
-    s.commit()
-    s.refresh(mp)
-    return mp.id
+    with Session(engine) as s:
+        mp = MedicalPartner(name="РКБ им. Куватова", city="Уфа", address="ул. Достоевского, 132",
+                            lat=54.7261, lng=55.9475, description="тест")
+        s.add(mp)
+        s.commit()
+        s.refresh(mp)
+        return mp.id
 
 
 def _block(client, who, whom_id: int):
@@ -45,15 +46,21 @@ def _block(client, who, whom_id: int):
 
 def _pause(user_id: int, days: int = 7):
     """Пауза лестницы «Справедливости» (§2) — водитель временно не возит."""
-    s = next(get_session())
-    s.add(SafetyProfile(user_id=user_id, suspended_until=utcnow() + timedelta(days=days)))
-    s.commit()
+    with Session(engine) as s:
+        s.add(SafetyProfile(user_id=user_id, suspended_until=utcnow() + timedelta(days=days)))
+        s.commit()
 
 
-def _request_id(client, passenger) -> int:
+@pytest.fixture
+def tomorrow_departure():
+    day = local_date(utcnow()) + timedelta(days=1)
+    return f"{day.isoformat()}T10:00:00"
+
+
+def _request_id(client, passenger, departure: str) -> int:
     r = client.post("/requests", headers=passenger["auth"], json={
         "from_city": "Баймак", "to_city": "Сибай",
-        "depart_at": "2030-01-01T10:00:00", "seats": 1,
+        "desired_at": departure, "seats": 1,
     })
     assert r.status_code == 200, r.text
     return r.json()["id"]
@@ -71,13 +78,13 @@ def _match_ids(client, who, request_id) -> list[int]:
     return [x["id"] for x in r.json()]
 
 
-def test_витрина_клиники_помнит_блокировку(client, user_factory, clinic):
+def test_витрина_клиники_помнит_блокировку(client, user_factory, clinic, tomorrow_departure):
     rustam = user_factory("КлиникаРустам", role=UserRole.driver)
     ildar = user_factory("КлиникаИльдар", role=UserRole.driver)
     gulnara = user_factory("КлиникаГульнара")
 
-    bad = _ride(client, rustam, comment="Рустам в РКБ", partner_id=clinic, category="hospital")
-    good = _ride(client, ildar, comment="Ильдар в РКБ", partner_id=clinic, category="hospital")
+    bad = _ride(client, rustam, depart_at=tomorrow_departure, comment="Рустам в РКБ", partner_id=clinic, category="hospital")
+    good = _ride(client, ildar, depart_at=tomorrow_departure, comment="Ильдар в РКБ", partner_id=clinic, category="hospital")
     _block(client, gulnara, rustam["id"])
 
     ids = _clinic_ids(client, gulnara, clinic)
@@ -85,37 +92,37 @@ def test_витрина_клиники_помнит_блокировку(client,
     assert good in ids, "витрина клиники опустела — честный водитель тоже пропал"
 
 
-def test_подбор_под_заявку_помнит_блокировку(client, user_factory):
+def test_подбор_под_заявку_помнит_блокировку(client, user_factory, tomorrow_departure):
     rustam = user_factory("ПодборРустам", role=UserRole.driver)
     ildar = user_factory("ПодборИльдар", role=UserRole.driver)
     gulnara = user_factory("ПодборГульнара")
 
-    bad = _ride(client, rustam, comment="Рустам по заявке")
-    good = _ride(client, ildar, comment="Ильдар по заявке")
+    bad = _ride(client, rustam, depart_at=tomorrow_departure, comment="Рустам по заявке")
+    good = _ride(client, ildar, depart_at=tomorrow_departure, comment="Ильдар по заявке")
     _block(client, gulnara, rustam["id"])
 
-    ids = _match_ids(client, gulnara, _request_id(client, gulnara))
+    ids = _match_ids(client, gulnara, _request_id(client, gulnara, tomorrow_departure))
     assert bad not in ids, "заблокированный водитель пришёл прямо в ответ на заявку"
     assert good in ids, "подбор перестал находить кого-либо — заявка стала бесполезной"
 
 
-def test_обе_двери_знают_про_паузу(client, user_factory, clinic):
+def test_обе_двери_знают_про_паузу(client, user_factory, clinic, tomorrow_departure):
     """Водитель на паузе за нарушения не возит — значит и предлагать его нечестно.
     Подтвердить бронь он всё равно не сможет, человек просто прождёт зря."""
     paused = user_factory("ПаузаРустам", role=UserRole.driver)
     ok_driver = user_factory("ПаузаИльдар", role=UserRole.driver)
     passenger = user_factory("ПаузаГульнара")
 
-    bad_clinic = _ride(client, paused, comment="на паузе в РКБ", partner_id=clinic, category="hospital")
-    good_clinic = _ride(client, ok_driver, comment="без паузы в РКБ", partner_id=clinic, category="hospital")
-    bad_plain = _ride(client, paused, comment="на паузе обычная")
-    good_plain = _ride(client, ok_driver, comment="без паузы обычная")
+    bad_clinic = _ride(client, paused, depart_at=tomorrow_departure, comment="на паузе в РКБ", partner_id=clinic, category="hospital")
+    good_clinic = _ride(client, ok_driver, depart_at=tomorrow_departure, comment="без паузы в РКБ", partner_id=clinic, category="hospital")
+    bad_plain = _ride(client, paused, depart_at=tomorrow_departure, comment="на паузе обычная")
+    good_plain = _ride(client, ok_driver, depart_at=tomorrow_departure, comment="без паузы обычная")
     _pause(paused["id"])
 
     ids = _clinic_ids(client, passenger, clinic)
     assert bad_clinic not in ids, "витрина клиники предлагает водителя, который сейчас не возит"
     assert good_clinic in ids
 
-    ids = _match_ids(client, passenger, _request_id(client, passenger))
+    ids = _match_ids(client, passenger, _request_id(client, passenger, tomorrow_departure))
     assert bad_plain not in ids, "подбор предлагает водителя, который сейчас не возит"
     assert good_plain in ids

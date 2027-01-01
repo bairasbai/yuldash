@@ -254,11 +254,35 @@ class BookingCommandApiTest {
         assertEquals(CommandIntent.State.Closed, slot().state)
     }
 
+    @Test fun accompanimentRequiresTwoPassengerSeatsAndAnExplicitWireField() {
+        assertFalse(com.yuldash.app.hasAccompaniedMinorSeats(1, null, false))
+        assertFalse(com.yuldash.app.hasAccompaniedMinorSeats(2, 1, true))
+        assertFalse(com.yuldash.app.hasAccompaniedMinorSeats(2, null, true))
+        assertTrue(com.yuldash.app.hasAccompaniedMinorSeats(2, null, false))
+        assertTrue(com.yuldash.app.hasAccompaniedMinorSeats(3, 1, true))
+
+        fun payload(minor: Boolean, accompanied: Boolean) =
+            bookingPayload(73, 2, "negotiate", null, minor, "", "", false,
+                null, null, null, null, null, null, minorAccompanied = accompanied)
+        assertFalse(payload(false, true).has("minor_accompanied"))
+        assertFalse(payload(true, false).has("minor_accompanied"))
+        assertTrue(payload(true, true).getBoolean("minor_accompanied"))
+    }
+
+    @Test fun accompanyingAdultNeedsASeatWithoutAChildRestraint() {
+        val twoRestraints = ChildRestraintCount(seats = 1, boosters = 1)
+        assertTrue(com.yuldash.app.minorNeedsAdultSeat(2, null, twoRestraints))
+        assertTrue(com.yuldash.app.minorNeedsAdultSeat(3, 1, twoRestraints))
+        assertFalse(com.yuldash.app.minorNeedsAdultSeat(3, 0, twoRestraints))
+        assertFalse(com.yuldash.app.minorNeedsAdultSeat(2, null, ChildRestraintCount(seats = 0, boosters = 1)))
+        assertFalse(com.yuldash.app.minorNeedsAdultSeat(2, null, null))
+    }
+
     @Test fun preparedRetryReusesItsBodyAndCannotAttachAnotherFormToTheKey() = runBlocking {
         var prepared: PreparedBookingRequest? = null
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
         val failure = ApiClient.bookWithStatus(73, 2, pickupStop = "Өфө", dropoffStop = "Мәләүез",
-            expectedTermsVersion = 4, onPrepared = { key, body -> prepared = PreparedBookingRequest(73, key, body) })
+            minorPassenger = true, minorAccompanied = true, guardianName = "Adult", guardianPhone = "+79000000000", expectedTermsVersion = 4, onPrepared = { key, body -> prepared = PreparedBookingRequest(73, key, body) })
             .exceptionOrNull() as CommandIntent.Failure
         assertEquals("/me", request().path)
         val sent = request()

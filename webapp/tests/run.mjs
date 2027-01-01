@@ -28,6 +28,7 @@ const OUT = join(SUITE_DIR, ".bundles");
 /** набор → что для него собрать (модуль сайта → имя файла сборки). */
 const ALL_SUITES = [
   { test: "request-restraint-offer-test", src: null, out: null, bundle: false },
+  { test: "request-minor-accompaniment-test", src: null, out: null, bundle: false },
   { test: "own-api-url-test", src: null, out: null, bundle: false },
   { test: "api-error-format-test", src: null, out: null, bundle: false },
   { test: "alert-dialog-dismissal-test", src: null, out: null, bundle: false },
@@ -62,6 +63,7 @@ const ALL_SUITES = [
   { test: "taxi-boarding-dispute-test", src: null, out: null, bundle: false },
   { test: "taxi-route-draft-test", src: null, out: null, bundle: false },
   { test: "taxi-attempt-test", src: null, out: null, bundle: false },
+  { test: "taxi-guest-test", src: null, out: null, bundle: false },
   { test: "driver-taxi-history-test", src: null, out: null, bundle: false },
   { test: "taxi-debt-copy-test", src: null, out: null, bundle: false },
   { test: "taxi-current-estimate-test", src: null, out: null, bundle: false },

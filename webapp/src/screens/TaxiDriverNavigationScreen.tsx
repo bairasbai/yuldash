@@ -109,7 +109,7 @@ export default function TaxiDriverOnboardNavigator({
               {order.passenger_phone && (
                 <a className="tdn-act" href={`tel:${order.passenger_phone}`}>
                   <span className="tdn-act__circle"><IconPhone size={19} /></span>
-                  <small>{appText("Звонок", "Шылтыратыу")}</small>
+                  <small>{order.contact_is_customer ? appText("Заказчик", "Заказсы") : appText("Звонок", "Шылтыратыу")}</small>
                 </a>
               )}
               <button type="button" className="tdn-act" onClick={onSafety}>
@@ -130,7 +130,9 @@ export default function TaxiDriverOnboardNavigator({
           <div className="tdn-pay">
             <span>{!boardingConfirmed || separateWaiting
               ? appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
-              : appText("Пассажир платит", "Пассажир түләй")}</span>
+              : order.for_other
+                ? appText("Заказчик платит", "Заказсы түләй")
+                : appText("Пассажир платит", "Пассажир түләй")}</span>
             <b>{kopExactLabel(passengerPayKop(order))}</b>
           </div>
           {separateWaiting && (

@@ -12,6 +12,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
+import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import TaxiPriceConsent from "../components/TaxiPriceConsent";
 import { kopExactLabel } from "../utils/format";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
@@ -462,6 +463,7 @@ export default function ScheduledOrdersScreen() {
                   return (
                     <article key={o.id} className={"sched-card" + (near ? " is-ready" : "")}>
                       <RouteTimeline from={o.from_text} to={o.to_text} compact />
+                      {o.for_other && !stale && !checkingDeadline && <TaxiGuestAccessCard orderId={o.id} />}
                       <div className="sched-card__when">
                         <IconClock size={18} />
                         <strong>{formatDepart(o.scheduled_at)}</strong>
