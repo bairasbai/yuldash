@@ -73,6 +73,7 @@ import { sosPath } from "../utils/sosLink";
 import { readOfflineTrip } from "../utils/offlineTripPass";
 import { subscribeTripPassChanges } from "../utils/tripPassStore";
 import { useStoredTripData } from "../utils/useStoredTripData";
+import { openPhoneDialer } from "../utils/phoneDialer";
 import OfflineTripPass from "../components/OfflineTripPass";
 import { OfflineCancellationHelp } from "../components/OfflineTripFallback";
 import { setDriverStatus, type DriverPhase } from "../api/driver";
@@ -236,6 +237,9 @@ export default function ActiveTripScreen() {
   const detailsStatusRef = useRef<BookingStatus | null>(null);
   const detailsSyncBusyRef = useRef<number | null>(null);
   const detailsRequest = useRef(0);
+  const guardianDial = useRef<AbortSignal | null>(null);
+  const [guardianDialing, setGuardianDialing] = useState(false);
+  const [guardianDialError, setGuardianDialError] = useState(false);
   const lastDetailsAtRef = useRef(Date.now());
   /** Счётчик «Сел» / «Отменить» водителя: опрос, начатый до действия, его ответ не перетирает. */
   const boardingSeqRef = useRef(0);
@@ -259,6 +263,9 @@ export default function ActiveTripScreen() {
     inTransitDetailsAskedRef.current = false;
     setDetails(null);
     setTrip(null);
+    guardianDial.current = null;
+    setGuardianDialing(false);
+    setGuardianDialError(false);
     setDetourScope(null);
     setCode(null);
     setDriverLoc(null);
@@ -396,6 +403,32 @@ export default function ActiveTripScreen() {
       if (detailsSyncBusyRef.current === request) detailsSyncBusyRef.current = null;
     }
   }, [applyBookingDetails, bookingId, handleBookingAccessError, sessionGeneration]);
+
+  async function dialGuardian() {
+    const signal = detailsLifetime.current?.signal;
+    if (!signal || signal.aborted || guardianDial.current === signal) return;
+    const current = () => !signal.aborted && currentBookingIdRef.current === bookingId &&
+      getSessionGeneration() === sessionGeneration;
+    guardianDial.current = signal;
+    setGuardianDialing(true);
+    setGuardianDialError(false);
+    try {
+      const loaded = await syncBookingDetails(true);
+      if (!current()) return;
+      const fresh = rawDetailsRef.current;
+      const status = tripRef.current?.status ?? fresh?.status;
+      if (loaded !== true || !fresh || fresh.booking_id !== bookingId || fresh.role !== "driver" ||
+          !fresh.minor_passenger || fresh.status !== status || status === "cancelled" ||
+          (status !== "pending" && !fresh.contact_unlocked) ||
+          (status === "done" && !completedContactsVisible(fresh.completedContactDeadline)) ||
+          !fresh.minor_guardian_phone || !openPhoneDialer(fresh.minor_guardian_phone)) setGuardianDialError(true);
+    } finally {
+      if (guardianDial.current === signal) {
+        guardianDial.current = null;
+        if (current()) setGuardianDialing(false);
+      }
+    }
+  }
 
   useEffect(() => {
     const lifetime = new AbortController();
@@ -1163,15 +1196,20 @@ export default function ActiveTripScreen() {
             </span>
           </div>
         )}
-        {st !== "cancelled" && completedAccess && details.minor_passenger && details.minor_guardian_phone && (
-          <a className="info-row info-row--link" href={`tel:${details.minor_guardian_phone}`}>
+        {st !== "cancelled" && completedAccess && details.role === "driver" &&
+          details.minor_passenger && details.minor_guardian_phone && (
+          <button type="button" className="info-row info-row--link" disabled={guardianDialing}
+            onClick={() => void dialGuardian()}>
             <span className="info-row__k">{appText("Взрослый", "Оло кеше")}</span>
             <span className="info-row__v" style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
               {details.minor_guardian_name || appText("Позвонить", "Шылтыратыу")}
               <IconPhone size={16} />
             </span>
-          </a>
+          </button>
         )}
+        {guardianDialError && details.role === "driver" && details.minor_passenger &&
+          <p className="notice" role="alert">{appText("Не удалось открыть контакт. Попробуй ещё раз.",
+            "Бәйләнеште асып булманы. Ҡабатлап ҡара.")}</p>}
 
         {details.role === "driver" && st !== "cancelled" && contactUnlocked && details.pickup && !details.roadway_pin &&
           !details.paused_points?.includes("pickup") && (

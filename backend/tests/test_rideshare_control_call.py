@@ -1,11 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
+from uuid import uuid4
 
 import pytest
 from sqlmodel import Session, select
 
-from app import visibility
+from app import meeting_points, visibility
 from app.config import settings
 from app.db import engine
 from app.models import Booking, BookingStatus, Incident, Notification, Ride, UserRole
@@ -63,6 +64,86 @@ def count_notices(passenger, bid):
             Notification.user_id == passenger["id"], Notification.ref_kind == "booking", Notification.ref_id == bid,
             Notification.title_ru == "Водитель ждёт у места посадки",
         )).all())
+
+
+@pytest.mark.parametrize("blocked_by_driver", [False, True])
+def test_block_hides_guardian_on_confirmed_booking_replay(client, user_factory, clock, blocked_by_driver):
+    driver, passenger, rid, bid = fixture(user_factory, clock, stop=True)
+    adult = {"minor_guardian_name": "Тестовый взрослый", "minor_guardian_phone": "+70000000000"}
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.minor_passenger = True
+        booking.minor_guardian_name = adult["minor_guardian_name"]
+        booking.minor_guardian_phone = adult["minor_guardian_phone"]
+        booking.meet_note = "Тестовая точка посадки"
+        session.commit()
+
+    legacy = f"/bookings/{bid}/confirm"
+    keyed = f"/bookings/{bid}/commands/v1/confirm"
+    headers = {**driver["auth"], "Idempotency-Key": f"cmd1_{uuid4().hex}"}
+    for path, auth in ((legacy, driver["auth"]), (keyed, headers)):
+        response = client.post(path, headers=auth)
+        assert response.status_code == 200
+        dto = response.json()
+        assert {field: dto[field] for field in adult} == adult
+
+    details_path = f"/bookings/{bid}/details"
+    visible = client.get(details_path, headers=driver["auth"])
+    assert visible.status_code == 200
+    details = visible.json()
+    assert {field: details[field] for field in adult} == adult
+    assert details["passenger_phone"] == ""
+
+    blocker, other = (driver, passenger) if blocked_by_driver else (passenger, driver)
+    assert client.post("/blocks", headers=blocker["auth"], json={"blocked_user_id": other["id"]}).status_code == 200
+
+    replay = client.post(legacy, headers=driver["auth"])
+    assert replay.status_code == 200
+    dto = replay.json()
+    assert (dto["id"], dto["status"]) == (bid, "confirmed")
+    assert (dto["pickup_stop"], dto["pickup_note"]) == ("Ургаза", "Тестовая точка посадки")
+    assert dto["minor_guardian_name"] == dto["minor_guardian_phone"] == ""
+
+    assert client.post(keyed, headers=headers).status_code == 403
+    blocked = client.get(details_path, headers=driver["auth"])
+    assert blocked.status_code == 200
+    details = blocked.json()
+    assert (details["booking_id"], details["status"], details["pickup_stop"]) == (bid, "confirmed", "Ургаза")
+    assert details["minor_guardian_name"] == details["minor_guardian_phone"] == details["passenger_phone"] == ""
+    with Session(engine) as session:
+        booking, ride = session.get(Booking, bid), session.get(Ride, rid)
+        own = meeting_points.booking_public_dto(session, booking, ride, passenger["id"])
+        assert {field: own[field] for field in adult} == adult
+
+
+@pytest.mark.parametrize("block_by_driver", [False, True])
+def test_contact_rechecks_current_booking_and_block_before_dial(client, user_factory, clock, block_by_driver):
+    driver, passenger, _, bid = fixture(user_factory, clock)
+    adult_number = "+79990003344"
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.minor_passenger = True
+        booking.minor_guardian_phone = adult_number
+        session.commit()
+
+    url = f"/bookings/{bid}/control-call/contact"
+    epoch = show_terms(client, driver, bid)["control_call_epoch"]
+    allowed = client.get(url, headers=driver["auth"], params={"epoch": epoch})
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json() == {"number": adult_number, "guardian": True}
+    assert allowed.headers["cache-control"] == "no-store"
+    assert client.get(url, headers=passenger["auth"], params={"epoch": epoch}).status_code == 403
+    stale = client.get(url, headers=driver["auth"], params={"epoch": epoch + 1})
+    assert (stale.status_code, stale.json()["detail"]["code"]) == (409, "control_call_stale")
+    assert adult_number not in stale.text
+
+    blocker, other = (driver, passenger) if block_by_driver else (passenger, driver)
+    assert client.post("/blocks", headers=blocker["auth"], json={"blocked_user_id": other["id"]}).status_code == 200
+    assert show_terms(client, driver, bid)["control_call_epoch"] == epoch
+    blocked = client.get(url, headers=driver["auth"], params={"epoch": epoch})
+    assert (blocked.status_code, blocked.json()["detail"]["code"]) == (409, "control_call_contact_unavailable")
+    assert adult_number not in blocked.text
+    assert count_notices(passenger, bid) == 0
 
 
 @pytest.mark.parametrize("cancel", [False, True])
