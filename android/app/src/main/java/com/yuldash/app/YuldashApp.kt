@@ -381,11 +381,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
     // Not inferred from a link's completed flag: only a server status from this login and booking.
     var activeTripTerminalHint by remember(screenStateOwner, navigationSession) { mutableStateOf<ActiveTripTerminalHint?>(null) }
     var instantTripOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("instantTripOrderId", screenStateOwner)) { mutableStateOf(0) }   // «Быстрый заказ»: id заказа для экрана поездки водителя
-    var scheduledTaxiResultId by rememberSaveable(screenStateOwner, navigationSession,
-        saver = rootNavigationStateSaver<Int>("scheduledTaxiResultId", screenStateOwner)) { mutableStateOf(0) }
-    LaunchedEffect(screen) {
-        if (screen != Screen.InstantOrder) scheduledTaxiResultId = 0
-    }
+    val taxiOrderEntry = rememberPassengerTaxiOrderEntry(screen, screenStateOwner, navigationSession)
     val taxiLaunchPending = rememberTaxiLaunchPending(vm, prefs, taxiRecovery) { instantTripOrderId = it }
     var instantChatOrderId by vm.instantChatOrderId   // ID чата сохраняется вместе с маршрутом.
     var sosOrderId by rememberSaveable(screenStateOwner, saver = rootNavigationStateSaver<Int>("sosOrderId", screenStateOwner)) { mutableStateOf(0) }           // SOS с контекстом такси-заказа (B7b-2); 0 = без заказа
@@ -1236,7 +1232,8 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             Screen.Courier -> OrdersNav(
                 screen = scr,
                 instantTripOrderId = instantTripOrderId,
-                scheduledTaxiResultId = scheduledTaxiResultId,
+                taxiOrderEntry = taxiOrderEntry,
+                onResetTaxiOrderState = { screenStates.removeState("$screenStateOwner:${Screen.InstantOrder.name}") },
                 instantChatOrderId = instantChatOrderId,
                 taxiReceiptOrderId = taxiReceiptOrderId,
                 isCurrentReceipt = { id -> screen == Screen.TaxiReceipt && taxiReceiptOrderId == id },
@@ -1734,7 +1731,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
             Screen.ScheduledOrders -> ScheduledOrdersScreen(
                 onBack = { goBack() },
                 onActivated = { id ->
-                    scheduledTaxiResultId = id
+                    taxiOrderEntry.fromSchedule(id)
                     screen = Screen.InstantOrder
                 },
             )

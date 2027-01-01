@@ -526,11 +526,11 @@ function PartnerDashboard({
         </button>
       </div>
 
-      {couponErr && <div className="auth__error" role="alert">{couponErr}</div>}
       {loadingC && (coupons.length === 0 ? <RideCardSkeleton /> : <ListedLoading />)}
-      {errorC && (
+      {(couponErr || errorC) && (
         <div className="pcab__coupon-retry">
-          <ListedError message={errorC} onRetry={reloadCoupons} />
+          {couponErr && <div className="auth__error" role="alert">{couponErr}</div>}
+          {errorC && <ListedError message={errorC} onRetry={reloadCoupons} />}
         </div>
       )}
       {!loadingC && !errorC && coupons.length === 0 && (
