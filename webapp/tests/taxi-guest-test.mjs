@@ -21,7 +21,7 @@ const api = await load(
       export const getAccountSession=()=>({generation:h.generation,userId:1});
       export const isAccountSession=o=>o.generation===h.generation;
       export const apiCommand=(path,owner,options)=>{ h.calls.push({path,owner,options});return h.send(options); };
-      export const apiPost=(path,body,options)=>{ h.posts.push({path,body,options});return h.view; };
+      export const apiPost=(path,body,options)=>{ h.posts.push({path,body,options});h.onPost?.();return h.view; };
     `],
   ],
 );
@@ -94,8 +94,14 @@ h.view = { status: "waiting", reference: 5, from_text: "", to_text: "", plate: "
   can_claim: false, rating: "unavailable", price_consent_waiting: true };
 const guest = mount(api.Guest, {});
 const child = guest.tree.props.children.find(n => typeof n.type === "function");
+let requestTimeout;
+const viewRequested = new Promise((resolve, reject) => {
+  h.onPost = resolve;
+  requestTimeout = setTimeout(() => reject(new Error("Guest did not request the trip view")), 5000);
+});
 const trip = mount(child.type, child.props);
 try {
+  await viewRequested;
   await settle(trip);
   assert.equal(h.posts[0].path, "/instant/guest/view");
   assert.equal(h.posts[0].options.auth, false);
@@ -104,6 +110,8 @@ try {
   assert.equal(all(trip.tree, "button").length, 1);
   console.log("PASS Anonymous view has no payment, rating or trip commands while waiting");
 } finally {
+  clearTimeout(requestTimeout);
+  delete h.onPost;
   trip.unmount();
   guest.unmount();
 }
