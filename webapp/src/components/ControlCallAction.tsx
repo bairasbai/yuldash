@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fetchBookingDetails, fetchTripState, type ControlCallTerms, type TripState } from "../api/bookings";
 import { ApiError, getAccountSession, getSessionGeneration, isAccountSession } from "../api/client";
-import { controlCallScope, retireInvalidControlCall, settleControlCall, type CallResolution } from "../api/controlCall";
+import { controlCallScope, readControlCallContact, retireInvalidControlCall, settleControlCall, type CallResolution } from "../api/controlCall";
 import { useLang } from "../i18n/lang";
 import { subscribeSessionChanges } from "../utils/sessionCredentials";
 import { readUnresolvedCallEpoch } from "../utils/controlCallStore";
 import type { TripPassOwner } from "../utils/tripPass";
 import { dayMonthClock } from "../utils/format";
+import { openPhoneDialer } from "../utils/phoneDialer";
 
 interface Props {
   bookingId: number; terms: ControlCallTerms; busy: boolean;
@@ -72,7 +73,7 @@ function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch
   owner: TripPassOwner; epoch: number;
 }) {
   const { appText } = useLang();
-  const [contact, setContact] = useState<{ number: string; guardian: boolean; signal: AbortSignal }>();
+  const [contact, setContact] = useState<{ guardian: boolean; signal: AbortSignal }>();
   const [dialed, setDialed] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState("");
@@ -190,9 +191,26 @@ function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch
           unavailable();
           return;
         }
-        setContact({ number, guardian, signal });
+        setContact({ guardian, signal });
       } catch (cause) {
         if (!signal.aborted && isAccountSession(owner)) setError(cause instanceof ApiError && cause.message ? cause.message :
+          appText("Не удалось открыть контакт. Попробуй ещё раз.", "Бәйләнеште асып булманы. Ҡабатлап ҡара."));
+      }
+    });
+  }
+
+  function dialContact() {
+    if (!contact || !canUseContact(contact.signal)) return;
+    return perform(async signal => {
+      setContact(undefined);
+      setDialed(false);
+      try {
+        const fresh = await readControlCallContact(bookingId, epoch, owner, signal);
+        if (!canUseContact(signal)) return;
+        if (fresh.guardian !== contact.guardian || !openPhoneDialer(fresh.number)) throw new ApiError(409, "");
+        setDialed(true);
+      } catch (cause) {
+        if (canUseContact(signal)) setError(cause instanceof ApiError && cause.message ? cause.message :
           appText("Не удалось открыть контакт. Попробуй ещё раз.", "Бәйләнеште асып булманы. Ҡабатлап ҡара."));
       }
     });
@@ -238,14 +256,10 @@ function CallAction({ bookingId, terms, busy, onStarted, onRefresh, owner, epoch
                   "Шылтыратҡандан һуң тырышыуҙы раҫла. Шунан көтөү башлана.")}</p>
       <div className="act-card__actions">
         {contact && !locked && canUseContact(contact.signal)
-          ? <a className="btn-soft" href={`tel:${contact.number}`} onClick={event => {
-              if (!canUseContact(contact.signal)) event.preventDefault();
-              else setDialed(true);
-              setContact(undefined);
-            }}>
+          ? <button className="btn-soft" type="button" onClick={() => void dialContact()}>
               {contact.guardian ? appText("Позвонить взрослому", "Оло кешегә шылтыратырға")
                 : appText("Позвонить пассажиру", "Юлсыға шылтыратыу")}
-            </a>
+            </button>
           : <button className="btn-soft" type="button" disabled={locked || !contactAllowed} onClick={() => void showCall()}>
               {appText("Контрольный звонок", "Тикшереү шылтыратыуы")}
             </button>}

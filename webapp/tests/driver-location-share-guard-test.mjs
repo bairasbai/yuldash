@@ -297,28 +297,61 @@ function clockWindow(extra={}) { return {
   setTimeout(fn,ms){const tm={fn,ms,done:false};globalThis.__gpsTimers.push(tm);return tm;},
   clearTimeout(tm){if(tm)tm.done=true;},addEventListener(){},removeEventListener(){},...extra
 }; }
-await t.test("серверное active без нажатия не запускает отправку; уход отпускает право через общую паузу",async()=>{
+async function wiringTest(label, run) {
+  await t.test(label, async () => {
+    const previous = ['window', 'WebSocket', '__starts', '__gen', '__gpsTimers', '__gpsFire', '__sh']
+      .map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+    let screen;
+    const attach = View => {
+      screen = mount(View, {bookingId: 42, rideId: 7, inTransit: true});
+      return screen;
+    };
+    const dispose = () => {
+      if (!screen) return;
+      const mounted = screen;
+      screen = undefined;
+      try {
+        mounted.unmount();
+      } finally {
+        globalThis.__gpsFire();
+      }
+    };
+    try {
+      await run(attach, dispose);
+    } finally {
+      try {
+        dispose();
+      } finally {
+        for (const [name, descriptor] of previous) {
+          if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+          else delete globalThis[name];
+        }
+      }
+    }
+  });
+}
+await wiringTest("серверное active без нажатия не запускает отправку; уход отпускает право через общую паузу",async (attach, dispose) => {
   globalThis.__starts=[];globalThis.__gen="A";globalThis.window=clockWindow();const V=await view();
-  const h=mount(V,{bookingId:42,rideId:7,inTransit:true});h.render();assert.equal(globalThis.__starts.length,0);
+  const h=attach(V);h.render();assert.equal(globalThis.__starts.length,0);
   button(h.tree,"Включить передачу места").props.onClick();await h.settle();assert.equal(globalThis.__starts.length,1,"живое включение должно дойти до подменённого только на границе браузера транспорта");
   h.props={bookingId:42,rideId:7,inTransit:false};h.render();assert.equal(globalThis.__starts[0].stops,0,"стадия экрана не отзывает действующий рейс");
-  h.unmount();globalThis.__gpsFire();assert.equal(globalThis.__starts[0].stops,1,"без поездки и кабинета передача остановлена");
+  dispose();assert.equal(globalThis.__starts[0].stops,1,"без поездки и кабинета передача остановлена");
 });
-await t.test("канал без ключа в URL; владелец, обновление ключа и allowSend проходят через настоящую проводку",async()=>{
+await wiringTest("канал без ключа в URL; владелец, обновление ключа и allowSend проходят через настоящую проводку",async (attach, dispose) => {
   globalThis.__starts=[];globalThis.__gen="A";globalThis.window=clockWindow();const made=[];
   globalThis.WebSocket=class{constructor(url){made.push(url);}};
-  const V=await view();const h=mount(V,{bookingId:42,rideId:7,inTransit:true});h.render();button(h.tree,"Включить передачу места").props.onClick();await h.settle();
+  const V=await view();const h=attach(V);h.render();button(h.tree,"Включить передачу места").props.onClick();await h.settle();
   const d=globalThis.__starts[0].deps;d.openSocket();assert.equal(made[0],"ws://x/ws/trip/42/location");assert.ok(!/token|SECRET/i.test(made[0]));
   assert.equal(d.isCurrent(),true);assert.equal(d.allowSend(),true);globalThis.__gen="B";
   assert.equal(d.isCurrent(),false);assert.equal(d.allowSend(),false);assert.equal(globalThis.__starts[0].stops,1);
-  assert.equal(typeof d.refreshToken,"function");assert.equal(typeof d.subscribeOnline,"function");assert.equal(typeof d.onEnd,"function");assert.equal(typeof d.onPermissionDenied,"function");h.unmount();globalThis.__gpsFire();
+  assert.equal(typeof d.refreshToken,"function");assert.equal(typeof d.subscribeOnline,"function");assert.equal(typeof d.onEnd,"function");assert.equal(typeof d.onPermissionDenied,"function");dispose();
 });
-await t.test("проводка подписывает online и проверку разрешения по focus; обе подписки убираются",async()=>{
+await wiringTest("проводка подписывает online и проверку разрешения по focus; обе подписки убираются",async (attach, dispose) => {
   globalThis.__starts=[];globalThis.__gen="A";const listeners=[];
   globalThis.window=clockWindow({addEventListener:(type,fn)=>listeners.push([type,fn]),removeEventListener:(type,fn)=>{const i=listeners.findIndex(([t,f])=>t===type&&f===fn);if(i>=0)listeners.splice(i,1);}});
-  const V=await view();const h=mount(V,{bookingId:42,rideId:7,inTransit:true});h.render();button(h.tree,"Включить передачу места").props.onClick();await h.settle();
+  const V=await view();const h=attach(V);h.render();button(h.tree,"Включить передачу места").props.onClick();await h.settle();
   const fn=()=>{};const off=globalThis.__starts[0].deps.subscribeOnline(fn);
   assert.deepEqual(listeners.filter(([type])=>type==="online"),[["online",fn]]);assert.equal(listeners.filter(([type])=>type==="focus").length,1);
-  off();assert.equal(listeners.filter(([type])=>type==="online").length,0);h.unmount();globalThis.__gpsFire();assert.equal(listeners.length,0);
+  off();assert.equal(listeners.filter(([type])=>type==="online").length,0);dispose();assert.equal(listeners.length,0);
 });
 t.done();

@@ -1,9 +1,12 @@
+from datetime import timezone
+
 import pytest
 from app import instant_service as isv
 from app.db import engine
 from app.models import Incident, Rating
 from app.safety_logic import _exclude_linked_ratings
 from app.services import driver_rating, user_rating, users_rating_agg
+from app.timeutil import utcnow
 from sqlmodel import Session, select
 from test_instant import ORIG, _create_order, _driver_online, _heartbeat
 from test_instant import fake_redis as fake_redis
@@ -36,6 +39,25 @@ def _transition(client, order_id, driver, *transitions):
     for step in transitions:
         response = client.post(f"/instant/orders/{order_id}/{step}", headers=driver["auth"])
         assert response.status_code == 200, response.text
+
+
+def test_guest_sees_breakdown_without_stop_point_or_receipt(client, guest_scene):
+    order, buyer, driver = guest_scene
+    oid = order["id"]
+    route = f"/instant/orders/{oid}"
+    key = _key(_issue(client, route + "/guest-access", buyer))
+    _transition(client, oid, driver, "accept", "arrived", "onboard")
+    measured_at = utcnow().replace(tzinfo=timezone.utc).isoformat()
+    result = client.post(route + "/breakdown", headers=driver["auth"], json={
+        "boarding_revision": 0, "reassigns": 0,
+        "stop": {"lat": 52.7, "lng": 58.5, "shared": True, "measured_at": measured_at},
+    })
+    assert result.status_code == 200
+    view = _view(client, key).json()
+    assert view["status"] == "done" and view["early_finish_reason"] == "breakdown"
+    assert not (set(view) & {"breakdown_stop", "amount_kop", "passenger_price_kop", "to_lat", "to_lng"})
+    assert not view["to_text"] and not view["driver_phone"]
+    assert client.get(route, headers=buyer["auth"]).json()["breakdown_stop"] == {"lat": 52.7, "lng": 58.5}
 
 
 def test_customer_link_and_boarding_proof_allow_one_guest_rating(client, guest_scene, monkeypatch):

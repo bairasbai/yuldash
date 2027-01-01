@@ -28,6 +28,7 @@ const product = await build({
       }
       export const isAccountSession = owner => owner === globalThis.controlFixture.owner;
       export const apiCommand = (path, owner, opts) => globalThis.controlFixture.request(path, owner, opts);
+      export const apiGet = async () => { throw new Error("unexpected contact read during recovery"); };
     ` }));
   } }],
 });

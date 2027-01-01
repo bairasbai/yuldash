@@ -217,31 +217,13 @@ private fun rememberControlCallPresentation(
                         contactFailure = false
                         scope.launch {
                             try {
-                                val details = ApiClient.getBookingDetails(bookingId, owner).getOrElse {
+                                val currentEpoch = epoch ?: return@launch
+                                dialedEpoch.value = null
+                                val number = BoardingApi.readControlCallContact(bookingId, currentEpoch, owner).getOrElse {
                                     if (canOpenContact()) contactFailure = true
                                     return@launch
                                 }
                                 if (!canOpenContact()) return@launch
-                                val phone = if (details.minorPassenger) details.minorGuardianPhone else details.passengerPhone
-                                val number = phone.filter { it in '0'..'9' || it == '+' }
-                                if (details.bookingId != bookingId || details.role != "driver" ||
-                                    details.status != "confirmed" || !details.contactUnlocked ||
-                                    !number.matches(Regex("[+]?[0-9]{7,15}"))) {
-                                    contactFailure = true
-                                    return@launch
-                                }
-                                val fresh = BoardingApi.readControlCall(bookingId, owner).getOrElse {
-                                    if (canOpenContact()) contactFailure = true
-                                    return@launch
-                                }
-                                if (!canOpenContact()) return@launch
-                                val freshCall = fresh.terms.controlCall
-                                if (!fresh.confirmedDriver || fresh.epoch != epoch || fresh.terms.needsArriving ||
-                                    freshCall == null || freshCall.started || freshCall.reviewPending ||
-                                    freshCall.eligibleAtElapsedMs?.let { it <= SystemClock.elapsedRealtime() } != true) {
-                                    contactFailure = true
-                                    return@launch
-                                }
                                 val opened = launchDialer?.invoke(number) ?: runCatching {
                                     context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null)))
                                 }.isSuccess

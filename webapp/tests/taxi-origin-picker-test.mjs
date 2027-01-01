@@ -22,6 +22,7 @@ const useMemo=(make,deps)=>{const b=h.bucket,i=b.ri++,old=b.refs[i];
   if(!old||!deps.every((v,n)=>Object.is(v,old.deps[n]))) b.refs[i]={value:make(),deps};
   return b.refs[i].value;};
 const useEffect=fn=>h.bucket.effects.push(fn);
+const useCallback=(fn,deps)=>useMemo(()=>fn,deps);
 const useLang=()=>({lang:h.lang,appText:(ru,ba)=>h.lang==='ru'?ru:ba}), useNavigate=()=>()=>{};
 const rememberedPayMethod=()=>'cash',useRouteWeather=()=>null,track=()=>{};
 const PAY_METHODS_OPEN=[{code:'cash',shortRu:'Наличные',shortBa:'Наличный'}];

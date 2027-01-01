@@ -116,6 +116,36 @@ def test_block_hides_guardian_on_confirmed_booking_replay(client, user_factory, 
         assert {field: own[field] for field in adult} == adult
 
 
+@pytest.mark.parametrize("block_by_driver", [False, True])
+def test_contact_rechecks_current_booking_and_block_before_dial(client, user_factory, clock, block_by_driver):
+    driver, passenger, _, bid = fixture(user_factory, clock)
+    adult_number = "+79990003344"
+    with Session(engine) as session:
+        booking = session.get(Booking, bid)
+        booking.minor_passenger = True
+        booking.minor_guardian_phone = adult_number
+        session.commit()
+
+    url = f"/bookings/{bid}/control-call/contact"
+    epoch = show_terms(client, driver, bid)["control_call_epoch"]
+    allowed = client.get(url, headers=driver["auth"], params={"epoch": epoch})
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json() == {"number": adult_number, "guardian": True}
+    assert allowed.headers["cache-control"] == "no-store"
+    assert client.get(url, headers=passenger["auth"], params={"epoch": epoch}).status_code == 403
+    stale = client.get(url, headers=driver["auth"], params={"epoch": epoch + 1})
+    assert (stale.status_code, stale.json()["detail"]["code"]) == (409, "control_call_stale")
+    assert adult_number not in stale.text
+
+    blocker, other = (driver, passenger) if block_by_driver else (passenger, driver)
+    assert client.post("/blocks", headers=blocker["auth"], json={"blocked_user_id": other["id"]}).status_code == 200
+    assert show_terms(client, driver, bid)["control_call_epoch"] == epoch
+    blocked = client.get(url, headers=driver["auth"], params={"epoch": epoch})
+    assert (blocked.status_code, blocked.json()["detail"]["code"]) == (409, "control_call_contact_unavailable")
+    assert adult_number not in blocked.text
+    assert count_notices(passenger, bid) == 0
+
+
 @pytest.mark.parametrize("cancel", [False, True])
 def test_requires_call_then_exact_ten_minutes_even_after_switch_off(client, user_factory, clock, monkeypatch, cancel):
     driver, passenger, rid, bid = fixture(user_factory, clock)

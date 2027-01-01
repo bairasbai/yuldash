@@ -251,48 +251,64 @@ for(const remains of [true,false])await t.test(`настоящий ActiveTrip: �
 });
 
 await t.test("настоящие API/проводка/шина: queued status не создаёт grant; только связанное UI-нажатие до HTTP",async()=>{
-  const r={requests:[],gets:[],starts:[],rows:[row(101)],generation:"A",time:1000,timers:[],ticket:null,queue:[],permissionListeners:[]};globalThis.__grantWire=r;
-  const lib=await build({stdin:{contents:`export {setDriverStatus} from "./src/api/driver.ts";
-    export {beginDriverClick,finishDriverClick} from "./src/utils/driverActions.ts";export {enqueue,flushOutbox} from "./src/utils/outbox.ts";
-    export {rideShareOpen,rideShareEnable} from "./src/utils/driverRideShare.ts";export {subscribeRideShare} from "./src/utils/rideShareStore.ts";`,resolveDir:ROOT,loader:"ts"},bundle:true,write:false,format:"esm",platform:"node",logLevel:"silent",
-    define:{window:"globalThis.__grantWire.window",performance:"globalThis.__grantWire.performance"},plugins:[{name:"browser-http",setup(b){
-      b.onResolve({filter:/\/client$/},()=>({path:"client",namespace:"fake"}));
-      b.onResolve({filter:/\/api\/chat$/},()=>({path:"chat",namespace:"fake"}));
-      b.onResolve({filter:/\/tripLocationShare$/},()=>({path:"transport",namespace:"fake"}));
-      b.onResolve({filter:/outboxStore$/},()=>({path:"queue",namespace:"fake"}));
-      b.onLoad({filter:/.*/,namespace:"fake"},a=>({loader:"js",contents:a.path==="client"?`export const API_BASE="https://api.example.test";export const getAccountSession=()=>null,isAccountSession=()=>false;export const getSessionGeneration=()=>globalThis.__grantWire.generation;export const getToken=()=>"tok";export const refreshRejectedToken=async()=>true;
-        export const apiCommand=()=>{throw new Error("Unexpected owner-scoped contact command");};export const apiGet=async path=>{globalThis.__grantWire.gets.push(path);return globalThis.__grantWire.rows;};export const apiPost=async(p,b)=>{globalThis.__grantWire.requests.push([p,b]);return {ok:true};};export const apiDelete=async()=>({});export const apiUpload=async()=>({});export class ApiError extends Error{};`
-        :a.path==="chat"?`export const wsBase=()=>"wss://api.example.test";export const sendMessageRest=async()=>({});`
-        :a.path==="queue"?`export const insertAction=async(a,active)=>{if(active())globalThis.__grantWire.queue.push(a);};export const listActions=async(s,active)=>active()?globalThis.__grantWire.queue.filter(a=>a.session===s):[];export const removeAction=async(a,active)=>{if(active())globalThis.__grantWire.queue=globalThis.__grantWire.queue.filter(b=>b.id!==a.id);};export const clearActions=async()=>{globalThis.__grantWire.queue=[];};export const preservePassengerTripStatusActions=async()=>false,listLegacyPassengerTripStatusActions=async()=>[],purgePassengerTripStatusActions=async()=>{};`
-        :`export const tripLocationUrl=(base,id)=>base+"/ws/trip/"+id+"/location";export const startDriverLocationShare=deps=>{const h={deps,stopped:false,stop(){this.stopped=true;},retry(){}};globalThis.__grantWire.starts.push(h);return h;};`}));
-    }}]});
-  r.window={setTimeout(fn,ms){const tm={fn,ms};r.timers.push(tm);return tm;},clearTimeout(){},addEventListener(){},removeEventListener(){}};r.performance={now:()=>r.time};
-  const navigatorDescriptor=Object.getOwnPropertyDescriptor(globalThis,"navigator");
-  const permission={state:"granted",addEventListener(_type,fn){r.permissionListeners.push(fn);},removeEventListener(_type,fn){r.permissionListeners=r.permissionListeners.filter(value=>value!==fn);}};
-  Object.defineProperty(globalThis,"navigator",{configurable:true,value:{permissions:{query:async()=>permission}}});
-  const W=await import("data:text/javascript;base64,"+Buffer.from(lib.outputFiles[0].text).toString("base64"));const release=W.rideShareOpen(101);
-  await W.enqueue(101,"driver_status","departed","synthetic-queued-status");assert.equal(await W.flushOutbox(),true);await settle();assert.equal(r.starts.length,0);assert.equal(r.queue.length,0);
-  const ticket=W.beginDriverClick(101,7,false);assert.equal(r.starts.length,0);await W.setDriverStatus(101,"arriving");assert.equal(r.starts.length,0);W.finishDriverClick(ticket,true);await settle();assert.equal(r.starts.length,1);
-  permission.state="denied";for(const fn of [...r.permissionListeners])fn();assert.equal(r.starts[0].stopped,true);assert.equal(r.permissionListeners.length,0);
-  permission.state="granted";W.rideShareOpen(101);await W.setDriverStatus(101,"departed");await settle();assert.equal(r.starts.length,1,"выдача ОС и API replay не возродили отозванный grant");
-  const fresh=W.beginDriverClick(101,7,false);W.finishDriverClick(fresh,true);await settle();assert.equal(r.starts.length,2,"понадобилось новое живое нажатие");
-  permission.state="prompt";for(const fn of [...r.permissionListeners])fn();assert.equal(r.starts[1].stopped,true,"granted → prompt тоже является отзывом");
-  permission.state="granted";W.rideShareOpen(101);await settle();assert.equal(r.starts.length,2);
-  const final=W.beginDriverClick(101,7,false);W.finishDriverClick(final,true);await settle();assert.equal(r.starts.length,3);
-  r.generation="B";assert.equal(r.starts[2].deps.allowSend(),false);release();
-  const own=W.rideShareOpen(101),posts=r.requests.length,gets=r.gets.length;r.rows=[row(101,"onboard",{driver_phase:""})];
-  await W.rideShareEnable(101,7);await settle();assert.equal(r.starts.length,4);assert.equal(r.requests.length,posts,"dedicated enable не вызывает driverStatus/markArriving и другие POST");
-  assert.deepEqual(r.gets.slice(gets),["/driver/bookings"],"fresh OWN GET — единственная сеть enable");own();
-  if(navigatorDescriptor)Object.defineProperty(globalThis,"navigator",navigatorDescriptor);else delete globalThis.navigator;
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const previousWire = Object.getOwnPropertyDescriptor(globalThis, '__grantWire');
+  let release, own;
+  try {
+    const r={requests:[],gets:[],starts:[],rows:[row(101)],generation:"A",time:1000,timers:[],ticket:null,queue:[],permissionListeners:[]};
+    globalThis.__grantWire=r;
+    const lib=await build({stdin:{contents:`export {setDriverStatus} from "./src/api/driver.ts";
+      export {beginDriverClick,finishDriverClick} from "./src/utils/driverActions.ts";export {enqueue,flushOutbox} from "./src/utils/outbox.ts";
+      export {rideShareOpen,rideShareEnable} from "./src/utils/driverRideShare.ts";export {subscribeRideShare} from "./src/utils/rideShareStore.ts";`,resolveDir:ROOT,loader:"ts"},bundle:true,write:false,format:"esm",platform:"node",logLevel:"silent",
+      define:{window:"globalThis.__grantWire.window",performance:"globalThis.__grantWire.performance"},plugins:[{name:"browser-http",setup(b){
+        b.onResolve({filter:/\/client$/},()=>({path:"client",namespace:"fake"}));
+        b.onResolve({filter:/\/api\/chat$/},()=>({path:"chat",namespace:"fake"}));
+        b.onResolve({filter:/\/tripLocationShare$/},()=>({path:"transport",namespace:"fake"}));
+        b.onResolve({filter:/outboxStore$/},()=>({path:"queue",namespace:"fake"}));
+        b.onLoad({filter:/.*/,namespace:"fake"},a=>({loader:"js",contents:a.path==="client"?`export const API_BASE="https://api.example.test";export const getAccountSession=()=>null,isAccountSession=()=>false;export const getSessionGeneration=()=>globalThis.__grantWire.generation;export const getToken=()=>"tok";export const refreshRejectedToken=async()=>true;
+          export const apiCommand=()=>{throw new Error("Unexpected owner-scoped contact command");};export const apiGet=async path=>{globalThis.__grantWire.gets.push(path);return globalThis.__grantWire.rows;};export const apiPost=async(p,b)=>{globalThis.__grantWire.requests.push([p,b]);return {ok:true};};export const apiDelete=async()=>({});export const apiUpload=async()=>({});export class ApiError extends Error{};`
+          :a.path==="chat"?`export const wsBase=()=>"wss://api.example.test";export const sendMessageRest=async()=>({});`
+          :a.path==="queue"?`export const insertAction=async(a,active)=>{if(active())globalThis.__grantWire.queue.push(a);};export const listActions=async(s,active)=>active()?globalThis.__grantWire.queue.filter(a=>a.session===s):[];export const removeAction=async(a,active)=>{if(active())globalThis.__grantWire.queue=globalThis.__grantWire.queue.filter(b=>b.id!==a.id);};export const clearActions=async()=>{globalThis.__grantWire.queue=[];};export const preservePassengerTripStatusActions=async()=>false,listLegacyPassengerTripStatusActions=async()=>[],purgePassengerTripStatusActions=async()=>{};`
+          :`export const tripLocationUrl=(base,id)=>base+"/ws/trip/"+id+"/location";export const startDriverLocationShare=deps=>{const h={deps,stopped:false,stop(){this.stopped=true;},retry(){}};globalThis.__grantWire.starts.push(h);return h;};`}));
+      }}]});
+    r.window={setTimeout(fn,ms){const tm={fn,ms};r.timers.push(tm);return tm;},clearTimeout(){},addEventListener(){},removeEventListener(){}};r.performance={now:()=>r.time};
+    const permission={state:"granted",addEventListener(_type,fn){r.permissionListeners.push(fn);},removeEventListener(_type,fn){r.permissionListeners=r.permissionListeners.filter(value=>value!==fn);}};
+    Object.defineProperty(globalThis,"navigator",{configurable:true,value:{permissions:{query:async()=>permission}}});
+    const W=await import("data:text/javascript;base64,"+Buffer.from(lib.outputFiles[0].text).toString("base64"));release=W.rideShareOpen(101);
+    await W.enqueue(101,"driver_status","departed","synthetic-queued-status");assert.equal(await W.flushOutbox(),true);await settle();assert.equal(r.starts.length,0);assert.equal(r.queue.length,0);
+    const ticket=W.beginDriverClick(101,7,false);assert.equal(r.starts.length,0);await W.setDriverStatus(101,"arriving");assert.equal(r.starts.length,0);W.finishDriverClick(ticket,true);await settle();assert.equal(r.starts.length,1);
+    permission.state="denied";for(const fn of [...r.permissionListeners])fn();assert.equal(r.starts[0].stopped,true);assert.equal(r.permissionListeners.length,0);
+    permission.state="granted";W.rideShareOpen(101);await W.setDriverStatus(101,"departed");await settle();assert.equal(r.starts.length,1,"выдача ОС и API replay не возродили отозванный grant");
+    const fresh=W.beginDriverClick(101,7,false);W.finishDriverClick(fresh,true);await settle();assert.equal(r.starts.length,2,"понадобилось новое живое нажатие");
+    permission.state="prompt";for(const fn of [...r.permissionListeners])fn();assert.equal(r.starts[1].stopped,true,"granted → prompt тоже является отзывом");
+    permission.state="granted";W.rideShareOpen(101);await settle();assert.equal(r.starts.length,2);
+    const final=W.beginDriverClick(101,7,false);W.finishDriverClick(final,true);await settle();assert.equal(r.starts.length,3);
+    r.generation="B";assert.equal(r.starts[2].deps.allowSend(),false);release();release=undefined;
+    own=W.rideShareOpen(101);const posts=r.requests.length,gets=r.gets.length;r.rows=[row(101,"onboard",{driver_phase:""})];
+    await W.rideShareEnable(101,7);await settle();assert.equal(r.starts.length,4);assert.equal(r.requests.length,posts,"dedicated enable не вызывает driverStatus/markArriving и другие POST");
+    assert.deepEqual(r.gets.slice(gets),["/driver/bookings"],"fresh OWN GET — единственная сеть enable");
+  } finally {
+    try {
+      own?.();
+      release?.();
+    } finally {
+      restoreTestGlobal('navigator', previousNavigator);
+      restoreTestGlobal('__grantWire', previousWire);
+    }
+  }
 });
 // Whole-ride terminal: настоящие API, проводка, controller и raw sender.
 // Подменены только HTTP/client и браузер; серверный WS close намеренно не приходит.
 let wholeRideRigSerial=0;
+function restoreTestGlobal(name, descriptor) {
+  if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+  else delete globalThis[name];
+}
+
 async function wholeRideTerminalRig(){
- const previous=globalThis.__wholeRideTerminal;
+ const previous = Object.getOwnPropertyDescriptor(globalThis, '__wholeRideTerminal');
  const r={owner:"A",origin:"https://api.example.test",token:"synthetic-token-A",elapsed:1000,wall:1000000,
   rows:[],gets:[],posts:[],watches:[],sockets:[],timers:[],listeners:new Set(),releases:[],grants:0,rowsGate:null,snapshot:null};
- globalThis.__wholeRideTerminal=r;
  r.post=async path=>({id:Number(path.split("/")[2]),status:path.endsWith("/complete")?"done":"cancelled"});
  r.geo={watchPosition(ok,fail){const w={id:r.watches.length+1,ok,fail,cleared:false};r.watches.push(w);return w.id;},clearWatch(id){const w=r.watches.find(w=>w.id===id);if(w)w.cleared=true;}};
  r.permission={state:"granted",addEventListener(_type,fn){r.listeners.add(fn);},removeEventListener(_type,fn){r.listeners.delete(fn);}};
@@ -305,28 +321,38 @@ async function wholeRideTerminalRig(){
   send(value){this.sent.push(JSON.parse(value));}
   close(){this.closed=true;this.readyState=3;}
  };
- const built=await build({stdin:{contents:`export {completeRide,cancelRide} from "./src/api/driver.ts";
-   export {fetchDriverBookings} from "./src/api/bookings.ts";
-   export {rideShareOpen,rideShareEnable,rideShareRetry} from "./src/utils/driverRideShare.ts";
-   export {rideShareKeep,subscribeRideShare} from "./src/utils/rideShareStore.ts";
-   export {setOrigin,refreshRejectedToken} from "whole-ride-client-boundary";`,resolveDir:ROOT,loader:"ts"},
-  bundle:true,write:false,format:"esm",platform:"node",logLevel:"silent",footer:{js:"// isolated whole-ride terminal tab "+(++wholeRideRigSerial)},
-  define:{window:"globalThis.__wholeRideTerminal.window",navigator:"globalThis.__wholeRideTerminal.navigator",performance:"globalThis.__wholeRideTerminal.performance",
-   crypto:"globalThis.__wholeRideTerminal.crypto","globalThis.crypto":"globalThis.__wholeRideTerminal.crypto",WebSocket:"globalThis.__wholeRideTerminal.WebSocket",location:"globalThis.__wholeRideTerminal.location","Date.now":"globalThis.__wholeRideTerminal.wallNow"},
-  plugins:[{name:"whole-ride-browser-http",setup(b){
-   b.onResolve({filter:/.*/},a=>a.path==="whole-ride-client-boundary"||/\/client$/.test(a.path)?{path:"client",namespace:"whole-ride-mock"}:/\/api\/chat$/.test(a.path)?{path:"chat",namespace:"whole-ride-mock"}:undefined);
-   b.onLoad({filter:/.*/,namespace:"whole-ride-mock"},a=>({loader:"js",contents:a.path==="chat"?`export const wsBase=()=>"wss://api.example.test";`:
-    `const r=globalThis.__wholeRideTerminal;
-     export let API_BASE=r.origin;export const setOrigin=value=>{API_BASE=value;r.origin=value;};
-     export const getAccountSession=()=>null,isAccountSession=()=>false;
-     export const getSessionGeneration=()=>r.owner;export const getToken=()=>r.token;
-     export const refreshRejectedToken=async()=>{r.token+="-refreshed";return true;};
-     export const apiGet=async path=>{r.gets.push(path);if(path!=="/driver/bookings")throw new Error("unexpected GET "+path);if(r.rowsGate)await r.rowsGate.promise;return structuredClone(r.rows);};
-     export const apiPost=async(path,body)=>{r.posts.push({path,body,owner:r.owner,origin:r.origin});return r.post(path,body);};
-     export const apiDelete=async()=>({});export const apiUpload=async()=>({});export class ApiError extends Error{}` }));
-  }}]});
- r.W=await import("data:text/javascript;base64,"+Buffer.from(built.outputFiles[0].text).toString("base64"));
- r.off=r.W.subscribeRideShare(s=>{r.snapshot=s;});
+ try {
+  globalThis.__wholeRideTerminal=r;
+  const built=await build({stdin:{contents:`export {completeRide,cancelRide} from "./src/api/driver.ts";
+    export {fetchDriverBookings} from "./src/api/bookings.ts";
+    export {rideShareOpen,rideShareEnable,rideShareRetry} from "./src/utils/driverRideShare.ts";
+    export {rideShareKeep,subscribeRideShare} from "./src/utils/rideShareStore.ts";
+    export {setOrigin,refreshRejectedToken} from "whole-ride-client-boundary";`,resolveDir:ROOT,loader:"ts"},
+   bundle:true,write:false,format:"esm",platform:"node",logLevel:"silent",footer:{js:"// isolated whole-ride terminal tab "+(++wholeRideRigSerial)},
+   define:{window:"globalThis.__wholeRideTerminal.window",navigator:"globalThis.__wholeRideTerminal.navigator",performance:"globalThis.__wholeRideTerminal.performance",
+    crypto:"globalThis.__wholeRideTerminal.crypto","globalThis.crypto":"globalThis.__wholeRideTerminal.crypto",WebSocket:"globalThis.__wholeRideTerminal.WebSocket",location:"globalThis.__wholeRideTerminal.location","Date.now":"globalThis.__wholeRideTerminal.wallNow"},
+   plugins:[{name:"whole-ride-browser-http",setup(b){
+    b.onResolve({filter:/.*/},a=>a.path==="whole-ride-client-boundary"||/\/client$/.test(a.path)?{path:"client",namespace:"whole-ride-mock"}:/\/api\/chat$/.test(a.path)?{path:"chat",namespace:"whole-ride-mock"}:undefined);
+    b.onLoad({filter:/.*/,namespace:"whole-ride-mock"},a=>({loader:"js",contents:a.path==="chat"?`export const wsBase=()=>"wss://api.example.test";`:
+     `const r=globalThis.__wholeRideTerminal;
+      export let API_BASE=r.origin;export const setOrigin=value=>{API_BASE=value;r.origin=value;};
+      export const getAccountSession=()=>null,isAccountSession=()=>false;
+      export const getSessionGeneration=()=>r.owner;export const getToken=()=>r.token;
+      export const refreshRejectedToken=async()=>{r.token+="-refreshed";return true;};
+      export const apiGet=async path=>{r.gets.push(path);if(path!=="/driver/bookings")throw new Error("unexpected GET "+path);if(r.rowsGate)await r.rowsGate.promise;return structuredClone(r.rows);};
+      export const apiPost=async(path,body)=>{r.posts.push({path,body,owner:r.owner,origin:r.origin});return r.post(path,body);};
+      export const apiDelete=async()=>({});export const apiUpload=async()=>({});export class ApiError extends Error{}` }));
+   }}]});
+  r.W=await import("data:text/javascript;base64,"+Buffer.from(built.outputFiles[0].text).toString("base64"));
+  r.off=r.W.subscribeRideShare(s=>{r.snapshot=s;});
+ } catch (error) {
+  try {
+   r.off?.();
+  } finally {
+   restoreTestGlobal('__wholeRideTerminal', previous);
+  }
+  throw error;
+ }
  r.active=()=>r.watches.filter(w=>!w.cleared);r.openSockets=()=>r.sockets.filter(s=>!s.closed);
  r.frames=()=>r.sockets.flatMap(s=>s.sent.filter(f=>f.type==="loc"));r.sent=()=>r.sockets.flatMap(s=>s.sent);
  r.fix=()=>r.watches.at(-1)?.ok({coords:{latitude:52.7,longitude:58.6,heading:null,accuracy:15}});
@@ -341,10 +367,22 @@ async function wholeRideTerminalRig(){
   return r.snapshot.grantId;
  };
  r.revoke=async()=>{r.permission.state="denied";for(const fn of [...r.listeners])fn();await settle();r.permission.state="granted";};
- r.cleanup=async()=>{
-  r.rowsGate?.resolve();await r.revoke();for(const release of r.releases.reverse())release();r.off();
-  for(const w of r.active())r.geo.clearWatch(w.id);for(const s of r.openSockets())s.close();for(const t of r.timers)t.done=true;
-  await settle();if(previous===undefined)delete globalThis.__wholeRideTerminal;else globalThis.__wholeRideTerminal=previous;
+ r.cleanup = async () => {
+  try {
+   r.rowsGate?.resolve();
+   await r.revoke();
+   for (const release of r.releases.reverse()) release();
+  } finally {
+   try {
+    r.off();
+    for (const watch of r.active()) r.geo.clearWatch(watch.id);
+    for (const socket of r.openSockets()) socket.close();
+    for (const timer of r.timers) timer.done = true;
+    await settle();
+   } finally {
+    restoreTestGlobal('__wholeRideTerminal', previous);
+   }
+  }
  };
  return r;
 }

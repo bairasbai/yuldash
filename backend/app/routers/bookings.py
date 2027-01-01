@@ -3310,6 +3310,31 @@ def _require_call_window(session: Session, booking: Booking, ride: Ride, user: U
     detour_seasonal.require_stored_side(session, ride, booking, "pickup", config=settings, now=now)
 
 
+@router.get("/bookings/{booking_id}/control-call/contact")
+def control_call_contact(booking_id: int, epoch: int, response: Response,
+                         user: User = Depends(current_user), session: Session = Depends(get_session)):
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    if ride.driver_id != user.id:
+        raise herr(403, "Контрольный звонок пока недоступен.",
+                   "Тикшереү шылтыратыуы әлегә мөмкин түгел.")
+    now = utcnow()
+    _require_current_call(booking, ride, epoch, now)
+    ride_control_call.require_no_review(booking)
+    _require_call_window(session, booking, ride, user, now)
+    if booking.control_call_at is not None:
+        raise herr(409, "Контрольный звонок пока недоступен.", "Тикшереү шылтыратыуы әлегә мөмкин түгел.",
+                   code="control_call_unavailable")
+    if booking.minor_passenger:
+        number = normalize_guardian_phone(booking.minor_guardian_phone or "")
+    else:
+        number = _completed_phone_value(session.get(User, booking.passenger_id))
+    if not number:
+        raise herr(409, "Связь по этой брони сейчас недоступна.", "Был бронь буйынса бәйләнеш хәҙер мөмкин түгел.",
+                   code="control_call_contact_unavailable")
+    response.headers["Cache-Control"] = "no-store"
+    return {"number": number, "guardian": bool(booking.minor_passenger)}
+
+
 @router.post("/bookings/{booking_id}/control-call")
 def confirm_control_call(booking_id: int, body: ControlCallIn, user: User = Depends(current_user),
                          session: Session = Depends(get_session)):
