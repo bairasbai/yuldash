@@ -28,6 +28,7 @@ from .referral import reward_driver_referral
 from .. import car_class
 from .. import taxi_attempts
 from .. import taxi_boarding_dispute
+from .. import taxi_breakdown
 from .. import rating_service
 from ..rating_service import guard_rating_window
 from .. import debt as debt_mod
@@ -1560,6 +1561,23 @@ def decline_destination(order_id: int, body: DeclineDestinationIn | None = None,
             "order": isv.order_payload(session, order, user)}
 
 
+@router.post("/instant/orders/{order_id}/breakdown")
+def finish_breakdown(order_id: int, body: taxi_breakdown.BreakdownIn,
+                     user: User = Depends(current_user), session: Session = Depends(get_session)):
+    order = _locked_order(session, order_id)
+    if order is None or order.driver_id != user.id:
+        raise herr(404, "Заказ не найден", "Заказ табылманы")
+    if order.reassigns != body.reassigns:
+        raise herr(409, "Заказ уже изменился", "Заказ үҙгәргән инде")
+    _guard_order_write(session, order, body.boarding_revision)
+    if order.status == S.done and order.early_finish_reason == "breakdown":
+        return isv.order_payload(session, order, user)
+    if order.status != S.onboard:
+        raise herr(409, "Так можно только в поездке", "Былай тик сәфәр барышында була")
+    taxi_breakdown.finish(session, order, body.stop)
+    return isv.order_payload(session, order, user)
+
+
 @router.post("/instant/orders/{order_id}/waypoints")
 def set_waypoints(order_id: int, body: WaypointsIn,
                   user: User = Depends(current_user),
@@ -1762,6 +1780,8 @@ def order_receipt(order_id: int, user: User = Depends(current_user),
         "from_text": order.from_text, "to_text": order.to_text,
         "done_at": order.done_at.isoformat() if order.done_at else "",
         "distance_km": order.distance_km,
+        "early_finish_reason": order.early_finish_reason or "",
+        "breakdown_stop": order.breakdown_stop if role == "passenger" and order.early_finish_reason == "breakdown" else None,
         # В чеке — сумма, которую человек РЕАЛЬНО заплатил (без промокода она равна цене).
         "amount": payable // 100,
         "amount_kop": payable,

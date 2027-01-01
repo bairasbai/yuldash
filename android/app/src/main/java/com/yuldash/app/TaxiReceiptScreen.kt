@@ -100,12 +100,13 @@ internal fun TaxiReceiptScreen(
     initialReceipt: InstantReceiptDto? = null,
     loadRemote: Boolean = true,
     isCurrentParent: () -> Boolean = { true },
+    onRebookBreakdown: ((Int) -> Unit)? = null,
 ) {
     val generation = remember { ApiClient.queueSessionGeneration() }
     val session by ApiClient.sessionChanges.collectAsState()
     if (session != generation || !ApiClient.isCurrentSession(generation)) return
     key(orderId, generation) {
-        TaxiReceiptContent(orderId, onBack, onOpenChat, initialReceipt, loadRemote, generation, isCurrentParent)
+        TaxiReceiptContent(orderId, onBack, onOpenChat, initialReceipt, loadRemote, generation, isCurrentParent, onRebookBreakdown)
     }
 }
 
@@ -118,6 +119,7 @@ private fun TaxiReceiptContent(
     loadRemote: Boolean,
     generation: Long,
     isCurrentParent: () -> Boolean,
+    onRebookBreakdown: ((Int) -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
     val currentParent by rememberUpdatedState(isCurrentParent)
@@ -216,6 +218,7 @@ private fun TaxiReceiptContent(
                 r == null || errorStatus != null -> AppErrorState(onRetry = { retry() })
                 else -> {
                     TaxiReceiptCard(r, generation) { isCurrentReceipt(r) }
+                    TaxiBreakdownReceiptAction(r, generation, onRebookBreakdown) { isCurrentReceipt(r) }
                     if (r.role == "passenger" && !r.paid && r.amountKop > 0) {
                         TaxiPassengerReceiptPayment(
                             receipt = r,
@@ -290,6 +293,7 @@ private fun TaxiReceiptDocument(r: InstantReceiptDto, modifier: Modifier = Modif
                     Text(appText("Поездка завершена", "Сәфәр тамамланды"), style = CanonBodyStrong, color = CanonGreen2)
                 }
             }
+            TaxiBreakdownReasonNote(r.earlyFinishReason)
             Text(kopToRub(r.amountKop), style = CanonDisplay, color = CanonText)
             Text(payment, style = CanonBody, color = CanonMuted, textAlign = TextAlign.Center)
 

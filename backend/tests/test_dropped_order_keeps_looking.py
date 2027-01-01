@@ -29,7 +29,7 @@ from sqlmodel import Session, select
 from app import instant_service as isv
 from app.config import settings
 from app.db import engine
-from app.models import DriverCancel, InstantOrder, InstantOrderStatus as S
+from app.models import DriverCancel, InstantOrder, InstantOrderStatus as S, Notification
 from app.taxi_worker import retry_waiting_orders
 from app.timeutil import utcnow
 
@@ -337,6 +337,18 @@ def test_a_passenger_already_in_the_car_is_not_re_searched(client, user_factory,
     o = _db_order(oid)
     assert o.status == S.cancelled, "заказ ушёл в поиск, хотя пассажир был в машине"
     assert o.reassigns == 0
+    repeated = _отменил_водитель(client, d, oid)
+    assert repeated["status"] == "cancelled" and repeated["reassigns"] == 0
+    with Session(engine) as session:
+        notices = session.exec(select(Notification).where(
+            Notification.user_id == pax["id"], Notification.ref_kind == "instant", Notification.ref_id == oid,
+            Notification.title_ru.in_(("Заказ отменён", "Поездка прервана")),
+        )).all()
+        assert [(notice.title_ru, notice.title_ba, notice.body_ru, notice.body_ba) for notice in notices] == [(
+            "Поездка прервана", "Сәфәр өҙөлдө",
+            "Водитель прервал поездку. Новый заказ не создан. Если нужна помощь, обратись в поддержку.",
+            "Йөрөтөүсе сәфәрҙе өҙҙө. Яңы заказ булдырылманы. Ярзам кәрәкһә, ярҙам хеҙмәтенә мөрәжәғәт ит.",
+        )]
     url = f"/instant/orders/{oid}"
     for role, actor in (("driver", d), ("passenger", pax)):
         details = client.get(url, headers=actor["auth"])
