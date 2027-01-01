@@ -282,6 +282,7 @@ internal fun TaxiDriverCancelledScreen(
 private fun TaxiDriverCancelledHeader(order: InstantOrderDto, modifier: Modifier = Modifier) {
     val title = when {
         order.noShow -> appText("Пассажир не вышел", "Пассажир сыҡманы")
+        order.cancelBy == "passenger" && order.forOther -> appText("Заказчик отменил заказ", "Заказсы заказды кире алды")
         order.cancelBy == "passenger" -> appText("Пассажир отменил заказ", "Пассажир заказды кире алды")
         else -> appText("Заказ отменён", "Заказ кире алынды")
     }
@@ -369,7 +370,7 @@ private fun TaxiDriverCancelledFacts(order: InstantOrderDto, modifier: Modifier 
                 } else {
                     if (order.closedWithoutBoarding) appText("Поддержка", "Ярҙам хеҙмәте")
                     else when (order.cancelBy) {
-                        "passenger" -> appText("Пассажир", "Пассажир")
+                        "passenger" -> if (order.forOther) appText("Заказчик", "Заказсы") else appText("Пассажир", "Пассажир")
                         "driver" -> appText("Ты", "Һин")
                         else -> appText("Система", "Система")
                     }
@@ -447,6 +448,10 @@ private fun TaxiDriverCancelledMoney(order: InstantOrderDto, modifier: Modifier 
     }
     val explanation = when {
         order.closedWithoutBoarding -> taxiCancelReceipt(order)
+        hasFee && order.forOther -> appText(
+            "Заказчику выставлена эта сумма. Деньги не списываются автоматически.",
+            "Заказсыға был сумма ҡуйылды. Аҡса автоматик рәүештә алынмай.",
+        )
         hasFee -> appText(
             "Пассажиру выставлена эта сумма. Деньги не списываются автоматически.",
             "Пассажирға был сумма ҡуйылды. Аҡса автоматик рәүештә алынмай.",
@@ -458,6 +463,10 @@ private fun TaxiDriverCancelledMoney(order: InstantOrderDto, modifier: Modifier 
         order.cancelBy == "passenger" -> appText(
             "Отмена произошла до платного окна.",
             "Заказ түләүле ваҡыт башланғансы кире алынды.",
+        )
+        order.cancelBy == "driver" && order.forOther -> appText(
+            "Заказ отменён тобой. Плата заказчику не выставляется.",
+            "Заказды һин кире алдың. Заказсыға түләү ҡуйылмай.",
         )
         order.cancelBy == "driver" -> appText(
             "Заказ отменён тобой — плата пассажиру не выставляется.",

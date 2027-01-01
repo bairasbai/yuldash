@@ -359,7 +359,7 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
                   {isDriver && (r.driver_gross_kop ?? 0) > 0 && (
                     <>
                       <hr className="rcpt__sep" />
-                      <Line label={appText("Всего от пассажира", "Пассажирҙан барлығы")} value={kopExactLabel(r.driver_gross_kop ?? 0)} />
+                      <Line label={appText("До вычета комиссии", "Комиссия тотолғанға тиклем")} value={kopExactLabel(r.driver_gross_kop ?? 0)} />
                       <Line
                         label={appText(`Комиссия Юлдаша ${feeLabel}%`, `Юлдаш комиссияһы ${feeLabel}%`)}
                         value={"−" + kopExactLabel(r.driver_fee_kop ?? 0)}

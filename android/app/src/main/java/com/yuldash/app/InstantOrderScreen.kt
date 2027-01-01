@@ -715,7 +715,7 @@ internal fun TaxiPromoPayRow(
                     if (waitingShownSeparately) appText(
                         "За поездку без ожидания: ${formatTaxiKop(order.passengerPayKop)}",
                         "Сәфәр өсөн (көтөүһеҙ): ${formatTaxiKop(order.passengerPayKop)}",
-                    ) else if (forDriver) appText(
+                    ) else if (forDriver && !order.forOther) appText(
                         "Пассажир отдаёт на руки ${formatTaxiKop(order.passengerPayKop)}",
                         "Пассажир ҡулға ${formatTaxiKop(order.passengerPayKop)} бирә",
                     ) else appText(
@@ -4927,7 +4927,9 @@ internal fun ContactCancelSoftBanner(modifier: Modifier = Modifier) {
  * поездку) → пассажиру страйк по механике §5/§9 + пометка на заказе. Повторный тап безопасен.
  */
 @Composable
-internal fun UnpaidReportButton(orderId: Int? = null, bookingId: Int? = null, modifier: Modifier = Modifier) {
+internal fun UnpaidReportButton(
+    orderId: Int? = null, bookingId: Int? = null, modifier: Modifier = Modifier, forOther: Boolean = false,
+) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     var sent by remember(orderId, bookingId) { mutableStateOf(false) }
@@ -4942,8 +4944,10 @@ internal fun UnpaidReportButton(orderId: Int? = null, bookingId: Int? = null, mo
             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
             Text(
-                appText("Отмечено: пассажир не заплатил. Мы разберёмся.",
-                        "Билдәләнде: пассажир түләмәгән. Беҙ тикшерербеҙ."),
+                if (forOther) appText("Отмечено: заказчик не заплатил. Мы разберёмся.",
+                    "Билдәләнде: заказсы түләмәгән. Беҙ тикшерербеҙ.")
+                else appText("Отмечено: пассажир не заплатил. Мы разберёмся.",
+                    "Билдәләнде: пассажир түләмәгән. Беҙ тикшерербеҙ."),
                 color = CanonGreen2, fontSize = 14.sp, lineHeight = 20.sp,
             )
         }
@@ -4963,7 +4967,11 @@ internal fun UnpaidReportButton(orderId: Int? = null, bookingId: Int? = null, mo
             border = BorderStroke(1.dp, CanonRed),
             modifier = modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
-            Text(appText("Пассажир не заплатил", "Пассажир түләмәне"), color = CanonRed, fontWeight = FontWeight.Bold)
+            Text(
+                if (forOther) appText("Заказчик не заплатил", "Заказсы түләмәне")
+                else appText("Пассажир не заплатил", "Пассажир түләмәне"),
+                color = CanonRed, fontWeight = FontWeight.Bold,
+            )
         }
     }
 }
@@ -6168,7 +6176,9 @@ internal fun InstantOfferOverlay(
                 }
 
                 if (order.priceConsentWaiting) Text(
-                    appText("Ждём согласия пассажира с ценой. Потом нажми «Принять» ещё раз.",
+                    if (order.forOther) appText("Ждём согласия заказчика с ценой. Потом нажми «Принять» ещё раз.",
+                        "Заказсының хаҡҡа ризалығын көтәбеҙ. Аҙаҡ «Ҡабул итеү»гә тағы баҫ.")
+                    else appText("Ждём согласия пассажира с ценой. Потом нажми «Принять» ещё раз.",
                         "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Аҙаҡ «Ҡабул итеү»гә тағы баҫ."),
                     style = CanonBody, color = CanonText,
                 ) else if (order.pickupPending) Text(
@@ -6313,7 +6323,10 @@ private fun InstantOfferMoneyAndClass(order: InstantOrderDto) {
                 // заказ, а не в машине, где это выглядит как обман.
                 if (order.hasPromoDiscount) {
                     Text(
-                        appText(
+                        if (order.forOther) appText(
+                            "У заказчика промокод −${formatTaxiKop(order.promoDiscountKop)}. Разницу платит Юлдаш.",
+                            "Заказсыла промокод −${formatTaxiKop(order.promoDiscountKop)}. Айырманы Юлдаш түләй.",
+                        ) else appText(
                             "Наличными от пассажира меньше: у него промокод −${formatTaxiKop(order.promoDiscountKop)}, разницу платит Юлдаш",
                             "Пассажирҙан наличный менән аҙыраҡ: унда промокод −${formatTaxiKop(order.promoDiscountKop)}, айырманы Юлдаш түләй",
                         ),
@@ -6372,7 +6385,8 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
             add(if (order.pickupPending) appText(
                 "Без доплаты за подачу: $sum · комиссия $fee",
                 "Килеп алыу өҫтәмәһенән тыш: $sum · комиссия $fee",
-            ) else if (order.forOther) appText("Заказчик платит $sum · комиссия $fee", "Заказсы $sum түләй · комиссия $fee")
+            ) else if (order.forOther && order.hasPromoDiscount) appText("До скидки $sum · комиссия $fee", "Ташламаға тиклем $sum · комиссия $fee")
+            else if (order.forOther) appText("Заказчик платит $sum · комиссия $fee", "Заказсы $sum түләй · комиссия $fee")
             else appText("Пассажир платит $sum · комиссия $fee", "Пассажир $sum түләй · комиссия $fee"))
         }
         if (order.pickupFeeKop > 0) add(
@@ -6401,6 +6415,9 @@ private fun InstantOfferHonestDetails(order: InstantOrderDto) {
             add(if (order.pickupPending) appText(
                 "Со скидкой без доплаты: $pay. Скидку оплачивает Юлдаш",
                 "Ташлама менән, өҫтәмәһеҙ: $pay. Ташламаны Юлдаш түләй",
+            ) else if (order.forOther) appText(
+                "Заказчик отдаст $pay: скидку оплачивает Юлдаш, твой доход не меняется",
+                "Заказсы $pay бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
             ) else appText(
                 "Пассажир отдаст $pay: скидку оплачивает Юлдаш, твой доход не меняется",
                 "Пассажир $pay бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй",
@@ -7027,6 +7044,7 @@ internal fun InstantDriverTripScreen(
         TaxiDriverCancellationDialog(
             noShow = noShow,
             onboard = activeOrder.status == "onboard",
+            forOther = activeOrder.forOther,
             enabled = !busy && !decidingRoute && !changingStop,
             onDismiss = { confirmCancel = false; confirmNoShow = false },
             onConfirm = confirm@{

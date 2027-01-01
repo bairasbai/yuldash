@@ -1678,6 +1678,8 @@ function OfferOverlay({
     const sum = kopExactLabel(gross);
     notes.push(pickupUnpriced
       ? appText(`Без доплаты за подачу: ${sum} · комиссия ${fee}`, `Килеп алыу өҫтәмәһенән тыш: ${sum} · комиссия ${fee}`)
+      : order.for_other && order.promo_discount_kop > 0
+        ? appText(`До скидки ${sum} · комиссия ${fee}`, `Ташламаға тиклем ${sum} · комиссия ${fee}`)
       : order.for_other
         ? appText(`Заказчик платит ${sum} · комиссия ${fee}`, `Заказсы ${sum} түләй · комиссия ${fee}`)
         : appText(`Пассажир платит ${sum} · комиссия ${fee}`, `Пассажир ${sum} түләй · комиссия ${fee}`));
@@ -1693,6 +1695,9 @@ function OfferOverlay({
     const pay = kopExactLabel(passengerPayKop(order));
     notes.push(pickupUnpriced
       ? appText(`Со скидкой без доплаты: ${pay}. Скидку оплачивает Юлдаш`, `Ташлама менән, өҫтәмәһеҙ: ${pay}. Ташламаны Юлдаш түләй`)
+      : order.for_other
+        ? appText(`Заказчик отдаст ${pay}: скидку оплачивает Юлдаш, твой доход не меняется`,
+          `Заказсы ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`)
       : appText(`Пассажир отдаст ${pay}: скидку оплачивает Юлдаш, твой доход не меняется`,
         `Пассажир ${pay} бирә: ташламаны Юлдаш түләй, һинең килем үҙгәрмәй`));
   }
@@ -1782,7 +1787,10 @@ function OfferOverlay({
               <b>{income}</b>
               {order.promo_discount_kop > 0 && (
                 <span>
-                  {appText(
+                  {order.for_other ? appText(
+                    `У заказчика промокод −${kopExactLabel(order.promo_discount_kop)}. Разницу платит Юлдаш.`,
+                    `Заказсыла промокод −${kopExactLabel(order.promo_discount_kop)}. Айырманы Юлдаш түләй.`
+                  ) : appText(
                     `Наличными от пассажира меньше: у него промокод −${kopExactLabel(order.promo_discount_kop)}, разницу платит Юлдаш`,
                     `Пассажирҙан наличный менән аҙыраҡ: унда промокод −${kopExactLabel(order.promo_discount_kop)}, айырманы Юлдаш түләй`
                   )}
@@ -1822,8 +1830,11 @@ function OfferOverlay({
 
           {/* Не взяли и не поняли почему — худшее, что может быть за рулём. Говорим прямо. */}
           {order.price_consent_waiting && <p className="toffer__note" role="status">
-            {appText("Ждём согласия пассажира с ценой. Когда кнопка станет доступна, нажми «Принять» ещё раз.",
-              "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Төймә асылғас, «Ҡабул итеү»гә тағы баҫ.")}
+            {order.for_other
+              ? appText("Ждём согласия заказчика с ценой. Потом нажми «Принять» ещё раз.",
+                "Заказсының хаҡҡа ризалығын көтәбеҙ. Аҙаҡ «Ҡабул итеү»гә тағы баҫ.")
+              : appText("Ждём согласия пассажира с ценой. Когда кнопка станет доступна, нажми «Принять» ещё раз.",
+                "Пассажирҙың хаҡҡа ризалығын көтәбеҙ. Төймә асылғас, «Ҡабул итеү»гә тағы баҫ.")}
           </p>}
           {note && !order.price_consent_waiting && (
             <p ref={noteRef} tabIndex={-1} className="toffer__note" role="status"
@@ -2020,7 +2031,9 @@ function DriverTrip({
                   <IconGift size={18} />
                   <strong>{waitKop > 0
                     ? appText(`За поездку без ожидания: ${payToDriver}`, `Сәфәр өсөн (көтөүһеҙ): ${payToDriver}`)
-                    : appText(`Пассажир отдаёт на руки ${payToDriver}`, `Пассажир ҡулға ${payToDriver} бирә`)}</strong>
+                    : order.for_other
+                      ? appText(`К оплате водителю ${payToDriver}`, `Йөрөтөүсегә түләргә ${payToDriver}`)
+                      : appText(`Пассажир отдаёт на руки ${payToDriver}`, `Пассажир ҡулға ${payToDriver} бирә`)}</strong>
                   <s>{kopExactLabel(Math.max(0, order.price_final ?? order.price_estimate) * 100)}</s>
                 </span>
                 <small>
@@ -2134,7 +2147,10 @@ function DriverTrip({
       {confirmNoShow && noShowReady && (
         <AlertDialog
           title={appText("Пассажир не вышел?", "Пассажир сыҡманымы?")}
-          text={appText(
+          text={order.for_other ? appText(
+            "Заказ закроется. Заказчику зафиксируется плата за подачу. Уточни, успевает ли пассажир.",
+            "Заказ ябыла. Заказсыға килеү хаҡы яҙыла. Пассажир өлгөрәме — шуны асыҡла.",
+          ) : appText(
             "Заказ закроется, пассажиру зафиксируется плата за подачу. Позвони ему перед этим — вдруг уже бежит.",
             "Заказ ябыла, пассажирға килеү хаҡы яҙыла. Тәүҙә шылтыратып ҡара — бәлки, йүгереп килә лә."
           )}
