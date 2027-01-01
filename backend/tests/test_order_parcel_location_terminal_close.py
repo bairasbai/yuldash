@@ -45,19 +45,23 @@ def test_finished_location_channel_is_terminal(client, user_factory, kind, statu
     }
 
 
-@pytest.mark.parametrize("kind,status,reason", [
+WAITING = [
     ("instant", status, "Order not active")
     for status in ("scheduled", "created", "searching", "offered")
-] + [("parcel", "created", "Delivery not active"), ("parcel", "returning", "Delivery not active")])
-def test_nonfinal_location_channel_keeps_waiting_contract(client, user_factory, kind, status, reason):
-    path, owner, _ = _channel(user_factory, kind, status)
-    assert _close(client, path, owner["token"]) == {
+] + [("parcel", "created", "Delivery not active"), ("parcel", "returning", "Delivery not active")]
+
+
+@pytest.mark.parametrize("kind,status,reason", WAITING)
+@pytest.mark.parametrize("participant", [1, 2], ids=["owner", "driver"])
+def test_nonfinal_location_channel_keeps_waiting_contract(client, user_factory, kind, status, reason, participant):
+    data = _channel(user_factory, kind, status)
+    assert _close(client, data[0], data[participant]["token"]) == {
         "type": "websocket.close", "code": 1008, "reason": reason,
     }
 
 
-@pytest.mark.parametrize("kind,status,reason", TERMINALS)
-def test_terminal_status_is_private(client, user_factory, kind, status, reason):
+@pytest.mark.parametrize("kind,status,_reason", TERMINALS + WAITING)
+def test_inactive_location_status_is_private(client, user_factory, kind, status, _reason):
     path, _, _ = _channel(user_factory, kind, status)
     outsider = user_factory("OutsideLocation")
     assert _close(client, path, outsider["token"]) == {
