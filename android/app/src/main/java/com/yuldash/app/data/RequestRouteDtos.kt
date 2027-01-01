@@ -2,6 +2,16 @@ package com.yuldash.app.data
 
 import org.json.JSONObject
 
+enum class RequestWheelchairType(val wireValue: String) {
+    Folded("folded"),
+    Seated("seated");
+}
+
+private fun JSONObject.requestWheelchairType(): RequestWheelchairType? =
+    RequestWheelchairType.entries.firstOrNull { it.wireValue == opt("wheelchair_type") }
+
+internal fun isPassengerRequestCategory(category: String): Boolean = category != "parcel" && category != "cargo"
+
 /** Заявка пассажира с сервера. */
 data class RequestDto(
     val id: Int,
@@ -18,7 +28,12 @@ data class RequestDto(
     val canRequestChildRestraint: Boolean = false,
     val childSeat: Boolean = false,
     val childRestraintRequest: ChildRestraintCount? = null,
-)
+    val wheelchairType: RequestWheelchairType? = null,
+    val wheelchair: Boolean = false,
+) {
+    val wheelchairVehicleUnconfirmed: Boolean
+        get() = isPassengerRequestCategory(category) && (wheelchair || wheelchairType != null)
+}
 
 /** Заявка пассажира «ищу попутку». */
 internal fun parseRequestDto(o: JSONObject): RequestDto {
@@ -38,6 +53,8 @@ internal fun parseRequestDto(o: JSONObject): RequestDto {
         childSeat = o.opt("child_seat") == true || o.has("child_restraint_request") && !o.isNull("child_restraint_request"),
         childRestraintRequest = readChildRestraintCount(o.optJSONObject("child_restraint_request"))
             ?.takeIf { it.total in 1..o.optInt("seats") },
+        wheelchairType = o.requestWheelchairType(),
+        wheelchair = o.opt("wheelchair") == true,
     )
 }
 
@@ -57,6 +74,10 @@ data class RequestFeedDto(val id: Int, val passengerName: String, val from: Stri
     val matchedSegmentPrice: Int? = null,   // RS-02 Б: цена участка заявки на своём рейсе (рубли, D7)
     val childSeat: Boolean = false,
     val childRestraintRequest: ChildRestraintCount? = null,
+    val wheelchairType: RequestWheelchairType? = null,
+    val wheelchair: Boolean = false,
+    val wheelchairVehicleUnconfirmed: Boolean =
+        isPassengerRequestCategory(category) && (wheelchair || wheelchairType != null || "wheelchair" in prefs),
 )
 data class ResponseDto(
     val id: Int, val driverId: Int, val driverName: String, val driverRating: Double?,
@@ -87,6 +108,7 @@ data class ResponseDto(
     val childSeat: Boolean = false,
     val childRestraintRequest: ChildRestraintCount? = null,
     val childRestraintConfirmed: Boolean = false,
+    val wheelchairVehicleUnconfirmed: Boolean = false,
 ) {
     /** Что показывать как цену: пока торга не было — первое предложение водителя. */
     val onTable: Int get() = if (currentPrice > 0) currentPrice else price
@@ -106,6 +128,9 @@ internal fun parseRequestsFeed(body: JSONObject): ScannedFeed<RequestFeedDto> {
 internal fun parseRequestFeedDto(o: JSONObject): RequestFeedDto {
     val pa = o.optJSONArray("prefs")
     val prefs = if (pa != null) (0 until pa.length()).map { pa.optString(it) } else emptyList()
+    val category = o.optString("category", "regular")
+    val wheelchairType = o.requestWheelchairType()
+    val wheelchair = o.opt("wheelchair") == true || "wheelchair" in prefs
     return RequestFeedDto(
         id = o.positiveIntId("id") ?: 0, passengerName = o.optString("passenger_name"),
         from = o.optString("from_city"), to = o.optString("to_city"),
@@ -116,7 +141,7 @@ internal fun parseRequestFeedDto(o: JSONObject): RequestFeedDto {
         desiredAt = if (o.isNull("desired_at")) "" else o.optString("desired_at"),
         maxPrice = if (o.isNull("max_price")) null else o.optInt("max_price"),
         distanceKm = if (o.isNull("distance_km")) null else o.optDouble("distance_km"),
-        category = o.optString("category", "regular"),
+        category = category,
         passengerRating = if (o.isNull("passenger_rating")) null else o.optDouble("passenger_rating"),
         passengerRatingCount = o.optInt("passenger_rating_count"),
         passengerVerified = o.optBoolean("passenger_verified"),
@@ -131,6 +156,10 @@ internal fun parseRequestFeedDto(o: JSONObject): RequestFeedDto {
             o.has("child_restraint_request") && !o.isNull("child_restraint_request"),
         childRestraintRequest = readChildRestraintCount(o.optJSONObject("child_restraint_request"))
             ?.takeIf { it.total in 1..o.optInt("seats") },
+        wheelchairType = wheelchairType,
+        wheelchair = wheelchair,
+        wheelchairVehicleUnconfirmed = o.optBoolean("wheelchair_vehicle_unconfirmed") ||
+            isPassengerRequestCategory(category) && (wheelchair || wheelchairType != null),
     )
 }
 
@@ -140,37 +169,43 @@ internal fun JSONObject.positiveIntId(key: String): Int? {
     return id.takeIf { it > 0 && it.toDouble() == value.toDouble() }
 }
 
-internal fun JSONObject.toResponseDto() = ResponseDto(
-    id = positiveIntId("id") ?: 0, requestId = positiveIntId("request_id"), driverId = optInt("driver_id"), driverName = optString("driver_name"),
-    driverRating = if (isNull("driver_rating")) null else optDouble("driver_rating"),
-    price = optInt("price"), comment = optString("comment"), status = optString("status"),
-    driverAvatar = optString("driver_avatar"),
-    acceptedBookingId = if (optString("status") == "accepted") positiveIntId("accepted_booking_id") else null,
-    currentPrice = optInt("current_price"),
-    lastOfferBy = optString("last_offer_by").ifBlank { "driver" },
-    bargainRounds = optInt("bargain_rounds"),
-    canCounter = optBoolean("can_counter"), canAccept = optBoolean("can_accept"),
-    canConfirmTraveler = optBoolean("can_confirm_traveler"),
-    travelerWaitingForOwner = optBoolean("traveler_waiting_for_owner"),
-    bargainHistory = optString("bargain_history"), offerVersion = opt("offer_version") as? String,
-    driverVerified = optBoolean("driver_verified"),
-    driverTripsCount = optInt("driver_trips_count"),
-    driverCar = optString("driver_car"),
-    requestFromCity = optString("request_from_city"),
-    requestToCity = optString("request_to_city"),
-    requestSeats = optInt("request_seats"),
-    requestMaxPrice = optInt("request_max_price"),
-    requestDesiredAt = if (isNull("request_desired_at")) null else optString("request_desired_at").ifBlank { null },
-    rideId = if (isNull("ride_id")) null else optInt("ride_id").takeIf { it > 0 },
-    rideFromCity = opt("ride_from_city") as? String ?: "", rideToCity = opt("ride_to_city") as? String ?: "",
-    rideDepartAt = opt("ride_depart_at") as? String ?: "",
-    pickupStop = if (isNull("pickup_stop")) null else optString("pickup_stop"),
-    dropoffStop = if (isNull("dropoff_stop")) null else optString("dropoff_stop"),
-    childSeat = opt("child_seat") == true || has("child_restraint_request") && !isNull("child_restraint_request"),
-    childRestraintRequest = readChildRestraintCount(optJSONObject("child_restraint_request"))
-        ?.takeIf { it.total in 1..optInt("request_seats") },
-    childRestraintConfirmed = opt("child_restraint_confirmed") == true,
-)
+internal fun JSONObject.toResponseDto(): ResponseDto {
+    val status = optString("status")
+    val wheelchairBlocked = status != "accepted" && optBoolean("wheelchair_vehicle_unconfirmed")
+    return ResponseDto(
+        id = positiveIntId("id") ?: 0, requestId = positiveIntId("request_id"), driverId = optInt("driver_id"), driverName = optString("driver_name"),
+        driverRating = if (isNull("driver_rating")) null else optDouble("driver_rating"),
+        price = optInt("price"), comment = optString("comment"), status = status,
+        driverAvatar = optString("driver_avatar"),
+        acceptedBookingId = if (status == "accepted") positiveIntId("accepted_booking_id") else null,
+        currentPrice = optInt("current_price"),
+        lastOfferBy = optString("last_offer_by").ifBlank { "driver" },
+        bargainRounds = optInt("bargain_rounds"),
+        canCounter = !wheelchairBlocked && optBoolean("can_counter"),
+        canAccept = !wheelchairBlocked && optBoolean("can_accept"),
+        canConfirmTraveler = !wheelchairBlocked && optBoolean("can_confirm_traveler"),
+        travelerWaitingForOwner = !wheelchairBlocked && optBoolean("traveler_waiting_for_owner"),
+        wheelchairVehicleUnconfirmed = wheelchairBlocked,
+        bargainHistory = optString("bargain_history"), offerVersion = opt("offer_version") as? String,
+        driverVerified = optBoolean("driver_verified"),
+        driverTripsCount = optInt("driver_trips_count"),
+        driverCar = optString("driver_car"),
+        requestFromCity = optString("request_from_city"),
+        requestToCity = optString("request_to_city"),
+        requestSeats = optInt("request_seats"),
+        requestMaxPrice = optInt("request_max_price"),
+        requestDesiredAt = if (isNull("request_desired_at")) null else optString("request_desired_at").ifBlank { null },
+        rideId = if (isNull("ride_id")) null else optInt("ride_id").takeIf { it > 0 },
+        rideFromCity = opt("ride_from_city") as? String ?: "", rideToCity = opt("ride_to_city") as? String ?: "",
+        rideDepartAt = opt("ride_depart_at") as? String ?: "",
+        pickupStop = if (isNull("pickup_stop")) null else optString("pickup_stop"),
+        dropoffStop = if (isNull("dropoff_stop")) null else optString("dropoff_stop"),
+        childSeat = opt("child_seat") == true || has("child_restraint_request") && !isNull("child_restraint_request"),
+        childRestraintRequest = readChildRestraintCount(optJSONObject("child_restraint_request"))
+            ?.takeIf { it.total in 1..optInt("request_seats") },
+        childRestraintConfirmed = opt("child_restraint_confirmed") == true,
+    )
+}
 
 internal fun parseResponseDto(o: JSONObject): ResponseDto = o.toResponseDto()
 

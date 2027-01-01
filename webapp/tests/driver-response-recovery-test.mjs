@@ -45,6 +45,24 @@ for (const language of ["ru", "ba"]) {
     await page.settle();
   }
 
+  await t.test(language + ": старый отклик с коляской закрыт для принятия, отказ доступен", async () => {
+    reset();
+    h.fetch = async () => [{ ...offer, status: "countered", wheelchair_vehicle_unconfirmed: true }, { ...saved, id: 12 }];
+    const page = mount(Screen);
+    try {
+      await page.settle();
+      assert.ok(all(page.tree).some(n => n.type === "RequestWheelchairNotice"));
+      assert.equal(button(page.tree, accept), undefined);
+      assert.equal(button(page.tree, ru ? "Своя цена" : "Үҙ хаҡым"), undefined);
+      const refuse = all(page.tree).find(n => n.props["aria-label"] === (ru ? "Отказаться от торга" : "Һатыулашыуҙан баш тартыу"));
+      await refuse.props.onClick(); await page.settle();
+      assert.deepEqual(h.declines, [offer.id]);
+      button(page.tree, open).props.onClick();
+      assert.deepEqual(h.routes, ["/trip/81"]);
+      assert.deepEqual(h.accepts, []);
+    } finally { page.unmount(); }
+  });
+
   await t.test(language + ": водитель открывает подтверждённую бронь без ложной ошибки и второго POST", async () => {
     reset();
     const page = mount(Screen);

@@ -9,7 +9,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, select
@@ -22,7 +22,7 @@ from .. import rideshare_child_restraint, rideshare_child_restraint_stock
 from .. import rideshare_detour, rideshare_detour_cases, rideshare_disruption
 from .. import rideshare_pilot_route, rideshare_replacement
 from .. import rideshare_detour_seasonal as detour_seasonal
-from .. import trip_wake
+from .. import boarding_vehicle, trip_wake
 from ..antifraud import moderate_text, record_open_text_flag
 from ..booking_payment import booking_has_bank_obligation, check_direct_payment_allowed, lock_booking_payment
 from ..config import settings
@@ -58,12 +58,12 @@ from ..schemas import ChildRestraintCount, CodriverPublicOut
 from ..security import bearer, current_user, gen_otp, lock_authenticated_user, normalize_guardian_phone
 from ..logs import log
 from ..visibility import (LIVE_GEO_LEAD_HOURS, PROBLEM_REPORT_WINDOW, booking_contacts_open, cancelled_in_transit,
-                          completed_booking_contacts_deadline, transit_cancel_car_open)
+                          completed_booking_contacts_deadline, transit_cancel_car_deadline)
 from ..services import (booking_and_ride_for_user, geocode_city, haversine_km, is_blocked,
                         lock_booking_and_ride_for_user, notify_map_changed, push_notification,
                         send_recorded_notification, stage_notification, user_rating)
 from ..rating_service import booking_rating_open, rating_allowed_now
-from ..request_traveler import normalize_traveler_name
+from ..request_traveler import normalize_traveler_name, require_minor_accompaniment
 from .. import timeutil
 from ..timeutil import utcnow
 from ..trust_service import INSIDER_LEVEL, trust_level
@@ -366,10 +366,9 @@ class BookIn(BaseModel):
     # Способ по умолчанию — «договоримся»; сумма по умолчанию — из цены поездки.
     pay_method: Optional[PayMethod] = None
     pay_amount: Optional[int] = None
-    # Едет несовершеннолетний. Отмечает тот, кто бронирует (сам подросток или родитель за него).
-    # Взрослый обязателен: имя + телефон — это и есть запись согласия, и водителю есть кому
-    # позвонить. Дефолты держат старые клиенты: не прислали — бронь обычная, как раньше.
+    # Контакт взрослого и подтверждение, что он едет вместе с подростком, заполняются отдельно.
     minor_passenger: bool = False
+    minor_accompanied: StrictBool = False
     minor_guardian_name: str = Field("", max_length=120)
     minor_guardian_phone: str = Field("", max_length=32)
     # «Хочу переднее место». Одна живая такая бронь на поездку — держит индекс в базе.
@@ -618,6 +617,7 @@ class BookingDetailsOut(BaseModel):
     # подтверждения брони (ПДн). Дефолты держат старый клиент: он поля просто не читает.
     driver_plate: str = ""
     driver_car_color: str = ""
+    cancelled_car_remaining_ms: Optional[int] = None
     # Несовершеннолетний пассажир. Флаг видят ОБЕ стороны (пассажир — что отметил, водитель —
     # кого везёт). Контакты взрослого — только водителю этой брони: это чужие ПДн.
     minor_passenger: bool = False
@@ -1072,6 +1072,17 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
     if existing:
         repeat = _booking_retry(existing, body, pickup_stop, dropoff_stop, meet, alight, surcharge_rubles=surcharge_rubles)
         return _booking_result(session, repeat, ride, user.id, keyed)
+    if body.minor_passenger:
+        if ride.no_minors:
+            raise herr(*idempotency.TRAVELER_NO_MINORS, code="booking_traveler_no_minors")
+        passenger_count = body.traveler_count
+        if passenger_count is None:
+            passenger_count = 0 if body.large_baggage else body.seats
+        if isinstance(body, BookingWithChildRestraintIn) and body.child_restraint_request is not None:
+            count = body.child_restraint_request
+            if count.seats + count.boosters >= passenger_count:
+                passenger_count = 0
+        require_minor_accompaniment(body.minor_accompanied, passenger_count)
     if body.route_detour:
         # В старом запросе модерация могла освободить замок и изменить найденную бронь.
         rideshare_detour.require_new_passenger_detour(body.traveler_name)
@@ -1146,18 +1157,10 @@ def _book(body: BookIn, user: User, session: Session, *, keyed: bool = False, su
             if retry is not None:
                 return _booking_result(session, retry, ride, user.id, keyed)
             raise herr(409, *FRONT_SEAT_TAKEN, code="front_seat_taken" if keyed else None)
-    # Несовершеннолетний пассажир: взрослый обязателен и назван поимённо. Это не бюрократия —
-    # без имени и телефона взрослого никто не отвечает за ребёнка в дороге, а водитель узнаёт
-    # о подростке только когда тот сядет в машину. Проверяем ДО списания мест.
+    # Водителю нужен контакт сопровождающего. Проверяем до записи брони.
     guardian_name = (body.minor_guardian_name or "").strip()
     guardian_phone = (body.minor_guardian_phone or "").strip()
     if body.minor_passenger:
-        if ride.no_minors:
-            raise herr(
-                409,
-                "Водитель не берёт пассажиров младше 18 без сопровождения взрослого. Поищи другую поездку.",
-                "Водитель 18-ҙән кесе юлсыларҙы оло кеше оҙатыуынан башҡа алмай. Башҡа сәфәр эҙлә.",
-            )
         if not guardian_name or not guardian_phone:
             raise herr(
                 400,
@@ -1433,6 +1436,46 @@ def _completed_contact_remaining_ms(booking: Booking, ride: Ride, now: datetime)
     return max(0, int((deadline - now).total_seconds() * 1000)) if deadline is not None else None
 
 
+def _completed_phone_value(peer: User | None) -> str | None:
+    return normalize_guardian_phone(peer.phone or "") if peer else None
+
+
+@router.get("/bookings/{booking_id}/completed-contact")
+def completed_contact(
+    booking_id: int,
+    response: Response,
+    include_phone: bool = False,
+    user: User = Depends(current_user),
+    session: Session = Depends(get_session),
+):
+    """Read only the completed trip's contact window and the explicitly requested phone."""
+    response.headers["Cache-Control"] = "no-store"
+    booking, ride = booking_and_ride_for_user(session, booking_id, user)
+    if booking.status != BookingStatus.done:
+        raise herr(409, "Доступно после завершения поездки", "Сәфәр тамамланғандан һуң мөмкин")
+
+    is_driver = ride.driver_id == user.id
+    peer_id = booking.passenger_id if is_driver else ride.driver_id
+    now = timeutil.utcnow()
+    deadline = completed_booking_contacts_deadline(booking, ride)
+    unblocked = not is_blocked(session, user.id, peer_id)
+    window_open = deadline is not None and now <= deadline and unblocked
+    phone = None
+    if include_phone and window_open and booking_contacts_open(booking, ride, now):
+        if not (is_driver and booking.minor_passenger):
+            peer = session.get(User, peer_id)
+            phone = _completed_phone_value(peer)
+    return {
+        "booking_id": booking.id,
+        "role": "driver" if is_driver else "passenger",
+        "can_send_message": window_open,
+        "completed_contact_remaining_ms": (
+            max(0, int((deadline - now).total_seconds() * 1000)) if window_open else None
+        ),
+        "phone": phone,
+    }
+
+
 @router.get("/bookings/{booking_id}/replacement-rides", response_model=rideshare_replacement.ReplacementOut,
             response_model_exclude_unset=True)
 def booking_replacement_rides(booking_id: int, response: Response, user: User = Depends(current_user),
@@ -1481,7 +1524,21 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # Машина и госномер остаются у пассажира, которого высадили в пути (23.10.2026): по ним родные
     # и полиция ищут машину — в окне связи после поездки, не навсегда. Телефон водителя — нет:
     # связь после отмены — через SOS и разбор.
-    car_open = unlocked or (not is_driver and transit_cancel_car_open(booking))
+    car_deadline = transit_cancel_car_deadline(booking)
+    transit_car_open = car_deadline is not None and now <= car_deadline
+    passenger_in_transit = in_transit and not is_driver
+    if passenger_in_transit:
+        recorded_vehicle = boarding_vehicle.after_cancellation(booking, now)
+        driver_car = f"{recorded_vehicle.get('make', '')} {recorded_vehicle.get('model', '')}".strip()
+        driver_plate = recorded_vehicle.get("plate", "")
+        driver_car_color = recorded_vehicle.get("color", "")
+    else:
+        driver_plate = (profile.car_plate or "") if unlocked and profile else ""
+        driver_car_color = (profile.car_color or "") if unlocked and profile else ""
+    cancelled_car_remaining_ms = (
+        (car_deadline - now) // timedelta(milliseconds=1)
+        if passenger_in_transit and car_deadline is not None and transit_car_open else None
+    )
     # Контакты взрослого за подростка — водителю, пока бронь ЖИВАЯ. Отменённая ничего не
     # открывает: см. комментарий у полей ниже.
     # Завершённая поездка тоже перестаёт открывать контакты взрослого (волна 160). Отменённую
@@ -1513,8 +1570,16 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
     # пауза). Живую бронь не считаем вовсе — её детали опрашивают по ходу поездки, лишние запросы ни к чему.
     rateable = booking_rating_open(booking, ride, user.id)
     my_rating = _my_rating_of(session, booking.id, user.id) if rateable else None
-    show_crew = booking.status != BookingStatus.cancelled or transit_cancel_car_open(booking)
+    show_crew = booking.status != BookingStatus.cancelled or transit_car_open
     crew_fields = private_crew_cards(session, [ride.id]).get(ride.id, {}) if show_crew else {}
+    phone_unlocked = unlocked
+    driver_phone = driver.phone if driver else ""
+    passenger_phone = passenger.phone if passenger else ""
+    if booking.status == BookingStatus.done:
+        peer_id = booking.passenger_id if is_driver else ride.driver_id
+        phone_unlocked = unlocked and not is_blocked(session, user.id, peer_id)
+        driver_phone = _completed_phone_value(driver) or ""
+        passenger_phone = _completed_phone_value(passenger) or ""
     return {
         "booking_id": booking.id,
         "codriver": crew_fields.get("codriver"),
@@ -1545,18 +1610,19 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         **_traveler_details(booking, ride, traveler_visible),
         # Подросток — нет: у водителя прямая связь со взрослым (minor_guardian_phone), а не с ребёнком
         # (правило Q14, decisions.md; ревью Opus 23.10, P1-2).
-        "passenger_phone": (passenger.phone if (unlocked and is_driver and passenger and not booking.minor_passenger) else ""),
+        "passenger_phone": passenger_phone if phone_unlocked and is_driver and not booking.minor_passenger else "",
         "declined": booking.cancel_reason == "driver_declined",
         "driver_verified": bool(driver.verified) if driver else False,
-        "driver_phone": (driver.phone if (unlocked and driver) else ""),
+        "driver_phone": driver_phone if phone_unlocked else "",
         "driver_car": driver_car,
         # Госномер — как в такси (instant_service), где это уже закрыто: «белая Гранта» у подъезда
         # ничего не доказывает. В попутке риск выше: у такси машину назначает сервер, а тут
         # пассажир идёт к машине, которую выбрал сам по объявлению. Разбор конкурентов
         # 2026-08-07: у BlaBlaCar приезжала ДРУГАЯ машина с другим человеком за рулём, и сверить
         # было нечем. Отдаём только участникам и только после подтверждения брони (ПДн).
-        "driver_plate": ((profile.car_plate or "") if (car_open and profile) else ""),
-        "driver_car_color": ((profile.car_color or "") if (car_open and profile) else ""),
+        "driver_plate": driver_plate,
+        "driver_car_color": driver_car_color,
+        "cancelled_car_remaining_ms": cancelled_car_remaining_ms,
         # Пометку видят оба; контакты взрослого — только водителю (и сразу, ещё до подтверждения:
         # именно на этих данных он и решает, берёт ли ответственность).
         #
@@ -1567,7 +1633,11 @@ def booking_details(booking_id: int, response: Response, user: User = Depends(cu
         # забыли: пассажир отменял бронь через минуту, и номер мамы оставался у водителя.
         "minor_passenger": bool(booking.minor_passenger),
         "minor_guardian_name": (booking.minor_guardian_name if guardian_visible else ""),
-        "minor_guardian_phone": (booking.minor_guardian_phone if guardian_visible else ""),
+        "minor_guardian_phone": (
+            booking.minor_guardian_phone
+            if guardian_visible and (booking.status != BookingStatus.done or phone_unlocked)
+            else ""
+        ),
         "front_seat": bool(booking.front_seat),
         "cancelled_in_transit": in_transit,
         "overbooking_report_driver_id": ride.driver_id if can_report_overbooking else None,
@@ -1971,7 +2041,7 @@ def _driver_status(booking_id: int, body: DriverStatusIn, user: User, session: S
             Booking.id == booking.id,
             Booking.status.notin_((BookingStatus.done, BookingStatus.cancelled)),
             Booking.schedule_offer_state.is_distinct_from("pending"),
-        ).values(status=BookingStatus.done, done_at=now, driver_phase="",
+        ).values(status=BookingStatus.done, done_at=now, driver_phase="", boarding_vehicle=None,
                  **meeting_points.clear_proposal_on_transition(booking))).rowcount
         case_notices = []
         if moved and review_unanswered:
@@ -2313,6 +2383,7 @@ def _mark_boarded(session: Session, booking: Booking, ride: Ride, *, keyed: bool
         Booking.id == booking.id, Booking.status == BookingStatus.confirmed,
         Booking.schedule_offer_state.is_distinct_from("pending"),
     ).values(status=BookingStatus.onboard, onboard_at=utcnow(), boarding_undo_request_id=None,
+             boarding_vehicle=boarding_vehicle.capture(session, ride.driver_id),
              boarding_undo_requested_at=None, boarding_undo_answer=None,
              # Пока дело открыто, повтор события должен находить тот же ключ. Срок сбрасываем сразу.
              control_call_at=None,
@@ -2454,7 +2525,7 @@ def respond_boarding_undo(booking_id: int, body: BoardingUndoAnswerIn,
     now = utcnow()
     values = {"boarding_undo_answer": body.confirm}
     if body.confirm:
-        values.update(status=BookingStatus.confirmed, onboard_at=None)
+        values.update(status=BookingStatus.confirmed, onboard_at=None, boarding_vehicle=None)
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.passenger_id == user.id, Booking.status == BookingStatus.onboard,
         Booking.onboard_at == booking.onboard_at, Booking.onboard_at > now - BOARDING_UNDO_WINDOW,
@@ -3560,12 +3631,24 @@ def booking_lost_item(booking_id: int, user: User = Depends(current_user),
 
     Доступно обеим сторонам: водитель тоже находит вещи и ищет, чьи они."""
     from datetime import timedelta
-    from sqlalchemy import func, or_
+    from sqlalchemy import and_, func, or_
 
     booking, ride = booking_and_ride_for_user(session, booking_id, user)   # 403/404 если не участник
+    participant_id = user.id
+    other_id = ride.driver_id if participant_id == booking.passenger_id else booking.passenger_id
+    contact_block = select(Block.id).where(or_(
+        and_(Block.user_id == participant_id, Block.blocked_user_id == other_id),
+        and_(Block.user_id == other_id, Block.blocked_user_id == participant_id),
+    ))
+
+    def require_unblocked_contact() -> None:
+        if session.exec(contact_block).first() is not None:
+            raise herr(403, "Переписка недоступна", "Яҙышыу мөмкин түгел")
+
     if booking.status != BookingStatus.done:
         raise herr(409, "Доступно после завершения поездки",
                    "Сәфәр тамамланғандан һуң мөмкин")
+    require_unblocked_contact()
     # Кнопка открывает чат заново — и раньше её можно было жать бесконечно (волна 151).
     #
     # Проверено пробой: поездка была 400 дней назад, пять нажатий подряд — пять раз «готово»
@@ -3591,19 +3674,20 @@ def booking_lost_item(booking_id: int, user: User = Depends(current_user),
     # Два запроса могли прочитать старое закрытое окно. Уведомляет только победитель.
     moved = session.execute(update(Booking).where(
         Booking.id == booking.id, Booking.status == BookingStatus.done,
+        ~contact_block.exists(),
         func.coalesce(Booking.lost_item_calls, 0) < LOST_ITEM_MAX_CALLS,
         or_(Booking.lost_item_until.is_(None), Booking.lost_item_until <= now),
     ).values(lost_item_calls=func.coalesce(Booking.lost_item_calls, 0) + 1,
-             lost_item_until=now + timedelta(hours=48))).rowcount
+             lost_item_until=now + timedelta(hours=48)).execution_options(synchronize_session=False)).rowcount
     session.commit()
     session.refresh(booking)
     if not moved:
+        require_unblocked_contact()
         if booking.lost_item_until is not None and booking.lost_item_until > now:
             return {"ok": True, "chat_open_until": booking.lost_item_until.isoformat()}
         raise herr(409,
                    "Чат уже открывали несколько раз. Дальше поможет поддержка.",
                    "Чат бер нисә тапҡыр асылған инде. Артабан ярҙам хеҙмәте кәрәк.")
-    other_id = ride.driver_id if user.id == booking.passenger_id else booking.passenger_id
     if other_id:
         push_notification(
             session, other_id, "message",
@@ -3611,5 +3695,6 @@ def booking_lost_item(booking_id: int, user: User = Depends(current_user),
             "Вторая сторона ищет вещь из этой поездки — чат снова открыт на 48 часов.",
             "Сәфәрҙән әйбер эҙләйҙәр — чат 48 сәғәткә асыҡ.",
             ref_kind="booking", ref_id=booking.id,
+            record_if=lambda notification_session: notification_session.exec(contact_block).first() is None,
         )
     return {"ok": True, "chat_open_until": booking.lost_item_until.isoformat()}

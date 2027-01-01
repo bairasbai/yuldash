@@ -80,6 +80,7 @@ object TripPassStore {
         migration = OfflineMigration.open(plain, available) { it.startsWith(KEY_PREFIX) }
         prefs = migration!!.storage
         TripPassDeletion.reconcile(plain, available, migration!!.writable)
+        TripPassDeletion.reconcileRevocations(plain, available, migration!!.writable)
         if (!OfflineMigration.resetUnconfirmed(plain)) {
             OfflineTripSnapshots.retryRemovedPassports(TripPassDeletion.confirmedIds(plain))
         }
@@ -118,17 +119,18 @@ object TripPassStore {
         val owner = OfflineTripSnapshots.currentOwner() ?: return@runCatching false
         if (!OfflineTripSnapshots.cacheEnabled(owner) || !OfflineTripSnapshots.matchesPass(pass)) return@runCatching false
         sp(context)
-        if (TripPassDeletion.blocks(plainPrefs ?: return@runCatching false, pass.bookingId)) return@runCatching false
+        val plain = plainPrefs ?: return@runCatching false
+        if (TripPassDeletion.blocks(plain, pass.bookingId)) return@runCatching false
         if (retryMigration && migration?.writable == false) {
-            val plain = plainPrefs ?: return@runCatching false
             // A save retry must never undo an unconfirmed logout reset.
             if (OfflineMigration.resetUnconfirmed(plain)) return@runCatching false
             val secure = securePrefs
             if (secure != null) initStores(plain, secure) else init(context)
         }
         val store = sp(context)
-        if (migration?.writable == false) return@runCatching false
-        commitOfflineString(store, KEY_PREFIX + pass.bookingId, pass.toJson().toString(), plainPrefs ?: return@runCatching false)
+        if (migration?.writable != true ||
+            !TripPassDeletion.reconcileRevocations(plain, securePrefs, true, pass.bookingId)) return@runCatching false
+        commitOfflineString(store, KEY_PREFIX + pass.bookingId, pass.toJson().toString(), plain)
     }.getOrDefault(false)
 
     @Synchronized internal fun commitSecure(
@@ -152,7 +154,8 @@ object TripPassStore {
             if (secure != null) initStores(plain, secure) else init(context)
         }
         val secure = securePrefs ?: return@runCatching null
-        if (migration?.writable != true) return@runCatching null
+        if (migration?.writable != true ||
+            !TripPassDeletion.reconcileRevocations(plain, secure, true, pass.bookingId)) return@runCatching null
         val key = KEY_PREFIX + pass.bookingId
         val raw = pass.toJson().toString()
         if (!commitOfflineString(secure, key, raw, plain)) return@runCatching null
@@ -170,7 +173,7 @@ object TripPassStore {
         val plain = plainPrefs ?: return@runCatching null
         val secure = securePrefs ?: return@runCatching null
         if (OfflineMigration.resetUnconfirmed(plain) || migration?.readable != true ||
-            TripPassDeletion.blocks(plain, bookingId)) return@runCatching null
+            TripPassDeletion.blocks(plain, bookingId) || TripPassDeletion.revocationPending(plain, bookingId)) return@runCatching null
         val raw = readOfflineString(secure, plain, KEY_PREFIX + bookingId) ?: return@runCatching null
         val pass = TripPass.fromJson(JSONObject(raw))
         require(raw == pass.toJson().toString() && pass.bookingId == bookingId)
@@ -222,6 +225,14 @@ object TripPassStore {
 
     internal fun hideOfflineCopy(context: Context, bookingId: Int, owner: SnapshotOwner): RemovalResult =
         removeCurrentPassport(context, bookingId, owner, tripEnded = false)
+
+    /** Called under the snapshot write lock for a confirmed access denial. */
+    @Synchronized internal fun revokeStoredCopy(bookingId: Int) {
+        val plain = plainPrefs ?: return
+        if (OfflineMigration.resetUnconfirmed(plain)) return
+        TripPassDeletion.requestRevocation(plain, bookingId)
+        TripPassDeletion.reconcileRevocations(plain, securePrefs, migration?.writable == true, bookingId)
+    }
 
     @Synchronized internal fun isHidden(bookingId: Int): Boolean =
         plainPrefs?.let { TripPassDeletion.blocks(it, bookingId) } == true

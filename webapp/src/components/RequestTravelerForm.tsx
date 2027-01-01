@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, getSessionGeneration } from "../api/client";
 import { confirmRequestTraveler, getRequestTravelerOffer, type RequestTravelerOffer, type RequestTravelerSelection } from "../api/requests";
 import { useLang } from "../i18n/lang";
+import { bookingRefusalMessage } from "../utils/bookingCommandLabels";
 import { priceLabel } from "../utils/format";
 
 export default function RequestTravelerForm({ responseId, generation, onAccepted, onClose }: {
@@ -18,6 +19,7 @@ export default function RequestTravelerForm({ responseId, generation, onAccepted
   const [choice, setChoice] = useState<"self" | "other" | "">("");
   const [name, setName] = useState("");
   const [minor, setMinor] = useState(false);
+  const [minorAccompanied, setMinorAccompanied] = useState(false);
   const [guardian, setGuardian] = useState("");
   const [phone, setPhone] = useState("");
   const [uncertain, setUncertain] = useState(false);
@@ -27,9 +29,15 @@ export default function RequestTravelerForm({ responseId, generation, onAccepted
   const original = useRef<{ key: string; body: RequestTravelerSelection } | null>(null);
   const accepted = useRef(onAccepted); accepted.current = onAccepted;
   const current = (signal: AbortSignal) => !signal.aborted && generation === getSessionGeneration();
-  const message = (failure: unknown) => failure instanceof ApiError && failure.message
-    ? failure.message
-    : appText("Не получилось. Повтори попытку.", "Булманы. Ҡабатлап ҡара.");
+  const message = (failure: unknown) => {
+    if (failure instanceof ApiError) {
+      if (failure.code === "booking_minor_accompaniment_required" || failure.code === "booking_traveler_no_minors") {
+        return bookingRefusalMessage(appText, failure.code);
+      }
+      if (failure.message) return failure.message;
+    }
+    return appText("Не получилось. Повтори попытку.", "Булманы. Ҡабатлап ҡара.");
+  };
 
   async function load() {
     controller.current?.abort();
@@ -48,7 +56,7 @@ export default function RequestTravelerForm({ responseId, generation, onAccepted
       if (lastVersion.current !== result.version) {
         original.current = null;
         setUncertain(false);
-        setName(""); setMinor(false); setGuardian(""); setPhone("");
+        setName(""); setMinor(false); setMinorAccompanied(false); setGuardian(""); setPhone("");
         setChoice(result.for_another ? "other" : "");
       }
       lastVersion.current = result.version;
@@ -66,9 +74,10 @@ export default function RequestTravelerForm({ responseId, generation, onAccepted
     return () => { controller.current?.abort(); original.current = null; };
   }, [responseId, generation]);
 
+  const minorSeatsReady = Number.isSafeInteger(offer?.seats) && (offer?.seats ?? 0) >= 2;
   const ready = offer?.version && (offer.last_offer_by !== "passenger" || offer.driver_consented) && choice &&
     (choice === "self" || (/\p{L}/u.test(name) && !/[\p{N}\p{C}]/u.test(name))) &&
-    (!minor || (!offer.no_minors && guardian.trim() && phone.trim()));
+    (!minor || (!offer.no_minors && minorSeatsReady && minorAccompanied && guardian.trim() && phone.trim()));
 
   async function submit() {
     if (submitting.current || loading || !offer?.version || (!original.current && !ready) || generation !== getSessionGeneration()) return;
@@ -81,7 +90,11 @@ export default function RequestTravelerForm({ responseId, generation, onAccepted
           for_another: choice === "other",
           ...(choice === "other" ? { traveler_name: name.trim().replace(/\s+/gu, " ") } : {}),
           minor_passenger: minor,
-          ...(minor ? { minor_guardian_name: guardian.trim(), minor_guardian_phone: phone.trim() } : {}),
+          ...(minor && minorAccompanied === true ? {
+            minor_accompanied: true,
+            minor_guardian_name: guardian.trim(),
+            minor_guardian_phone: phone.trim(),
+          } : {}),
         },
       };
     }
@@ -96,11 +109,13 @@ export default function RequestTravelerForm({ responseId, generation, onAccepted
       if (!current(ac.signal)) return;
       const unknown = !(failure instanceof ApiError) || failure.status === 0 || failure.status === 408 || failure.status >= 500;
       if (!unknown) original.current = null;
+      if (failure instanceof ApiError && failure.code === "booking_minor_accompaniment_required") setMinorAccompanied(false);
       if (failure instanceof ApiError && !unknown && failure.status !== 422 && failure.status !== 429 &&
-        failure.code !== "guardian_phone_invalid" && failure.code !== "booking_traveler_women_only") {
+        failure.code !== "guardian_phone_invalid" && failure.code !== "booking_traveler_women_only" &&
+        failure.code !== "booking_minor_accompaniment_required") {
         setOffer(null);
         lastVersion.current = null;
-        setChoice(""); setName(""); setMinor(false); setGuardian(""); setPhone("");
+        setChoice(""); setName(""); setMinor(false); setMinorAccompanied(false); setGuardian(""); setPhone("");
       }
       setUncertain(unknown);
       setError(message(failure));
@@ -124,24 +139,39 @@ export default function RequestTravelerForm({ responseId, generation, onAccepted
         )}
         <fieldset disabled={busy || uncertain}>
           <legend>{appText("Кто едет?", "Кем бара?")}</legend>
-          {!offer.for_another && <label><input type="radio" className="checkbox" name="request-traveler" checked={choice === "self"} onChange={() => { setChoice("self"); setName(""); }} /> {appText("Еду я", "Мин барам")}</label>}
-          <label><input type="radio" className="checkbox" name="request-traveler" checked={choice === "other"} onChange={() => setChoice("other")} /> {appText("Едет другой человек", "Башҡа кеше бара")}</label>
+          {!offer.for_another && <label><input type="radio" className="checkbox" name="request-traveler" checked={choice === "self"} onChange={() => {
+            setChoice("self"); setName(""); setMinorAccompanied(false);
+          }} /> {appText("Еду я", "Мин барам")}</label>}
+          <label><input type="radio" className="checkbox" name="request-traveler" checked={choice === "other"} onChange={() => {
+            setChoice("other"); setMinorAccompanied(false);
+          }} /> {appText("Едет другой человек", "Башҡа кеше бара")}</label>
           {choice === "other" && <label className="field">
             <span>{appText("Имя пассажира", "Юлсының исеме")}</span>
-            <input className="input" value={name} maxLength={120} onChange={(event) => setName(event.target.value)} />
+            <input className="input" value={name} maxLength={120}
+              onChange={event => { setName(event.target.value); setMinorAccompanied(false); }} />
           </label>}
+          {offer.no_minors && <p role="status">{bookingRefusalMessage(appText, "booking_traveler_no_minors")}</p>}
           {!offer.no_minors && <label><input type="checkbox" className="checkbox" checked={minor} onChange={(event) => {
             setMinor(event.target.checked);
+            setMinorAccompanied(false);
             if (!event.target.checked) { setGuardian(""); setPhone(""); }
           }} /> {appText("Пассажир младше 18", "Юлсы 18 йәштән кесе")}</label>}
           {minor && !offer.no_minors && <>
+            <label className="list-row list-row--check">
+              <span className="list-row__title">{appText("Взрослый едет вместе с подростком", "Оло кеше үҫмер менән бергә бара")}</span>
+              <input type="checkbox" className="checkbox" checked={minorAccompanied}
+                onChange={event => { setMinorAccompanied(event.currentTarget.checked); setError(""); }} />
+            </label>
+            <p role={minorSeatsReady ? undefined : "status"}>
+              {appText("В заявке нужно минимум два пассажирских места.", "Ғаризала кәм тигәндә ике юлсы урыны кәрәк.")}
+            </p>
             <label className="field"><span>{appText("Имя взрослого", "Оло кешенең исеме")}</span>
               <input className="input" value={guardian} maxLength={120} onChange={(event) => setGuardian(event.target.value)} /></label>
             <label className="field"><span>{appText("Телефон взрослого", "Оло кешенең телефоны")}</span>
               <input className="input" type="tel" value={phone} maxLength={32} onChange={(event) => setPhone(event.target.value)} /></label>
           </>}
         </fieldset>
-        <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy || !ready}>
+        <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy || !(uncertain ? original.current : ready)}>
           {uncertain ? appText("Повторить тот же запрос", "Шул уҡ һорауҙы ҡабатлау") : appText("Подтвердить пассажира", "Юлсыны раҫлау")}
         </button>
       </>}

@@ -7,7 +7,7 @@ const h = globalThis.__multi = { generation: "a", sent: [], routes: [], own: nul
 const ride = { id: 7, driver_id: 8, from_city: "Баймак", to_city: "Уфа", waypoints: "", depart_at: "2030-01-02T10:00:00Z", seats_left: 3, price: 500, driver_name: "Тест", category: "regular" };
 for (const lang of ["ru", "ba"]) {
   const Sheet = await bundleComponent("src/components/RideSheet.tsx", {
-    real: ["/utils/pickupStops", "/utils/childRestraint", "/featureRules", "/useRideBookingMode"], mocks: {
+    real: ["/utils/pickupStops", "/utils/childRestraint", "/utils/bookingCommandLabels", "/featureRules", "/useRideBookingMode"], mocks: {
     "/i18n/lang": langMock(lang),
     "/api/client": `export class ApiError extends Error { constructor(status,message){super(message);this.status=status;} } export const getSessionGeneration=()=>globalThis.__multi.generation; globalThis.__multi.ApiError=ApiError;`,
     "/api/rides": "export const fetchRide = (...args) => globalThis.__multi.readRide?.(...args);",
@@ -34,6 +34,73 @@ for (const lang of ["ru", "ba"]) {
   };
   const selector = s => all(s.tree).find(n => n.type === "select");
   const cta = s => all(s.tree).find(n => n.type === "button" && n.props.className?.includes("sheet__cta"));
+  const minorToggle = s => all(s.tree).find(n => n.type === "input" && /младше 18|18-ҙән кесе/.test(n.props["aria-label"] ?? ""));
+  const minorConsent = s => all(s.tree).find(n => n.type === "label" &&
+    /Взрослый едет вместе с подростком|Оло кеше үҫмер менән бергә бара/.test(text(n)))?.props.children[1];
+  const fillAdult = s => {
+    all(s.tree).find(n => n.props.autoComplete === "name").props.onChange({ target: { value: "Алия" } });
+    all(s.tree).find(n => n.props.autoComplete === "tel").props.onChange({ target: { value: "+79990000000" } });
+  };
+  await t.test(`${lang}: подростку нужны согласие и два места, потерянный ответ повторяет исходную команду`, async () => {
+    reset();
+    const command = { state: "unknown", key: "minor-command", rideId: ride.id };
+    h.send = ({ body, onPrepared, BookingCommandProblem }) => {
+      onPrepared(command.key, body);
+      return Promise.reject(new BookingCommandProblem("unknown", command));
+    };
+    const s = mount(Sheet, { ride, onClose() {} });
+    s.render();
+    minorToggle(s).props.onChange({ target: { checked: true } }); await s.settle();
+    fillAdult(s); await s.settle();
+    assert.equal(minorConsent(s).props.checked, false);
+    minorConsent(s).props.onChange({ currentTarget: { checked: true } }); await s.settle();
+    assert.equal(cta(s).props.disabled, true);
+    await cta(s).props.onClick(); assert.equal(h.sent.length, 0);
+    selector(s).props.onChange({ target: { value: "2" } }); await s.settle();
+    minorToggle(s).props.onChange({ target: { checked: false } }); await s.settle();
+    minorToggle(s).props.onChange({ target: { checked: true } }); await s.settle();
+    fillAdult(s); await s.settle();
+    assert.equal(minorConsent(s).props.checked, false);
+    await cta(s).props.onClick(); assert.equal(h.sent.length, 0);
+    minorConsent(s).props.onChange({ currentTarget: { checked: true } }); await s.settle();
+    assert.equal(cta(s).props.disabled, false);
+    await cta(s).props.onClick(); await s.settle();
+    assert.equal(h.sent[0].body.minor_accompanied, true);
+    assert.equal(h.sent[0].body.minor_passenger, true);
+    assert.equal(h.sent[0].body.seats, 2);
+    s.props = { ...s.props, ride: { ...ride, seats_left: 1, no_minors: true } };
+    s.render(); await s.settle();
+    assert.equal(cta(s).props.disabled, false);
+    h.send = undefined;
+    await cta(s).props.onClick();
+    assert.equal(h.sent[1].retry, true);
+    assert.equal(h.sent[1].command.key, command.key);
+    assert.deepEqual(h.sent[1].body, h.sent[0].body);
+    s.unmount();
+  });
+  await t.test(`${lang}: при входе согласие привязано к выбранному участку и запрету 18+`, async () => {
+    reset();
+    const guest = { minor: true, minorAccompanied: true };
+    const selection = { ...guest, seats: 2, pickupStop: ride.from_city, dropoffStop: ride.to_city };
+    for (const terms of [{}, { routeChanged: true }, { noMinors: true }]) {
+      const s = mount(Sheet, {
+        ride: { ...ride, no_minors: terms.noMinors },
+        initialGuestOptions: guest,
+        initialSelection: terms.routeChanged ? null : selection,
+        initialRouteChanged: !!terms.routeChanged,
+        onClose() {},
+      });
+      await s.settle();
+      if (terms.noMinors) {
+        assert.ok(text(s.tree).includes(lang === "ru" ? "Только 18+" : "Тик 18+"));
+        assert.equal(minorConsent(s), undefined);
+      } else assert.equal(minorConsent(s).props.checked, !terms.routeChanged);
+      assert.equal(cta(s).props.disabled, true);
+      await cta(s).props.onClick();
+      assert.equal(h.sent.length, 0);
+      s.unmount();
+    }
+  });
   const roadwayToggle = s => all(s.tree).find(n => n.type === "button" && typeof n.props["aria-pressed"] === "boolean" &&
     (lang === "ru" ? /безопасную точку|Вернуться к остановкам/ : /хәүефһеҙ нөктә|туҡталыштарына ҡайтыу/).test(text(n)));
   await t.test(`${lang}: цена с безопасной точкой требует нового согласия после смены числа мест`, async () => {

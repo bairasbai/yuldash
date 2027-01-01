@@ -78,9 +78,101 @@ class TripReceiptContractTest {
         val request=server.takeRequest();assertEquals("GET",request.method);assertEquals("/trips/42/receipt",request.path)
         assertEquals("Bearer synthetic-receipt-contract-a",request.getHeader("Authorization"))
     }
-    @Test fun allFourEntriesRejectCapturedGenerationBeforeAnyHttp()=runBlocking<Unit> {
+    @Test fun completedPhoneIsRequestedExplicitlyAndExpiresAtTheMonotonicDeadline() = runBlocking<Unit> {
+        val generation = ApiClient.queueSessionGeneration()
+        val response = raw()
+            .put("phone", "+79000000004")
+            .put("can_send_message", true)
+            .put("completed_contact_remaining_ms", 3_000)
+        server.enqueue(MockResponse().setBody(response.toString()))
+        val metadata = ApiClient.getCompletedBookingContact(42, "passenger", generation).getOrThrow()
+        assertEquals("/bookings/42/completed-contact", server.takeRequest().path)
+        assertTrue(metadata.canSendMessage)
+        assertNull(metadata.currentPhone(nowElapsedMs = 0L))
+
+        server.enqueue(MockResponse().setBody(response.toString()))
+        val contact = ApiClient.getCompletedBookingContact(42, "passenger", generation, includePhone = true).getOrThrow()
+        val request = server.takeRequest()
+        assertEquals("/bookings/42/completed-contact?include_phone=true", request.path)
+        assertEquals("Bearer synthetic-receipt-contract-a", request.getHeader("Authorization"))
+        assertEquals("no-cache, no-store", request.getHeader("Cache-Control"))
+        val deadline = requireNotNull(contact.deadlineElapsedMs)
+        assertEquals("+79000000004", contact.currentPhone(deadline - 1))
+        assertNull(contact.currentPhone(deadline))
+    }
+
+    @Test fun completedPhoneRejectsOtherBookingRolesAndIneligibleNumberFormats() = runBlocking<Unit> {
+        val generation = ApiClient.queueSessionGeneration()
+        val response = raw()
+            .put("phone", "released:+79000000004:42")
+            .put("can_send_message", true)
+            .put("completed_contact_remaining_ms", 3_000)
+        server.enqueue(MockResponse().setBody(response.toString()))
+        val legacy = ApiClient.getCompletedBookingContact(42, "passenger", generation, includePhone = true)
+        assertNull(legacy.getOrThrow().currentPhone(0L))
+
+        val closed = raw()
+            .put("phone", "+79000000004")
+            .put("can_send_message", false)
+            .put("completed_contact_remaining_ms", 3_000)
+        server.enqueue(MockResponse().setBody(closed.toString()))
+        val forbidden = ApiClient.getCompletedBookingContact(42, "passenger", generation, includePhone = true)
+        assertNull(forbidden.getOrThrow().currentPhone(0L))
+
+        server.enqueue(MockResponse().setBody(response.put("role", "driver").toString()))
+        assertTrue(ApiClient.getCompletedBookingContact(42, "passenger", generation).isFailure)
+
+        val otherBooking = response.put("role", "passenger").put("booking_id", 43)
+        server.enqueue(MockResponse().setBody(otherBooking.toString()))
+        assertTrue(ApiClient.getCompletedBookingContact(42, "passenger", generation).isFailure)
+    }
+
+    @Test fun completedChatUsesBoundOwnerAndRequestKeyWithoutQueuing() = runBlocking<Unit> {
+        val jwt = "test.eyJzdWIiOiI3In0.test"
+        ApiClient.saveToken(jwt)
+        val owner = ApiClient.queueSessionGeneration()
+        assertTrue(ApiClient.sendCompletedBookingMessage(42, "Забыл сумку", "archive-message-1", owner) { false }.isFailure)
+        assertEquals(0, server.requestCount)
+
+        server.enqueue(MockResponse().setBody("""{"id":9,"booking_id":42,"sender_id":7,"text":"Забыл сумку"}"""))
+        ApiClient.sendCompletedBookingMessage(42, "Забыл сумку", "archive-message-1", owner) { true }.getOrThrow()
+        val request = server.takeRequest()
+        assertEquals("/bookings/42/messages", request.path)
+        assertEquals("POST", request.method)
+        assertEquals("archive-message-1", request.getHeader("Idempotency-Key"))
+        assertEquals("Bearer $jwt", request.getHeader("Authorization"))
+        assertEquals("Забыл сумку", JSONObject(request.body.readUtf8()).optString("text"))
+
+        ApiClient.saveToken("closed-owner")
+        assertTrue(ApiClient.sendCompletedBookingMessage(42, "Забыл сумку", "archive-message-1", owner) { true }.isFailure)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun repeatedLostItemKeepsOriginalExpiryAndRespectsFreshAuthority() {
+        val nowWall = java.time.Instant.parse("2026-12-31T10:00:00Z").toEpochMilli()
+        val nowElapsed = 10_000L
+        val fiveMinutesLater = "2026-12-31T10:05:00"
+        assertEquals(310_000L, lostItemDisplayDeadline(fiveMinutesLater, 600_000L, nowElapsed, nowWall))
+        assertEquals(40_000L, lostItemDisplayDeadline(fiveMinutesLater, 40_000L, nowElapsed, nowWall))
+        assertNull(lostItemDisplayDeadline("2026-12-31T10:00:00", 600_000L, nowElapsed, nowWall))
+        assertNull(lostItemDisplayDeadline(fiveMinutesLater, nowElapsed, nowElapsed, nowWall))
+        assertNull(lostItemDisplayDeadline("invalid", 600_000L, nowElapsed, nowWall))
+    }
+
+    @Test fun completedChatHistoryDoesNotReplayMissingHistoryThroughLegacyApi() = runBlocking<Unit> {
+        val owner = ApiClient.queueSessionGeneration()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("{}"))
+        assertTrue(ApiClient.getBookingChatMessagePage(42, null, owner, freshRead = true).isFailure)
+        val request = server.takeRequest()
+        assertEquals("/bookings/42/message-page?limit=100", request.path)
+        assertEquals("no-cache, no-store", request.getHeader("Cache-Control"))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun allReceiptActionsRejectCapturedGenerationBeforeAnyHttp()=runBlocking<Unit> {
         val old=ApiClient.queueSessionGeneration();ApiClient.saveToken("synthetic-receipt-contract-b")
         assertTrue(ApiClient.getTripReceipt(42,old).isFailure)
+        assertTrue(ApiClient.getCompletedBookingContact(42, "passenger", old, includePhone = true).isFailure)
         assertTrue(ApiClient.getBookingTipInfo(42,old).isFailure)
         assertTrue(ApiClient.bookingLostItem(42,old).isFailure)
         assertTrue(ApiClient.sayBookingThanks(42,old).isFailure)

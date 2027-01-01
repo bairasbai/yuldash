@@ -37,7 +37,7 @@ await test("G10-seats-and-both-user-points-once",()=>{
   assert.equal(values.size,0);
 });
 await test("G10-traveler-flag-survives-without-names-or-contacts",()=>{
-  const options={...selection,frontSeat:true,minor:true,forAnother:true};
+  const options={...selection,frontSeat:true,minor:true,minorAccompanied:true,forAnother:true};
   const nonce=remember({...options,traveler_name:"Fixture Traveler",guardianName:"Fixture Adult",guardianPhone:"not-a-real-number",token:"never-copy"});
   const raw=values.get(pending);assert(!raw.includes("guardian"));assert(!raw.includes("token"));
   assert(!raw.includes("Fixture Traveler"));
@@ -63,7 +63,8 @@ await test("V52-05 mixed equipment and capacity beyond passenger seats are block
     childRestraintRequest: { seats: 1, boosters: 1 } }), undefined);
   assert.equal(remember({ ...selection, childRestraintMode: "own", childRestraintRequest: { seats: 1, boosters: 0 } }), undefined);
 });
-for(const flags of [{frontSeat:"true"},{minor:1},{minor:null},{forAnother:"true"},{boardingAssistance:"true"}])await test(
+for(const flags of [{frontSeat:"true"},{minor:1},{minor:null},{forAnother:"true"},{boardingAssistance:"true"},
+  {minorAccompanied:true},{minor:true,minorAccompanied:"true"},{minor:true,minorAccompanied:false}])await test(
   "G10-invalid-option-flags-"+JSON.stringify(flags),
   ()=>assert.equal(remember({...selection,...flags}),undefined)
 );

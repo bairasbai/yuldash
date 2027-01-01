@@ -60,7 +60,7 @@ def close_overdue_batch(
     completed_rides = select(Ride.id).where(*overdue, Ride.status == RideStatus.done)
     connection.execute(update(Booking).where(
         Booking.ride_id.in_(completed_rides), Booking.status.in_(_COMPLETABLE_BOOKINGS), outside_review,
-    ).values(status=BookingStatus.done))
+    ).values(status=BookingStatus.done, boarding_vehicle=None))
     cancelled = connection.execute(update(Booking).where(
         Booking.ride_id.in_(closed_rides), Booking.status.in_(_CANCELLABLE_BOOKINGS), outside_review,
     ).values(

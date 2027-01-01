@@ -159,7 +159,7 @@ internal fun BargainSummary(r: ResponseDto) {
         ) {
             BargainChainRow(r.bargainHistory)
         }
-        BargainTurnLine(r)
+        if (!r.wheelchairVehicleUnconfirmed) BargainTurnLine(r)
     }
 }
 

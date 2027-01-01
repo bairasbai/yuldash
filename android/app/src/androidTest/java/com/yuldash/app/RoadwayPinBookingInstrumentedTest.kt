@@ -134,7 +134,7 @@ class RoadwayPinBookingInstrumentedTest {
                                     onPin(point.first, point.second)
                                 }) { Text("Fixture pin") }
                             },
-                            onConfirmRide = { _, _, _, _, _, _, _ -> error("Unexpected ordinary booking") },
+                            onConfirmRide = { _, _, _, _, _, _, _, _ -> error("Unexpected ordinary booking") },
                             onConfirmRoadwayRide = { consent ->
                                 assertEquals(expectedPrice, consent.quote.priceRub)
                                 assertEquals(pickupName, if (language == AppLanguage.Ru) consent.quote.pickup.nameRu else consent.quote.pickup.nameBa)

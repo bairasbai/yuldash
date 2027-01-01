@@ -63,7 +63,7 @@ export function LegalView({ doc, path, lang = "ru" }: {
           </div>
 
           {/* заголовок */}
-          <h1 id="main-content" tabIndex={-1} className="font-display text-4xl font-extrabold tracking-tight sm:text-5xl">
+          <h1 id="main-content" tabIndex={-1} className="break-words font-display text-4xl font-extrabold tracking-tight sm:text-5xl">
             {doc.title[lang]}
           </h1>
           <p className="mt-3 text-sm text-white/45">
@@ -92,8 +92,12 @@ export function LegalView({ doc, path, lang = "ru" }: {
                   <h2 className="font-display text-xl font-bold text-white">{s.h}</h2>
                   <div className="mt-3 space-y-2.5">
                     {s.p.map((t, i) => (
-                      <p key={i} className="leading-relaxed text-white/70">
-                        {t}
+                      <p
+                        key={i}
+                        lang={typeof t === "string" ? undefined : lang}
+                        className="leading-relaxed text-white/70"
+                      >
+                        {typeof t === "string" ? t : t[lang === "ru" ? 0 : 1]}
                       </p>
                     ))}
                   </div>

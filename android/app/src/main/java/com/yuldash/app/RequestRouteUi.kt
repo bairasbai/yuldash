@@ -22,7 +22,8 @@ import com.yuldash.app.data.RequestFeedDto
 import com.yuldash.app.data.ResponseDto
 
 internal fun requestOfferReady(request: RequestFeedDto, bind: Boolean?, restraintConfirmed: Boolean = false): Boolean =
-    if (request.childSeat || request.childRestraintRequest != null) {
+    if (request.wheelchairVehicleUnconfirmed) false
+    else if (request.childSeat || request.childRestraintRequest != null) {
         request.childRestraintRequest != null && request.matchedRideId != null && bind == true && restraintConfirmed
     } else request.matchedRideId == null || bind != null
 

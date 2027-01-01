@@ -9,7 +9,7 @@ import { isRideCategoryOpen } from "../featureRules";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
-import { createRequest, type RequestInput } from "../api/requests";
+import { createRequest, type RequestInput, type RequestWheelchairType } from "../api/requests";
 import type { ChildRestraintCount } from "../api/bookings";
 import { validChildRestraintCount } from "../utils/childRestraint";
 import { RequestRestraintEditor, RestraintOfferStatus, useRestraintOfferCapability } from "../components/RequestChildRestraint";
@@ -25,6 +25,8 @@ import type { Settlement } from "../api/geo";
 import { minDateTimeNow } from "../utils/dateInput";
 import { parseWholeRubles } from "../utils/format";
 import { useRepeatRequestRoute, type RepeatedRequest } from "../utils/useRepeatRequestRoute";
+import RequestWheelchairNotice from "../components/RequestWheelchairNotice";
+import { requestWheelchairLabels } from "../utils/requestWheelchair";
 
 const MAX_PRICE_RUBLES = 1_000_000;
 
@@ -85,6 +87,7 @@ export default function CreateRequestScreen() {
   const [onlyTrusted, setOnlyTrusted] = useState(false);
   const restraintCapability = useRestraintOfferCapability();
   const [restraint, setRestraint] = useState<ChildRestraintCount | null>(null);
+  const [wheelchairType, setWheelchairType] = useState<RequestWheelchairType | "">("");
   const [comment, setComment] = useState("");
 
   const [busy, setBusy] = useState(false);
@@ -141,6 +144,7 @@ export default function CreateRequestScreen() {
       comment: comment.trim(),
       ...opts,
       ...(opts.child_seat && restraint && { child_restraint_request: restraint }),
+      ...(wheelchairType && { wheelchair: true, wheelchair_type: wheelchairType }),
     };
     try {
       const row = await createRequest(body);
@@ -168,20 +172,21 @@ export default function CreateRequestScreen() {
         />
         <div className="state">
           <div className="state__icon"><IconCheck size={34} /></div>
-          <h2>{appText("Готово! Ищем водителя", "Әҙер! Йөрөтөүсе эҙләйбеҙ")}</h2>
-          <p>
+          <h2>{wheelchairType ? appText("Заявка сохранена", "Ғариза һаҡланды")
+            : appText("Готово! Ищем водителя", "Әҙер! Йөрөтөүсе эҙләйбеҙ")}</h2>
+          {wheelchairType ? <RequestWheelchairNotice /> : <p>
             {appText(
               "Как только кто-то откликнется — покажем предложения. Загляни во «Мои заявки».",
               "Кемдер яуап бирһә — тәҡдимдәрҙе күрһәтәбеҙ. «Минең заявкалар»ға кил."
             )}
-          </p>
+          </p>}
           {createdId != null && (
             <button
               type="button"
               className="btn-primary"
-              onClick={() => navigate(`/requests/${createdId}/responses`)}
+              onClick={() => navigate(wheelchairType ? "/my-requests" : `/requests/${createdId}/responses`)}
             >
-              {appText("Смотреть отклики", "Яуаптарҙы ҡарарға")}
+              {wheelchairType ? appText("Мои заявки", "Минең заявкалар") : appText("Смотреть отклики", "Яуаптарҙы ҡарарға")}
             </button>
           )}
           <button
@@ -339,6 +344,19 @@ export default function CreateRequestScreen() {
                 value={restraint} onChange={setRestraint} seats={seats} disabled={busy} />}
             </>}
 
+            <label className="field" style={{ marginTop: 12 }}>
+              <span className="field__label">{appText("Коляска", "Коляска")}</span>
+              <select className="field__input" value={wheelchairType} disabled={busy} onChange={(event) => {
+                const value = event.target.value;
+                if (value === "" || value === "folded" || value === "seated") setWheelchairType(value);
+              }}>
+                <option value="">{appText("Без коляски", "Коляскаһыҙ")}</option>
+                <option value="folded">{appText(...requestWheelchairLabels.folded)}</option>
+                <option value="seated">{appText(...requestWheelchairLabels.seated)}</option>
+              </select>
+            </label>
+            {wheelchairType && <RequestWheelchairNotice showHelp={false} />}
+
             <button
               type="button"
               className={"onb__simple" + (onlyTrusted ? " is-active" : "")}
@@ -386,7 +404,9 @@ export default function CreateRequestScreen() {
           onClick={submit}
           disabled={!canSubmit}
         >
-          {busy ? appText("Отправляем…", "Ебәрәбеҙ…") : appText("Найти водителя", "Йөрөтөүсе табырға")}
+          {busy ? appText("Отправляем…", "Ебәрәбеҙ…") : wheelchairType
+            ? appText("Опубликовать заявку", "Заявканы баҫтырыу")
+            : appText("Найти водителя", "Йөрөтөүсе табырға")}
         </button>
       </div>
     </>

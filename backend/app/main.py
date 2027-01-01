@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlmodel import Session
 
 from .bodyguard import BodySizeLimitMiddleware
+from .boarding_vehicle import retention as boarding_vehicle_retention
 from .config import settings
 from .db import engine, init_db
 from .digest import DailyDigestMiddleware
@@ -98,7 +99,8 @@ async def lifespan(app: FastAPI):
         # (не под флагом SEED_DEMO). Идемпотентно: повторный старт не дублирует.
         seed_pickup_points(session)
     await init_chat_redis()   # WS pub/sub между воркерами (если есть Redis), иначе локально
-    yield
+    async with boarding_vehicle_retention():
+        yield
     # H4: аккуратная остановка на SIGTERM/редеплое — снять pub/sub задачу, закрыть Redis и пул БД
     # (иначе на каждом рестарте течём соединениями при небольшом pool_size).
     try:
