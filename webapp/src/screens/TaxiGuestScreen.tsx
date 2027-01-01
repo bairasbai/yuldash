@@ -44,7 +44,7 @@ export default function TaxiGuestScreen() {
 }
 
 function GuestTrip({ token, appText }: { token: string; appText: (ru: string, ba: string) => string }) {
-  const [view, setView] = useState<GuestView>();
+  const [view, setView] = useState<GuestView & { early_finish_reason?: string }>();
   const [code, setCode] = useState("");
   const [stars, setStars] = useState(0);
   const [error, setError] = useState<"access" | "network" | "action">();
@@ -87,7 +87,7 @@ function GuestTrip({ token, appText }: { token: string; appText: (ru: string, ba
         }
       }
       if (!current()) return;
-      const data = await guestPost<GuestView>("view", token, session.current, signal);
+      const data = await guestPost<GuestView & { early_finish_reason?: string }>("view", token, session.current, signal);
       if (!current()) return;
       if (!Object.prototype.hasOwnProperty.call(statusText, data.status) || !Number.isSafeInteger(data.reference) ||
           data.reference <= 0 || typeof data.can_claim !== "boolean" ||
@@ -134,6 +134,9 @@ function GuestTrip({ token, appText }: { token: string; appText: (ru: string, ba
         : appText("Не удалось обновить поездку. Проверь связь.", "Сәфәрҙе яңыртып булманы. Бәйләнеште тикшер.")}</p>}
       {view && <>
         <h2 aria-live="polite">{appText(...statusText[view.status])}</h2>
+        {view.status === "done" && view.early_finish_reason === "breakdown" && (
+          <p>{appText("Поездка завершена досрочно. Машина сломалась.", "Сәфәр иртәрәк тамамланды. Машина ватылды.")}</p>
+        )}
         {view.price_consent_waiting && <p>{appText("Ждём подтверждения цены от заказчика", "Заказ биреүсенең хаҡты раҫлауын көтәбеҙ")}</p>}
         <p>{appText("Номер для поддержки", "Ярҙам хеҙмәте өсөн номер")} · {view.reference}</p>
         {(view.from_text || view.to_text) && <p>{view.from_text} → {view.to_text}</p>}

@@ -3226,8 +3226,9 @@ object ApiClient {
             .map { it.toRouteWeatherDto() }
     }
 
-    suspend fun getTaxiAvailability(lat: Double, lng: Double): Result<TaxiAvailabilityDto> =
-        call("GET", "/instant/availability?lat=$lat&lng=$lng", null, auth = true).map { o ->
+    suspend fun getTaxiAvailability(lat: Double?, lng: Double?, generation: Long? = null): Result<TaxiAvailabilityDto> =
+        call("GET", "/instant/availability" + if (lat != null && lng != null) "?lat=$lat&lng=$lng" else "",
+            null, auth = true, expectedGeneration = generation, freshRead = generation != null).map { o ->
             val msg = o.optJSONObject("message") ?: JSONObject()
             TaxiAvailabilityDto(
                 enabled = o.optBoolean("enabled"),
@@ -3590,12 +3591,11 @@ object ApiClient {
             }
         }
 
-    /** Сводка смены таксиста (волна 2, §8 Отдых): сколько на линии, осталось, блок отдыха,
-     *  когда разблокировка, использован ли «один попутчик домой». */
     /** Свободные машины «на линии» рядом (анонимные точки + ≈ETA) — для карты такси. Без личности. */
-    suspend fun getNearbyDrivers(lat: Double, lng: Double): Result<List<NearbyDriverDto>> =
-        call("GET", "/instant/nearby-drivers?lat=$lat&lng=$lng", null, auth = true).map { o ->
-            val arr = o.optJSONArray("drivers") ?: org.json.JSONArray()
+    suspend fun getNearbyDrivers(lat: Double, lng: Double, generation: Long? = null): Result<List<NearbyDriverDto>> =
+        call("GET", "/instant/nearby-drivers?lat=$lat&lng=$lng", null, auth = true,
+            expectedGeneration = generation, freshRead = generation != null).mapCatching { o ->
+            val arr = if (generation != null) o.getJSONArray("drivers") else o.optJSONArray("drivers") ?: org.json.JSONArray()
             (0 until arr.length()).map { i ->
                 val d = arr.getJSONObject(i)
                 NearbyDriverDto(
@@ -3605,6 +3605,7 @@ object ApiClient {
             }
         }
 
+    /** Сводка смены: время на линии, остаток лимита, отдых и право на «попутку домой». */
     suspend fun getTaxiWorkday(): Result<TaxiWorkdayDto> =
         call("GET", "/instant/workday", null, auth = true).map { o ->
             TaxiWorkdayDto(
@@ -5172,6 +5173,7 @@ object ApiClient {
                 driverGrossKop = o.optInt("driver_gross_kop"),
                 driverNetKop = o.optInt("driver_net_kop"),
                 commissionFreeKop = o.optInt("commission_free_kop"),
+                earlyFinishReason = o.opt("early_finish_reason") as? String ?: "",
             )
         }
 
@@ -6027,6 +6029,7 @@ data class InstantOrderDto(
     private val pendingWithoutVersion: Boolean = false,
     // Водитель завершил поездку досрочно и почему: shift_end|out_of_zone|no_fuel|other.
     val earlyFinishReason: String = "",
+    val breakdownStop: TaxiStop? = null,
     // Остановки по пути и признак «сейчас стоим на остановке» (тикает ожидание).
     val stops: List<TaxiStop> = emptyList(),
     val standing: Boolean = false,
@@ -7103,6 +7106,7 @@ data class InstantReceiptDto(
     val commissionFreeKop: Int = 0,
     val ratingAllowed: Boolean = role == "passenger",
     val cashMarkAvailable: Boolean? = null,
+    val earlyFinishReason: String = "",
 )
 
 /** Квитанция за доставку (GET /parcels/{id}/receipt). Телефонов и адресов в чеке нет.

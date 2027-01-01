@@ -53,6 +53,25 @@ class TaxiDraftStoreTest {
         assertNotEquals(old.revision, open().revision)
     }
 
+    @Test fun ordinaryEntrySkipsOnlyTheDraftWithAnUnconfirmedScheduledOrder() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val generation = ApiClient.queueSessionGeneration()
+        fun open() = checkNotNull(ApiClient.taxiDraft(generation))
+        val replacement = route.copy(breakdownSourceId = 71)
+        assertTrue(open().save(replacement))
+        assertTrue(TaxiOrderAttempt.setBreakdownSchedulePending(context, generation, 72, true))
+        assertEquals(replacement, open().ordinaryInitial(context))
+
+        assertTrue(TaxiOrderAttempt.setBreakdownSchedulePending(context, generation, 71, true))
+        val reopened = open()
+        assertEquals(replacement, reopened.initial)
+        assertNull(reopened.ordinaryInitial(context))
+        assertTrue(TaxiOrderAttempt.breakdownSchedulePending(context, generation, 71))
+
+        assertTrue(reopened.save(route))
+        assertEquals(route, open().ordinaryInitial(context))
+    }
+
     @Test fun nextLoginDoesNotInheritEvenForSameUser() {
         val old = checkNotNull(ApiClient.taxiDraft(ApiClient.queueSessionGeneration()))
         old.save(route)
