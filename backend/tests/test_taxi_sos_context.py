@@ -36,7 +36,7 @@ def notifications(monkeypatch):
     return sms, telegram
 
 
-def _seed_order(passenger_id, driver_id, reporter_id, status, *, for_another=False):
+def _seed_order(passenger_id, driver_id, reporter_id, status, *, for_another=False, for_other=False):
     now = utcnow()
     with Session(engine) as db:
         order = InstantOrder(
@@ -46,6 +46,7 @@ def _seed_order(passenger_id, driver_id, reporter_id, status, *, for_another=Fal
             from_text=PICKUP, to_text=DESTINATION,
             for_name=OTHER_TRAVELLER if for_another else "",
             for_phone=OTHER_TRAVELLER_PHONE if for_another else "",
+            for_other=for_other,
         )
         db.add_all([
             order,
@@ -58,12 +59,13 @@ def _seed_order(passenger_id, driver_id, reporter_id, status, *, for_another=Fal
 
 
 @pytest.mark.skipif(engine.dialect.name != "postgresql", reason="PostgreSQL row locks")
-@pytest.mark.parametrize("for_another", [False, True])
-def test_sos_keeps_help_available_while_order_is_locked(client, user_factory, notifications, for_another):
+@pytest.mark.parametrize(("for_another", "for_other"), [(False, False), (True, False), (False, True)])
+def test_sos_keeps_help_available_while_order_is_locked(client, user_factory, notifications, for_another, for_other):
     passenger = user_factory("Заказчик SOS под блокировкой")
     driver = user_factory("Водитель SOS под блокировкой", role=UserRole.driver)
     order_id = _seed_order(passenger["id"], driver["id"], passenger["id"], InstantOrderStatus.onboard,
-                           for_another=for_another)
+                           for_another=for_another, for_other=for_other)
+    guest_ride = for_another or for_other
 
     with ThreadPoolExecutor(max_workers=1) as requests, Session(engine) as changing_order:
         assert changing_order.get(InstantOrder, order_id, with_for_update=True) is not None
@@ -74,12 +76,12 @@ def test_sos_keeps_help_available_while_order_is_locked(client, user_factory, no
         assert response.status_code == 200
         assert response.json()["order_id"] is None
         assert "Синтетические детали." in response.json()["note"]
-        assert ("54.1" in response.json()["note"]) is not for_another
+        assert ("54.1" in response.json()["note"]) is not guest_ride
 
     sms, telegram = notifications
     assert sorted(phones for phones, _ in sms) == [[FAMILY_PHONE], [ADMIN_PHONE]]
     assert len(telegram) == 1 and PICKUP not in telegram[0]
-    assert all(("54.1" in text) is not for_another for text in [*(text for _, text in sms), *telegram])
+    assert all(("54.1" in text) is not guest_ride for text in [*(text for _, text in sms), *telegram])
 
 
 @pytest.mark.parametrize(

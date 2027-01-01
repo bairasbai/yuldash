@@ -4,6 +4,13 @@ import com.yuldash.app.parseIsoUtcMillis
 import java.io.IOException
 import org.json.JSONObject
 
+/** Мои предзаказы: ожидающие, активированные и закрытые по сроку. */
+data class ScheduledOrdersDto(
+    val scheduled: List<InstantOrderDto>,
+    val activated: List<InstantOrderDto>,
+    val closed: List<InstantOrderDto> = emptyList(),
+)
+
 private val passengerRecoveryStatuses = setOf(
     "scheduled", "created", "searching", "offered", "accepted", "arriving", "onboard", "done", "cancelled", "expired",
 )
@@ -178,6 +185,7 @@ internal fun JSONObject.toInstantOrderDto(): InstantOrderDto {
         comment = optString("comment"),
         entrance = optString("entrance"),
         forOther = optBoolean("for_other"),
+        contactIsCustomer = optBoolean("contact_is_customer"),
         lostItemUntil = if (isNull("lost_item_until")) null else optString("lost_item_until").ifBlank { null },
         thanked = optBoolean("thanked"),
         waitUntil = if (isNull("wait_until")) null else optString("wait_until").ifBlank { null },

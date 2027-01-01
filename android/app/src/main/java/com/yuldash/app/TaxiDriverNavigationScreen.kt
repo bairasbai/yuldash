@@ -287,7 +287,7 @@ private fun DriverNavigatorPassengerCard(
             if (order.passengerPhone.isNotBlank()) {
                 DriverNavigatorAction(
                     icon = Icons.Default.Phone,
-                    label = appText("Звонок", "Шылтыратыу"),
+                    label = if (order.contactIsCustomer) appText("Заказчик", "Заказсы") else appText("Звонок", "Шылтыратыу"),
                     onClick = onCall,
                     modifier = Modifier.weight(1f),
                 )
@@ -364,6 +364,7 @@ private fun DriverNavigatorPayment(order: InstantOrderDto, showRecordedWaiting: 
             ) {
                 Text(
                     if (!showRecordedWaiting || separateWaiting) appText("За поездку без ожидания", "Сәфәр өсөн (көтөүһеҙ)")
+                    else if (order.forOther) appText("Заказчик платит", "Заказсы түләй")
                     else appText("Пассажир платит", "Пассажир түләй"),
                     style = CanonCaption, color = CanonMuted, modifier = Modifier.weight(1f),
                 )

@@ -457,6 +457,7 @@ private fun TaxiTripContent(
     if (showSafety) {
         TripSafetySheet(
             orderId = order.id,
+            forOther = order.forOther,
             ownerGeneration = generation,
             isCurrentParent = { isCurrentAction() && showSafety },
             onShare = { commit { if (showSafety) { showSafety = false; showShare = true } } },
@@ -1388,6 +1389,7 @@ private fun TripSosButton(onClick: () -> Unit, modifier: Modifier = Modifier) {
 @Composable
 private fun TripSafetySheet(
     orderId: Int,
+    forOther: Boolean,
     ownerGeneration: Long,
     isCurrentParent: () -> Boolean,
     onShare: () -> Unit,
@@ -1405,7 +1407,7 @@ private fun TripSafetySheet(
         containerColor = CanonSurface,
         title = { Text(title, style = CanonHeading, color = CanonText) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(CanonSpace.md)) {
                 Surface(
                     onClick = onShare,
                     color = CanonBg,
@@ -1430,6 +1432,7 @@ private fun TripSafetySheet(
                     isCurrentParent = isCurrentParent) { lat, lng, generation ->
                     ApiClient.instantRoadsideHelp(orderId, lat, lng, expectedGeneration = generation)
                 }
+                if (forOther) TaxiGuestAccess(orderId, ownerGeneration, driver = false, isCurrent = isCurrentParent)
             }
         },
         confirmButton = {

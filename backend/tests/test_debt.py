@@ -190,6 +190,7 @@ def test_debt_accrued_on_instant_done(client, user_factory, fake_redis, monkeypa
     assert row.order_id == oid
     assert row.status == DebtStatus.unpaid
     assert row.amount_kop == 1263  # 101 ₽ × 12,5% = 1262,5 коп.; округление вверх
+    assert row.created_at == datetime(2027, 1, 1, 8)
     assert row.week == "2026-W53"
 
 

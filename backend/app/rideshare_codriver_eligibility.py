@@ -13,6 +13,7 @@ from .rideshare_codriver_models import RideCodriverInvitation
 from .rideshare_participation import active_codriver_commitments, lock_personal_commitments
 from .safety_logic import is_suspended, is_verified_female_driver
 from .services import is_blocked
+from .taxi_guest import guest_order_condition
 
 
 def has_driver_clearance(user, profile, safety, women_only, now):
@@ -81,7 +82,7 @@ def crew_has_unresolved_schedule(session: Session, ride: Ride, codriver_id: int,
             or_(Booking.traveler_name.is_(None), Booking.traveler_name == ""),
         ),
         select(InstantOrder.id).where(or_(
-            (InstantOrder.driver_id.in_(users) | (InstantOrder.passenger_id.in_(users) & (InstantOrder.for_name == "")))
+            (InstantOrder.driver_id.in_(users) | (InstantOrder.passenger_id.in_(users) & ~guest_order_condition()))
             & InstantOrder.status.in_((InstantOrderStatus.accepted, InstantOrderStatus.arriving, InstantOrderStatus.onboard)),
             InstantOrder.current_offer_driver_id.in_(users) & (InstantOrder.status == InstantOrderStatus.offered)
             & or_(InstantOrder.offer_expires_at.is_(None), InstantOrder.offer_expires_at > now),

@@ -631,9 +631,12 @@ def _exclude_linked_ratings(session: Session, incident: Incident) -> None:
     if поле is None:
         return
     pair = (incident.reporter_id, incident.respondent_id)
+    linked_author = Rating.rater_id.in_(pair)
+    if поле == "order_id":
+        linked_author = or_(linked_author, Rating.rater_id.is_(None))
     ratings = list(session.exec(select(Rating).where(
         getattr(Rating, поле) == значение,
-        Rating.rater_id.in_(pair),
+        linked_author,
         Rating.ratee_id.in_(pair),
     )).all())
     affected: set[int] = set()

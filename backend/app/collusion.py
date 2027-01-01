@@ -55,7 +55,7 @@ def mutual_high_ratings(session: Session, min_each: int = 2) -> dict[tuple[int, 
     rows = session.exec(
         select(Rating.rater_id, Rating.ratee_id,
                Rating.booking_id, Rating.order_id, Rating.parcel_id)
-        .where(Rating.stars >= 5, Rating.excluded == False)  # noqa: E712
+        .where(Rating.stars >= 5, Rating.excluded == False, Rating.rater_id.is_not(None))  # noqa: E712
         .limit(SCAN_CAP)
     ).all()
     by_dir: dict[tuple[int, int], set] = defaultdict(set)

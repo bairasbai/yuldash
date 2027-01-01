@@ -10,6 +10,7 @@ from . import detour_departure_preparation
 from . import meeting_detour_fare
 from . import booking_baggage_fare
 from . import rideshare_roadway_pin
+from . import taxi_guest
 from . import ride_reschedule, rideshare_bank, rideshare_bank_owner, rideshare_bank_recipient, rideshare_codrivers, rideshare_return_plan
 
 all_routers = [
@@ -52,6 +53,7 @@ all_routers = [
     notifications.router,
     route_watch.router,
     instant.router,
+    taxi_guest.router,
     wallet.router,
     debt.router,
     taxi.router,

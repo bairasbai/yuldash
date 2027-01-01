@@ -36,7 +36,7 @@ import app.routers.rides as rides_mod
 import app.services as svc
 from app.db import engine
 from app.main import app
-from app.models import ChatMediaUpload, DriverPaySettings, UserRole
+from app.models import ChatMediaUpload, DriverPaySettings, TaxiGuestAccess, UserRole
 
 from test_api import _ride
 
@@ -189,11 +189,15 @@ def test_растущие_таблицы_имеют_индексы(client):
     assert any(огр["column_names"] == ["user_id", "area", "request_key"] for огр in ограничения), (
         "Квитанции загрузки нужен составной индекс с владельцем в первом столбце"
     )
+    # Доступ гостя читается по первичному ключу заказа или уникальному отпечатку ссылки.
+    доступ = TaxiGuestAccess.__tablename__
+    assert схема.get_pk_constraint(доступ)["constrained_columns"] == ["order_id"]
+    assert any(огр["column_names"] == ["key_digest"] for огр in схема.get_unique_constraints(доступ))
     # Журнал сводки растёт по строке в день. Метки SMS чистятся по service_day,
     # первой колонке составного первичного ключа; второго индекса им не нужно.
     без_индексов = [
         t for t in без_индексов
-        if t not in {"DailyDigestLog", "OtpBudgetAlert", "DriverPaySettings", "ChatMediaUpload"}
+        if t not in {"DailyDigestLog", "OtpBudgetAlert", "DriverPaySettings", "ChatMediaUpload", TaxiGuestAccess.__name__}
     ]
     assert not без_индексов, (
         f"в этих таблицах нет ни одного индекса: {без_индексов}. Пока район маленький, это "
