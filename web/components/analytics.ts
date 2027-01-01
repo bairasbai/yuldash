@@ -15,6 +15,7 @@ export const analyticsEnabled = Number.isSafeInteger(counterId) && counterId > 0
 type MetrikaWindow = Window & { ym?: Ym };
 
 let deniedInPage = false;
+let allowedInDocument = false;
 let denialChannel: BroadcastChannel | null = null;
 let settingsTrigger: HTMLElement | null = null;
 let settingsOpen = false;
@@ -31,13 +32,20 @@ function getChoice(): Choice | null {
   if (typeof window === "undefined") return null;
   if (deniedInPage) return "deny";
   try {
-    if (window.sessionStorage.getItem(CHOICE_KEY) === "deny") return "deny";
+    if (window.sessionStorage.getItem(CHOICE_KEY) === "deny") {
+      allowedInDocument = false;
+      return "deny";
+    }
   } catch {
     // Local storage can remain available when tab storage is blocked.
   }
   try {
-    return parseChoice(window.localStorage.getItem(CHOICE_KEY));
+    const saved = parseChoice(window.localStorage.getItem(CHOICE_KEY));
+    if (saved === "allow") return allowedInDocument ? "allow" : null;
+    allowedInDocument = false;
+    return saved;
   } catch {
+    allowedInDocument = false;
     return null;
   }
 }
@@ -50,6 +58,7 @@ function subscribe(listener: () => void) {
     } catch {
       // Read the current preference again even if local storage is now inaccessible.
     }
+    if (event.newValue !== "allow") allowedInDocument = false;
     listener();
   }
   window.addEventListener(CHOICE_EVENT, listener);
@@ -99,6 +108,7 @@ function persistChoice(choice: Choice): boolean {
 }
 
 function rememberTabDenial() {
+  allowedInDocument = false;
   deniedInPage = true;
   try {
     window.sessionStorage.setItem(CHOICE_KEY, "deny");
@@ -112,6 +122,7 @@ function openDenialChannel(): BroadcastChannel | null {
     const channel = new window.BroadcastChannel(CHOICE_EVENT);
     channel.onmessage = (event) => {
       if (event.data !== "deny") return;
+      allowedInDocument = false;
       if (!persistChoice("deny")) rememberTabDenial();
       window.dispatchEvent(new Event(CHOICE_EVENT));
     };
@@ -123,6 +134,7 @@ function openDenialChannel(): BroadcastChannel | null {
 
 export function setAnalyticsChoice(choice: Choice): boolean {
   const saved = persistChoice(choice);
+  allowedInDocument = saved && choice === "allow";
   if (saved) {
     deniedInPage = false;
     if (choice === "allow") {
