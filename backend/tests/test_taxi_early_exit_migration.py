@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from alembic import command
@@ -19,7 +20,15 @@ HEAD = "fb_taxi_early_exit_request"
 def test_early_exit_migration_keeps_existing_order_and_a_single_head(tmp_path, monkeypatch):
     url = isolated_engine.url
     if url.get_backend_name() == "postgresql":
-        assert url.host == "127.0.0.1" and url.port is not None and url.port >= 49152
+        ephemeral_loopback = (
+            url.host == "127.0.0.1" and url.port is not None and url.port >= 49152
+        )
+        ci_service = (
+            os.environ.get("GITHUB_ACTIONS") == "true"
+            and (url.host, url.port, url.username, url.database)
+            == ("localhost", 5432, "yuldash", "yuldash_run")
+        )
+        assert ephemeral_loopback or ci_service, "Migration tests require a separate PostgreSQL test database"
         with isolated_engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
             connection.exec_driver_sql("CREATE DATABASE taxi08_migration")
         url = url.set(database="taxi08_migration")
