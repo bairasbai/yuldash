@@ -27,10 +27,12 @@ function memoryStorage(data, blocked = {}) {
   };
 }
 
-function setup({ saved, blocked, sessionData = new Map(), sessionBlocked, channelFactory, id = "42" } = {}) {
+function setup({
+  saved, blocked, data = new Map([["yuldash_cookie_ok", "1"]]),
+  sessionData = new Map(), sessionBlocked, channelFactory, id = "42",
+} = {}) {
   const counterCalls = [];
   const scripts = [];
-  const data = new Map([["yuldash_cookie_ok", "1"]]);
   if (saved) data.set(key, saved);
 
   const window = new EventTarget();
@@ -101,9 +103,53 @@ test("legacy acknowledgment does not load Metrika or send goals", () => {
   assert.equal(app.window.disableYaCounter42, true);
 });
 
+test("a saved choice only starts analytics after a new explicit grant", () => {
+  const app = setup({ saved: "allow" });
+  app.mount();
+  assert.equal(app.useAnalyticsChoice(), null);
+  app.track("old_grant");
+  assert.deepEqual(app.scripts, []);
+  assert.deepEqual(app.commands(), []);
+  assert.equal(app.setAnalyticsChoice("allow"), true);
+  app.loadTag();
+  assert.deepEqual(app.commands(), ["init"]);
+
+  const denied = setup({ saved: "deny" });
+  denied.mount();
+  assert.equal(denied.useAnalyticsChoice(), "deny");
+  assert.deepEqual(denied.scripts, []);
+});
+
+test("a new document stays off when a prior denial could not be stored", () => {
+  const blocked = {};
+  const sessionBlocked = { read: true, write: true, remove: true };
+  const initial = setup({ blocked, sessionBlocked });
+  initial.mount();
+  assert.equal(initial.setAnalyticsChoice("allow"), true);
+  initial.loadTag();
+  blocked.write = true;
+  blocked.remove = true;
+  assert.equal(initial.setAnalyticsChoice("deny"), false);
+  assert.equal(initial.data.get(key), "allow");
+  assert.deepEqual(initial.commands(), ["init", "destruct"]);
+  initial.unmount();
+
+  const reopened = setup({ data: initial.data, blocked, sessionBlocked });
+  reopened.mount();
+  reopened.track("stale_grant");
+  assert.equal(reopened.useAnalyticsChoice(), null);
+  assert.deepEqual(reopened.scripts, []);
+  assert.deepEqual(reopened.commands(), []);
+  blocked.write = false;
+  assert.equal(reopened.setAnalyticsChoice("allow"), true);
+  reopened.loadTag();
+  assert.deepEqual(reopened.commands(), ["init"]);
+});
+
 test("allow loads one tag and only an initialized counter receives goals", () => {
   const app = setup({ saved: "allow" });
   app.mount();
+  assert.equal(app.setAnalyticsChoice("allow"), true);
   app.track("too_early");
   app.unmount();
   app.mount();
@@ -178,6 +224,7 @@ test("a failed permission write leaves analytics off and allows a later retry", 
 test("a denial in storage stops an active counter before its storage event", () => {
   const app = setup({ saved: "allow" });
   app.mount();
+  assert.equal(app.setAnalyticsChoice("allow"), true);
   app.loadTag();
   app.storageChoice("allow"); // Observe the current stored choice without caching it.
   app.storageChoice("deny", false);
@@ -214,8 +261,11 @@ for (const selection of ["deny", null]) {
 test("a background tab also stops tracking as soon as the shared event arrives", () => {
   const app = setup({ saved: "allow" });
   app.mount();
+  assert.equal(app.setAnalyticsChoice("allow"), true);
   app.loadTag();
   app.storageChoice("deny");
+  app.storageChoice("allow");
+  app.track("another_tab_allowed");
   assert.deepEqual(app.commands(), ["init", "destruct"]);
 });
 
@@ -223,21 +273,27 @@ test("an active counter stops when stored consent is no longer readable", () => 
   const blocked = {};
   const app = setup({ saved: "allow", blocked, sessionBlocked: { remove: true } });
   app.mount();
+  assert.equal(app.setAnalyticsChoice("allow"), true);
   app.loadTag();
-  app.setAnalyticsChoice("allow");
   blocked.read = true;
   app.track("unreadable_consent");
+  blocked.read = false;
+  app.window.dispatchEvent(new Event("pageshow"));
+  app.track("readable_again_without_new_choice");
   assert.deepEqual(app.commands(), ["init", "destruct"]);
 });
 
 test("a read-only prior grant cannot override a rejected choice after a tab reload", () => {
-  const blocked = { write: true, remove: true };
-  const app = setup({ saved: "allow", blocked });
+  const blocked = {};
+  const app = setup({ blocked });
   app.mount();
+  assert.equal(app.setAnalyticsChoice("allow"), true);
   app.loadTag();
+  blocked.write = true;
+  blocked.remove = true;
   assert.equal(app.setAnalyticsChoice("deny"), false);
   assert.deepEqual(app.commands(), ["init", "destruct"]);
-  const reloaded = setup({ saved: "allow", blocked, sessionData: app.sessionData });
+  const reloaded = setup({ data: app.data, blocked, sessionData: app.sessionData });
   reloaded.mount();
   assert.deepEqual(reloaded.scripts, []);
   assert.equal(reloaded.setAnalyticsChoice("allow"), false);
@@ -248,9 +304,12 @@ test("a read-only prior grant cannot override a rejected choice after a tab relo
 });
 
 test("if writing a denial fails, remove the old local grant when possible", () => {
-  const app = setup({ saved: "allow", blocked: { write: true } });
+  const blocked = {};
+  const app = setup({ blocked });
   app.mount();
+  assert.equal(app.setAnalyticsChoice("allow"), true);
   app.loadTag();
+  blocked.write = true;
   assert.equal(app.setAnalyticsChoice("deny"), false);
   assert.equal(app.data.has(key), false);
 });
@@ -296,14 +355,17 @@ test("a denial reaches active tabs when the original tab cannot change shared st
     }
   }
 
-  const blocked = { write: true, remove: true };
+  const blocked = {};
   const first = setup({ saved: "allow", blocked, channelFactory: TestChannel });
   const writable = setup({ saved: "allow", channelFactory: TestChannel });
   const readOnly = setup({ saved: "allow", blocked, channelFactory: TestChannel });
   for (const tab of [first, writable, readOnly]) {
     tab.mount();
+    assert.equal(tab.setAnalyticsChoice("allow"), true);
     tab.loadTag();
   }
+  blocked.write = true;
+  blocked.remove = true;
 
   assert.equal(first.setAnalyticsChoice("deny"), false);
   assert.equal(first.data.get(key), "allow");
