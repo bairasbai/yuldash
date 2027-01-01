@@ -322,6 +322,7 @@ class CancelledInTransitTest {
         waitForText("Поездку отменили в пути")
         // Паспорт с телефоном водителя всё равно удаляется — остаются машина и номер.
         waitFor("паспорт не удалён") { !secure.restarted().contains("pass_42") }
+        waitForText("серая Лада Веста")
         repeat(20) { settle() }
         compose.waitForIdle()
         assertEquals("экран отмены в пути закрылся сам", 0, tripEndCalls)

@@ -1190,7 +1190,7 @@ private fun PrefChip(icon: ImageVector, label: String) {
 
 /** То же, но иконка из брендового пака (vector-drawable) — красится под тему через tint. */
 @Composable
-private fun PrefChip(iconRes: Int, label: String) {
+internal fun PrefChip(iconRes: Int, label: String) {
     Surface(color = CanonMint, shape = RoundedCornerShape(999.dp)) {
         Row(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(iconRes), contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(14.dp))
@@ -1441,91 +1441,6 @@ private fun CreateRequestButton(onCreateNew: () -> Unit) {
         Icon(Icons.Default.AddBox, contentDescription = null)
         Spacer(Modifier.width(8.dp))
         Text(appText("Создать новую", "Яңыһын булдырыу"), fontWeight = FontWeight.Bold, fontSize = 16.sp)
-    }
-}
-
-@Composable
-internal fun RequestSummaryCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    from: String,
-    to: String,
-    date: String,
-    reason: String,
-    price: String,
-    badge: String,
-    action: String,
-    onAction: () -> Unit,
-    onCancel: (() -> Unit)? = null,   // не null → показываем «Отменить заявку» (только для активных)
-    onEdit: (() -> Unit)? = null,     // не null → показываем «Редактировать» (только для активных)
-    wheelchairLabel: String? = null,
-    wheelchairVehicleUnconfirmed: Boolean = false,
-    onSupport: (() -> Unit)? = null,
-) {
-    Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonCardShape, elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Surface(color = CanonMint, shape = RoundedCornerShape(14.dp)) {
-                    Icon(icon, contentDescription = null, tint = CanonGreen2, modifier = Modifier.padding(12.dp).size(24.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.Top) {
-                        Text(
-                            "$from  →  $to",
-                            modifier = Modifier.weight(1f),
-                            color = CanonText,
-                            fontSize = 19.sp,
-                            lineHeight = 25.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        if (!wheelchairVehicleUnconfirmed) {
-                            Surface(color = CanonMint, shape = RoundedCornerShape(999.dp)) {
-                                Text(badge, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-                            }
-                        }
-                    }
-                    DetailMeta(Icons.Default.CalendarMonth, date)
-                    DetailMeta(Icons.Default.AddBox, reason)
-                    DetailMeta(Icons.Default.Payments, price)   // price уже готовая строка («450 ₽ предлагаю»); не оборачиваем повторно
-                    wheelchairLabel?.let { PrefChip(R.drawable.yu_accessible, it) }
-                }
-            }
-            if (wheelchairVehicleUnconfirmed) RequestWheelchairNotice(onSupport)
-            Box(Modifier.fillMaxWidth().height(1.dp).background(CanonBorder))
-            OutlinedButton(
-                onClick = onAction,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, CanonGreen2)
-            ) {
-                Icon(Icons.Default.ChatBubble, contentDescription = null, tint = CanonGreen2)
-                Spacer(Modifier.width(8.dp))
-                Text(action, color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.weight(1f))
-                Icon(Icons.Default.KeyboardArrowRight, contentDescription = null, tint = CanonGreen2)
-            }
-            if (onEdit != null || onCancel != null) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    onEdit?.let { doEdit ->
-                        TextButton(onClick = doEdit, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
-                            Icon(Icons.Default.Edit, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(appText("Редактировать", "Үҙгәртеү"), color = CanonGreen2, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        }
-                    }
-                    onCancel?.let { doCancel ->
-                        TextButton(onClick = doCancel, modifier = Modifier.weight(1f).heightIn(min = 44.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = null, tint = CanonRed, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(appText("Отменить заявку", "Заявканы кире алыу"), color = CanonRed, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

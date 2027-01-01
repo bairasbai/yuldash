@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -450,51 +448,6 @@ private fun CancelledInTransitHeader(modifier: Modifier = Modifier) {
                 ),
                 style = CanonBody, color = CanonText,
             )
-        }
-    }
-}
-
-private enum class CarView { Loading, Failed, Empty, Known }
-
-@Composable
-private fun InTransitCarCard(car: InTransitCar?, loading: Boolean, failed: Boolean, onRetry: () -> Unit, modifier: Modifier) {
-    val view = when {
-        car?.known == true -> CarView.Known
-        loading -> CarView.Loading
-        failed -> CarView.Failed
-        else -> CarView.Empty
-    }
-    AppCard(modifier) {
-        Column(Modifier.fillMaxWidth().padding(CanonSpace.lg), verticalArrangement = Arrangement.spacedBy(CanonSpace.sm)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.DirectionsCar, contentDescription = null, tint = CanonGreen2, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(CanonSpace.sm))
-                Text(appText("Машина и госномер", "Машина һәм дәүләт номеры"), style = CanonCaption, color = CanonMuted)
-            }
-            AnimatedContent(view, transitionSpec = {
-                fadeIn(tween(CanonMotion.QUICK)) togetherWith fadeOut(tween(CanonMotion.QUICK))
-            }, label = "in-transit-car") { shown ->
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-                    when (shown) {
-                        CarView.Known -> {
-                            car?.car?.takeIf { it.isNotBlank() }?.let { Text(it, style = CanonBodyStrong, color = CanonText) }
-                            car?.plate?.takeIf { it.isNotBlank() }?.let { Text(it, style = CanonTitle, color = CanonText) }
-                        }
-                        CarView.Loading -> {
-                            Text(appText("Загружаем машину и госномер", "Машина һәм дәүләт номерын йөкләйбеҙ"), style = CanonCaption, color = CanonMuted)
-                            LinearProgressIndicator(Modifier.fillMaxWidth(), color = CanonGreen2)
-                        }
-                        CarView.Failed -> {
-                            Text(appText("Не удалось загрузить машину и госномер", "Машина һәм дәүләт номерын йөкләп булманы"), style = CanonCaption, color = CanonMuted)
-                            AppButton(appText("Повторить", "Ҡабатлау"), onClick = onRetry, style = AppButtonStyle.Secondary, icon = Icons.Default.Refresh)
-                        }
-                        CarView.Empty -> Text(
-                            appText("Машина и госномер недоступны", "Машина һәм дәүләт номеры күрһәтелмәй"),
-                            style = CanonCaption, color = CanonMuted,
-                        )
-                    }
-                }
-            }
         }
     }
 }

@@ -71,8 +71,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.filled.EditNote
@@ -246,7 +244,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.isActive
-import androidx.compose.ui.platform.testTag
 
 /**
  * Погасить ВСЮ живую трансляцию позиции — одной строкой на всех, кто уходит из аккаунта.
@@ -753,92 +750,60 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
         }
         val tagPrefix = if (failedKind == null) "rideLink" else "bookingLink"
         CompositionLocalProvider(LocalAppLanguage provides language) {
-        AlertDialog(
-            modifier = Modifier.testTag("${tagPrefix}Failure"),
-            onDismissRequest = { closeDisplayedFailure() },
-            shape = CanonCardShape,
-            containerColor = CanonSurface,
-            titleContentColor = CanonText,
-            textContentColor = CanonMuted,
-            title = { Text(if (rideLinkUnavailable)
-                appText("Поездка недоступна", "Сәфәрҙе асып булмай")
-            else appText("Не получилось открыть поездку", "Сәфәрҙе асып булманы")) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(CanonSpace.xs)) {
-                    Text(if (rideLinkUnavailable)
-                        appText("Поездка удалена или доступ к ней закрыт.", "Сәфәр юйылған йәки уға инеү рөхсәте юҡ.")
-                    else appText("Проверь сеть и попробуй снова.", "Селтәрҙе тикшереп ҡабатла."))
-                    if (failedKind == false && !rideLinkUnavailable) {
-                        AppButton(appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"), onClick = {
-                            if (isDisplayedFailureCurrent() && ApiClient.isCurrentSession(failedSession) &&
-                                failedOwner == ApiClient.myUserId()) {
+            RideLinkFailureDialog(tagPrefix, rideLinkUnavailable, ::closeDisplayedFailure, onRetry = retry@{
+                if (failedRideLink != rideId || failedBookingDestination != failedKind ||
+                    (failedKind != null && failedCompletedRevision != failedRevision)) return@retry
+                if (failedKind != null) {
+                    val currentSession = ApiClient.queueSessionGeneration()
+                    ApiClient.runIfCurrentSession(currentSession) {
+                        // Старый callback не привязывает поездку к другому аккаунту.
+                        // Refresh того же владельца допускает осознанный ручной повтор.
+                        if (failedOwner != null && ApiClient.myUserId() != failedOwner) return@runIfCurrentSession
+                        if (failedOwner == null && currentSession != failedSession) return@runIfCurrentSession
+                        if (vm.privateNavigationRevision != failedRevision || vm.pendingScreenNavigation.value != null) return@runIfCurrentSession
+                        if (vm.pendingBookingNavigation.value == null) vm.requestBookingDestination(rideId, failedOwner, failedKind)
+                        failedRideLink = null
+                    }
+                    return@retry
+                }
+                ApiClient.runIfUnchangedSession(failedSession) {
+                    if (!isDisplayedFailureCurrent() || vm.pendingPublicRideNavigation.value != null ||
+                        vm.pendingBookingNavigation.value != null || vm.pendingScreenNavigation.value != null) return@runIfUnchangedSession
+                    publicLinkAttempt++
+                    val guestRetry = failedGuestBooking?.takeIf {
+                        it.draft.rideId == rideId && it.generation == failedSession &&
+                            it.revision == failedRevision && it.screen == failedScreen &&
+                            ApiClient.isCurrentSession(failedSession)
+                    }
+                    vm.requestPublicRide(rideId)
+                    if (guestRetry != null) {
+                        pendingGuestBooking = PendingGuestBooking(
+                            guestRetry.draft, failedSession, checkNotNull(vm.pendingPublicRideNavigation.value),
+                        )
+                    }
+                    failedGuestBooking = null
+                    failedRideLink = null
+                }
+            }) {
+                if (failedKind == false && !rideLinkUnavailable) {
+                    AppButton(appText("SOS — нужна помощь", "SOS — ярҙам кәрәк"), onClick = {
+                        if (isDisplayedFailureCurrent() && ApiClient.isCurrentSession(failedSession) &&
+                            failedOwner == ApiClient.myUserId()) {
+                            closeDisplayedFailure()
+                            openSos()
+                        }
+                    }, style = AppButtonStyle.Danger)
+                }
+                if (linkRecovery?.slot != null || linkRecovery?.problem != null) {
+                    BookingRecoveryActions(checkNotNull(linkRecovery), busy = bookingInFlight,
+                        isCurrent = ::isPublicRecoveryCurrent, onOpen = { booking ->
+                            if (isPublicRecoveryCurrent()) {
                                 closeDisplayedFailure()
-                                openSos()
+                                vm.requestBookingDestination(booking.id, ApiClient.myUserId(), completed = booking.status == "done")
                             }
-                        }, style = AppButtonStyle.Danger)
-                    }
-                    if (linkRecovery?.slot != null || linkRecovery?.problem != null) {
-                        BookingRecoveryActions(checkNotNull(linkRecovery), busy = bookingInFlight,
-                            isCurrent = ::isPublicRecoveryCurrent, onOpen = { booking ->
-                                if (isPublicRecoveryCurrent()) {
-                                    closeDisplayedFailure()
-                                    vm.requestBookingDestination(booking.id, ApiClient.myUserId(), completed = booking.status == "done")
-                                }
-                            })
-                    }
+                        })
                 }
-            },
-            confirmButton = {
-                if (rideLinkUnavailable) {
-                    TextButton(modifier = Modifier.testTag("${tagPrefix}Close"), onClick = { closeDisplayedFailure() }) {
-                        Text(appText("Закрыть", "Ябыу"), color = CanonGreen2)
-                    }
-                } else {
-                    TextButton(modifier = Modifier.testTag("${tagPrefix}Retry"), onClick = retry@{
-                        if (failedRideLink != rideId || failedBookingDestination != failedKind ||
-                            (failedKind != null && failedCompletedRevision != failedRevision)) return@retry
-                        if (failedKind != null) {
-                            val currentSession = ApiClient.queueSessionGeneration()
-                            ApiClient.runIfCurrentSession(currentSession) {
-                                // Старый callback не привязывает поездку к другому аккаунту.
-                                // Refresh того же владельца допускает осознанный ручной повтор.
-                                if (failedOwner != null && ApiClient.myUserId() != failedOwner) return@runIfCurrentSession
-                                if (failedOwner == null && currentSession != failedSession) return@runIfCurrentSession
-                                if (vm.privateNavigationRevision != failedRevision || vm.pendingScreenNavigation.value != null) return@runIfCurrentSession
-                                if (vm.pendingBookingNavigation.value == null) vm.requestBookingDestination(rideId, failedOwner, failedKind)
-                                failedRideLink = null
-                            }
-                            return@retry
-                        }
-                        ApiClient.runIfUnchangedSession(failedSession) {
-                            if (!isDisplayedFailureCurrent() || vm.pendingPublicRideNavigation.value != null ||
-                                vm.pendingBookingNavigation.value != null || vm.pendingScreenNavigation.value != null) return@runIfUnchangedSession
-                            publicLinkAttempt++
-                            val guestRetry = failedGuestBooking?.takeIf {
-                                it.draft.rideId == rideId && it.generation == failedSession &&
-                                    it.revision == failedRevision && it.screen == failedScreen &&
-                                    ApiClient.isCurrentSession(failedSession)
-                            }
-                            vm.requestPublicRide(rideId)
-                            if (guestRetry != null) {
-                                pendingGuestBooking = PendingGuestBooking(
-                                    guestRetry.draft, failedSession, checkNotNull(vm.pendingPublicRideNavigation.value),
-                                )
-                            }
-                            failedGuestBooking = null
-                            failedRideLink = null
-                        }
-                    }) { Text(appText("Повторить", "Ҡабатлау"), color = CanonGreen2) }
-                }
-            },
-            dismissButton = {
-                if (!rideLinkUnavailable) {
-                    TextButton(modifier = Modifier.testTag("${tagPrefix}Close"), onClick = { closeDisplayedFailure() }) {
-                        Text(appText("Закрыть", "Ябыу"), color = CanonMuted)
-                    }
-                }
-            },
-        )
+            }
         }
     }
     // Кнопка «Написать» из карточки посылки → чат с второй стороной доставки.
