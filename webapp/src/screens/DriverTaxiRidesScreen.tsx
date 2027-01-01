@@ -131,6 +131,7 @@ export default function DriverTaxiRidesScreen() {
             <div className="money-days">
               {data.rides.map((r) => {
                 const badge = feeBadge(r.fee_status, r.unpaid_confirmed, appText);
+                const earlyExit = r.early_finish_reason === "passenger_request";
                 return (
                   <button
                     key={r.order_id}
@@ -144,13 +145,13 @@ export default function DriverTaxiRidesScreen() {
                         <strong>{r.from || "—"} → {r.to || "—"}</strong>
                         <small>{shortWhen(r.done_at)}</small>
                       </span>
-                      <span className="taxi-ride-row__net">
+                      {!earlyExit && <span className="taxi-ride-row__net">
                         <b>{kopExactLabel(r.net_kop)}</b>
                         <small>{appText("тебе", "һиңә")}</small>
-                      </span>
+                      </span>}
                       <span className="taxi-ride-row__chev" aria-hidden><IconChevron size={20} /></span>
                     </div>
-                    <div className="taxi-ride-row__ledger">
+                    {!earlyExit && <div className="taxi-ride-row__ledger">
                       <span className="taxi-ride-row__cell">
                         <small>{appText("Цена", "Хаҡ")}</small>
                         <b>{priceLabel(r.price, ru)}</b>
@@ -171,7 +172,7 @@ export default function DriverTaxiRidesScreen() {
                           <b>+ {kopExactLabel(r.promo_comp_kop)}</b>
                         </span>
                       )}
-                    </div>
+                    </div>}
                     <div className="taxi-ride-row__tags">
                       {/* Разбор подтвердил, что денег не было. Такая поездка не должна
                           выглядеть как оплаченная: за неё уже сняли комиссию, и без метки

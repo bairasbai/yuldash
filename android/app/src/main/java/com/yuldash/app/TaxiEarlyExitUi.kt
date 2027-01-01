@@ -91,9 +91,13 @@ internal fun TaxiEarlyExitActions(
 
     fun ownsCurrent(attempt: TaxiEarlyExitAttempt): Boolean {
         val user = ApiClient.myUserId() ?: return false
-        val owner = if (attempt.order.role == "passenger") latest.passengerId else latest.driverId
+        val owned = when (latest.role) {
+            "passenger" -> latest.passengerId == null || latest.passengerId == user
+            "driver" -> latest.driverId == user
+            else -> false
+        }
         return scope.isActive && ApiClient.isCurrentSession(generation) && isCurrent() &&
-            owner == user && attempt.sameAssignment(latest) && latest.status == "onboard"
+            owned && attempt.sameAssignment(latest) && latest.status == "onboard"
     }
 
     LaunchedEffect(order, review.needsRead, review.sending) {

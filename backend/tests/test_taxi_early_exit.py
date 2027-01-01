@@ -131,6 +131,12 @@ def test_confirm_returns_the_existing_early_fare_and_one_commission(client, boar
         assert result["early_finish_reason"] == "passenger_request"
         for field in ("amount_kop", "price_kop", "ride_price", "pickup_fee_kop", "waiting_fee_kop", "promo_discount_kop"):
             assert result[field] == baseline[field]
+    customer_history = client.get("/instant/orders/mine", headers=customer).json()
+    driver_history = client.get("/driver/taxi-rides", headers=driver).json()["rides"]
+    assert next(row for row in customer_history if row["id"] == order_id)["early_finish_reason"] == "passenger_request"
+    assert {row["order_id"]: row["early_finish_reason"] for row in driver_history} == {
+        comparison_id: "other", order_id: "passenger_request",
+    }
     assert _commission_count(order_id) == 1
 
 

@@ -5301,23 +5301,7 @@ object ApiClient {
         call("GET", "/driver/taxi-rides?limit=$limit", null, auth = true).map { o ->
             val arr = o.optJSONArray("rides") ?: JSONArray()
             DriverTaxiRidesDto(
-                rides = (0 until arr.length()).map { i ->
-                    val r = arr.getJSONObject(i)
-                    DriverTaxiRideDto(
-                        orderId = r.optInt("order_id"),
-                        doneAt = r.optString("done_at"),
-                        from = r.optString("from"), to = r.optString("to"),
-                        priceRub = r.optInt("price"),
-                        feeKop = r.optInt("fee_kop"),
-                        netKop = r.optInt("net_kop"),
-                        promoDiscountKop = (r.opt("promo_discount_kop") as? Int) ?: 0,
-                        promoCompKop = (r.opt("promo_comp_kop") as? Int) ?: 0,
-                        paid = r.optBoolean("paid"),
-                        unpaidConfirmed = r.optBoolean("unpaid_confirmed"),
-                        paymentMethod = r.optString("payment_method"),
-                        feeStatus = r.optString("fee_status"),
-                    )
-                },
+                rides = (0 until arr.length()).map { arr.getJSONObject(it).toDriverTaxiRide() },
                 totalPriceRub = o.optInt("total_price"),
                 totalFeeKop = o.optInt("total_fee_kop"),
                 totalNetKop = o.optInt("total_net_kop"),
@@ -7140,6 +7124,7 @@ data class DriverTaxiRideDto(
     val unpaidConfirmed: Boolean = false,
     val promoDiscountKop: Int = 0,
     val promoCompKop: Int = 0,
+    val earlyFinishReason: String = "",
 )
 
 /** Список поездок водителя + итоги (GET /driver/taxi-rides). */

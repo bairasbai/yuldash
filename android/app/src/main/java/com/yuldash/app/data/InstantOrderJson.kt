@@ -240,3 +240,20 @@ internal fun JSONObject.toUpdatedInstantStop(
     require(order.opt("stop_revision") == expectedStopRevision + 1)
     return order.toInstantOrderDto()
 }
+
+internal fun JSONObject.toDriverTaxiRide(): DriverTaxiRideDto = DriverTaxiRideDto(
+    orderId = optInt("order_id"),
+    doneAt = optString("done_at"),
+    from = optString("from"),
+    to = optString("to"),
+    priceRub = optInt("price"),
+    feeKop = optInt("fee_kop"),
+    netKop = optInt("net_kop"),
+    promoDiscountKop = (opt("promo_discount_kop") as? Int) ?: 0,
+    promoCompKop = (opt("promo_comp_kop") as? Int) ?: 0,
+    paid = optBoolean("paid"),
+    unpaidConfirmed = optBoolean("unpaid_confirmed"),
+    paymentMethod = optString("payment_method"),
+    feeStatus = optString("fee_status"),
+    earlyFinishReason = opt("early_finish_reason") as? String ?: "",
+)

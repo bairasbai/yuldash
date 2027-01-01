@@ -64,7 +64,7 @@ class TaxiEarlyExitTest {
     private fun order(role: String, version: Int? = null, state: String? = null) = JSONObject()
         .put("id", 71).put("role", role).put("status", "onboard")
         .put("driver_id", if (role == "driver") 11 else 9)
-        .put("passenger_id", if (role == "passenger") 11 else 9)
+        .put("passenger_id", if (role == "passenger") JSONObject.NULL else 9)
         .put("from_text", "Подъезд").put("to_text", "Парк")
         .put("price_estimate", 250).put("passenger_can_close", true)
         .apply {
@@ -114,7 +114,9 @@ class TaxiEarlyExitTest {
     }
 
     @Test fun passengerRequestsAndWithdrawsThroughTheTripSheet() {
-        val current = mutableStateOf(order("passenger", version = 0).toInstantOrderDto())
+        val initial = order("passenger", version = 0).toInstantOrderDto()
+        assertNull(initial.passengerId)
+        val current = mutableStateOf(initial)
         server.enqueue(MockResponse().setBody(order("passenger", 1, "pending").toString()))
         server.enqueue(MockResponse().setBody(order("passenger", 2, "withdrawn").toString()))
         compose.setContent {
@@ -138,6 +140,19 @@ class TaxiEarlyExitTest {
         assertEquals("/instant/orders/71/early-exit", withdraw.path)
         assertEquals("withdraw", JSONObject(withdraw.body.readUtf8()).getString("action"))
         assertEquals(2, server.requestCount)
+    }
+
+    @Test fun explicitlyDifferentPassengerCannotSendTheRequest() {
+        val shown = order("passenger", version = 0).put("passenger_id", 99).toInstantOrderDto()
+        compose.setContent {
+            if (mounted.value) TaxiTripScreen(
+                shown, onCancel = { error("Unexpected cancel") },
+                onOrderUpdated = { error("Unexpected order update") }, enableLiveTracking = false, mapContent = { Box(it) },
+            )
+        }
+        compose.onNodeWithText("Попросить закончить поездку").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun driverLostConfirmationReadsStatusWithoutPostingAgain() {
@@ -179,5 +194,40 @@ class TaxiEarlyExitTest {
             assertEquals("/instant/orders/71", read.path)
         }
         assertEquals(3, server.requestCount)
+    }
+
+    @Test fun passengerEarlyExitHistoryOpensReceiptWithoutShowingItsAmount() {
+        val row = order("passenger", 2, "confirmed").put("status", "done")
+            .put("early_finish_reason", TaxiPassengerEarlyExitReason).put("passenger_price_kop", 12300)
+        server.enqueue(MockResponse().setBody("""{"items":[$row]}"""))
+        var opened: Int? = null
+        compose.setContent {
+            if (mounted.value) MyTaxiTripsScreen(onBack = {}, onOpenReceipt = { opened = it })
+        }
+        awaitText("Подъезд")
+        compose.onNodeWithText(kopToRub(12300)).assertDoesNotExist()
+        compose.onNodeWithText("Нажми, чтобы открыть чек").performClick()
+        compose.runOnIdle { assertEquals(71, opened) }
+    }
+
+    @Test fun driverEarlyExitHistoryKeepsTotalsAndOpensReceiptWithoutShowingRowAmounts() {
+        server.enqueue(MockResponse().setBody(
+            """{"rides":[{"order_id":71,"from":"Подъезд","to":"Парк","price":123,
+                "fee_kop":4200,"net_kop":8100,"promo_discount_kop":3000,"promo_comp_kop":2000,
+                "early_finish_reason":"passenger_request"}],
+                "total_price":500,"total_fee_kop":8000,"total_net_kop":42000}""",
+        ))
+        var opened: Int? = null
+        compose.setContent {
+            if (mounted.value) DriverTaxiRidesScreen(onBack = {}, onOpenReceipt = { opened = it })
+        }
+        awaitText("Подъезд → Парк")
+        compose.onAllNodesWithText(kopToRub(42000)).fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
+        for (hidden in listOf(kopToRub(12300), kopToRub(8100), "− " + kopToRub(4200),
+            "− " + kopToRub(3000), "+ " + kopToRub(2000))) {
+            compose.onNodeWithText(hidden).assertDoesNotExist()
+        }
+        compose.onNodeWithText("Подъезд → Парк").performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(71, opened) }
     }
 }
