@@ -180,7 +180,7 @@ def driver_go_offline(session, profile) -> None:
 
 def nearby_drivers(lat: float, lng: float, limit: int = 8,
                    radius_km: Optional[float] = None,
-                   session: Optional[Session] = None) -> list[dict]:
+                   session: Optional[Session] = None, *, include_busy: bool = False) -> list[dict]:
     """Свободные машины «на линии» рядом с пассажиром — АНОНИМНЫЕ позиции + ≈ETA до подачи.
 
     Только РЕАЛЬНЫЕ данные из presence (Redis GEO), без выдуманного: показываем машины,
@@ -193,9 +193,9 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
     радиусом — тем же, до какого matcher реально рассылает офферы (RADII_KM): цену должен
     определять тот, кто действительно может приехать, а не тот, кто помещается в экран.
 
-    С `session` это выдача для карты: отсеиваем водителей в активной поездке и с открытым
-    оффером по тем же статусам, что подбор, и добавляем класс кузова. Без `session` сохраняем
-    прежнюю выборку для расчёта цены: видимость точки не пересчитывает подачу.
+    С `session` исключаем водителей вне линии и добавляем класс кузова. Для карты также
+    исключаем занятых по тем же статусам, что подбор. Оценка подачи сохраняет прежний
+    учёт занятых водителей на линии.
     """
     r = _redis()
     if r is None:
@@ -204,7 +204,8 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
         found = r.geosearch(PRESENCE_KEY, longitude=lng, latitude=lat,
                             radius=float(radius_km if radius_km else settings.surge_radius_km),
                             unit="km",
-                            withcoord=True, withdist=True, sort="ASC", count=limit * 2)
+                            withcoord=True, withdist=True, sort="ASC",
+                            count=max(8, limit * 2) if include_busy else limit * 2)
     except Exception:  # noqa: BLE001 — сбой GEO → просто без машинок, не падаем
         return []
     живые: list[tuple[int, float, list]] = []
@@ -219,20 +220,16 @@ def nearby_drivers(lat: float, lng: float, limit: int = 8,
             живые.append((did, dist_km, coord))
         if session is None and len(живые) >= limit:
             break
-    # Отсеиваем занятых до ограничения карты, но не расширяем исходное GEO-окно.
-    if session is not None and живые:
-        busy = busy_driver_ids(session, [did for did, _, _ in живые])
-        живые = [entry for entry in живые if entry[0] not in busy][:limit]
-    # Классы кузова — ОДНИМ запросом на весь список: карта опрашивает эту ручку раз в 15 секунд,
-    # и поход в базу за каждой машиной превратил бы её в десяток запросов на каждый опрос.
+    # Отсеиваем занятых и водителей вне линии до ограничения карты. Поздний heartbeat может
+    # ещё оставить точку в Redis, поэтому флаг берём из той же выборки, что и класс машины.
     классы: dict[int, str] = {}
     if session is not None and живые:
-        классы = {
-            p.user_id: cc.class_to_category(p.car_class)
-            for p in session.exec(
-                select(DriverProfile).where(DriverProfile.user_id.in_([d for d, _, _ in живые]))
-            ).all()
-        }
+        ids = [did for did, _, _ in живые]
+        busy = set() if include_busy else busy_driver_ids(session, ids)
+        profiles = session.exec(select(DriverProfile).where(DriverProfile.user_id.in_(ids))).all()
+        unavailable = busy | {profile.user_id for profile in profiles if not profile.online}
+        живые = [entry for entry in живые if entry[0] not in unavailable][:limit]
+        классы = {profile.user_id: cc.class_to_category(profile.car_class) for profile in profiles}
     out: list[dict] = []
     for did, dist_km, coord in живые:
         eta = max(1, round(dist_km / settings.instant_avg_speed_kmh * 60))
@@ -301,7 +298,7 @@ def nearby_pickup_eta_by_category(session: Session, lat: float, lng: float,
     out: dict[str, int] = {}
     for did, dist_km in pairs:
         p = profiles.get(did)
-        if p is None or did in busy:
+        if p is None or not p.online or did in busy:
             continue
         avail = cc.available_or_legacy(getattr(p, "car_classes_available", ""), p.car_class)
         for cls in cc.effective_classes(avail, getattr(p, "car_classes_enabled", "")):
@@ -350,7 +347,15 @@ def pay_method_label(method: str) -> tuple[str, str]:
 SURGE_STEPS = ((3.0, 1.5), (2.0, 1.3), (1.5, 1.2), (1.0, 1.1))
 
 
-def _surge_supply(r, lat: float, lng: float) -> Optional[int]:
+def _offline_driver_ids(session: Session, ids: list[int]) -> set[int]:
+    if not ids:
+        return set()
+    return set(session.exec(select(DriverProfile.user_id).where(
+        DriverProfile.user_id.in_(ids), DriverProfile.online.is_(False),
+    )).all())
+
+
+def _surge_supply(session: Session, r, lat: float, lng: float) -> Optional[int]:
     """Число живых водителей рядом; None — данных недостаточно для наценки."""
     try:
         found = r.geosearch(PRESENCE_KEY, longitude=lng, latitude=lat,
@@ -359,12 +364,15 @@ def _surge_supply(r, lat: float, lng: float) -> Optional[int]:
         return None
     if not isinstance(found, (list, tuple)):
         return None
+    try:
+        ids = [_member_driver_id(member) for member in found]
+    except (ValueError, IndexError, TypeError, AttributeError):
+        return None
+    offline = _offline_driver_ids(session, ids)
     alive = 0
-    for member in found:
-        try:
-            did = _member_driver_id(member)
-        except (ValueError, IndexError, TypeError, AttributeError):
-            return None
+    for did in ids:
+        if did in offline:
+            continue
         heartbeat = _read_presence_heartbeat(r, did)
         if heartbeat is None:
             return None
@@ -399,7 +407,7 @@ def surge_k_for(session: Session, lat: float, lng: float) -> float:
     demand = _surge_demand(session, lat, lng)
     if demand <= 0:
         return 1.0
-    supply = _surge_supply(r, lat, lng)
+    supply = _surge_supply(session, r, lat, lng)
     if supply is None:
         return 1.0
     ratio = demand / max(supply, 1)
@@ -755,7 +763,7 @@ def driver_straight_km(driver_id: int, lat: float, lng: float) -> Optional[float
     return haversine_km(lat, lng, pos[0], pos[1])
 
 
-def nearest_driver_for_pricing(lat: float, lng: float) -> Optional[tuple[int, float]]:
+def nearest_driver_for_pricing(lat: float, lng: float, session: Session) -> Optional[tuple[int, float]]:
     """(id ближайшего живого водителя, расстояние по прямой) — ТОЛЬКО для расчёта цены.
 
     Зачем отдельно от `nearby_drivers`. Тот сознательно не отдаёт личность: карта машин
@@ -772,6 +780,7 @@ def nearest_driver_for_pricing(lat: float, lng: float) -> Optional[tuple[int, fl
                             withdist=True, sort="ASC", count=8)
     except Exception:  # noqa: BLE001 — сбой GEO → считаем как «рядом никого»
         return None
+    candidates: list[tuple[int, float]] = []
     for row in found:
         try:
             member, dist_km = (row[0], float(row[1])) if isinstance(row, (list, tuple)) else (row, 0.0)
@@ -779,8 +788,9 @@ def nearest_driver_for_pricing(lat: float, lng: float) -> Optional[tuple[int, fl
         except (ValueError, IndexError, TypeError, AttributeError):
             continue
         if presence_alive(r, did):
-            return did, max(dist_km, 0.0)
-    return None
+            candidates.append((did, max(dist_km, 0.0)))
+    offline = _offline_driver_ids(session, [did for did, _ in candidates])
+    return next((candidate for candidate in candidates if candidate[0] not in offline), None)
 
 
 def _approaching(driver_id: int, lat: float, lng: float,
@@ -1366,7 +1376,8 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     # Ищем в том же круге, до какого matcher рассылает офферы: если ближе никого нет, поедет
     # именно эта машина, и её дорога — часть настоящей цены. Круг карты (7 км) тут занизил бы
     # и подачу, и ETA, а пассажир увидел бы «рядом никого» там, где машина на самом деле есть.
-    nearest = nearby_drivers(frm[0], frm[1], limit=1, radius_km=max(RADII_KM))
+    nearest = nearby_drivers(frm[0], frm[1], limit=1, radius_km=max(RADII_KM),
+                             session=session, include_busy=True)
     pickup_eta = int(nearest[0]["eta_min"]) if nearest else None
     pickup = pricing.pickup_k_for(pickup_eta)
     weather = pricing.weather_metrics(frm[0], frm[1])
@@ -1399,7 +1410,7 @@ def estimate(session: Session, frm: tuple, to: tuple, category: str = "standard"
     # по карте. Машина рядом → строки нет → и спрашивать нечего.
     enroute = False
     if pickup_full > 0:
-        found = nearest_driver_for_pricing(frm[0], frm[1])
+        found = nearest_driver_for_pricing(frm[0], frm[1], session)
         if found is not None:
             enroute = pickup_enroute(session, found[0], frm[0], frm[1])
     pickup_fee = pickup_fee_after_enroute(pickup_full, enroute)
@@ -2160,21 +2171,14 @@ EARLY_FINISH_TEXT = {
 }
 
 
-def finish_early(session: Session, order: InstantOrder, reason: str = "other",
-                 now: Optional[datetime] = None) -> InstantOrder:
-    """Завершить поездку там, где стоит машина. Пассажир платит за проеденное.
-
-    Это ЗАВЕРШЕНИЕ, а не отмена. Работа сделана: человека везли, километры накрутили, деньги
-    за них причитаются, и комиссию с них водитель платит как обычно. Иначе появился бы способ
-    возить бесплатно — «поменяй адрес, я откажусь, поездки как будто не было».
-    """
-    from .services import push_notification   # локальный импорт: в шапке был бы цикл
-    now = now or utcnow()
-    reason = reason if reason in EARLY_FINISH_REASONS else "other"
+def prepare_early_finish(session: Session, order: InstantOrder, reason: str,
+                         now: datetime) -> None:
+    """Рассчитать пройденный участок в текущей транзакции."""
     taxi_boarding_dispute.guard_order(order)
     driven_min = max(_priced_minutes_on_board(session, order, now), 0.1)
     claim = update(InstantOrder).where(
         InstantOrder.id == order.id, InstantOrder.status == S.onboard,
+        InstantOrder.driver_id == order.driver_id, InstantOrder.reassigns == order.reassigns,
         InstantOrder.boarding_revision == order.boarding_revision,
         InstantOrder.boarding_dispute_id.is_(None),
     ).values(status=S.done, done_at=now)
@@ -2206,6 +2210,15 @@ def finish_early(session: Session, order: InstantOrder, reason: str = "other",
     order.early_finish_reason = reason
     _clear_pending_destination(order)
     session.add(order)
+
+
+def finish_early(session: Session, order: InstantOrder, reason: str = "other",
+                 now: Optional[datetime] = None) -> InstantOrder:
+    """Завершить поездку досрочно с расчётом за фактический участок."""
+    from .services import push_notification
+
+    reason = reason if reason in EARLY_FINISH_REASONS else "other"
+    prepare_early_finish(session, order, reason, now or utcnow())
     session.commit()
     session.refresh(order)
     # Цена по факту может оказаться ниже обещанной — потолок скидки по промокоду чиним ТОЛЬКО
@@ -2977,7 +2990,7 @@ def cancel_order(session: Session, order_id: int, actor: Actor, user_id: int, re
     # аккаунта, и сжечь его из-за того, что водитель не приехал, было бы нечестно.
     promo_ride.release(session, fresh)
     fresh = session.get(InstantOrder, order_id)
-    _notify_cancel(session, fresh, actor)
+    _notify_cancel(session, fresh, actor, after_boarding=прежний_статус == S.onboard)
     return fresh
 
 
@@ -3948,7 +3961,7 @@ def _notify_reassign(session: Session, order: InstantOrder) -> None:
         pass
 
 
-def _notify_cancel(session: Session, order: InstantOrder, actor: Actor) -> None:
+def _notify_cancel(session: Session, order: InstantOrder, actor: Actor, *, after_boarding: bool) -> None:
     """Отмена (B9b-2): водитель отменил → пассажиру; пассажир отменил → водителю.
 
     Через push_notification, а не send_push: кроме пуша остаётся запись в Центре уведомлений.
@@ -3968,13 +3981,18 @@ def _notify_cancel(session: Session, order: InstantOrder, actor: Actor) -> None:
                 "Водитель ждал, но не дождался. Частые несостоявшиеся поездки ставят такси на паузу",
                 "Водитель көттө, ләкин көтөп ала алманы. Йыш ҡабатланһа — такси паузаға ҡуйыла",
                 ref_kind="instant", ref_id=order.id, data=_status_data(order, "cancelled"))
+        elif after_boarding:
+            push_notification(
+                session, order.passenger_id, "ride",
+                "Поездка прервана", "Сәфәр өҙөлдө",
+                "Водитель прервал поездку. Новый заказ не создан. Если нужна помощь, обратись в поддержку.",
+                "Йөрөтөүсе сәфәрҙе өҙҙө. Яңы заказ булдырылманы. Ярзам кәрәкһә, ярҙам хеҙмәтенә мөрәжәғәт ит.",
+                ref_kind="instant", ref_id=order.id, data=_status_data(order, "cancelled"))
         else:
             push_notification(
                 session, order.passenger_id, "ride",
                 "Заказ отменён", "Заказ кире алынды",
-                # Сюда доходят только те случаи, где заказ уже не вернуть в поиск: пассажир
-                # был в машине, либо круги переназначения кончились. Обещать поиск нельзя —
-                # ровно этим старый текст («Ищем другого?») и врал.
+                # До посадки сюда доходит окончательная отмена после лимита переназначений.
                 "Водитель отменил заказ. Другую машину найти не вышло — попробуй заказать снова.",
                 "Водитель заказды кире алды. Машина табылманы — ҡабаттан заказ итеп ҡара.",
                 ref_kind="instant", ref_id=order.id, data=_status_data(order, "cancelled"))
@@ -4315,6 +4333,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         } if order.pending_to_lat is not None and not blur else None),
         # Поездку завершил водитель досрочно и почему — пассажир должен видеть причину словами.
         "early_finish_reason": order.early_finish_reason or "",
+        "breakdown_stop": order.breakdown_stop if is_passenger and order.early_finish_reason == "breakdown" else None,
         # Точные остановки открываются водителю вместе с точками маршрута после accept.
         "stops": [] if blur else parse_waypoints(order.waypoints_json),
         "standing": order.stop_started_at is not None,

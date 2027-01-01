@@ -71,6 +71,8 @@ internal fun TaxiDriverOnboardNavigator(
     reviewLocked: Boolean = false,
     boardingAction: @Composable () -> Unit = {},
     mapContent: (@Composable (Modifier) -> Unit)? = null,
+    finishBlocked: Boolean = false,
+    breakdownActions: @Composable () -> Unit = {},
 ) {
     var stop by remember(order.id) { mutableStateOf(TaxiSheetStop.Half) }
     var following by rememberSaveable(order.id) { mutableStateOf(true) }
@@ -116,6 +118,10 @@ internal fun TaxiDriverOnboardNavigator(
             // за обычными сведениями о пассажире и остаётся доступно в полной шторке.
             val boardingConfirmed = !reviewLocked && order.boardingDisputeId == null
             if (boardingConfirmed) tripControls()
+            if (boardingConfirmed) breakdownActions()
+            if (!actionError.isNullOrBlank()) {
+                Text(actionError, style = CanonCaption, color = CanonRed)
+            }
             DriverNavigatorPassengerCard(
                 order = order,
                 boardingConfirmed = boardingConfirmed,
@@ -141,9 +147,6 @@ internal fun TaxiDriverOnboardNavigator(
                 )
             }
             if (order.boardingDisputeId == null) boardingAction()
-            if (!actionError.isNullOrBlank()) {
-                Text(actionError, style = CanonCaption, color = CanonRed)
-            }
         },
         extra = {
             Surface(color = CanonBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
@@ -176,7 +179,7 @@ internal fun TaxiDriverOnboardNavigator(
                 text = appText("Завершить поездку", "Сәфәрҙе тамамлау"),
                 onClick = onFinish,
                 loading = busy,
-                enabled = !busy && !reviewLocked,
+                enabled = !busy && !reviewLocked && !finishBlocked,
                 style = AppButtonStyle.Primary,
                 height = 54.dp,
             )

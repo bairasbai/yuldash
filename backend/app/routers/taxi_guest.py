@@ -282,7 +282,7 @@ def view_guest_trip(body: ViewIn, response: Response, session: Session = Depends
             previous = guest_taxi_rating(session, order.id)
             stars = previous.stars if previous else 0
             rating = "submitted" if previous else "available"
-    return {
+    result = {
         "status": "waiting" if _waiting(order) else order.status,
         "reference": order.id,
         "from_text": order.from_text if live else "",
@@ -296,6 +296,9 @@ def view_guest_trip(body: ViewIn, response: Response, session: Session = Depends
         "price_consent_waiting": bool(taxi_consent.payload(order, "driver").get("price_consent_waiting")),
         "can_claim": _can_claim(order, link, body.session_key),
     }
+    if order.status == S.done and order.early_finish_reason == "breakdown":
+        result["early_finish_reason"] = "breakdown"
+    return result
 
 
 @router.post("/instant/guest/claim")

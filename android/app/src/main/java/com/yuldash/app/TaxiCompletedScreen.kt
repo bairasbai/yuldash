@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,6 +85,7 @@ internal fun TaxiPassengerCompletedScreen(
     openLostItem: suspend (Int) -> Result<Unit> = { id ->
         ApiClient.instantLostItem(id, expectedGeneration = generation).map { Unit }
     },
+    onRebookBreakdown: (() -> Unit)? = null,
 ) = TaxiCompletionContent(order, generation, ownsOrder) { actions ->
     var stars by rememberSaveable(order.id) { mutableIntStateOf(0) }
     var selectedTags by rememberSaveable(order.id) { mutableStateOf(emptyList<String>()) }
@@ -91,6 +93,12 @@ internal fun TaxiPassengerCompletedScreen(
     var sentStars by rememberSaveable(order.id) { mutableIntStateOf(0) }
     var lostBusy by remember(order.id) { mutableStateOf(false) }
     var errorText by remember(order.id) { mutableStateOf<String?>(null) }
+    var showBreakdownDispute by remember(order.id) { mutableStateOf(false) }
+    var breakdownDisputeFiled by rememberSaveable(order.id) { mutableStateOf(false) }
+    val driverId = order.driverId?.takeIf { it > 0 }
+    val ownsCurrent by rememberUpdatedState(ownsOrder)
+    val isVisible by rememberUpdatedState(LocalTaxiCompletionActive.current)
+    val homeTab by rememberUpdatedState(LocalHomeTabActionGate.current)
     val confirmedStars = order.myStars.takeIf { it in 1..5 } ?: sentStars
     val canSubmit = order.canRate && confirmedStars == 0
     val rateFail = appText(
@@ -114,6 +122,29 @@ internal fun TaxiPassengerCompletedScreen(
             verticalArrangement = Arrangement.spacedBy(CanonSpace.lg),
         ) {
             TaxiCompletedPerson(order)
+            TaxiBreakdownReasonNote(order.earlyFinishReason)
+            if (onRebookBreakdown != null) {
+                AppButton(
+                    text = appText("Новый заказ", "Яңы заказ"),
+                    onClick = { actions.leave(onRebookBreakdown) },
+                    enabled = !sending,
+                    style = AppButtonStyle.Secondary,
+                )
+                TextButton(
+                    onClick = { actions.leave {
+                        if (driverId == null) onOpenReceipt() else showBreakdownDispute = true
+                    } },
+                    enabled = !sending && !breakdownDisputeFiled,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(appText("Оспорить итог", "Йомғаҡҡа ҡаршы сығырға"), style = CanonBodyStrong, color = CanonGreen2) }
+                if (breakdownDisputeFiled) {
+                    Text(
+                        appText("Разбор открыт. Мы сообщим о решении.", "Ҡарау асылды. Ҡарар тураһында хәбәр итербеҙ."),
+                        style = CanonCaption,
+                        color = CanonMutedStrong,
+                    )
+                }
+            }
 
             AnimatedContent(
                 targetState = confirmedStars,
@@ -214,6 +245,15 @@ internal fun TaxiPassengerCompletedScreen(
             }
         }
     }
+    if (showBreakdownDispute && driverId != null) FileIncidentDialog(
+        respondentId = driverId,
+        respondentName = order.driverName.ifBlank { appText("Участник поездки", "Сәфәрҙә ҡатнашыусы") },
+        orderId = order.id,
+        ownerGeneration = generation,
+        isCurrentParent = { showBreakdownDispute && ownsCurrent() && isVisible(order.id) && homeTab.isCurrent() },
+        onDismiss = { showBreakdownDispute = false },
+        onFiled = { showBreakdownDispute = false; breakdownDisputeFiled = true },
+    )
 }
 
 @Composable

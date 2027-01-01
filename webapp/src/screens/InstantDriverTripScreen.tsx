@@ -39,6 +39,7 @@ import {
   arrivedOrder,
   onboardOrder,
   doneOrder,
+  finishBreakdownOrder,
   cancelInstantOrder,
   fetchDemand,
   fetchPretrip,
@@ -243,6 +244,7 @@ export default function InstantDriverTripScreen() {
   const generation = useRef(getSessionGeneration()).current;
   // Приватный префикс очищается при выходе. Другой вход не наследует незавершённую команду.
   const assignmentKey = account ? `${TAXI_ATTEMPT_PREFIX}driver.${account.userId}.${generation}` : null;
+  const breakdownKey = assignmentKey ? `${assignmentKey}.breakdown` : null;
   const [application, setApplication] = useState<TaxiApplication | null>(null);
   const [lineError, setLineError] = useState("");
   const lineChanging = useRef(false);
@@ -310,6 +312,8 @@ export default function InstantDriverTripScreen() {
   const [tripNote, setTripNote] = useState("");
   /** Кнопка фазы уже отправлена — вторая отправка не нужна. */
   const [tripBusy, setTripBusy] = useState(false);
+  const [breakdownReadId, setBreakdownReadId] = useState<number | null>(null);
+  const unverifiedBreakdown = useRef<number | null>(null);
   const [locating, setLocating] = useState(false);
   const arrivalRequest = useRef<AbortController | null>(null);
   const latestTrip = useRef<InstantOrder | null>(null);
@@ -352,6 +356,9 @@ export default function InstantDriverTripScreen() {
     activeRead.current.applied = sequence ?? activeRead.current.issued;
     activeIdRef.current = order?.id ?? null;
     setActive(order);
+    if (order?.status === "done" && order.early_finish_reason === "breakdown") {
+      setDriver(driver => driver?.online ? { ...driver, online: false } : driver);
+    }
   }, []);
   const boarding = useTaxiBoardingDispute(active, generation, fresh => {
     if (account && currentDriver() && activeIdRef.current === fresh.id &&
@@ -373,13 +380,16 @@ export default function InstantDriverTripScreen() {
         });
         if (!current()) return;
         let pending: number | null = null;
+        let pendingBreakdown: number | null = null;
         try {
           if (assignmentKey) pending = pendingAssignment(assignmentKey);
+          if (breakdownKey) pendingBreakdown = pendingAssignment(breakdownKey);
         } catch (error) {
           // Сбой хранилища не должен скрывать поездку, которую уже нашёл сервер.
           if (!assigned) throw error;
         }
-        const saved = assigned === undefined && !pending ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : assigned;
+        const saved = assigned ?? pendingBreakdown ??
+          (assigned === undefined && !pending ? Number(localStorage.getItem(ACTIVE_KEY) || 0) : null);
         if (saved) {
           if (!account) throw new Error("Missing driver session");
           const unavailable = Symbol("unavailable");
@@ -391,6 +401,7 @@ export default function InstantDriverTripScreen() {
           if (canRestoreDriverOrder(activeIdRef.current, saved)) {
             if (order === unavailable) {
               clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+              clearAssignment(breakdownKey, pendingBreakdown);
             } else {
               const state = driverOrderState(order, saved, account.userId);
               if (state === "unknown") throw new Error("Invalid driver assignment");
@@ -398,7 +409,13 @@ export default function InstantDriverTripScreen() {
                 setCurrentActive(order);
                 clearAssignment(assignmentKey, pending);
                 pending = null;
-              } else clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+              } else {
+                clearStoredDriverOrder(localStorage, ACTIVE_KEY, saved);
+                if (saved === pendingBreakdown && order.status === "done" && order.early_finish_reason === "breakdown") {
+                  setCurrentActive(order);
+                }
+              }
+              clearAssignment(breakdownKey, pendingBreakdown);
             }
           }
         }
@@ -418,7 +435,9 @@ export default function InstantDriverTripScreen() {
         ]);
         if (!current()) return;
         setApplication(app);
-        setDriver(status);
+        const restored = latestTrip.current;
+        setDriver(restored?.status === "done" && restored.early_finish_reason === "breakdown"
+          ? { ...status, online: false } : status);
         setBoot(app || status.online || activeIdRef.current ? "ready" : "need-approval");
       } catch {
         if (current()) setBoot("error");
@@ -426,7 +445,7 @@ export default function InstantDriverTripScreen() {
     }
     void load();
     return () => controller.abort();
-  }, [account, assignmentKey, bootAttempt, generation, setCurrentActive]);
+  }, [account, assignmentKey, breakdownKey, bootAttempt, generation, setCurrentActive]);
 
   // Готовность на сегодня, смена и зона — отдельными запросами: их отсутствие не должно ломать экран.
   useEffect(() => {
@@ -616,6 +635,7 @@ export default function InstantDriverTripScreen() {
     const iv = window.setInterval(() => {
       if (cancelRequest.current || getSessionGeneration() !== generation) return;
       if (unverifiedCancel.current === orderId) return void cancelActive();
+      if (unverifiedBreakdown.current === orderId) return void finishBreakdown();
       const sequence = ++activeRead.current.issued;
       const currentOrder = () => sequence > activeRead.current.applied &&
         isCurrentDriverOrderPoll(activeIdRef.current, orderId);
@@ -924,6 +944,7 @@ export default function InstantDriverTripScreen() {
     if (!active || tripBusy || !account || !currentDriver() || activeIdRef.current !== active.id || !boarding.canChange() ||
         (active.boarding_revision ?? 0) !== (latestTrip.current?.boarding_revision ?? 0)) return;
     if (unverifiedCancel.current === active.id) return void cancelActive();
+    if (unverifiedBreakdown.current === active.id || cancelRequest.current) return;
     if (next === "arrived") return markArrival(active, account.userId);
     arrivalRequest.current?.abort();
     setTripBusy(true);
@@ -953,11 +974,92 @@ export default function InstantDriverTripScreen() {
     }
   }
 
+  async function finishBreakdown(shareLocation?: boolean) {
+    if (!active || active.status !== "onboard" || !account || !currentDriver() ||
+        activeIdRef.current !== active.id || cancelRequest.current) return;
+    const id = active.id;
+    const needsRead = unverifiedBreakdown.current === id;
+    const sending = shareLocation !== undefined;
+    const boardingRevision = active.boarding_revision ?? 0;
+    const reassigns = active.reassigns ?? 0;
+    const canSend = () => latestTrip.current?.id === id && latestTrip.current.status === "onboard" &&
+      (latestTrip.current.reassigns ?? 0) === reassigns &&
+      (latestTrip.current.boarding_revision ?? 0) === boardingRevision && boarding.canChange();
+    if (sending ? needsRead || tripBusy || unverifiedCancel.current === id || !canSend() : !needsRead) return;
+
+    const controller = new AbortController();
+    cancelRequest.current = controller;
+    activeRead.current.applied = activeRead.current.issued;
+    const current = () => !controller.signal.aborted && currentDriver() && activeIdRef.current === id;
+    const valid = (order: InstantOrder) =>
+      driverOrderState(order, id, account.userId) !== "unknown" &&
+      (!latestTrip.current || !isOlderBoardingSnapshot(order, latestTrip.current));
+    const apply = (order: InstantOrder) => {
+      unverifiedBreakdown.current = null;
+      clearAssignment(breakdownKey, id);
+      setBreakdownReadId(null);
+      setCurrentActive(order.status === "expired" ? null : order);
+      if (["done", "cancelled", "expired"].includes(order.status)) {
+        clearStoredDriverOrder(localStorage, ACTIVE_KEY, id);
+      }
+    };
+    setTripBusy(true);
+    try {
+      if (sending) {
+        const position = shareLocation ? await pickupPosition(true, controller.signal) : null;
+        const permission = position
+          ? await navigator.permissions?.query({ name: "geolocation" }).catch(() => undefined)
+          : undefined;
+        if (!current() || !canSend()) return;
+        const fix = !permission || permission.state === "granted" ? arrivalFix(position) : null;
+        unverifiedBreakdown.current = id;
+        if (breakdownKey) {
+          try { localStorage.setItem(breakdownKey, String(id)); } catch { /* Сверка также доступна на открытом экране. */ }
+        }
+        setBreakdownReadId(id);
+        try {
+          const order = await assignmentRequest(signal => finishBreakdownOrder(
+            id, boardingRevision, reassigns, fix ? { ...fix, shared: true } : null, generation, signal,
+          ), controller.signal);
+          if (!current()) return;
+          if (valid(order) && order.status === "done" && order.early_finish_reason === "breakdown") {
+            apply(order);
+            setTripNote("");
+            return;
+          }
+        } catch { /* Сохранение могло пройти до потери ответа. */ }
+      }
+      if (!current()) return;
+      setTripNote(appText(
+        "Уточняем, завершилась ли поездка. Проверь связь.",
+        "Сәфәрҙең тамамланыуын тикшерәбеҙ. Бәйләнеште тикшер.",
+      ));
+      const fresh = await assignmentRequest(signal => fetchInstantOrder(id, signal, generation), controller.signal);
+      if (!current() || !valid(fresh)) return;
+      apply(fresh);
+      setTripNote(fresh.status === "onboard" ? appText(
+        "Поездка ещё в пути. Можно снова подтвердить завершение.",
+        "Сәфәр әле юлда. Тамамлауҙы яңынан раҫларға мөмкин.",
+      ) : "");
+    } catch {
+      if (current()) setTripNote(appText(
+        "Завершение пока не подтверждено. Проверь статус поездки.",
+        "Тамамлау әлегә раҫланманы. Сәфәр торошон тикшер.",
+      ));
+    } finally {
+      if (cancelRequest.current === controller) {
+        cancelRequest.current = null;
+        setTripBusy(false);
+      }
+    }
+  }
+
   // Без причины — только сверка после потери ответа, в том числе из опроса.
   async function cancelActive(reason?: "driver_cancel" | "no_show") {
     if (!active || !account || !currentDriver() || activeIdRef.current !== active.id || cancelRequest.current ||
         (reason && (tripBusy || !boarding.canChange() ||
-          (active.boarding_revision ?? 0) !== (latestTrip.current?.boarding_revision ?? 0))) ||
+          (active.boarding_revision ?? 0) !== (latestTrip.current?.boarding_revision ?? 0) ||
+          unverifiedBreakdown.current === active.id)) ||
         driverOrderState(active, active.id, account.userId) !== "active") return;
     const id = active.id;
     const boardingRevision = active.boarding_revision ?? 0;
@@ -1135,6 +1237,8 @@ export default function InstantDriverTripScreen() {
         boardingCard={boarding.card}
         locating={locating}
         onAdvance={advance}
+        breakdownNeedsRead={breakdownReadId === active.id}
+        onBreakdown={finishBreakdown}
         onCancel={() => void cancelActive("driver_cancel")}
         onNoShow={() => void cancelActive("no_show")}
         onRefresh={refreshActive}
@@ -1881,6 +1985,8 @@ function DriverTrip({
   boardingCard,
   locating,
   onAdvance,
+  breakdownNeedsRead,
+  onBreakdown,
   onCancel,
   onNoShow,
   onRefresh,
@@ -1899,6 +2005,8 @@ function DriverTrip({
   boardingCard?: ReturnType<typeof useTaxiBoardingDispute>["card"];
   locating: boolean;
   onAdvance: (n: "arrived" | "onboard" | "done") => void;
+  breakdownNeedsRead: boolean;
+  onBreakdown: (shareLocation?: boolean) => void;
   onCancel: () => void;
   onNoShow: () => void;
   /** Перечитать заказ сразу после ответа на смену адреса или «Стоим». */
@@ -1911,12 +2019,15 @@ function DriverTrip({
   const navigate = useNavigate();
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [confirmNoShow, setConfirmNoShow] = useState(false);
+  const [breakdownPrompt, setBreakdownPrompt] = useState<InstantOrder | null>(null);
+  const [shareStop, setShareStop] = useState(false);
+  const [emergencyCancel, setEmergencyCancel] = useState<InstantOrder | null>(null);
   const arrivalTap = useRef<{ id: number; reassigns: number; at: number } | null>(null);
   const s = order.status;
   const now = useNowMs(s === "arriving");
 
   if (s === "done") {
-    return (
+    const completed = (
       <TaxiDriverCompleted
         order={order}
         onReturnToLine={onReturnToLine}
@@ -1924,32 +2035,99 @@ function DriverTrip({
         onOpenReceipt={() => navigate(`/taxi-receipt/${order.id}`)}
       />
     );
+    if (order.early_finish_reason !== "breakdown") return completed;
+    return <>
+      <div className="notice" role="status">
+        {appText("Поездка завершена досрочно. Машина сломалась.", "Сәфәр иртәрәк тамамланды. Машина ватылды.")}
+      </div>
+      {completed}
+    </>;
   }
   if (s === "cancelled") {
     return <TaxiDriverCancelled order={order} onReturnToLine={onReturnToLine} onShiftFinished={onShiftFinished} />;
   }
   if (s === "onboard") {
+    const actionsBlocked = busy || boardingBlocked || breakdownNeedsRead;
+    const currentPrompt = (snapshot: InstantOrder | null) =>
+      snapshot?.id === order.id && snapshot.reassigns === order.reassigns &&
+      snapshot.boarding_revision === order.boarding_revision && !actionsBlocked;
     return (
-      <TaxiDriverOnboardNavigator
-        order={order}
-        pos={pos}
-        busy={busy}
-        finishBlocked={boardingBlocked}
-        actionError={note}
-        onBack={() => navigate("/driver")}
-        onChat={onChat}
-        onSafety={onSafety}
-        onOpenExternalNavigator={() => openNavigator(order.to_lat, order.to_lng)}
-        onFinish={() => onAdvance("done")}
-        boardingStatus={order.boarding_dispute_id ? boardingCard : null}
-        tripControls={
-          <>
-            {!order.boarding_dispute_id && boardingCard}
-            {order.for_other && !boardingBlocked && <TaxiGuestAccessCard orderId={order.id} driver />}
-            <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked} />
-          </>
-        }
-      />
+      <>
+        <TaxiDriverOnboardNavigator
+          order={order}
+          pos={pos}
+          busy={busy}
+          finishBlocked={boardingBlocked}
+          finishNeedsRead={breakdownNeedsRead}
+          actionError={note}
+          onBack={() => navigate("/driver")}
+          onChat={onChat}
+          onSafety={onSafety}
+          onOpenExternalNavigator={() => openNavigator(order.to_lat, order.to_lng)}
+          onFinish={() => onAdvance("done")}
+          boardingStatus={order.boarding_dispute_id ? boardingCard : null}
+          tripControls={
+            <>
+              {!order.boarding_dispute_id && boardingCard}
+              {order.for_other && !boardingBlocked && <TaxiGuestAccessCard orderId={order.id} driver />}
+              <TaxiDriverTripActions order={order} onChanged={onRefresh} boardingBlocked={boardingBlocked || breakdownNeedsRead || busy} />
+              {breakdownNeedsRead ? (
+                <button type="button" className="btn-soft trip-btn" disabled={busy} onClick={() => onBreakdown()}>
+                  {appText("Проверить статус поездки", "Сәфәр торошон тикшерергә")}
+                </button>
+              ) : (
+                <button type="button" className="btn-soft trip-btn" disabled={actionsBlocked} onClick={() => {
+                  setShareStop(false);
+                  setBreakdownPrompt(order);
+                }}>
+                  {appText("Машина сломалась", "Машина ватылды")}
+                </button>
+              )}
+              <button type="button" className="btn-ghost trip-btn" disabled={actionsBlocked} onClick={() => setEmergencyCancel(order)}>
+                {appText("Экстренная отмена", "Ашығыс кире алыу")}
+              </button>
+            </>
+          }
+        />
+        {currentPrompt(breakdownPrompt) && (
+          <AlertDialog modal
+            title={appText("Машина сломалась", "Машина ватылды")}
+            text={appText(
+              "Завершим поездку и рассчитаем оплату за пройденный участок по доступным данным.",
+              "Сәфәрҙе тамамларбыҙ һәм булған мәғлүмәт буйынса үтелгән юл өсөн хаҡты иҫәпләрбеҙ.",
+            )}
+            onClose={() => setBreakdownPrompt(null)}
+            dismiss={{ label: appText("Продолжить поездку", "Сәфәрҙе дауам итеү"), onClick: () => setBreakdownPrompt(null) }}
+            confirm={{ label: appText("Завершить досрочно", "Иртәрәк тамамларға"), onClick: () => {
+              setBreakdownPrompt(null);
+              onBreakdown(shareStop);
+            } }}
+          >
+            <label className="sheet__comment">
+              <input type="checkbox" className="checkbox" checked={shareStop} onChange={event => setShareStop(event.target.checked)} />
+              {appText(
+                "Передать заказчику точку остановки, если она определится",
+                "Туҡтаған урын билдәләнһә, уны заказсыға ебәрергә",
+              )}
+            </label>
+          </AlertDialog>
+        )}
+        {currentPrompt(emergencyCancel) && (
+          <AlertDialog modal
+            title={appText("Отменить поездку?", "Сәфәрҙе кире алаһыңмы?")}
+            text={appText(
+              "Пассажир уже в машине. Отменяй, только если продолжать небезопасно.",
+              "Пассажир машинала. Дауам итеү хәүефле булһа ғына кире ал.",
+            )}
+            onClose={() => setEmergencyCancel(null)}
+            dismiss={{ label: appText("Продолжить поездку", "Сәфәрҙе дауам итеү"), onClick: () => setEmergencyCancel(null) }}
+            confirm={{ label: appText("Отменить поездку", "Сәфәрҙе кире алыу"), tone: "danger", onClick: () => {
+              setEmergencyCancel(null);
+              onCancel();
+            } }}
+          />
+        )}
+      </>
     );
   }
 
