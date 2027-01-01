@@ -17,6 +17,7 @@ const { createInstantOrder, pendingTaxiAttempt, acknowledgeTaxiAttempt, TaxiAtte
     export const getAccountSession = () => h.owner;
     export const isAccountSession = o => o === h.owner;
     export async function apiPost(path, body, opts) {
+      opts?.beforePost?.();
       h.calls.push([path, body, opts]);
       return path.endsWith("/attempt/v2") ? h.create() : h.close();
     }
@@ -85,6 +86,14 @@ acknowledgeTaxiAttempt(created);
 assert.equal(store.size, 0);
 assert.equal(calls.filter(([path]) => path.endsWith("/attempt/v2")).length, 1);
 console.log("✓ Потеря ответа, повтор, чужой заказ и восстановление завершённого поиска");
+
+const blockedAtPost = new Error("Pre-order awaits verification");
+const callsBeforeBlock = calls.length;
+await assert.rejects(createInstantOrder(payload, () => { throw blockedAtPost; }), blockedAtPost);
+assert.equal(calls.length, callsBeforeBlock);
+assert.equal(store.size, 0);
+assert.equal(pendingTaxiAttempt(), null);
+console.log("✓ Блокировка до fetch не отправляет заказ и освобождает попытку");
 
 h.close = () => ({ status: "closed", order_id: null });
 await assert.rejects(createInstantOrder(payload), /offline/);

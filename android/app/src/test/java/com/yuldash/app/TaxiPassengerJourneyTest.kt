@@ -588,6 +588,19 @@ class TaxiPassengerJourneyTest {
         val replacementKey = checkNotNull(committedReplacementKey)
         assertEquals(setOf(replacementKey), creates.drop(requestsBeforeLostReply).map { JSONObject(it).getString("request_key") }.toSet())
 
+        compose.onNodeWithContentDescription("Детали заказа").performClick()
+        compose.onNodeWithText("На время").performScrollTo().performClick()
+        pickTomorrow()
+        waitForText("К оплате", substring = true)
+        compose.onNodeWithText("Заказать на", substring = true).assertIsNotEnabled()
+        compose.onNodeWithText("Статус заказа неизвестен.", substring = true).assertExists()
+        assertTrue(scheduledReplacements.isEmpty())
+        compose.onNodeWithText("Сейчас").performScrollTo().performClick()
+        compose.waitUntil(15000) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            compose.onAllNodes(hasText("Заказать") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+
         loseReplacementReplies = false
         compose.onNodeWithText("Заказать").performClick()
         waitForText("Ищем машину")

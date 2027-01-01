@@ -33,6 +33,9 @@ internal object TaxiOrderAttempt {
     fun breakdownSchedulePending(context: Context, generation: Long, sourceOrderId: Int): Boolean =
         runCatching { Marker(context, generation).schedulePending(sourceOrderId) }.getOrDefault(true)
 
+    fun instantPending(context: Context, generation: Long): Boolean =
+        runCatching { Marker(context, generation).read() != null }.getOrDefault(true)
+
     fun setBreakdownSchedulePending(context: Context, generation: Long, sourceOrderId: Int, pending: Boolean): Boolean =
         runCatching { Marker(context, generation).setSchedulePending(sourceOrderId, pending) }.getOrDefault(false)
 

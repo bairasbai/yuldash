@@ -2186,7 +2186,7 @@ private fun InstantDestinationPicker(
     val myPoint = myLocationFix?.point
 
     // Подача: сейчас (null) или «на время» (epoch ms выбранного времени). ≤7 суток, не в прошлом.
-    val saved = draft?.initial.takeIf { breakdownRebook == null }
+    val saved = if (breakdownRebook == null) draft?.ordinaryInitial(ctx) else null
     var keepDraft by remember { mutableStateOf(saved != null) }
     var scheduledAtMs by rememberSaveable { mutableStateOf<Long?>(saved?.scheduled) }
 
@@ -2255,7 +2255,7 @@ private fun InstantDestinationPicker(
     val expiredTime = taxiDraftTimeExpired(scheduledAtMs)
     val route = com.yuldash.app.data.TaxiRouteDraft(
         fromPoint?.takeIf { fromManual }?.draftStop(fromText), toPoint?.draftStop(toText), stops,
-        category, orderOptionsCsv, womenOnly, roundTrip, returnWaitMin, scheduledAtMs,
+        category, orderOptionsCsv, womenOnly, roundTrip, returnWaitMin, scheduledAtMs, breakdownRebook?.sourceOrderId,
     )
     androidx.compose.runtime.SideEffect { if (keepDraft) draft?.save(route) }
     fun toggleDraft(enabled: Boolean) {
@@ -2330,8 +2330,7 @@ private fun InstantDestinationPicker(
         searchingAddr = false
     }
 
-    // Ответ разрешает заказ только для тех параметров, для которых он рассчитан.
-    // Сравнение в композиции закрывает и окно до старта LaunchedEffect/дебаунса.
+    // Кнопка принимает оценку только для тех параметров, для которых она рассчитана.
     val estimateInputs = listOf(
         effFrom?.latitude, effFrom?.longitude, toPoint?.latitude, toPoint?.longitude,
         category, estimateTick, roundTrip, returnWaitMin, stops, scheduledAtMs, orderOptions,
@@ -2342,13 +2341,14 @@ private fun InstantDestinationPicker(
     var priceChanged by remember(generation) { mutableStateOf(false) }
     fun showCreationFailure(error: Throwable) {
         if (!isCurrentAction()) return
+        scheduleReview.refreshInstant()
         replacementSubmitted = replacementSubmitted && taxiScheduleReplyNeedsReview(error)
         if (error is ApiException && error.status == 409 && error.detailCode == "price_changed") {
             acceptedEstimateInputs = null
             priceChanged = true
             estimateTick++
         } else {
-            errorText = if (error is com.yuldash.app.data.TaxiOrderAttempt.Unresolved) verifyMsg
+            errorText = if (scheduleReview.instantPending) null else if (error is TaxiOrderAttempt.Unresolved) verifyMsg
                 else (error as? ApiException)?.message ?: createFailMsg
         }
     }
@@ -3027,23 +3027,21 @@ private fun InstantDestinationPicker(
 
             }
         },
-        // Подвал живёт только когда есть куда ехать: до выбора адреса кнопки «Вызвать» нет,
-        // и его отступы оставляли под списком адресов пустую полосу.
+        // До выбора адреса подвал нужен только для подсказок повторного заказа.
         hasFooter = toPoint != null || rebookCheck != null,
         footer = {
             if (rebookCheck != null) TaxiBreakdownAvailabilityNote(
-                rebookCheck, nearbyPickupRecent && nearbySnapshot?.second?.isEmpty() == true, replacementSubmitted || scheduleReview.pending,
+                rebookCheck, nearbyPickupRecent && nearbySnapshot?.second?.isEmpty() == true,
+                replacementSubmitted || scheduleReview.pending || scheduleReview.instantPending,
             ) { if (isCurrentAction()) DeepLink.pendingSupport.value = true }
             if (scheduleReview.pending && !creating) TaxiBreakdownCheckScheduled { if (isCurrentAction()) onOpenScheduled() }
-            // Главное действие экрана — вне прокрутки и видно в любом положении
-            // шторки. Раньше кнопка жила в «полном» положении: в среднем её просто
-            // не было, а это единственное, ради чего сюда пришли.
+            // Главное действие видно при любом положении шторки.
             if (toPoint != null) {
-                // The detailed estimate card is hidden in Half/Peek; keep failures visible beside the action.
-                if (sheetStop != TaxiSheetStop.Full && errorText != null) {
+                val actionError = if (scheduleReview.instantPending && !creating) verifyMsg else errorText.takeIf { sheetStop != TaxiSheetStop.Full }
+                if (actionError != null) {
                     Surface(color = CanonDangerBg, shape = CanonItemShape, modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            errorText.orEmpty(),
+                            actionError,
                             color = CanonRed,
                             style = CanonCaption,
                             modifier = Modifier.padding(CanonSpace.sm),
@@ -3096,7 +3094,7 @@ private fun InstantDestinationPicker(
                     }
                     Button(
                         onClick = {
-                            if (!isCurrentAction() || !estimateCurrent || creating || scheduleReview.pending || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
+                            if (!isCurrentAction() || !estimateCurrent || creating || scheduleReview.blocksSubmission(scheduled) || scheduledAtMs?.let { it <= System.currentTimeMillis() } == true) return@Button
                             val cap = visibleKop ?: return@Button
                             if (acceptedEstimateInputs != estimateInputs || estimate?.visiblePriceKop(category) != cap) return@Button
                             priceChanged = false
@@ -3168,7 +3166,7 @@ private fun InstantDestinationPicker(
                                 if (isCurrentAction()) creating = false
                             }
                         },
-                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime && !scheduleReview.pending,
+                        enabled = effFrom != null && toPoint != null && estimateCurrent && !creating && !expiredTime && !scheduleReview.blocksSubmission(scheduled),
                         // heightIn: на крупном системном шрифте фиксированные 54dp срезали надпись с ценой.
                         modifier = Modifier.weight(1f).heightIn(min = 54.dp),
                         contentPadding = PaddingValues(CanonSpace.sm),

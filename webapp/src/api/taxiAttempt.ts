@@ -127,7 +127,7 @@ export function pendingTaxiAttempt(): Promise<InstantOrder | null> | null {
   }
 }
 
-export async function createInstantOrder(body: OrderInput): Promise<InstantOrder> {
+export async function createInstantOrder(body: OrderInput, beforePost?: () => void): Promise<InstantOrder> {
   const owner = getAccountSession();
   if (!owner) throw new TaxiAttemptUnknown();
   return exclusive(owner, async () => {
@@ -135,12 +135,24 @@ export async function createInstantOrder(body: OrderInput): Promise<InstantOrder
     const key = crypto.randomUUID();
     await reserve(owner, key);
     check(owner);
+    let sent = false;
     try {
       const order = validate(await taxiRequest(signal => apiPost<InstantOrder>("/instant/orders/attempt/v2",
-        { ...body, request_key: key }, { signal, _generation: owner.generation, oneShot: true }), undefined, 30_000), owner);
+        { ...body, request_key: key }, {
+          signal, _generation: owner.generation, oneShot: true,
+          beforePost: beforePost ? () => {
+            if (signal.aborted || localStorage.getItem(marker(owner)) !== key) throw new TaxiAttemptUnknown();
+            beforePost();
+            sent = true;
+          } : undefined,
+        }), undefined, 30_000), owner);
       deliveries.set(order, { owner, key });
       return order;
     } catch (failure) {
+      if (beforePost && !sent) {
+        clear(owner, key);
+        throw failure;
+      }
       const restored = await resolveAttempt(owner, key).catch(() => { throw new TaxiAttemptUnknown(); });
       if (restored) return restored;
       throw failure;

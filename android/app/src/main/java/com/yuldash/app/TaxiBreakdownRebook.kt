@@ -212,9 +212,21 @@ internal fun taxiScheduleReplyNeedsReview(failure: Throwable): Boolean {
     return status !in 400..499 || status == 408 || status == 429
 }
 
-internal class TaxiBreakdownScheduleReview(initial: Boolean, private val persist: (Boolean) -> Boolean) {
+internal class TaxiBreakdownScheduleReview(
+    initial: Boolean,
+    private val readInstantPending: () -> Boolean,
+    private val persist: (Boolean) -> Boolean,
+) {
     var pending by mutableStateOf(initial)
         private set
+    var instantPending by mutableStateOf(readInstantPending())
+        private set
+
+    fun refreshInstant() {
+        instantPending = readInstantPending()
+    }
+
+    fun blocksSubmission(scheduled: Boolean): Boolean = pending || (scheduled && instantPending)
 
     fun update(value: Boolean): Boolean {
         if (value == pending) return true
@@ -236,7 +248,7 @@ internal fun rememberTaxiBreakdownScheduleReview(rebook: TaxiBreakdownRebook?, g
     val sourceId = rebook?.sourceOrderId
     return remember(generation, sourceId) {
         val pending = sourceId != null && TaxiOrderAttempt.breakdownSchedulePending(context, generation, sourceId)
-        TaxiBreakdownScheduleReview(pending) { value ->
+        TaxiBreakdownScheduleReview(pending, { sourceId != null && TaxiOrderAttempt.instantPending(context, generation) }) { value ->
             sourceId == null || TaxiOrderAttempt.setBreakdownSchedulePending(context, generation, sourceId, value)
         }
     }

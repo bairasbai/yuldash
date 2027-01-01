@@ -21,6 +21,7 @@ import { usePassengerCancellation } from "../components/usePassengerCancellation
 import { BOARDING_NO_TRIP_TITLE, closedWithoutBoarding, taxiCancellation } from "../utils/taxiCancellation";
 import { preorderTimedOut, PREORDER_TIMEOUT_TITLE, PREORDER_TIMEOUT_BODY } from "../utils/taxiPreorder";
 import { TAXI_ATTEMPT_PREFIX } from "../utils/privacy";
+import { storageOperation } from "../utils/storageHealth";
 import { taxiSosState } from "../utils/sosLink";
 import { ApiError, getAccountSession, getSessionGeneration } from "../api/client";
 import { useFeatures } from "../features";
@@ -181,12 +182,12 @@ function pendingBreakdownPreorderKey(generation: string | undefined, orderId: nu
 }
 
 function hasPendingBreakdownPreorder(key: string | null) {
-  try { return key !== null && sessionStorage.getItem(key) === "1"; }
+  try { return key !== null && storageOperation(() => localStorage.getItem(key)) === "1"; }
   catch { return false; }
 }
 
 function clearPendingBreakdownPreorder(key: string | null) {
-  try { if (key !== null) sessionStorage.removeItem(key); }
+  try { if (key !== null) storageOperation(() => localStorage.removeItem(key)); }
   catch { /* При недоступном хранилище сохраняем возможность сверки. */ }
 }
 
@@ -386,8 +387,18 @@ export default function InstantOrderScreen() {
             setView("tracking");
             return;
           }
-          const saved = loadTaxiRoute(ownerGeneration);
+          const stored = loadTaxiRoute(ownerGeneration);
+          const awaitingPreorderCheck = hasPendingBreakdownPreorder(
+            pendingBreakdownPreorderKey(ownerGeneration, stored?.breakdownOrderId ?? null),
+          );
+          const saved = awaitingPreorderCheck ? null : stored;
           setDraft(saved);
+          if (awaitingPreorderCheck) {
+            manualPickup.current = false;
+            setFrom(null);
+            setTo(null);
+            setBreakdownForOther(false);
+          }
           if (saved) {
             if (saved.from) {
               manualPickup.current = true;
@@ -626,8 +637,9 @@ export default function InstantOrderScreen() {
       to={to}
       draft={draft}
       breakdownOrderId={breakdownOrderId}
-      preorderKey={preorderKey}
+      preorderKey={preorderKey ?? pendingBreakdownPreorderKey(ownerGeneration, draft?.breakdownOrderId ?? null)}
       initiallyScheduledUnknown={scheduledUnknown}
+      onPendingDraft={boot}
       breakdownForOther={breakdownForOther}
       setFrom={(point, manual = true) => {
         if (!manual && manualPickup.current) return;
@@ -652,6 +664,7 @@ export function ComposeView({
   breakdownOrderId = null,
   preorderKey = null,
   initiallyScheduledUnknown = false,
+  onPendingDraft,
   breakdownForOther = false,
   from,
   to,
@@ -669,6 +682,7 @@ export function ComposeView({
   breakdownOrderId?: number | null;
   preorderKey?: string | null;
   initiallyScheduledUnknown?: boolean;
+  onPendingDraft?: () => void;
   breakdownForOther?: boolean;
   setFrom: (p: Point | null, manual?: boolean) => void;
   setTo: (p: Point | null) => void;
@@ -704,6 +718,28 @@ export function ComposeView({
   const [busy, setBusy] = useState(false);
   const [scheduledUnknown, setScheduledUnknown] = useState(initiallyScheduledUnknown);
   const submitting = useRef(false);
+  const refreshPendingPreorder = useCallback(() => {
+    if (preorderKey === null) return false;
+    const pending = hasPendingBreakdownPreorder(preorderKey);
+    if (pending && !afterBreakdown && !submitting.current) onPendingDraft?.();
+    else setScheduledUnknown(pending);
+    return pending;
+  }, [afterBreakdown, onPendingDraft, preorderKey]);
+  useEffect(() => {
+    if (preorderKey === null) return;
+    function syncStorage(event: StorageEvent) {
+      if (event.storageArea === localStorage && (event.key === preorderKey || event.key === null)) refreshPendingPreorder();
+    }
+    refreshPendingPreorder();
+    window.addEventListener("storage", syncStorage);
+    window.addEventListener("pageshow", refreshPendingPreorder);
+    document.addEventListener("visibilitychange", refreshPendingPreorder);
+    return () => {
+      window.removeEventListener("storage", syncStorage);
+      window.removeEventListener("pageshow", refreshPendingPreorder);
+      document.removeEventListener("visibilitychange", refreshPendingPreorder);
+    };
+  }, [preorderKey, refreshPendingPreorder]);
 
   // «Как меня найти» — свёрнуто по умолчанию: большинству хватает адреса,
   // а кому нужно — там подъезд, ориентир и заказ для другого человека.
@@ -890,8 +926,18 @@ export function ComposeView({
   const classClosed = (cat: TaxiCategory) => estimate?.options?.some(o => o.category === cat && o.open === false);
   const canOrder = !!estimate && !classClosed(category) && !busy && !scheduledUnknown && (!roundTrip || estimate.round_trip_available === true);
 
+  function checkPendingPreorderBeforePost() {
+    if (preorderKey === null || pendingBreakdownPreorderKey(ownerGeneration, draftOrderId ?? null) !== preorderKey) {
+      throw new Error("Order is outside the current pre-order scope");
+    }
+    if (storageOperation(() => localStorage.getItem(preorderKey)) !== null) {
+      throw new Error("Breakdown pre-order already awaits verification");
+    }
+  }
+
   async function order() {
     if (!canOrder || !quoteInput || payable == null || submitting.current) return;
+    if (preorderKey !== null && refreshPendingPreorder()) return;
     if (when === "later" && !(scheduledMs > Date.now())) {
       setSchedAt("");
       return;
@@ -919,12 +965,12 @@ export function ComposeView({
     let scheduledSent = false;
     try {
       if (quoteInput.scheduled_at) {
-        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, afterBreakdown ? () => {
-          if (preorderKey === null || sessionStorage.getItem(preorderKey) !== null) {
-            throw new Error("Breakdown pre-order is outside the current attempt scope");
+        await createScheduledOrder({ ...body, scheduled_at: quoteInput.scheduled_at }, preorderKey !== null ? () => {
+          checkPendingPreorderBeforePost();
+          if (afterBreakdown) {
+            storageOperation(() => localStorage.setItem(preorderKey, "1"));
+            scheduledSent = true;
           }
-          sessionStorage.setItem(preorderKey, "1");
-          scheduledSent = true;
         } : undefined);
         if (scheduledSent) clearPendingBreakdownPreorder(preorderKey);
         ended.current = true;
@@ -932,7 +978,7 @@ export function ComposeView({
         track("instant_order_schedule", { category });
         onScheduled();
       } else {
-        const o = await createInstantOrder(body);
+        const o = await createInstantOrder(body, preorderKey === null ? undefined : checkPendingPreorderBeforePost);
         ended.current = true;
         if (ownerGeneration) discardTaxiRoute(ownerGeneration, revision.current);
         if (ownerGeneration !== undefined && getSessionGeneration() !== ownerGeneration) return;
@@ -946,6 +992,10 @@ export function ComposeView({
         return;
       }
       submitting.current = false;
+      if (!scheduledSent && preorderKey !== null && refreshPendingPreorder()) {
+        setBusy(false);
+        return;
+      }
       const uncertain = !(e instanceof ApiError) || e.status === 0 || e.status === 408 || e.status >= 500;
       if (scheduledSent) {
         if (uncertain) {
@@ -954,6 +1004,7 @@ export function ComposeView({
           return;
         }
         clearPendingBreakdownPreorder(preorderKey);
+        setScheduledUnknown(false);
       }
       if (e instanceof ApiError && e.status === 409 && e.code === "price_changed") {
         setChangedQuote(quoteInput);
