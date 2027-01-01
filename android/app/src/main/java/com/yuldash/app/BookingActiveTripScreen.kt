@@ -1000,7 +1000,8 @@ internal fun BookingScreen(
                 item {
                     InfoCard(
                         title = appText("Едет пассажир младше 18", "18-ҙән кесе юлсы бара"),
-                        text = listOf(details?.minorGuardianName.orEmpty(), details?.minorGuardianPhone.orEmpty())
+                        text = listOf(details?.minorGuardianName.orEmpty(),
+                            details?.takeUnless { it.role == "driver" }?.minorGuardianPhone.orEmpty())
                             .filter { it.isNotBlank() }.joinToString(" · ")
                             .ifBlank { appText("Взрослый на связи указан", "Оло кеше күрһәтелгән") },
                         icon = Icons.Default.EscalatorWarning,
@@ -2113,10 +2114,13 @@ internal fun ActiveTripContent(
             }
             guardianContact?.let { contact ->
                 item(key = "trip-guardian-contact") {
-                    DriverGuardianContactCard(contact) {
-                        role == "driver" && isTripChatActive() &&
-                            driverGuardianContact(currentTripPrivateDetails(bookingId), bookingStatus) === contact
-                    }
+                    DriverGuardianContactCard(
+                        contact, tripSession,
+                        isCurrent = { role == "driver" && isTripChatActive() },
+                        canDial = { fresh ->
+                            driverGuardianContact(currentTripPrivateDetails(bookingId), bookingStatus) === fresh
+                        },
+                    )
                 }
             }
             tripContacts?.takeIf { !boardingDone(status, bookingStatus) && !(offline && tripPass != null) }?.let { c ->

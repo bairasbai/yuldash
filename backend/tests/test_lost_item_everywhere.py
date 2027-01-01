@@ -250,12 +250,16 @@ def test_completed_minor_contact_does_not_expose_guardian_after_block(client, us
         session.commit()
 
     details_path = f"/bookings/{booking.id}/details"
-    assert client.get(details_path, headers=driver["auth"]).json()["minor_guardian_phone"] == guardian
+    visible = client.get(details_path, headers=driver["auth"])
+    assert visible.status_code == 200
+    assert (visible.json()["minor_guardian_name"], visible.json()["minor_guardian_phone"]) == (
+        "Синтетический взрослый", guardian,
+    )
     with Session(engine) as session:
         session.add(Block(user_id=passenger["id"], blocked_user_id=driver["id"]))
         session.commit()
     details = client.get(details_path, headers=driver["auth"]).json()
-    assert details["minor_guardian_phone"] == ""
+    assert details["minor_guardian_name"] == details["minor_guardian_phone"] == ""
     bounded = client.get(f"/bookings/{booking.id}/completed-contact",
                          params={"include_phone": True}, headers=driver["auth"]).json()
     assert bounded["phone"] is None
