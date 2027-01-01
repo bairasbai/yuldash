@@ -15,6 +15,13 @@ from app.routers import auth
 from app.timeutil import utcnow
 
 
+# A Future timeout cannot bound the executor's thread join during teardown.
+pytestmark = [
+    pytest.mark.timeout(45, method="thread"),
+    pytest.mark.usefixtures("telegram_login_ready"),
+]
+
+
 CODE = "246810"
 WRONG = "135790"
 
@@ -74,7 +81,7 @@ def test_parallel_wrong_attempts_are_counted_and_budget_is_enforced(client, monk
         else:
             patch.setattr(auth.hmac, "compare_digest", compare_after_every_request_read)
         with ThreadPoolExecutor(max_workers=requests) as workers:
-            replies = list(workers.map(lambda _: _post(path, body), range(requests)))
+            replies = list(workers.map(lambda _: _post(path, body), range(requests), timeout=30))
     statuses = [reply.status_code for reply in replies]
     with Session(engine) as session:
         attempts = session.get(model, row_id).attempts
@@ -119,25 +126,30 @@ def test_late_wrong_attempt_cannot_mutate_final_code(client, monkeypatch, kind, 
         monkeypatch.setattr(auth.hmac, "compare_digest", pause_before_wrong_attempt_write)
     with ThreadPoolExecutor(max_workers=1) as workers:
         pending = workers.submit(_post, path, body)
-        assert compared.wait(timeout=10)
-        if natural_expiry:
-            # Time can pass while the SQLite writer lock is held; another writer
-            # cannot update expiry until it is released. No product delay needed.
-            expired_now = utcnow() + timedelta(minutes=10)
-            monkeypatch.setattr(auth, "utcnow", lambda: expired_now)
-        else:
-            with Session(engine) as session:
-                row = session.get(model, row_id)
-                if final == "expired":
-                    row.expires_at = utcnow() - timedelta(seconds=1)
-                    session.add(row)
-                elif kind == "sms":
-                    session.delete(row)
-                else:
-                    row.status = "used"
-                    session.add(row)
-                session.commit()
-        changed.set()
+        try:
+            if not compared.wait(timeout=10):
+                if pending.done():
+                    pending.result()
+                pytest.fail("Запрос не дошёл до проверки кода")
+            if natural_expiry:
+                # Time can pass while the SQLite writer lock is held; another writer
+                # cannot update expiry until it is released. No product delay needed.
+                expired_now = utcnow() + timedelta(minutes=10)
+                monkeypatch.setattr(auth, "utcnow", lambda: expired_now)
+            else:
+                with Session(engine) as session:
+                    row = session.get(model, row_id)
+                    if final == "expired":
+                        row.expires_at = utcnow() - timedelta(seconds=1)
+                        session.add(row)
+                    elif kind == "sms":
+                        session.delete(row)
+                    else:
+                        row.status = "used"
+                        session.add(row)
+                    session.commit()
+        finally:
+            changed.set()
         response = pending.result(timeout=20)
     expected = 400 if kind == "sms" else (410 if final == "expired" else 409)
     assert response.status_code == expected, response.text
@@ -182,7 +194,3 @@ def test_non_ascii_configured_review_code_does_not_raise_500(client, monkeypatch
     with Session(engine) as session:
         assert session.get(model, row_id).attempts == 0
         assert not session.exec(select(RefreshToken).where(RefreshToken.user_id == user_id)).all()
-
-
-# RS-01: остальные проверки входа требуют настроенного синтетического бота.
-pytestmark = pytest.mark.usefixtures("telegram_login_ready")

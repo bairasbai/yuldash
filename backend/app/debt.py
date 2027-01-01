@@ -192,6 +192,10 @@ def _promo_comp_kop(session: Session, order_ids: list) -> int:
 WRITTEN_OFF_PREFIX = "Списан"
 
 
+def _fee_is_written_off(debt: CommissionDebt) -> bool:
+    return debt.status == DebtStatus.paid and (debt.note or "").startswith(WRITTEN_OFF_PREFIX)
+
+
 def fee_charged_kop(d: Optional[CommissionDebt]) -> int:
     """Сколько комиссии по этому долгу реально осталось на водителе, копейки.
 
@@ -205,7 +209,7 @@ def fee_charged_kop(d: Optional[CommissionDebt]) -> int:
     не долгом, а записью fee в кошельке. Спрятать её — значит завысить заработок."""
     if d is None:
         return 0
-    if d.status == DebtStatus.paid and (d.note or "").startswith(WRITTEN_OFF_PREFIX):
+    if _fee_is_written_off(d):
         return 0
     return max(int(d.amount_kop or 0), 0)
 
@@ -475,6 +479,9 @@ def driver_rides(session: Session, driver_id: int, limit: int = 100) -> dict:
             total_price += price_rub
             total_fee += fee_kop
             total_net += net_kop
+        fee_status = "none"
+        if d is not None:
+            fee_status = "void" if _fee_is_written_off(d) else getattr(d.status, "value", d.status)
         rides.append({
             "order_id": o.id,
             "done_at": o.done_at,
@@ -487,8 +494,7 @@ def driver_rides(session: Session, driver_id: int, limit: int = 100) -> dict:
             "paid": bool(o.paid),
             "unpaid_confirmed": не_заплатили,     # разбор признал: денег не было (волна 190)
             "payment_method": o.payment_method or "",
-            "fee_status": (d.status.value if d and hasattr(d.status, "value") else
-                           (d.status if d else "none")),
+            "fee_status": fee_status,
         })
     return {"rides": rides, "total_price": total_price, "total_fee_kop": total_fee,
             "total_net_kop": total_net}
