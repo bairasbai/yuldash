@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -24,6 +25,7 @@ import org.robolectric.annotation.Config
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -159,10 +161,15 @@ class OutboxConcurrencyTest {
         val first = async(Dispatchers.Default) { Outbox.flush(context) }
         try {
             assertTrue(started.await(5, TimeUnit.SECONDS))
-            val second = async(Dispatchers.Default) { Outbox.flush(context) }
+            val secondEntered = AtomicBoolean()
+            val second = async(start = CoroutineStart.UNDISPATCHED) {
+                Outbox.flush(context, shouldContinue = { secondEntered.set(true); true })
+            }
+            assertFalse("Second flush must wait while the first owns the queue", secondEntered.get())
             release.countDown()
             first.await()
             second.await()
+            assertTrue("Second flush must enter after the first releases the queue", secondEntered.get())
             assertEquals(listOf("/bookings/1/messages", "/bookings/2/messages"), sent.toList())
             assertFalse(Outbox.hasPending(context))
         } finally { release.countDown() }
