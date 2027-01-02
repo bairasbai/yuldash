@@ -1,5 +1,14 @@
 ## Очередь исправлений Neon
 
+### 02.01.2027 — CI №881 и №898, проверка переносов после L32
+
+- GitHub main сверена на `972357db3eaa15c0fc3de4efcc8913e591d3cfe7`. [№881 · №019](https://github.com/bairasbai/yuldash/pull/881) `510ef07128895736939a37da790641404e949f6b`: [CI 9 из 9](https://github.com/bairasbai/yuldash/actions/runs/53219564860), 172 Android-проверки, сборка и подпись, компиляция инструментальных тестов. Четыре сохранённых прогона той же формы охватывают русский и башкирский в светлой и тёмной теме. Неверная сумма видна, создание блокируется до исправления. Нужно отдельное согласие на слияние.
+- [№898 · N570–N573 и N584](https://github.com/bairasbai/yuldash/pull/898) `a9b1346e85327c9ddf3d2a42ab78ddb1401a00d5`: [CI 9 из 9](https://github.com/bairasbai/yuldash/actions/runs/53217987052) на актуальной паре. Нужно отдельное согласие на слияние.
+- [№882 · PWA №114](https://github.com/bairasbai/yuldash/pull/882) `7058e95fa80b27c8accada0969cb31d1520fd357`: [CI](https://github.com/bairasbai/yuldash/actions/runs/53219590246) остановился на Android-тесте L32 и зависимой итоговой проверке. В журнале указан `ActiveTripPassengerContactsTest.kt:544`. Тест сразу после нажатия читает Intent, а приложение сначала заново получает доступ к контакту. Дерево `android` совпало с базой. Запрошен один повтор упавших заданий на той же паре. Android-повтор сигнала после 401 и совместная проверка платформ №114 остаются открытыми.
+- [№897 · №191](https://github.com/bairasbai/yuldash/pull/897) принят Astra для CI на той же базе с локальным кандидатом `f827a7e0e467d7bdf995f9ac08eeed1e64735e6b`. Прошли 4 306 проверок PWA в 208 наборах и сборка. Применимы пять сценариев Chromium на совпадающих файлах. Прежний [CI 9 из 9](https://github.com/bairasbai/yuldash/actions/runs/53215265873) относится к предыдущей паре.
+- Astra приняла локальные переносы [№892 · сервер №114](https://github.com/bairasbai/yuldash/pull/892) `43ef450eae8780cecf0b5b76a58ac0bc4d50f49d` и [№894 · O329](https://github.com/bairasbai/yuldash/pull/894) `6303a0c8cf10da41b17bc7a2bd209e3d89984acf`. Сервер прошёл 43 проверки SQLite и 45 PostgreSQL, включая оба пропуска SQLite. Для O329 применимы 19 тестов, сборка и Chromium с русским и башкирским текстом при совпадении дерева `web`.
+- Сверено 9 записей, включая частичную проверку №114. Новых продуктовых правок и слияний в этом шаге 0. Открыто **455 из 665** (`665 − 164 − 41 − 5`).
+
 ### 02.01.2027 — CI №898 и нативная проверка Android №114
 
 - N570–N573 и N584 опубликованы отдельным [черновиком №898](https://github.com/bairasbai/yuldash/pull/898) на паре `972357db3eaa15c0fc3de4efcc8913e591d3cfe7` → `a9b1346e85327c9ddf3d2a42ab78ddb1401a00d5`. Astra приняла восемь тестовых файлов и план. SQLite и PostgreSQL дали по 169 успешных проверок и одному взаимно покрытому пропуску. Ruff F прошёл. [CI](https://github.com/bairasbai/yuldash/actions/runs/53217987052) запущен.
