@@ -11,6 +11,7 @@
 from datetime import datetime, timedelta
 
 from app.models import UserRole
+from conftest import partner_review_version
 
 
 def _future():
@@ -25,7 +26,8 @@ def _paid_partner(client, user_factory, city="Баймак"):
         "name": "Шиномонтаж у моста", "city": city, "phone": "+7 900 111-22-33",
         "category": "tire", "description": "Быстро и честно",
     }).json()["id"]
-    assert client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"]).status_code == 200
+    assert client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)}).status_code == 200
     payment_id = client.post("/partner/subscribe", headers=owner["auth"],
                              json={"plan": "standard"}).json()["payment_id"]
     assert client.post(f"/admin/payments/{payment_id}/confirm", headers=admin["auth"]).status_code == 200
@@ -63,7 +65,8 @@ def test_editing_visible_text_pulls_the_card_back_to_moderation(client, user_fac
     assert not _in_storefront(client, "Сибай", cid)      # купоны скрыты до нового одобрения
 
     # админ проверил и вернул → витрина восстановилась, ничего не потерялось
-    assert client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"]).status_code == 200
+    assert client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)}).status_code == 200
     assert _in_storefront(client, "Сибай", cid)
 
 

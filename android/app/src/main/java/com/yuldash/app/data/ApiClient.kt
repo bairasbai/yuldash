@@ -4206,8 +4206,8 @@ object ApiClient {
         }.onSuccess { Analytics.log("coupon_redeem") }
 
     /** Админ: все бизнесы-партнёры для модерации. */
-    suspend fun getAdminPartners(): Result<List<AdminPartnerDto>> =
-        call("GET", "/admin/partners", null, auth = true).map { obj ->
+    suspend fun getAdminPartners(expectedGeneration: Long? = null): Result<List<AdminPartnerDto>> =
+        call("GET", "/admin/partners", null, auth = true, expectedGeneration = expectedGeneration).map { obj ->
             val arr = obj.optJSONArray("items") ?: JSONArray()
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
@@ -4218,18 +4218,20 @@ object ApiClient {
                     status = o.optString("status", "pending"), rejectReason = o.optString("reject_reason"),
                     subscriptionPlan = o.optString("subscription_plan"), subscriptionUntil = nStr(o, "subscription_until"),
                     subscriptionActive = o.optBoolean("subscription_active"), createdAt = o.optString("created_at"),
-                    reviewedAt = nStr(o, "reviewed_at"),
+                    reviewedAt = nStr(o, "reviewed_at"), reviewVersion = o.optInt("review_version", -1).takeIf { it >= 0 },
                 )
             }
         }
 
     /** Админ: одобрить бизнес-партнёра (→active). */
-    suspend fun approvePartner(id: Int): Result<Unit> =
-        call("POST", "/admin/partners/$id/approve", null, auth = true).map { }
+    suspend fun approvePartner(id: Int, reviewVersion: Int, expectedGeneration: Long): Result<Unit> =
+        call("POST", "/admin/partners/$id/approve", JSONObject().put("review_version", reviewVersion),
+            auth = true, expectedGeneration = expectedGeneration).map { }
 
     /** Админ: отклонить бизнес-партнёра с причиной. */
-    suspend fun rejectPartner(id: Int, reason: String): Result<Unit> =
-        call("POST", "/admin/partners/$id/reject", JSONObject().put("reason", reason), auth = true).map { }
+    suspend fun rejectPartner(id: Int, reason: String, reviewVersion: Int, expectedGeneration: Long): Result<Unit> =
+        call("POST", "/admin/partners/$id/reject", JSONObject().put("reason", reason).put("review_version", reviewVersion),
+            auth = true, expectedGeneration = expectedGeneration).map { }
 
     /** Админ: одна очередь «что я ещё не смотрел» — бизнесы и купоны вместе. */
     suspend fun getModerationQueue(): Result<ModerationQueueDto> =
@@ -4249,6 +4251,7 @@ object ApiClient {
                         subscriptionUntil = nStr(p, "subscription_until"),
                         subscriptionActive = p.optBoolean("subscription_active"),
                         createdAt = p.optString("created_at"), reviewedAt = nStr(p, "reviewed_at"),
+                        reviewVersion = p.optInt("review_version", -1).takeIf { it >= 0 },
                     )
                 },
                 coupons = (0 until cArr.length()).map { i ->
@@ -7323,7 +7326,7 @@ data class AdminPartnerDto(
     val id: Int, val ownerId: Int, val name: String, val category: String, val city: String,
     val address: String, val phone: String, val description: String, val status: String,
     val rejectReason: String, val subscriptionPlan: String, val subscriptionUntil: String?,
-    val subscriptionActive: Boolean, val createdAt: String, val reviewedAt: String?,
+    val subscriptionActive: Boolean, val createdAt: String, val reviewedAt: String?, val reviewVersion: Int? = null,
 )
 
 /**

@@ -506,8 +506,12 @@ class ApiClientEndpointContractTest {
         Ep("getPartnerCouponStats", "GET", "/partner/coupons/1/stats") { ApiClient.getPartnerCouponStats(id = 1) },
         Ep("redeemCoupon", "POST", "/coupons/redeem") { ApiClient.redeemCoupon(code = "x") },
         Ep("getAdminPartners", "GET", "/admin/partners") { ApiClient.getAdminPartners() },
-        Ep("approvePartner", "POST", "/admin/partners/1/approve") { ApiClient.approvePartner(id = 1) },
-        Ep("rejectPartner", "POST", "/admin/partners/1/reject") { ApiClient.rejectPartner(id = 1, reason = "x") },
+        Ep("approvePartner", "POST", "/admin/partners/1/approve") {
+            ApiClient.approvePartner(id = 1, reviewVersion = 0, expectedGeneration = ApiClient.queueSessionGeneration())
+        },
+        Ep("rejectPartner", "POST", "/admin/partners/1/reject") {
+            ApiClient.rejectPartner(id = 1, reason = "x", reviewVersion = 0, expectedGeneration = ApiClient.queueSessionGeneration())
+        },
         Ep("getPromoStats", "GET", "/promo/X/stats") { ApiClient.getPromoStats(code = "x") },
         Ep("adminListPromo", "GET", "/admin/promo") { ApiClient.adminListPromo() },
         Ep("adminCreatePromo", "POST", "/admin/promo") { ApiClient.adminCreatePromo(code = "x", title = "x", description = "x", campaign = "x", kind = "x", perkValue = 1, limitTotal = 1, limitPerUser = 1) },

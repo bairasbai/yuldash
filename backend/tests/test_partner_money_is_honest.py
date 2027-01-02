@@ -26,6 +26,7 @@ from app.models import Ad, UserRole
 from app.timeutil import utcnow
 
 from test_ads_edges import _ad_payload
+from conftest import partner_review_version
 
 
 @pytest.fixture
@@ -36,7 +37,8 @@ def кафе(client, user_factory):
         "name": "Чак-чак кафе", "city": "Сибай", "address": "Ленина 1",
         "phone": "+79990000125", "category": "cafe",
     }).json()["id"]
-    assert client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"]).status_code == 200
+    assert client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"],
+                       json={"review_version": partner_review_version(client, админ["auth"], pid)}).status_code == 200
     return хозяйка, админ, pid
 
 

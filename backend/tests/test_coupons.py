@@ -7,6 +7,7 @@
 from datetime import datetime, timedelta
 
 from app.models import UserRole
+from conftest import partner_review_version
 
 
 def _past():
@@ -27,7 +28,8 @@ def _register_active_partner(client, user_factory, city="Уфа", plan="basic"):
     pid = r.json()["id"]
     assert r.json()["status"] == "pending"
     # админ одобряет бизнес
-    ra = client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"])
+    ra = client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)})
     assert ra.status_code == 200, ra.text
     assert ra.json()["status"] == "active"
     # подписка
@@ -177,7 +179,8 @@ def test_coupon_hidden_without_subscription(client, user_factory):
     owner = user_factory()
     admin = user_factory(role=UserRole.admin)
     pid = client.post("/partner", headers=owner["auth"], json={"name": "АЗС на трассе", "city": "Мелеуз"}).json()["id"]
-    client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"])
+    client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)})
     # НЕ подписываемся, но создаём активный купон
     cid = _make_active_coupon(client, owner, city="Мелеуз", valid_until=_future())
     lst = client.get("/coupons", params={"city": "Мелеуз"}).json()
@@ -246,7 +249,8 @@ def test_subscribe_idempotent_pending(client, user_factory):
     owner = user_factory()
     admin = user_factory(role=UserRole.admin)
     pid = client.post("/partner", headers=owner["auth"], json={"name": "Магазин", "city": "Уфа"}).json()["id"]
-    client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"])
+    client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)})
     p1 = client.post("/partner/subscribe", headers=owner["auth"], json={"plan": "basic"}).json()
     # Тот же тариф — тот же счёт: двойной тап не плодит заявок.
     p1b = client.post("/partner/subscribe", headers=owner["auth"], json={"plan": "basic"}).json()

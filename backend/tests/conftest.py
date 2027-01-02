@@ -9,6 +9,13 @@ from itertools import count
 
 import pytest
 
+
+def partner_review_version(client, headers, partner_id: int) -> int:
+    response = client.get("/admin/partners", headers=headers)
+    assert response.status_code == 200, response.text
+    return next(partner["review_version"] for partner in response.json() if partner["id"] == partner_id)
+
+
 os.environ["ENV"] = "dev"
 # По умолчанию — изолированная SQLite. Если снаружи задан Postgres DATABASE_URL
 # (CI-джоба для теста гонки брони `test_overbooking_concurrent`) — уважаем его, не перетираем.

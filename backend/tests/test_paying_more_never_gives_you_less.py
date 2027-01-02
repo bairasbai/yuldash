@@ -18,6 +18,7 @@ from sqlmodel import Session
 from app.db import engine
 from app.models import Partner, Payment, UserRole
 from app.routers.coupons import PARTNER_PLANS
+from conftest import partner_review_version
 
 
 @pytest.fixture
@@ -28,7 +29,8 @@ def бизнес(client, user_factory):
         "name": "Кафе Айгуль", "category": "food", "city": "Баймак",
         "address": "ул. Мира 1", "description": "Домашняя кухня",
     }).json()["id"]
-    client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"])
+    client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"],
+                       json={"review_version": partner_review_version(client, админ["auth"], pid)})
     return владелец, админ, pid
 
 

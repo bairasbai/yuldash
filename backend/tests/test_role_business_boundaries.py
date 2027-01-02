@@ -6,6 +6,7 @@ from sqlmodel import Session
 from app.db import engine
 from app.models import Ad, Coupon, Partner, User, UserRole
 from app.timeutil import utcnow
+from conftest import partner_review_version
 
 
 def test_guest_can_read_storefront_but_cannot_open_private_business(client):
@@ -80,7 +81,8 @@ def test_rejected_business_can_return_to_review_after_correcting_details(client,
         session.refresh(coupon)
         coupon_id = coupon.id
     rejected = client.post(f"/admin/partners/{partner_id}/reject", headers=admin["auth"],
-                          json={"reason": "Уточни адрес и отправь снова"})
+                          json={"review_version": partner_review_version(client, admin["auth"], partner_id),
+                                "reason": "Уточни адрес и отправь снова"})
     assert rejected.status_code == 200, rejected.text
     corrected = client.post(f"/partner/{partner_id}", headers=owner["auth"],
                             json={"name": "Кафе", "city": "Уфа", "address": "Ленина 10"})
@@ -89,7 +91,8 @@ def test_rejected_business_can_return_to_review_after_correcting_details(client,
     assert corrected.json()["reject_reason"] == ""
     assert client.get(f"/coupons/{coupon_id}").status_code == 404
     assert client.post("/partner/coupons", headers=owner["auth"], json={"title": "Новый купон"}).status_code == 409
-    approved = client.post(f"/admin/partners/{partner_id}/approve", headers=admin["auth"])
+    approved = client.post(f"/admin/partners/{partner_id}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], partner_id)})
     assert approved.status_code == 200, approved.text
     assert client.get(f"/coupons/{coupon_id}").status_code == 200
 

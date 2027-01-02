@@ -18,6 +18,7 @@ from sqlmodel import Session
 
 from app.db import engine
 from app.models import Ad, UserRole
+from conftest import partner_review_version
 
 
 def _notes(client, u) -> list:
@@ -56,7 +57,8 @@ def _partner(client, user_factory, name="Чак-чак кафе"):
 def test_бизнес_узнаёт_решение_записью_а_не_только_пушем(client, user_factory):
     """Кафе подало карточку и ждёт. Одобрили — это должно быть видно в приложении завтра тоже."""
     owner, admin, pid = _partner(client, user_factory)
-    assert client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"]).status_code == 200
+    assert client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)}).status_code == 200
 
     n = _find(_notes(client, owner), "Бизнес одобрен")
     _both_languages(n)
@@ -67,7 +69,8 @@ def test_отказ_бизнесу_приходит_с_причиной_и_на_
     """Отказ без причины — тупик: человек не знает, что исправлять."""
     owner, admin, pid = _partner(client, user_factory, name="Шиномонтаж у трассы")
     r = client.post(f"/admin/partners/{pid}/reject", headers=admin["auth"],
-                    json={"reason": "Нет телефона в карточке"})
+                    json={"review_version": partner_review_version(client, admin["auth"], pid),
+                                "reason": "Нет телефона в карточке"})
     assert r.status_code == 200, r.text
 
     n = _find(_notes(client, owner), "Бизнес отклонён")
