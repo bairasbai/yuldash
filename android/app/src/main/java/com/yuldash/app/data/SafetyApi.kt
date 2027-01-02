@@ -41,7 +41,11 @@ internal object SafetyApi {
     private suspend fun send(path: String, body: JSONObject, owner: Long, scope: String, oneShot: Boolean): Result<JSONObject> {
         val key = withContext(Dispatchers.IO) { ApiClient.prepareSafetyIntent(owner, body, scope) }
             ?: return ApiClient.refusedSession(owner)
-        val result = ApiClient.authorized("POST", path, body, owner, oneShot, idempotencyKey = key)
+        val result = if (oneShot) {
+            ApiClient.authorized("POST", path, body, owner, oneShot = true, idempotencyKey = key)
+        } else {
+            ApiClient.submitRoadside(path, body, owner, idempotencyKey = key)
+        }
         // Подтверждённое намерение больше не переиспользуется: следующий сигнал — новый ключ.
         if (result.isSuccess) withContext(Dispatchers.IO) { ApiClient.acknowledgeSafetyIntent(owner, key, scope) }
         return result

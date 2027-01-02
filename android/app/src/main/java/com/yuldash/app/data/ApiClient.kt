@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.yuldash.app.BuildConfig
+import com.yuldash.app.roadsideFixAtConfirmation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +23,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import okhttp3.Headers
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okio.BufferedSink
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
@@ -3689,6 +3693,7 @@ object ApiClient {
         navigation: TripNavigationReadGate? = snapshotRead?.navigation,
         bankTestScope: String? = null,
         arrayResponse: Boolean = false,
+        validateRoadsideLocationOnRetry: Boolean = false,
     ): Result<JSONObject> {
         val snapshot = requestSession()
         val generation = expectedGeneration ?: snapshot.generation
@@ -3717,6 +3722,7 @@ object ApiClient {
         // продлевал бы жизнь брошенному запросу за границу своего тестового класса.
         val backoff = if (retryOnNetwork && testTimeoutMs == null) longArrayOf(400L, 900L) else LongArray(0)
         var attempt = 0
+        var payload = body
         while (true) {
             navigation?.checkOpen()
             if ((sessionBound && !sameSession(generation)) || (expectedBase != null && expectedBase != BASE)) return@withContext staleSession()
@@ -3727,9 +3733,27 @@ object ApiClient {
             try {
                 val code: Int
                 val text: String
+                val checkRoadsideLocation = validateRoadsideLocationOnRetry && (isRetry || attempt > 0)
+                fun payloadForWire(): JSONObject? {
+                    if (checkRoadsideLocation) {
+                        testTrace?.invoke("перед записью повтора помощи $path")
+                        payload = roadsideBodyForRetry(payload)
+                        if (!sameSession(generation)) throw IOException("Roadside session ended before send")
+                    }
+                    return payload
+                }
                 if (navigation != null || singleRead || singleAttemptMutation || rideshareMutation(method, path)) {
-                    val requestBody = if (idempotent) null else
-                        oneShotBody(wireBody ?: body?.toString(), admitWire, claimBody)
+                    val requestBody = when {
+                        idempotent -> null
+                        checkRoadsideLocation -> object : RequestBody() {
+                            override fun contentType() = "application/json; charset=utf-8".toMediaType()
+                            override fun isOneShot() = true
+                            override fun writeTo(sink: BufferedSink) {
+                                payloadForWire()?.let { sink.writeUtf8(it.toString()) }
+                            }
+                        }
+                        else -> oneShotBody(wireBody ?: payload?.toString(), admitWire, claimBody)
+                    }
                     val headers = Headers.Builder().add("Accept", "application/json").apply {
                         idempotencyKey?.let { add("Idempotency-Key", it) }
                         bankTestScope?.let { add("X-Yuldash-Bank-Scope", it) }
@@ -3767,10 +3791,12 @@ object ApiClient {
                         bankTestScope?.let { setRequestProperty("X-Yuldash-Bank-Scope", it) }
                         deviceId?.let { setRequestProperty("X-Device-Id", it) }   // анти-фрод (B8-1)
                         if (auth) usedToken?.let { setRequestProperty("Authorization", "Bearer $it") }
-                        if (body != null) {
+                        if (payload != null) {
                             doOutput = true
                             setRequestProperty("Content-Type", "application/json")
-                            OutputStreamWriter(outputStream, Charsets.UTF_8).use { it.write(body.toString()) }
+                            OutputStreamWriter(outputStream, Charsets.UTF_8).use { out ->
+                                payloadForWire()?.let { out.write(it.toString()) }
+                            }
                         }
                     }
                     snapshotRead?.startWire(auth && !usedToken.isNullOrBlank())
@@ -3810,12 +3836,13 @@ object ApiClient {
                     navigation?.release(navigationCall)
                     val refreshed = tryRefresh(usedToken, generation, admitWire.takeIf { mutationTimeoutMs > 0 }, navigation)
                     snapshotRead?.refresh()
-                    if (refreshed.isSuccess) call(method, path, body, auth, isRetry = true,
+                    if (refreshed.isSuccess) call(method, path, payload, auth, isRetry = true,
                         retryOnNetwork = retryOnNetwork, expectedGeneration = generation, singleRead = singleRead,
                         idempotencyKey = idempotencyKey, singleAttemptMutation = singleAttemptMutation, snapshotRead = snapshotRead,
                         wireBody = wireBody, expectedBase = expectedBase, onDeletionConfirmed = onDeletionConfirmed,
                         admitWire = admitWire, freshRead = freshRead, mutationTimeoutMs = mutationTimeoutMs, claimBody = claimBody,
-                        navigation = navigation, arrayResponse = arrayResponse)
+                        navigation = navigation, arrayResponse = arrayResponse,
+                        validateRoadsideLocationOnRetry = validateRoadsideLocationOnRetry)
                     else Result.failure(refreshed.exceptionOrNull()!!)
                 } else if (code == 401 && auth) {
                     // Токен мёртв, а обновить его НЕЧЕМ: refresh пуст (сессия из старой версии,
@@ -3849,6 +3876,7 @@ object ApiClient {
                 // сервер мог его выполнить — второй такой же создаст дубль (см. выше).
                 val neverSent = e is ConnectException || e is UnknownHostException || e is NoRouteToHostException
                 if (attempt < backoff.size && (idempotent || neverSent)) {
+                    if (validateRoadsideLocationOnRetry) testTrace?.invoke("сетевой повтор помощи $path")
                     conn?.disconnect(); conn = null
                     delay(backoff[attempt]); attempt++
                     continue
@@ -5087,13 +5115,36 @@ object ApiClient {
         call("POST", "/instant/orders/$orderId/im-coming", JSONObject(), auth = true, expectedGeneration = expectedGeneration)
             .map { it.optBoolean("ok", true) }
 
+    internal suspend fun submitRoadside(
+        path: String,
+        body: JSONObject,
+        expectedGeneration: Long?,
+        idempotencyKey: String? = null,
+    ): Result<JSONObject> = call(
+        "POST", path, body, auth = true, expectedGeneration = expectedGeneration,
+        idempotencyKey = idempotencyKey, validateRoadsideLocationOnRetry = true,
+    )
+
+    private fun roadsideBodyForRetry(body: JSONObject?): JSONObject? {
+        if (body == null || (!body.has("lat") && !body.has("lng"))) return body
+        val current = appCtx?.roadsideFixAtConfirmation()
+        // Keep only the point the user confirmed, while the OS still supplies it as a fresh fix.
+        if (current != null && current.latitude == body.optDouble("lat") &&
+            current.longitude == body.optDouble("lng")
+        ) return body
+        return JSONObject(body.toString()).apply {
+            remove("lat")
+            remove("lng")
+        }
+    }
+
     // Тип результата пришёл из main (волна 19x): помощь на дороге теперь возвращает не число,
     // а разбор ситуации. Мой метод «уже выхожу» рядом — они друг другу не мешают.
     suspend fun instantRoadsideHelp(orderId: Int, lat: Double?, lng: Double?, note: String = "", expectedGeneration: Long? = null): Result<RoadsideResult> {
         val body = JSONObject().put("note", note.take(500))
         if (lat != null) body.put("lat", lat)
         if (lng != null) body.put("lng", lng)
-        return call("POST", "/instant/orders/$orderId/stuck", body, auth = true, expectedGeneration = expectedGeneration).map { parseRoadsideResult(it) }
+        return submitRoadside("/instant/orders/$orderId/stuck", body, expectedGeneration).map { parseRoadsideResult(it) }
     }
 
     /** «Застрял на трассе» в ДОСТАВКЕ. Курьер едет по той же зимней трассе и вдобавок один:
@@ -5103,7 +5154,7 @@ object ApiClient {
         val body = JSONObject().put("note", note.take(500))
         if (lat != null) body.put("lat", lat)
         if (lng != null) body.put("lng", lng)
-        return call("POST", "/parcels/$parcelId/stuck", body, auth = true, expectedGeneration = expectedGeneration).map { parseRoadsideResult(it) }
+        return submitRoadside("/parcels/$parcelId/stuck", body, expectedGeneration).map { parseRoadsideResult(it) }
             .onSuccess { Analytics.log("roadside_help_parcel") }
     }
 
