@@ -603,23 +603,30 @@ export interface AdminPartner {
 
 /** GET /admin/partners — все бизнесы (очередь модерации), pending сверху. */
 export function fetchAdminPartners(
-  opts?: { limit?: number; offset?: number; signal?: AbortSignal }
+  owner: AdminResponseOwner,
+  opts?: { limit?: number; offset?: number; signal?: AbortSignal },
 ): Promise<AdminPartner[]> {
   const q = new URLSearchParams();
   if (opts?.limit) q.set("limit", String(opts.limit));
   if (opts?.offset) q.set("offset", String(opts.offset));
   const qs = q.toString();
-  return apiGet<AdminPartner[]>(`/admin/partners${qs ? `?${qs}` : ""}`, { signal: opts?.signal });
+  return apiCommand<AdminPartner[]>(`/admin/partners${qs ? `?${qs}` : ""}`, owner, {
+    method: "GET", signal: opts?.signal,
+  });
 }
 
 /** POST /admin/partners/{id}/approve — одобрить бизнес (→ active). */
-export function approvePartner(id: number, reviewVersion: number): Promise<AdminPartner> {
-  return apiPost<AdminPartner>(`/admin/partners/${id}/approve`, { review_version: reviewVersion });
+export function approvePartner(id: number, reviewVersion: number, owner: AdminResponseOwner): Promise<AdminPartner> {
+  return apiCommand<AdminPartner>(`/admin/partners/${id}/approve`, owner, {
+    method: "POST", body: JSON.stringify({ review_version: reviewVersion }),
+  });
 }
 
 /** POST /admin/partners/{id}/reject — отклонить бизнес (→ rejected) с причиной. */
-export function rejectPartner(id: number, reason: string, reviewVersion: number): Promise<AdminPartner> {
-  return apiPost<AdminPartner>(`/admin/partners/${id}/reject`, { reason, review_version: reviewVersion });
+export function rejectPartner(id: number, reason: string, reviewVersion: number, owner: AdminResponseOwner): Promise<AdminPartner> {
+  return apiCommand<AdminPartner>(`/admin/partners/${id}/reject`, owner, {
+    method: "POST", body: JSON.stringify({ reason, review_version: reviewVersion }),
+  });
 }
 
 // ----------------------------- 13. Промокоды и кампании -----------------------------

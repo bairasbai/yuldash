@@ -57,7 +57,7 @@ import kotlinx.coroutines.launch
 internal fun AdminPartnersScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    val owner by ApiClient.sessionChanges.collectAsState()
+    val owner = ApiClient.sessionChanges.collectAsState().value
     var list by remember(owner) { mutableStateOf<List<AdminPartnerDto>>(emptyList()) }
     var loading by remember(owner) { mutableStateOf(true) }
     var error by remember(owner) { mutableStateOf<String?>(null) }
@@ -81,8 +81,10 @@ internal fun AdminPartnersScreen(onBack: () -> Unit) {
                     // pending — сверху, затем по дате (свежие выше)
                     list = fresh.sortedWith(compareByDescending<AdminPartnerDto> { it.status == "pending" }.thenByDescending { it.createdAt })
                 }
-                .onFailure { if (request == loadId && owner == session) error = (it as? ApiException)?.message ?: loadErr }
-            if (request == loadId && owner == session) loading = false
+                .onFailure {
+                    if (request == loadId && ApiClient.sessionChanges.value == session) error = (it as? ApiException)?.message ?: loadErr
+                }
+            if (request == loadId && ApiClient.sessionChanges.value == session) loading = false
         }
     }
     LaunchedEffect(owner) { reload() }
@@ -153,7 +155,7 @@ internal fun AdminPartnersScreen(onBack: () -> Unit) {
                             busy = loading || busyId != 0,
                             onApprove = {
                                 val version = card.reviewVersion ?: return@AdminPartnerCard
-                                if (loading || busyId != 0) return@AdminPartnerCard
+                                if (loading || busyId != 0 || !ApiClient.isCurrentSession(owner)) return@AdminPartnerCard
                                 val session = owner
                                 busyId = card.id
                                 scope.launch {
@@ -164,7 +166,7 @@ internal fun AdminPartnersScreen(onBack: () -> Unit) {
                                     busyId = 0
                                 }
                             },
-                            onReject = { if (!loading && busyId == 0) rejectTarget = card },
+                            onReject = { if (!loading && busyId == 0 && ApiClient.isCurrentSession(owner)) rejectTarget = card },
                         )
                     }
                 }
@@ -198,7 +200,7 @@ internal fun AdminPartnersScreen(onBack: () -> Unit) {
                     enabled = target.reviewVersion != null && !loading && busyId == 0,
                     onClick = {
                         val version = target.reviewVersion ?: return@TextButton
-                        if (loading || busyId != 0) return@TextButton
+                        if (loading || busyId != 0 || !ApiClient.isCurrentSession(owner)) return@TextButton
                         val r = reason.trim().ifBlank { defaultReason }
                         val session = owner
                         busyId = target.id

@@ -1,6 +1,7 @@
 package com.yuldash.app
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.yuldash.app.data.ApiClient
 import com.yuldash.app.ui.theme.YuldashTheme
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.RecordedRequest
@@ -58,6 +60,34 @@ class AdminPartnerReviewInstrumentedTest : RequestFeedHttpDeviceTest() {
     @Test fun bashkirLight() = exercise(AppLanguage.Ba, false)
     @Test fun bashkirDark() = exercise(AppLanguage.Ba, true)
 
+    @Test fun oldDecisionHandlersDoNotSendAsNewAdmin() {
+        showQueue(AppLanguage.Ru, false)
+        compose.waitUntil(15_000) { compose.onAllNodes(hasText("Ленина 10")).fetchSemanticsNodes().isNotEmpty() }
+        val oldApprove = compose.onNodeWithText("Одобрить").fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.onNodeWithText("Отклонить").performClick()
+        val oldReject = compose.onNode(hasText("Отклонить") and hasAnyAncestor(isDialog()))
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle {
+            ApiClient.saveToken("synthetic-new-partner-admin")
+            oldApprove()
+            oldReject()
+        }
+        compose.waitUntil(15_000) {
+            requests.count { it == "GET /admin/partners" } == 2 &&
+                compose.onAllNodes(hasText("Ленина 10")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.waitForIdle()
+        assertEquals(emptyList<Pair<String, Int>>(), changes.toList())
+    }
+
+    private fun showQueue(language: AppLanguage, dark: Boolean) {
+        compose.setContent {
+            if (mounted.value) YuldashTheme(darkTheme = dark) {
+                CompositionLocalProvider(LocalAppLanguage provides language) { AdminPartnersScreen(onBack = {}) }
+            }
+        }
+    }
+
     private fun exercise(language: AppLanguage, dark: Boolean) {
         fun tr(ru: String, ba: String) = if (language == AppLanguage.Ru) ru else ba
         fun waitFor(text: String) {
@@ -66,11 +96,7 @@ class AdminPartnerReviewInstrumentedTest : RequestFeedHttpDeviceTest() {
             }
         }
         fun dialogText(text: String) = hasText(text) and hasAnyAncestor(isDialog())
-        compose.setContent {
-            if (mounted.value) YuldashTheme(darkTheme = dark) {
-                CompositionLocalProvider(LocalAppLanguage provides language) { AdminPartnersScreen(onBack = {}) }
-            }
-        }
+        showQueue(language, dark)
         waitFor("Ленина 10")
         compose.onNodeWithText(tr("Одобрить", "Раҫлау")).performClick()
         waitFor("Ленина 12")

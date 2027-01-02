@@ -6,13 +6,15 @@
 // ================================================================
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "../auth/AuthProvider";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
+import { ApiError, getAccountSession, isAccountSession } from "../api/client";
 import {
   fetchAdminPartners,
   approvePartner,
   rejectPartner,
   type AdminPartner,
+  type AdminResponseOwner,
 } from "../api/admin";
 import { SubHeader } from "./ConsentsScreen";
 import { RideCardSkeleton } from "../components/States";
@@ -84,6 +86,13 @@ function statusChip(s: string): { tone: string; ru: string; ba: string } {
 }
 
 export default function AdminPartnersScreen() {
+  const { user } = useAuth();
+  const owner = getAccountSession();
+  if (!owner || owner.userId !== user?.id) return <ListedError onRetry={() => window.location.reload()} />;
+  return <AdminPartnerQueue key={owner.generation} owner={owner} />;
+}
+
+function AdminPartnerQueue({ owner: { generation, userId } }: { owner: AdminResponseOwner }) {
   const { appText } = useLang();
   const navigate = useNavigate();
 
@@ -99,19 +108,20 @@ export default function AdminPartnersScreen() {
     currentLoad.current = request;
     const { signal } = request;
     setState("loading");
-    fetchAdminPartners({ limit: 300, signal })
+    const owner = { generation, userId };
+    fetchAdminPartners(owner, { limit: 300, signal })
       .then((list) => {
-        if (signal.aborted) return;
+        if (signal.aborted || !isAccountSession(owner)) return;
         // pending — сверху, затем по дате (свежие выше), как в приложении.
         const rank = (p: AdminPartner) => (p.status === "pending" ? 1 : 0);
         setPartners([...list].sort((a, b) => rank(b) - rank(a) || (b.created_at ?? "").localeCompare(a.created_at ?? "")));
         setState("ready");
       })
       .catch((e) => {
-        if (signal.aborted || e?.name === "AbortError") return;
+        if (signal.aborted || e?.name === "AbortError" || !isAccountSession(owner)) return;
         setState("error");
       });
-  }, []);
+  }, [generation, userId]);
 
   useEffect(() => {
     load();
@@ -169,7 +179,10 @@ export default function AdminPartnersScreen() {
         )}
 
         {state === "ready" && shown.map((p, i) => (
-          <PartnerCard key={p.id} partner={p} index={i} onPatch={patch} onConflict={refreshAfterConflict} />
+          <PartnerCard
+            key={p.id} partner={p} owner={{ generation, userId }} index={i}
+            onPatch={patch} onConflict={refreshAfterConflict}
+          />
         ))}
       </div>
     </>
@@ -178,11 +191,13 @@ export default function AdminPartnersScreen() {
 
 function PartnerCard({
   partner,
+  owner,
   index,
   onPatch,
   onConflict,
 }: {
   partner: AdminPartner;
+  owner: AdminResponseOwner;
   index: number;
   onPatch: (id: number, next: Partial<AdminPartner>) => void;
   onConflict: (message: string) => void;
@@ -198,6 +213,7 @@ function PartnerCard({
   const canReview = version !== undefined && Number.isSafeInteger(version) && version >= 0;
 
   function fail(e: unknown) {
+    if (!isAccountSession(owner)) return;
     if (e instanceof ApiError && e.status === 409) {
       onConflict(e.message || appText("Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт."));
       return;
@@ -210,12 +226,12 @@ function PartnerCard({
   }
 
   async function approve() {
-    if (busy || !canReview) return;
+    if (busy || !canReview || !isAccountSession(owner)) return;
     setBusy("approve");
     setError(null);
     try {
-      const updated = await approvePartner(partner.id, version);
-      onPatch(partner.id, updated);
+      const updated = await approvePartner(partner.id, version, owner);
+      if (isAccountSession(owner)) onPatch(partner.id, updated);
     } catch (e) {
       fail(e);
     } finally {
@@ -224,14 +240,15 @@ function PartnerCard({
   }
 
   async function reject() {
-    if (busy || rejectVersion === null) return;
+    if (busy || rejectVersion === null || !isAccountSession(owner)) return;
     setBusy("reject");
     setError(null);
     try {
       // Пустая причина → «Не прошло модерацию», как в приложении.
       const updated = await rejectPartner(
-        partner.id, reason.trim() || appText("Не прошло модерацию", "Модерацияны үтмәне"), rejectVersion,
+        partner.id, reason.trim() || appText("Не прошло модерацию", "Модерацияны үтмәне"), rejectVersion, owner,
       );
+      if (!isAccountSession(owner)) return;
       onPatch(partner.id, updated);
       setRejectVersion(null);
       setReason("");

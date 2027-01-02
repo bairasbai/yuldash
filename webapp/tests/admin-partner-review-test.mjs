@@ -18,32 +18,44 @@ for (const lang of ["ru", "ba"]) {
     let reads = 0;
     const mutations = [];
     const conflicts = [];
+    const firstOwner = { generation: "first-admin-session", userId: 7 };
     const state = globalThis.partnerAdminFixture = {
-      load: async () => { reads++; return [latest]; },
-      approve: async (id, version) => {
+      owner: firstOwner,
+      load: async owner => { assert.deepEqual(owner, firstOwner); reads++; return [latest]; },
+      approve: async (id, version, owner) => {
+        assert.deepEqual(owner, firstOwner);
         mutations.push(["approve", id, version]);
         return { ...latest, status: "active", review_version: version + 1 };
       },
-      reject: async (id, note, version) => {
+      reject: async (id, note, version, owner) => {
+        assert.deepEqual(owner, firstOwner);
         mutations.push(["reject", id, note, version]);
         throw new state.ApiError(409, conflict);
       },
     };
+    let gate;
     let view;
     let card;
     try {
       const Screen = await bundleComponent("src/screens/AdminPartnersScreen.tsx", { mocks: {
         "react-router-dom": "export const useNavigate = () => () => {};",
         "/i18n/lang": langMock(lang),
+        "/auth/AuthProvider": "export const useAuth = () => ({ user: { id: globalThis.partnerAdminFixture.owner.userId } });",
         "/api/client": `export class ApiError extends Error {
           constructor(status, message) { super(message); this.status = status; }
         }
+        export const getAccountSession = () => globalThis.partnerAdminFixture.owner;
+        export const isAccountSession = owner => owner.generation === getAccountSession().generation
+          && owner.userId === getAccountSession().userId;
         globalThis.partnerAdminFixture.ApiError = ApiError;`,
         "/api/admin": `export const fetchAdminPartners = (...args) => globalThis.partnerAdminFixture.load(...args);
           export const approvePartner = (...args) => globalThis.partnerAdminFixture.approve(...args);
           export const rejectPartner = (...args) => globalThis.partnerAdminFixture.reject(...args);`,
       } });
-      view = mount(Screen);
+      gate = mount(Screen);
+      const queue = gate.render();
+      gate.unmount();
+      view = mount(queue.type, queue.props);
       await view.settle();
       const before = findCard(view.tree);
       assert.equal(before.props.partner.review_version, 0);
@@ -61,7 +73,8 @@ for (const lang of ["ru", "ba"]) {
         onConflict: message => conflicts.push(message),
       });
       card.render();
-      await button(card.tree, approveLabel).props.onClick();
+      const approve = button(card.tree, approveLabel).props.onClick;
+      await approve();
       await card.settle();
       button(card.tree, rejectLabel).props.onClick();
       await card.settle();
@@ -69,9 +82,14 @@ for (const lang of ["ru", "ba"]) {
       card.render();
       ofType(card.tree, "textarea")[0].props.onChange({ target: { value: "  Адрес уточняется  " } });
       await card.settle();
-      await button(card.tree, rejectLabel).props.onClick();
+      const reject = button(card.tree, rejectLabel).props.onClick;
+      await reject();
       assert.deepEqual(mutations, [["approve", 12, 0], ["reject", 12, "Адрес уточняется", 0]]);
       assert.deepEqual(conflicts, [conflict]);
+      state.owner = { generation: "second-admin-session", userId: 8 };
+      await approve();
+      await reject();
+      assert.equal(mutations.length, 2, "Old actions cannot send requests as the new admin");
 
       card.unmount();
       card = mount(before.type, { ...before.props, partner: { ...pending, review_version: undefined } });
@@ -81,6 +99,7 @@ for (const lang of ["ru", "ba"]) {
     } finally {
       card?.unmount();
       view?.unmount();
+      gate?.unmount();
       delete globalThis.partnerAdminFixture;
     }
   });
