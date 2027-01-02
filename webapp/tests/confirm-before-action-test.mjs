@@ -21,7 +21,7 @@ async function roadside(lang) {
   const View = await bundleComponent("src/components/RoadsideHelp.tsx", {
     mocks: {
       "/i18n/lang": langMock(lang),
-      "/api/safety": `export const roadsideHelpBooking=async(id,p)=>{globalThis.__rh.sent.push([id,p]);return{contacts_total:0,contacts_notified:0};};export const roadsideHelpParcel=async()=>({});`,
+      "/api/safety": `export const roadsideHelpBooking=async(id,p)=>{globalThis.__rh.sent.push([id,p]);return{contacts_total:0,contacts_notified:0};};export const roadsideHelpParcel=async()=>({});export const roadsideHelpOrder=()=>{throw new Error('unexpected taxi help');};`,
       "/analytics": `export const track=(e)=>globalThis.__rh.tracked.push(e);`,
     },
   });
@@ -99,9 +99,12 @@ for (const lang of ["ru", "ba"]) {
   const local = (ru, ba) => lang === "ba" ? ba : ru;
   const TaxiHelp = await bundleComponent("src/components/TaxiTripActions.tsx", {
     exportName: "RoadsideButton",
+    real: ["/RoadsideHelp"],
     mocks: {
       "/i18n/lang": langMock(lang),
-      "/api/safety": "export async function roadsideHelpOrder(id, where) {const f=globalThis.__taxiRoadside; f.sent.push([id,where]); if(f.failure) throw new Error('fixture offline'); return f.response;}export const winterCheckOrder=()=>{throw new Error('unexpected fixture command');};export const winterCheckOrderOk=winterCheckOrder;",
+      "/AlertDialog": "export default 'AlertDialog';",
+      "/api/client": "export const getSessionGeneration=()=> 'taxi-fixture'; export const getAccountSession=()=>null; export class ApiError extends Error {}",
+      "/api/safety": "export const roadsideHelpBooking=()=>{throw new Error('unexpected booking help')};export const roadsideHelpParcel=()=>{throw new Error('unexpected parcel help')};export async function roadsideHelpOrder(id, where) {const f=globalThis.__taxiRoadside; f.sent.push([id,where]); if(f.failure) throw new Error('fixture offline'); return f.response;}export const winterCheckOrder=()=>{throw new Error('unexpected fixture command');};export const winterCheckOrderOk=winterCheckOrder;",
       "/analytics": "export function track(event) {const f=globalThis.__taxiRoadside; f.tracked.push(event); if(f.analyticsUnavailable) throw new Error('fixture analytics');}",
     },
   });
@@ -123,10 +126,24 @@ for (const lang of ["ru", "ba"]) {
     const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
     Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
     const fixture = globalThis.__taxiRoadside = { ...item, sent: [], tracked: [] };
-    const view = mount(TaxiHelp, { orderId: 17 });
+    const wrapper = mount(TaxiHelp, { orderId: 17 });
+    const component = wrapper.render();
+    wrapper.unmount();
+    assert.deepEqual(component.props.target, { kind: "order", id: 17 });
+    const view = mount(component.type, component.props);
     try {
       const label = local("Застряли на трассе", "Юлда ҡалдыҡ");
       button(view.render(), label).props.onClick();
+      await view.settle();
+      assert.deepEqual(fixture.sent, [], "the first tap cannot send the signal");
+      const dialog = ofType(view.tree, "AlertDialog")[0];
+      assert.equal(dialog?.props.title, local("Позвать помощь?", "Ярҙам саҡырырғамы?"));
+      dialog.props.dismiss.onClick();
+      await view.settle();
+      assert.deepEqual(fixture.sent, []);
+      button(view.tree, label).props.onClick();
+      await view.settle();
+      ofType(view.tree, "AlertDialog")[0].props.confirm.onClick();
       await view.settle();
       const status = all(view.tree).find(node => node.props?.role === "status");
       assert.equal(text(status), item.expected);
