@@ -1479,10 +1479,14 @@ def roadside_help_order(
     кнопки SOS (аудит 2026-07-26). Доступно обеим сторонам заказа."""
     эфф_order_id = order_id
     try:
-        _order_for_participant(session, order_id, user)   # общий гейт участия (404/403), не дублируем
+        order = _order_for_participant(session, order_id, user)
     except HTTPException:
         эфф_order_id = None   # N5: чужой/несуществующий заказ не топит сигнал
         body.note = (body.note + f" [заказ #{order_id} не подошёл]").strip()
+    else:
+        if _нажал_заказчик(order, user.id) and booked_for_guest(order):
+            # Местоположение заказчика не указывает, где находится пассажир.
+            body = body.model_copy(update={"lat": None, "lng": None})
     return _roadside(session, background, user, body, order_id=эфф_order_id)
 
 

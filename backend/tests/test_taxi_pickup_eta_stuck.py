@@ -14,6 +14,7 @@ from app import models as M
 from app import pricing
 from app.db import engine
 from app.models import InstantOrderStatus as S, UserRole
+from app.routers import safety
 from app.timeutil import utcnow
 
 
@@ -23,12 +24,13 @@ def _quiet(monkeypatch):
     monkeypatch.setattr("app.routers.safety._send_sos_sms", lambda *a, **k: None)
 
 
-def _order(passenger_id: int, driver_id: int, status=S.onboard) -> int:
+def _order(passenger_id: int, driver_id: int, status=S.onboard, **guest_fields) -> int:
     with Session(engine) as s:
         o = M.InstantOrder(
             passenger_id=passenger_id, driver_id=driver_id, status=status,
             from_lat=52.59, from_lng=58.31, to_lat=54.73, to_lng=55.97,
             from_text="Сибай", to_text="Уфа", price_estimate=2500,
+            **guest_fields,
         )
         s.add(o); s.commit(); s.refresh(o)
         return o.id
@@ -92,14 +94,59 @@ def test_driver_can_call_roadside_help_too(client, user_factory):
     assert r.status_code == 200, r.text
 
 
-def test_stranger_cannot_call_roadside_help(client, user_factory):
-    """Чужой заказ: сигнал «застрял» постороннего всё равно пишется (N5, независимое ревью),
-    но к чужому заказу не привязывается."""
+@pytest.mark.parametrize(("guest_fields", "from_driver", "keeps_location"), [
+    pytest.param({}, False, True, id="passenger-own-order"),
+    pytest.param({"for_other": True}, True, True, id="driver-in-guest-order"),
+    pytest.param({"for_other": True}, False, False, id="requester-for-other"),
+    pytest.param({"for_name": "Test guest"}, False, False, id="requester-legacy-name"),
+    pytest.param({"for_phone": "+70000000000"}, False, False, id="requester-legacy-phone"),
+])
+def test_roadside_location_matches_actor_in_taxi(
+    client, user_factory, monkeypatch, guest_fields, from_driver, keeps_location,
+):
+    passenger = user_factory("Test roadside requester")
+    driver = user_factory("Test roadside driver", role=UserRole.driver)
+    actor = driver if from_driver else passenger
+    order_id = _order(passenger["id"], driver["id"], **guest_fields)
+    sms = []
+    telegram = []
+    contact = "synthetic-roadside-contact"
+    text = "Test: vehicle needs help"
+    link = "https://yandex.ru/maps/?pt=57.2,53.1&z=16"
+    monkeypatch.setattr(safety, "_send_sos_sms", lambda phones, message: sms.append((phones, message)))
+    monkeypatch.setattr(safety, "notify_admin_telegram", telegram.append)
+    with Session(engine) as session:
+        session.add(M.TrustedContact(user_id=actor["id"], name="Test contact", phone=contact))
+        session.commit()
+
+    response = client.post(f"/instant/orders/{order_id}/stuck", headers=actor["auth"], json={
+        "lat": 53.1, "lng": 57.2, "note": text,
+    })
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["order_id"], body["category"], body["contacts_total"]) == (order_id, "breakdown", 1)
+    with Session(engine) as session:
+        event = session.exec(select(M.SosEvent).where(M.SosEvent.order_id == order_id)).one()
+        assert (event.id, event.user_id, event.category) == (body["id"], actor["id"], "breakdown")
+        saved_note = event.note
+    assert text in body["note"] and text in saved_note
+    assert len(sms) == len(telegram) == 1
+    assert sms[0][0] == [contact]
+    for message in (body["note"], saved_note, sms[0][1], telegram[0]):
+        assert (link in message) is keeps_location
+        if not keeps_location:
+            assert "53.1" not in message and "57.2" not in message
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["foreign", "missing"])
+def test_roadside_help_without_access_preserves_the_signal(client, user_factory, missing):
+    """При недоступном заказе сигнал сохраняется без привязки."""
     pax = user_factory("Юлаусы5")
     drv = user_factory("Водитель3", role=UserRole.driver)
     stranger = user_factory("Посторонний")
     oid = _order(pax["id"], drv["id"])
-    r = client.post(f"/instant/orders/{oid}/stuck", headers=stranger["auth"], json={"lat": 53.1, "lng": 57.2})
+    requested_id = 999_999_999 if missing else oid
+    r = client.post(f"/instant/orders/{requested_id}/stuck", headers=stranger["auth"], json={"lat": 53.1, "lng": 57.2})
     assert r.status_code == 200, r.text
     assert r.json()["order_id"] is None, "чужой заказ не должен попасть в событие как свой"
 
