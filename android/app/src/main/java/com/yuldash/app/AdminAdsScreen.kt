@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -44,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.AdStatsDto
@@ -295,7 +297,14 @@ internal fun CreateAdForm(founderFull: Boolean, edit: AdminAdDto? = null, onCrea
     var sending by remember { mutableStateOf(false) }
     var err by remember { mutableStateOf<String?>(null) }
     val genericErr = appText("Не удалось сохранить", "Һаҡлап булманы")
-    val canSave = partner.isNotBlank() && title.isNotBlank() && text.trim().length >= 3 && erid.isNotBlank() && !sending
+    val priceDigits = price.trim()
+    val priceRubles = when {
+        edit != null || priceDigits.isEmpty() -> 0
+        priceDigits.length > 7 || priceDigits.any { it !in '0'..'9' } -> null
+        else -> priceDigits.toInt()
+    }
+    val canSave = partner.isNotBlank() && title.isNotBlank() && text.trim().length >= 3 &&
+        erid.isNotBlank() && priceRubles != null && !sending
 
     Card(colors = CardDefaults.cardColors(containerColor = CanonSurface), shape = CanonCardShape, elevation = CardDefaults.cardElevation(defaultElevation = CanonDepth.card)) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -309,7 +318,20 @@ internal fun CreateAdForm(founderFull: Boolean, edit: AdminAdDto? = null, onCrea
             }
             OutlinedTextField(target, { target = it }, label = { Text(appText("Ссылка при клике", "Баҫҡанда һылтанма")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(erid, { erid = it }, label = { Text(appText("erid (маркировка)", "erid (билдәләмә)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            if (edit == null) OutlinedTextField(price, { price = it.filter { c -> c.isDigit() }.take(7) }, label = { Text(appText("Цена партнёру, ₽ (0 — без оплаты)", "Партнёр хаҡы, ₽ (0 — түләүһеҙ)")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (edit == null) {
+                OutlinedTextField(
+                    value = price,
+                    onValueChange = { price = it },
+                    label = { Text(appText("Цена партнёру, ₽ (0 — без оплаты)", "Партнёр хаҡы, ₽ (0 — түләүһеҙ)")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = priceRubles == null,
+                    supportingText = if (priceRubles == null) { {
+                        Text(appText("Введи цену целыми рублями, до семи цифр.", "Хаҡты бөтөн һум менән, ете цифрға тиклем индер."))
+                    } } else null,
+                )
+            }
 
             Text(appText("Тариф", "Тариф"), color = CanonMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -352,12 +374,14 @@ internal fun CreateAdForm(founderFull: Boolean, edit: AdminAdDto? = null, onCrea
             err?.let { Text(it, color = CanonRed, fontSize = 14.sp) }
             Button(
                 onClick = {
-                    sending = true; err = null
+                    if (!canSave || priceRubles == null) return@Button
+                    sending = true
+                    err = null
                     scope.launch {
                         val res = if (edit != null)
                             ApiClient.updateAd(edit.id, partner.trim(), title.trim(), text.trim(), button.trim(), plan, places.joinToString(","), erid.trim(), target.trim(), city.trim())
                         else
-                            ApiClient.createAd(partner.trim(), title.trim(), text.trim(), button.trim(), plan, places.joinToString(","), erid.trim(), target.trim(), city.trim(), price.toIntOrNull() ?: 0)
+                            ApiClient.createAd(partner.trim(), title.trim(), text.trim(), button.trim(), plan, places.joinToString(","), erid.trim(), target.trim(), city.trim(), priceRubles)
                         res.onSuccess { onCreated() }.onFailure { err = (it as? com.yuldash.app.data.ApiException)?.message ?: genericErr }
                         sending = false
                     }

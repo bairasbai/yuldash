@@ -5,9 +5,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import com.yuldash.app.data.AdStatsDto
 import com.yuldash.app.data.AdminAdDto
 import org.junit.Assert.assertEquals
@@ -231,6 +235,38 @@ class AdminAdsContentTest {
         }
         composeRule.onNodeWithText("Новое объявление").assertIsDisplayed()
         composeRule.onNodeWithText("Создать (черновик)").assertIsNotEnabled()
+    }
+
+    @Test
+    fun createForm_rejectsMalformedPriceWithoutChangingIt() {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalAppLanguage provides AppLanguage.Ru) {
+                CreateAdForm(founderFull = false, onCreated = {})
+            }
+        }
+        fun field(label: String) = composeRule.onNode(hasSetTextAction() and hasText(label))
+        field("Рекламодатель").performTextReplacement("Кафе")
+        field("Заголовок").performTextReplacement("Меню")
+        field("Текст").performTextReplacement("Заходи на обед")
+        field("erid (маркировка)").performTextReplacement("ABC123")
+
+        val price = field("Цена партнёру, ₽ (0 — без оплаты)")
+        val error = composeRule.onNodeWithText("Введи цену целыми рублями, до семи цифр.")
+        val create = composeRule.onNodeWithText("Создать (черновик)")
+        create.assertIsEnabled()
+
+        listOf("1,50", "1.50", "10 ₽", "+1", "١٢", "00000000").forEach { invalid ->
+            price.performTextReplacement(invalid)
+            price.assertTextContains(invalid)
+            error.assertExists()
+            create.assertIsNotEnabled()
+        }
+
+        listOf("0", "9999999", "").forEach { valid ->
+            price.performTextReplacement(valid)
+            error.assertDoesNotExist()
+            create.assertIsEnabled()
+        }
     }
 
     @Test
