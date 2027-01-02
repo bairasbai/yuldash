@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.yuldash.app.data.ApiClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -11,18 +14,25 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 
-/** Actual auth boundary and publication state; no simulated session predicate or network. */
+/** Actual auth boundary and publication state, with a loopback server for logout. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class TaxiNavigationOwnershipTest {
     private var generation = 0L
     private val first = Any()
     private val second = Any()
+    private val server = MockWebServer()
+    private val fixtureToken = "header.eyJzdWIiOiIxMSJ9.signature"
     @Before fun setup() {
         ApiClient.resetForTest()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
+        ApiClient.testBaseUrl = server.url("/").toString().trimEnd('/')
         ApiClient.init(ApplicationProvider.getApplicationContext<Context>())
-        ApiClient.saveToken("header.eyJzdWIiOiIxMSJ9.signature")
+        ApiClient.saveToken(fixtureToken)
         generation = ApiClient.queueSessionGeneration()
         NavSignals.activeTaxiTrip.value = 0
         NavSignals.taxiOrderOnScreen.value = false
@@ -33,8 +43,23 @@ class TaxiNavigationOwnershipTest {
         NavSignals.activeTaxiTrip.value = 0
         TaxiNavigationState.releaseScreen(generation, first)
         TaxiNavigationState.releaseScreen(generation, second)
-        ApiClient.logout()
-        ApiClient.resetForTest()
+        try {
+            if (ApiClient.isLoggedIn()) {
+                ApiClient.logout()
+                awaitLogout()
+            }
+        } finally {
+            ApiClient.resetForTest()
+            server.shutdown()
+        }
+    }
+    private fun awaitLogout(): RecordedRequest {
+        val request = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) {
+            "Server did not receive logout"
+        }
+        assertEquals("/auth/logout", request.path)
+        assertEquals("POST", request.method)
+        return request
     }
     private fun publish(publisher: Any = first, phase: String = "enroute", id: Int? = 91) =
         TaxiNavigationState.publishScreen(generation, publisher, phase, id)
@@ -105,10 +130,15 @@ class TaxiNavigationOwnershipTest {
     }
     @Test fun sameFrameLogoutRejectsTripAction() {
         publish(); val active = receipt(); ApiClient.logout()
-        var called = false
-        assertFalse(TaxiNavigationState.runIfCurrentTrip(active) { called = true })
-        assertFalse(called); assertEquals(0, NavSignals.activeTaxiTrip.value)
-        assertFalse(NavSignals.taxiOrderOnScreen.value); assertFalse(NavSignals.taxiTripOnScreen.value)
+        try {
+            assertFalse(ApiClient.isLoggedIn())
+            var called = false
+            assertFalse(TaxiNavigationState.runIfCurrentTrip(active) { called = true })
+            assertFalse(called); assertEquals(0, NavSignals.activeTaxiTrip.value)
+            assertFalse(NavSignals.taxiOrderOnScreen.value); assertFalse(NavSignals.taxiTripOnScreen.value)
+        } finally {
+            assertEquals("Bearer $fixtureToken", awaitLogout().getHeader("Authorization"))
+        }
     }
     @Test fun sameNumberAfterZeroRejectsOldActionAndAcceptsCurrentAction() {
         publish(); val old = receipt()
