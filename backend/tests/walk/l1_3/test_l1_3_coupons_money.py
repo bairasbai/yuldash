@@ -47,6 +47,7 @@ from app.models import Coupon, CouponRedemption, Partner, User, UserRole
 from app.routers import coupons as coupons_router
 from app.routers.coupons import RedeemIn
 from app.timeutil import client_dt_to_utc
+from conftest import partner_review_version
 
 
 def _past():
@@ -64,7 +65,8 @@ def _register_active_partner(client, user_factory, name="Купон-бизнес
     r = client.post("/partner", headers=owner["auth"], json={"name": name, "city": "Уфа"})
     assert r.status_code == 200, r.text
     pid = r.json()["id"]
-    assert client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"]).status_code == 200
+    assert client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)}).status_code == 200
     rs = client.post("/partner/subscribe", headers=owner["auth"], json={"plan": "basic"})
     assert rs.status_code == 200, rs.text
     payment_id = rs.json()["payment_id"]

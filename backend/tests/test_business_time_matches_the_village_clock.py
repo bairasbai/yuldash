@@ -33,6 +33,7 @@ from sqlmodel import Session, select
 from app.db import engine
 from app.models import AppReview, Coupon, Partner, PromoCode, UserRole
 from app.timeutil import local_date, utcnow
+from conftest import partner_review_version
 
 
 def _кафе(client, user_factory, имя: str = "ВремяКафе"):
@@ -42,7 +43,8 @@ def _кафе(client, user_factory, имя: str = "ВремяКафе"):
         "name": "Кафе", "category": "food", "city": "Баймак",
         "address": "ул. Мира 1", "description": "Чай",
     }).json()["id"]
-    client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"])
+    client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"],
+                       json={"review_version": partner_review_version(client, админ["auth"], pid)})
     with Session(engine) as s:
         p = s.get(Partner, pid)
         p.subscription_until = utcnow() + timedelta(days=30)

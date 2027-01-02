@@ -592,6 +592,7 @@ export interface AdminPartner {
   phone: string; // публичный контакт БИЗНЕСА (не пользователя)
   description: string;
   status: string; // pending | active | rejected | paused | archived
+  review_version?: number;
   reject_reason: string;
   subscription_plan: string;
   subscription_until: string | null;
@@ -612,13 +613,13 @@ export function fetchAdminPartners(
 }
 
 /** POST /admin/partners/{id}/approve — одобрить бизнес (→ active). */
-export function approvePartner(id: number): Promise<AdminPartner> {
-  return apiPost<AdminPartner>(`/admin/partners/${id}/approve`);
+export function approvePartner(id: number, reviewVersion: number): Promise<AdminPartner> {
+  return apiPost<AdminPartner>(`/admin/partners/${id}/approve`, { review_version: reviewVersion });
 }
 
 /** POST /admin/partners/{id}/reject — отклонить бизнес (→ rejected) с причиной. */
-export function rejectPartner(id: number, reason: string): Promise<AdminPartner> {
-  return apiPost<AdminPartner>(`/admin/partners/${id}/reject`, { reason });
+export function rejectPartner(id: number, reason: string, reviewVersion: number): Promise<AdminPartner> {
+  return apiPost<AdminPartner>(`/admin/partners/${id}/reject`, { reason, review_version: reviewVersion });
 }
 
 // ----------------------------- 13. Промокоды и кампании -----------------------------

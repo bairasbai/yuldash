@@ -1,11 +1,10 @@
 // ================================================================
 //  Модерация бизнесов → /admin/partners (RequireAdmin).
 //  GET /admin/partners — очередь модерации (pending сверху с бэка).
-//  Одобрить (→ active): POST /admin/partners/{id}/approve.
-//  Отклонить с причиной (→ rejected): POST /admin/partners/{id}/reject {reason}.
+//  Одобрение и отклонение отправляют версию показанной заявки.
 //  Двуязычно, все состояния, тач-цели ≥48px.
 // ================================================================
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useLang } from "../i18n/lang";
 import { ApiError } from "../api/client";
@@ -91,30 +90,42 @@ export default function AdminPartnersScreen() {
   const [filter, setFilter] = useState<string>("pending");
   const [state, setState] = useState<State>("loading");
   const [partners, setPartners] = useState<AdminPartner[]>([]);
+  const [reviewConflict, setReviewConflict] = useState<string | null>(null);
+  const currentLoad = useRef<AbortController | null>(null);
 
-  const load = useCallback((signal?: AbortSignal) => {
+  const load = useCallback(() => {
+    currentLoad.current?.abort();
+    const request = new AbortController();
+    currentLoad.current = request;
+    const { signal } = request;
     setState("loading");
     fetchAdminPartners({ limit: 300, signal })
       .then((list) => {
+        if (signal.aborted) return;
         // pending — сверху, затем по дате (свежие выше), как в приложении.
         const rank = (p: AdminPartner) => (p.status === "pending" ? 1 : 0);
         setPartners([...list].sort((a, b) => rank(b) - rank(a) || (b.created_at ?? "").localeCompare(a.created_at ?? "")));
         setState("ready");
       })
       .catch((e) => {
-        if (signal?.aborted || e?.name === "AbortError") return;
+        if (signal.aborted || e?.name === "AbortError") return;
         setState("error");
       });
   }, []);
 
   useEffect(() => {
-    const ac = new AbortController();
-    load(ac.signal);
-    return () => ac.abort();
+    load();
+    return () => currentLoad.current?.abort();
   }, [load]);
 
   function patch(id: number, next: Partial<AdminPartner>) {
+    setReviewConflict(null);
     setPartners((prev) => prev.map((p) => (p.id === id ? { ...p, ...next } : p)));
+  }
+
+  function refreshAfterConflict(message: string) {
+    setReviewConflict(message);
+    load();
   }
 
   const shown = filter ? partners.filter((p) => p.status === filter) : partners;
@@ -147,6 +158,7 @@ export default function AdminPartnersScreen() {
             <RideCardSkeleton />
           </>
         )}
+        {reviewConflict && <div className="auth__error" role="alert">{reviewConflict}</div>}
         {state === "error" && <ListedError onRetry={() => load()} />}
 
         {state === "ready" && shown.length === 0 && (
@@ -156,7 +168,9 @@ export default function AdminPartnersScreen() {
           />
         )}
 
-        {state === "ready" && shown.map((p, i) => <PartnerCard key={p.id} partner={p} index={i} onPatch={patch} />)}
+        {state === "ready" && shown.map((p, i) => (
+          <PartnerCard key={p.id} partner={p} index={i} onPatch={patch} onConflict={refreshAfterConflict} />
+        ))}
       </div>
     </>
   );
@@ -166,20 +180,28 @@ function PartnerCard({
   partner,
   index,
   onPatch,
+  onConflict,
 }: {
   partner: AdminPartner;
   index: number;
   onPatch: (id: number, next: Partial<AdminPartner>) => void;
+  onConflict: (message: string) => void;
 }) {
   const { appText } = useLang();
   const [busy, setBusy] = useState<null | "approve" | "reject">(null);
   const [error, setError] = useState<string | null>(null);
-  const [rejecting, setRejecting] = useState(false);
+  const [rejectVersion, setRejectVersion] = useState<number | null>(null);
   const [reason, setReason] = useState("");
 
   const chip = statusChip(partner.status);
+  const version = partner.review_version;
+  const canReview = version !== undefined && Number.isSafeInteger(version) && version >= 0;
 
   function fail(e: unknown) {
+    if (e instanceof ApiError && e.status === 409) {
+      onConflict(e.message || appText("Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт."));
+      return;
+    }
     setError(
       e instanceof ApiError && e.message
         ? e.message
@@ -188,11 +210,11 @@ function PartnerCard({
   }
 
   async function approve() {
-    if (busy) return;
+    if (busy || !canReview) return;
     setBusy("approve");
     setError(null);
     try {
-      const updated = await approvePartner(partner.id);
+      const updated = await approvePartner(partner.id, version);
       onPatch(partner.id, updated);
     } catch (e) {
       fail(e);
@@ -202,14 +224,16 @@ function PartnerCard({
   }
 
   async function reject() {
-    if (busy) return;
+    if (busy || rejectVersion === null) return;
     setBusy("reject");
     setError(null);
     try {
       // Пустая причина → «Не прошло модерацию», как в приложении.
-      const updated = await rejectPartner(partner.id, reason.trim() || appText("Не прошло модерацию", "Модерацияны үтмәне"));
+      const updated = await rejectPartner(
+        partner.id, reason.trim() || appText("Не прошло модерацию", "Модерацияны үтмәне"), rejectVersion,
+      );
       onPatch(partner.id, updated);
-      setRejecting(false);
+      setRejectVersion(null);
       setReason("");
     } catch (e) {
       fail(e);
@@ -257,20 +281,25 @@ function PartnerCard({
 
       {error && <div className="auth__error">{error}</div>}
 
-      {canAct && !rejecting && (
+      {canAct && !canReview && (
+        <div className="auth__error" role="status">
+          {appText("Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт.")}
+        </div>
+      )}
+      {canAct && canReview && rejectVersion === null && (
         <div className="acard__actions">
           {partner.status === "pending" && (
             <button type="button" className="abtn abtn--46" onClick={approve} disabled={busy !== null}>
               {busy === "approve" ? appText("…", "…") : appText("Одобрить", "Раҫлау")}
             </button>
           )}
-          <button type="button" className="abtn abtn--46 abtn--outline abtn--red" onClick={() => setRejecting(true)} disabled={busy !== null}>
+          <button type="button" className="abtn abtn--46 abtn--outline abtn--red" onClick={() => setRejectVersion(version)} disabled={busy !== null}>
             {appText("Отклонить", "Кире ҡағыу")}
           </button>
         </div>
       )}
 
-      {canAct && rejecting && (
+      {canAct && rejectVersion !== null && (
         /* Диалог отклонения с причиной — в вебе карточкой внутри. */
         <div className="settings-confirm settings-confirm--card">
           <strong>{appText("Отклонить бизнес", "Бизнесты кире ҡағыу")}</strong>
@@ -280,7 +309,7 @@ function PartnerCard({
             <textarea className="field__input field__area" rows={2} value={reason} onChange={(e) => setReason(e.target.value)} autoFocus />
           </label>
           <div className="settings-confirm__row">
-            <button type="button" className="btn-ghost settings-confirm__muted" onClick={() => setRejecting(false)} disabled={busy !== null}>
+            <button type="button" className="btn-ghost settings-confirm__muted" onClick={() => setRejectVersion(null)} disabled={busy !== null}>
               {appText("Отмена", "Баш тартыу")}
             </button>
             <button type="button" className="btn-ghost settings-confirm__danger" onClick={reject} disabled={busy !== null}>

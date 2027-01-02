@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 
 from app.models import UserRole
 from app.routers.coupons import PARTNER_PLANS, PARTNER_REDEMPTION_FEE_KOP
+from conftest import partner_review_version
 
 
 def _past():
@@ -36,7 +37,8 @@ def _onboard_paid_partner(client, user_factory, city="Уфа", plan="standard"):
     assert r.json()["status"] == "pending"
     assert r.json()["subscription_active"] is False
     # 2. админ одобряет → active, но подписки ещё нет
-    ra = client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"])
+    ra = client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)})
     assert ra.status_code == 200 and ra.json()["status"] == "active"
     # 3. подписка: платёж pending на сумму тарифа
     rs = client.post("/partner/subscribe", headers=owner["auth"], json={"plan": plan})
@@ -175,7 +177,8 @@ def test_journey_gates_and_idor(client, user_factory):
     # (owner уже имеет бизнес — регистрируем нового владельца)
     o2 = user_factory()
     pid = client.post("/partner", headers=o2["auth"], json={"name": "Кафе2", "city": "Дюртюли"}).json()["id"]
-    client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"])
+    client.post(f"/admin/partners/{pid}/approve", headers=admin["auth"],
+                       json={"review_version": partner_review_version(client, admin["auth"], pid)})
     cid = client.post("/partner/coupons", headers=o2["auth"],
                       json={"title": "БезПодписки", "city": "Дюртюли", "valid_until": _future()}).json()["id"]
     client.post(f"/partner/coupons/{cid}/status", headers=o2["auth"], json={"status": "active"})

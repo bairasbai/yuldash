@@ -38,6 +38,7 @@ from sqlmodel import Session
 from app.antifraud import safe_link
 from app.db import engine
 from app.models import Ad, Partner, Payment, UserRole
+from conftest import partner_review_version
 
 
 @pytest.fixture
@@ -51,7 +52,8 @@ def кафе(client, user_factory):
     })
     assert p.status_code == 200, p.text
     pid = p.json()["id"]
-    client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"])
+    client.post(f"/admin/partners/{pid}/approve", headers=админ["auth"],
+                       json={"review_version": partner_review_version(client, админ["auth"], pid)})
     with Session(engine) as s:                       # подписка оплачена
         from app.timeutil import utcnow
         from datetime import timedelta

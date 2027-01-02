@@ -42,6 +42,7 @@ const ALL_SUITES = [
   { test: "trip-pass-durability-test", src: null, out: null, bundle: false },
   { test: "control-call-recovery-test", src: null, out: null, bundle: false },
   { test: "admin-control-call-review-test", src: null, out: null, bundle: false },
+  { test: "admin-partner-review-test", src: null, out: null, bundle: false },
   { test: "update-banner-test", src: null, out: null, bundle: false },
   { test: "full-offline-trip-test", src: null, out: null, bundle: false },
   { test: "boarding-code-contrast-test", src: null, out: null, bundle: false },

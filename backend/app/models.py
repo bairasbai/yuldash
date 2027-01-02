@@ -2093,6 +2093,7 @@ class Partner(SQLModel, table=True):
     reject_reason: str = ""
     created_at: datetime = Field(default_factory=utcnow)
     reviewed_at: Optional[datetime] = None
+    review_revision: int = Field(default=0, sa_column=Column(Integer, nullable=False, server_default="0"))
 
 
 class Coupon(SQLModel, table=True):

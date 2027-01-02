@@ -35,7 +35,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,17 +50,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yuldash.app.data.AdminPartnerDto
 import com.yuldash.app.data.ApiClient
+import com.yuldash.app.data.ApiException
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun AdminPartnersScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
-    var list by remember { mutableStateOf<List<AdminPartnerDto>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var busyId by remember { mutableStateOf(0) }
-    var rejectTarget by remember { mutableStateOf<AdminPartnerDto?>(null) }
+    val owner by ApiClient.sessionChanges.collectAsState()
+    var list by remember(owner) { mutableStateOf<List<AdminPartnerDto>>(emptyList()) }
+    var loading by remember(owner) { mutableStateOf(true) }
+    var error by remember(owner) { mutableStateOf<String?>(null) }
+    var loadId by remember(owner) { mutableIntStateOf(0) }
+    var busyId by remember(owner) { mutableIntStateOf(0) }
+    var rejectTarget by remember(owner) { mutableStateOf<AdminPartnerDto?>(null) }
 
     val loadErr = appText("Не удалось загрузить. Проверь интернет.", "Йөкләп булманы. Интернетты тикшер.")
     val actionErr = appText("Не получилось. Проверь сеть и повтори.", "Булманы. Селтәрҙе тикшереп ҡабатла.")
@@ -66,18 +71,27 @@ internal fun AdminPartnersScreen(onBack: () -> Unit) {
     val rejectedMsg = appText("Бизнес отклонён", "Бизнес кире ҡағылды")
 
     fun reload() {
+        val session = owner
+        val request = ++loadId
         loading = true; error = null
         scope.launch {
-            ApiClient.getAdminPartners()
+            ApiClient.getAdminPartners(session)
                 .onSuccess { fresh ->
+                    if (request != loadId || !ApiClient.isCurrentSession(session)) return@onSuccess
                     // pending — сверху, затем по дате (свежие выше)
                     list = fresh.sortedWith(compareByDescending<AdminPartnerDto> { it.status == "pending" }.thenByDescending { it.createdAt })
                 }
-                .onFailure { error = (it as? com.yuldash.app.data.ApiException)?.message ?: loadErr }
-            loading = false
+                .onFailure { if (request == loadId && owner == session) error = (it as? ApiException)?.message ?: loadErr }
+            if (request == loadId && owner == session) loading = false
         }
     }
-    LaunchedEffect(Unit) { reload() }
+    LaunchedEffect(owner) { reload() }
+
+    fun showActionError(error: Throwable) {
+        val api = error as? ApiException
+        Toast.makeText(ctx, api?.message ?: actionErr, Toast.LENGTH_SHORT).show()
+        if (api?.status == 409) reload()
+    }
 
     val pendingCount = list.count { it.status == "pending" }
 
@@ -132,21 +146,25 @@ internal fun AdminPartnersScreen(onBack: () -> Unit) {
                     )
                 }
                 else -> items(list.size, key = { "ap-" + list[it].id }) { i ->
+                    val card = list[i]
                     Box(Modifier.appearIn(i.coerceAtMost(6))) {
                         AdminPartnerCard(
-                            p = list[i],
-                            busy = busyId == list[i].id,
+                            p = card,
+                            busy = loading || busyId != 0,
                             onApprove = {
-                                if (busyId != 0) return@AdminPartnerCard
-                                busyId = list[i].id
+                                val version = card.reviewVersion ?: return@AdminPartnerCard
+                                if (loading || busyId != 0) return@AdminPartnerCard
+                                val session = owner
+                                busyId = card.id
                                 scope.launch {
-                                    ApiClient.approvePartner(list[i].id)
-                                        .onSuccess { Toast.makeText(ctx, approvedMsg, Toast.LENGTH_SHORT).show(); reload() }
-                                        .onFailure { Toast.makeText(ctx, (it as? com.yuldash.app.data.ApiException)?.message ?: actionErr, Toast.LENGTH_SHORT).show() }
+                                    val result = ApiClient.approvePartner(card.id, version, session)
+                                    if (!ApiClient.isCurrentSession(session)) return@launch
+                                    result.onSuccess { Toast.makeText(ctx, approvedMsg, Toast.LENGTH_SHORT).show(); reload() }
+                                        .onFailure(::showActionError)
                                     busyId = 0
                                 }
                             },
-                            onReject = { rejectTarget = list[i] },
+                            onReject = { if (!loading && busyId == 0) rejectTarget = card },
                         )
                     }
                 }
@@ -157,7 +175,7 @@ internal fun AdminPartnersScreen(onBack: () -> Unit) {
 
     // Диалог отклонения с причиной
     rejectTarget?.let { target ->
-        var reason by remember(target.id) { mutableStateOf("") }
+        var reason by remember(target.id, target.reviewVersion) { mutableStateOf("") }
         val defaultReason = appText("Не прошло модерацию", "Модерацияны үтмәне")
         AlertDialog(
             onDismissRequest = { rejectTarget = null },
@@ -177,13 +195,18 @@ internal fun AdminPartnersScreen(onBack: () -> Unit) {
             },
             confirmButton = {
                 TextButton(
+                    enabled = target.reviewVersion != null && !loading && busyId == 0,
                     onClick = {
+                        val version = target.reviewVersion ?: return@TextButton
+                        if (loading || busyId != 0) return@TextButton
                         val r = reason.trim().ifBlank { defaultReason }
+                        val session = owner
                         busyId = target.id
                         scope.launch {
-                            ApiClient.rejectPartner(target.id, r)
-                                .onSuccess { Toast.makeText(ctx, rejectedMsg, Toast.LENGTH_SHORT).show(); reload() }
-                                .onFailure { Toast.makeText(ctx, (it as? com.yuldash.app.data.ApiException)?.message ?: actionErr, Toast.LENGTH_SHORT).show() }
+                            val result = ApiClient.rejectPartner(target.id, r, version, session)
+                            if (!ApiClient.isCurrentSession(session)) return@launch
+                            result.onSuccess { Toast.makeText(ctx, rejectedMsg, Toast.LENGTH_SHORT).show(); reload() }
+                                .onFailure(::showActionError)
                             busyId = 0
                         }
                         rejectTarget = null
@@ -235,7 +258,11 @@ private fun AdminPartnerCard(p: AdminPartnerDto, busy: Boolean, onApprove: () ->
                 }
             }
             // Действия — только для тех, кого ещё можно модерировать
-            if (p.status == "pending" || p.status == "rejected") {
+            val canAct = p.status == "pending" || p.status == "rejected"
+            if (canAct && p.reviewVersion == null) {
+                Text(appText("Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт."), color = CanonMuted)
+            }
+            if (canAct && p.reviewVersion != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (p.status == "pending") {
                         Button(

@@ -209,31 +209,17 @@ def _moderate_storefront(user_id: int, *parts: str) -> str:
 _PARTNER_TEXT_FIELDS = ("name", "description", "address", "phone")
 
 
-def _partner_text(partner: Partner) -> tuple:
-    return tuple((getattr(partner, f, "") or "").strip() for f in _PARTNER_TEXT_FIELDS)
-
-
-def _requeue_partner_after_edit(session: Session, partner: Partner, before: tuple) -> bool:
-    """Одобренный или отклонённый бизнес исправил текст → снова на модерацию.
-
-    Зачем строго. Одобрение админом закрывало только ПЕРВЫЙ показ: карточку, одобренную
-    чистой, владелец потом переписывал во что угодно, и она уходила в витрину сразу — это
-    классическая подмена после проверки (аудит 2026-08-08). Теперь как у рекламы: правка
-    текста снимает карточку с витрины до нового одобрения.
-
-    Цена решения принята сознательно: бизнес, поправивший телефон, пропадает из витрины до
-    захода админа. Поэтому и re-moderation только на ТЕКСТ (см. `_PARTNER_TEXT_FIELDS`) и
-    только при реальном изменении — повторное сохранение той же формы карточку не роняет.
-    Отклонённому бизнесу это даёт обещанную возможность исправить данные и отправить снова.
-    Приостановленные/архивные карточки правкой не возвращаем в очередь.
-    """
-    if partner.status not in ("active", "rejected") or _partner_text(partner) == before:
-        return False
-    partner.status = "pending"
-    partner.reviewed_at = None
-    partner.reject_reason = ""
-    session.add(partner)
-    return True
+def _update_partner_revision(session: Session, partner: Partner, review_version: int, changes: dict) -> None:
+    # A single conditional write covers both PostgreSQL and SQLite.
+    result = session.connection().execute(
+        sa_update(Partner)
+        .where(Partner.id == partner.id, Partner.review_revision == review_version)
+        .values(**changes, review_revision=Partner.review_revision + 1)
+    )
+    if result.rowcount != 1:
+        raise herr(409, "Заявка изменилась. Обнови список.", "Ғариза үҙгәрҙе. Исемлекте яңырт.",
+                   code="partner_review_version_stale")
+    session.refresh(partner)
 
 
 def _gen_code(session: Session) -> str:
@@ -1028,55 +1014,57 @@ def partner_update(partner_id: int, body: PartnerIn, user: User = Depends(curren
     """Правка своего бизнеса (name/category/address/phone/description/lat/lng). Чужой → 404.
 
     Правка ВИДИМОГО ТЕКСТА у одобренного бизнеса возвращает карточку на модерацию —
-    см. `_requeue_partner_after_edit`. Категория, город и координаты карточку не роняют.
+    см. `_PARTNER_TEXT_FIELDS`. Категория, город и координаты карточку не роняют.
     """
     partner = _own_partner(partner_id, user, session)
     _moderate_storefront(user.id, body.name, body.description, body.address)
-    before = _partner_text(partner)
-    if body.name.strip():
-        partner.name = body.name.strip()
-    if body.category.strip():
-        partner.category = body.category.strip()
-    if body.city.strip():
-        partner.city = body.city.strip()
-    partner.address = body.address.strip()
-    partner.phone = body.phone.strip()
-    partner.description = body.description.strip()
-    if body.lat is not None:
-        partner.lat = body.lat
-    if body.lng is not None:
-        partner.lng = body.lng
-    requeued = _requeue_partner_after_edit(session, partner, before)
-    session.add(partner)
+    proposed = {
+        "name": body.name.strip() or partner.name,
+        "category": body.category.strip() or partner.category,
+        "city": body.city.strip() or partner.city,
+        "address": body.address.strip(),
+        "phone": body.phone.strip(),
+        "description": body.description.strip(),
+        "lat": partner.lat if body.lat is None else body.lat,
+        "lng": partner.lng if body.lng is None else body.lng,
+    }
+    changes = {name: value for name, value in proposed.items() if value != getattr(partner, name)}
+    requeued = partner.status in ("active", "rejected") and any(
+        (getattr(partner, name) or "").strip() != proposed[name] for name in _PARTNER_TEXT_FIELDS
+    )
+    if requeued:
+        changes.update(status="pending", reviewed_at=None, reject_reason="")
+    if changes:
+        _update_partner_revision(session, partner, partner.review_revision, changes)
+    result = _partner_mine(partner)
+    partner_owner, name, city, phone = partner.owner_id, partner.name, partner.city, partner.phone
     session.commit()
-    session.refresh(partner)
     if requeued:
         # Человеку — честно и сразу: почему его купоны исчезли из витрины.
         push_notification(
-            session, partner.owner_id, "coupon",
+            session, partner_owner, "coupon",
             "Карточка снова на проверке", "Карточка яңынан тикшереүҙә",
-            f"«{partner.name}»: текст изменён, поэтому купоны скрыты из витрины до проверки. "
+            f"«{name}»: текст изменён, поэтому купоны скрыты из витрины до проверки. "
             "Обычно это недолго.",
-            f"«{partner.name}»: текст үҙгәртелде, шуға купондар тикшергәнгә тиклем витринанан "
+            f"«{name}»: текст үҙгәртелде, шуға купондар тикшергәнгә тиклем витринанан "
             "йәшерелде. Ғәҙәттә был оҙаҡҡа бармай.",
-            ref_kind="partner", ref_id=partner.id,
+            ref_kind="partner", ref_id=partner_id,
         )
         try:  # админу — best-effort, правку не роняем
             notify_admin_telegram(
                 f"✏️ Бизнес изменил карточку — нужна проверка\n"
-                f"ID: {partner.id}\n"
-                f"Название: «{partner.name}»\n"
-                f"Город: {partner.city}\n"
-                f"Телефон: {partner.phone or '—'}\n"
+                f"ID: {partner_id}\n"
+                f"Название: «{name}»\n"
+                f"Город: {city}\n"
+                f"Телефон: {phone or '—'}\n"
                 f"Купоны скрыты из витрины. Разбор: Кабинет админа → Бизнесы"
             )
         except Exception:
             pass
-    return _partner_mine(partner)
+    return result
 
 
 # ---------- Админ: модерация бизнеса ----------
-# Админские ошибки — обычный HTTPException со строкой (двуязычие требуется только для 4xx пользователю).
 
 def _partner_admin(partner: Partner) -> dict:
     """Карточка бизнеса для админ-очереди модерации."""
@@ -1091,6 +1079,7 @@ def _partner_admin(partner: Partner) -> dict:
         "phone": partner.phone,
         "description": partner.description,
         "status": partner.status,
+        "review_version": partner.review_revision,
         "reject_reason": partner.reject_reason,
         "subscription_plan": partner.subscription_plan,
         "subscription_until": partner.subscription_until.isoformat() if partner.subscription_until else None,
@@ -1100,7 +1089,11 @@ def _partner_admin(partner: Partner) -> dict:
     }
 
 
-class RejectIn(BaseModel):
+class PartnerReviewIn(BaseModel):
+    review_version: int | None = Field(default=None, ge=0, strict=True)
+
+
+class RejectIn(PartnerReviewIn):
     reason: str = Field("", max_length=500)
 
 
@@ -1118,50 +1111,59 @@ def admin_partners(limit: int = 200, offset: int = 0,
     return [_partner_admin(p) for p in rows]
 
 
-@router.post("/admin/partners/{partner_id}/approve")
-def admin_partner_approve(partner_id: int, user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
-    """Одобрить бизнес (→ active). Место в витрине даёт оплаченная подписка."""
+def _review_partner(
+    session: Session, partner_id: int, body: PartnerReviewIn | None, status: str, reason: str,
+) -> tuple[dict, int]:
     partner = session.get(Partner, partner_id)
     if not partner:
         raise herr(404, "Бизнес не найден", "Бизнес табылманы")
-    partner.status = "active"
-    partner.reject_reason = ""
-    partner.reviewed_at = utcnow()
-    session.add(partner)
+    if body is None or body.review_version is None:
+        raise herr(409, "Открой актуальную очередь в обновлённом Юлдаше.",
+                   "Яңыртылған Юлдашта ағымдағы сиратты ас.", code="partner_review_version_required")
+    _update_partner_revision(session, partner, body.review_version, {
+        "status": status, "reject_reason": reason, "reviewed_at": utcnow(),
+    })
+    result, owner_id = _partner_admin(partner), partner.owner_id
     session.commit()
-    session.refresh(partner)
+    return result, owner_id
+
+
+@router.post("/admin/partners/{partner_id}/approve")
+def admin_partner_approve(
+    partner_id: int, body: PartnerReviewIn | None = None,
+    user: User = Depends(require_telegram_admin), session: Session = Depends(get_session),
+):
+    """Одобрить бизнес (→ active). Место в витрине даёт оплаченная подписка."""
+    result, owner_id = _review_partner(session, partner_id, body, "active", "")
+    name = result["name"]
     push_notification(
-        session, partner.owner_id, "coupon",
+        session, owner_id, "coupon",
         "Бизнес одобрен", "Бизнес раҫланды",
-        f"«{partner.name}» прошёл проверку. Осталось выбрать тариф и разместить купоны.",
-        f"«{partner.name}» тикшереүҙе үтте. Хәҙер тарифты һайлап, купондарҙы ҡуйырға ҡала.",
-        ref_kind="partner", ref_id=partner.id,
+        f"«{name}» прошёл проверку. Осталось выбрать тариф и разместить купоны.",
+        f"«{name}» тикшереүҙе үтте. Хәҙер тарифты һайлап, купондарҙы ҡуйырға ҡала.",
+        ref_kind="partner", ref_id=partner_id,
     )
     admin_action(user.id, "partner.approve", partner_id=partner_id)
-    return _partner_admin(partner)
+    return result
 
 
 @router.post("/admin/partners/{partner_id}/reject")
-def admin_partner_reject(partner_id: int, body: RejectIn, user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
+def admin_partner_reject(
+    partner_id: int, body: RejectIn | None = None,
+    user: User = Depends(require_telegram_admin), session: Session = Depends(get_session),
+):
     """Отклонить бизнес (→ rejected) с причиной."""
-    partner = session.get(Partner, partner_id)
-    if not partner:
-        raise herr(404, "Бизнес не найден", "Бизнес табылманы")
-    partner.status = "rejected"
-    partner.reject_reason = body.reason.strip()[:500]
-    partner.reviewed_at = utcnow()
-    session.add(partner)
-    session.commit()
-    session.refresh(partner)
+    reason = body.reason.strip() if body else ""
+    result, owner_id = _review_partner(session, partner_id, body, "rejected", reason)
     push_notification(
-        session, partner.owner_id, "coupon",
+        session, owner_id, "coupon",
         "Бизнес отклонён", "Бизнес кире ҡағылды",
-        (partner.reject_reason or "Проверь данные и отправь снова")[:120],
-        (partner.reject_reason or "Мәғлүмәттәрҙе тикшереп, яңынан ебәр")[:120],
-        ref_kind="partner", ref_id=partner.id,
+        (reason or "Проверь данные и отправь снова")[:120],
+        (reason or "Мәғлүмәттәрҙе тикшереп, яңынан ебәр")[:120],
+        ref_kind="partner", ref_id=partner_id,
     )
     admin_action(user.id, "partner.reject", partner_id=partner_id)
-    return _partner_admin(partner)
+    return result
 
 
 # ---------- Админ: единая очередь модерации витрины ----------
