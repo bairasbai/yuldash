@@ -92,8 +92,9 @@ internal fun incidentResolutionLabel(key: String): String = when (key) {
 @Composable
 internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: () -> Unit, onReload: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var resolution by remember { mutableStateOf("") }
-    var fault by remember { mutableStateOf("respondent") }
+    val paymentCase = inc.type == TAXI_PAYMENT_DISPUTE_TYPE
+    var resolution by remember(inc.id) { mutableStateOf(if (paymentCase) "none" else "") }
+    var fault by remember(inc.id) { mutableStateOf(if (paymentCase) "none" else "respondent") }
     var note by remember { mutableStateOf("") }
     var suspendDays by remember { mutableStateOf("3") }
     var busy by remember { mutableStateOf(false) }
@@ -127,7 +128,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
             Text(
                 when {
                     controlCallReview -> controlCallReviewLabel()
-                    inc.isDriverDisruption || detour || childRestraint || boarding -> incidentTypeLabel(inc.type)
+                    inc.isDriverDisruption || detour || childRestraint || boarding || paymentCase -> incidentTypeLabel(inc.type)
                     else -> appText("Решение по спору #${inc.id}", "#${inc.id} бәхәс буйынса ҡарар")
                 },
                 color = CanonText, fontWeight = FontWeight.Bold, fontSize = 19.sp, lineHeight = 25.sp,
@@ -154,7 +155,10 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                 }
                 Text(appText("Что решаем", "Нимә хәл итәбеҙ"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (boarding) {
+                    if (paymentCase) {
+                        ChoiceRow(appText("Дать ответ", "Яуап бирергә"), resolution == "none") { resolution = "none" }
+                        ChoiceRow(incidentResolutionLabel("dismissed"), resolution == "dismissed") { resolution = "dismissed" }
+                    } else if (boarding) {
                         if (canRestore) {
                             ChoiceRow(
                                 appText("Вернуть заказ на подачу", "Заказды ултыртыу этабына ҡайтарырға"),
@@ -215,7 +219,7 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                     }
                 }
 
-                if (!boarding && !inc.isDriverDisruption && !detour && !controlCallReview && !childRestraint) {
+                if (!paymentCase && !boarding && !inc.isDriverDisruption && !detour && !controlCallReview && !childRestraint) {
                     Text(appText("Кто виноват", "Кем ғәйепле"), color = CanonText, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         faultOptions.forEach { f ->
@@ -295,13 +299,13 @@ internal fun ResolveIncidentDialog(inc: IncidentDto, session: Long, onDismiss: (
                             inc.id,
                             resolution = resolution,
                             fault = when {
-                                controlCallReview || boarding -> "none"
+                                 controlCallReview || boarding || paymentCase -> "none"
                                 childRestraint -> if (resolution == "dismissed") "none" else "respondent"
                                 !inc.isDriverDisruption && !detour -> fault
                                 resolution in setOf(DRIVER_DISRUPTION_CONFIRMED, DETOUR_VIOLATION_CONFIRMED) -> "respondent"
                                 else -> "none"
                             },
-                            note = if (controlCallReview || boarding) note.trim() else note,
+                             note = if (controlCallReview || boarding || paymentCase) note.trim() else note,
                             strike = !childRestraint && chosen?.strike == true,
                             expectedChildRestraintRevision = inc.childRestraintRevision.takeIf { childRestraint },
                             suspendDays = if (resolution == "suspend") suspendDays.toIntOrNull() ?: 3 else null,

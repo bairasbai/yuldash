@@ -5509,6 +5509,12 @@ object ApiClient {
         call("GET", "/incidents/$id", null, auth = true, expectedGeneration = expectedGeneration,
             freshRead = expectedGeneration != null).map { it.toIncidentDto() }
 
+    suspend fun getTaxiPaymentDispute(orderId: Int, expectedGeneration: Long): Result<TaxiPaymentDisputeSummary?> =
+        call("GET", "/instant/orders/$orderId/payment-dispute", null, auth = true,
+            expectedGeneration = expectedGeneration, freshRead = true).map { json ->
+            json.optInt("id").takeIf { it > 0 }?.let { TaxiPaymentDisputeSummary(it, json.optString("status")) }
+        }
+
     /** Открыть спор. Контекст обязателен: бронь попутки ИЛИ такси-заказ — иначе сервер даёт 400
      *  (без привязки к общей поездке спор стал бы каналом харассмента). */
     suspend fun fileIncident(

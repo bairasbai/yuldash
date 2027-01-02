@@ -986,6 +986,9 @@ class Incident(SQLModel, table=True):
         Index("uq_incident_disruption_ride", "disruption_ride_id", unique=True),
         Index("uq_incident_call_key", "control_call_key", unique=True),
         Index("uq_incident_detour_key", "detour_key", unique=True),
+        Index("uq_incident_taxi_payment", "order_id", unique=True,
+              postgresql_where=text("type = 'taxi_payment_dispute'"),
+              sqlite_where=text("type = 'taxi_payment_dispute'")),
     )
     id: Optional[int] = Field(default=None, primary_key=True)
     booking_id: Optional[int] = Field(default=None, index=True, foreign_key="booking.id")

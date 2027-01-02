@@ -11,6 +11,8 @@ import org.json.JSONObject
  *  status: open | awaiting_response | under_review | appealed | resolved | closed
  *  myRole: reporter (я подал) | respondent (обвинили меня) | admin
  *  resolution: «» пока не решено; dismissed | warning | strike | suspend | ban | mutual_resolved */
+data class TaxiPaymentDisputeSummary(val id: Int, val status: String)
+
 data class IncidentDto(
     val id: Int,
     val bookingId: Int?,

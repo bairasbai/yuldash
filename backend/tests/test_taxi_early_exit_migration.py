@@ -14,7 +14,8 @@ from app.models import InstantOrder, User
 
 
 PREVIOUS = "fa_merge_taxi07_v5207"
-HEAD = "fb_taxi_early_exit_request"
+EARLY_EXIT = "fb_taxi_early_exit_request"
+HEAD = "fc_taxi_payment_dispute"
 
 
 def test_early_exit_migration_keeps_existing_order_and_a_single_head(tmp_path, monkeypatch):
@@ -58,6 +59,9 @@ def test_early_exit_migration_keeps_existing_order_and_a_single_head(tmp_path, m
             session.flush()
             order_id = order.id
             session.commit()
+        command.downgrade(config, EARLY_EXIT)
+        with engine.connect() as connection:
+            assert "uq_incident_taxi_payment" not in {i["name"] for i in inspect(connection).get_indexes("incident")}
         command.downgrade(config, PREVIOUS)
         with engine.connect() as connection:
             assert MigrationContext.configure(connection).get_current_heads() == (PREVIOUS,)
@@ -66,6 +70,9 @@ def test_early_exit_migration_keeps_existing_order_and_a_single_head(tmp_path, m
         command.upgrade(config, HEAD)
         with engine.connect() as connection:
             assert MigrationContext.configure(connection).get_current_heads() == (HEAD,)
+            index = next(i for i in inspect(connection).get_indexes("incident") if i["name"] == "uq_incident_taxi_payment")
+            assert index["unique"] and index["column_names"] == ["order_id"]
+            assert "taxi_payment_dispute" in str(index["dialect_options"][f"{connection.dialect.name}_where"])
         with Session(engine) as session:
             stored = session.get(InstantOrder, order_id)
             assert (stored.to_text, stored.price_estimate, stored.for_other) == ("Финиш стенда", 300, True)

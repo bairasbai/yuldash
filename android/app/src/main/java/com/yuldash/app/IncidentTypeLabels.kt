@@ -33,12 +33,19 @@ internal val incidentTypesParcel = listOf(
 )
 
 internal const val AGREED_DETOUR_INCIDENT_TYPE = "rideshare_agreed_detour"
+internal const val TAXI_PAYMENT_DISPUTE_TYPE = "taxi_payment_dispute"
 internal const val DETOUR_VIOLATION_CONFIRMED = "detour_violation_confirmed"
 private const val DRIVER_DISRUPTION_TYPE = "rideshare_driver_disruption"
 internal const val DRIVER_DISRUPTION_CONFIRMED = "late_disruption_confirmed"
 
 internal val IncidentDto.isDriverDisruption: Boolean get() = type == DRIVER_DISRUPTION_TYPE
 internal val IncidentDto.isSystemIncident: Boolean get() = reporterRole == "system"
+
+@Composable
+internal fun taxiPaymentCaseNotice(): String = appText(
+    "Опиши, что произошло с оплатой. Текст увидит второй участник. Не указывай банковские реквизиты.",
+    "Түләү менән нимә булғанын яҙ. Тексты икенсе ҡатнашыусы күрәсәк. Банк реквизиттарын яҙма.",
+)
 
 @Composable
 internal fun incidentSystemSourceLabel(): String = appText("Случай зарегистрировал Юлдаш", "Осраҡты Юлдаш теркәгән")
@@ -60,6 +67,7 @@ internal fun detourCaseResolutionLabel(resolution: String): String = when (resol
 @Composable
 internal fun incidentTypeLabel(key: String): String = when (key) {
     "taxi_boarding_dispute" -> appText("Ошибочная отметка посадки", "Ултырыу яңылыш билдәләнгән")
+    TAXI_PAYMENT_DISPUTE_TYPE -> appText("Спор об оплате", "Түләү буйынса бәхәс")
     CHILD_RESTRAINT_INCIDENT_TYPE -> childRestraintIncidentLabel()
     DRIVER_DISRUPTION_TYPE -> appText("Поздняя отмена водителем", "Йөрөтөүсе һуңлап кире алған")
     AGREED_DETOUR_INCIDENT_TYPE -> appText("Проверка согласованного заезда", "Килешелгән өҫтәмә инеүҙе тикшереү")

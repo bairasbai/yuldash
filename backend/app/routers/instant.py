@@ -2098,14 +2098,12 @@ def cash_received(order_id: int, user: User = Depends(current_user),
                    "Түләүҙе сәфәр тамамланғандан һуң билдәләп була")
     if order.paid:
         return {"status": "already_paid", "method": order.payment_method}
-    from .. import ledger
+    from .wallet import mark_instant_cash
     amount_kop = promo_ride.payable_kop(order)   # наличными водитель берёт цену МИНУС скидку
-    result = ledger.settle_instant_order(session, order.id, "cash", amount_kop)
-    if result == "already":
-        return {"status": "already_paid", "method": order.payment_method}
-    if result != "settled":
-        raise herr(409, "Этот шаг сейчас недоступен", "Был аҙым хәҙер мөмкин түгел")
-    return {"status": "paid", "method": "cash", "amount_kop": amount_kop}
+    result = mark_instant_cash(session, order, amount_kop)
+    if result["status"] == "paid":
+        result["amount_kop"] = amount_kop
+    return result
 
 
 @router.post("/instant/orders/{order_id}/lost-item")

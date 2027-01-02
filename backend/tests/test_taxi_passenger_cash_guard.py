@@ -1,4 +1,4 @@
-"""Android opts into an online-attempt guard on the existing taxi payment API."""
+"""Both participants must resolve an online attempt before marking taxi cash."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
@@ -35,6 +35,10 @@ def _pay(client, order_id, user, body=CASH):
     return client.post(f"/instant/orders/{order_id}/pay", headers=user["auth"], json=body)
 
 
+def _receive(client, order_id, driver):
+    return client.post(f"/instant/orders/{order_id}/cash-received", headers=driver["auth"])
+
+
 def _seed_attempt(order_id, user, status="pending", provider_id="fixture-link"):
     with Session(engine) as session:
         row = Payment(
@@ -55,6 +59,7 @@ def _assert_held(response):
 @pytest.mark.parametrize(("status", "provider_id"), [
     ("pending", ""), ("pending", "fixture-link"), ("refund_due", "fixture-link"),
     ("canceled", "fixture-link"), ("unknown", "fixture-link"),
+    ("refunded", "fixture-link"), ("succeeded", "fixture-link"),
 ])
 def test_online_attempt_keeps_cash_disabled_without_mutation(client, trip, status, provider_id):
     order_id, passenger, driver = trip
@@ -63,6 +68,8 @@ def test_online_attempt_keeps_cash_disabled_without_mutation(client, trip, statu
     payment_id = _seed_attempt(order_id, passenger, status, provider_id)
 
     _assert_held(_pay(client, order_id, passenger))
+    _assert_held(_pay(client, order_id, passenger, {"method": "cash"}))
+    _assert_held(_receive(client, order_id, driver))
     assert old_receipt["cash_mark_available"] is True
     passenger_receipt = _read_receipt(client, order_id, passenger)
     assert passenger_receipt["cash_mark_available"] is False
@@ -90,13 +97,89 @@ def test_cash_guard_permissions_contract_and_idempotency(client, trip, user_fact
         assert session.exec(select(Payment).where(Payment.order_id == order_id)).first() is None
 
 
-def test_old_cash_call_preserves_existing_contract(client, trip):
-    order_id, passenger, _ = trip
-    payment_id = _seed_attempt(order_id, passenger)
+def test_old_cash_call_without_attempt_preserves_existing_contract(client, trip):
+    order_id, passenger, driver = trip
     assert _pay(client, order_id, passenger, {"method": "cash"}).json() == {"status": "paid", "method": "cash"}
+    assert _receive(client, order_id, driver).json() == {"status": "already_paid", "method": "cash"}
+
+
+def test_late_confirmation_after_blocked_cash_is_applied_once(client, trip):
+    order_id, passenger, driver = trip
+    payment_id = _seed_attempt(order_id, passenger)
+    _assert_held(_receive(client, order_id, driver))
+    _assert_held(_pay(client, order_id, passenger, {"method": "cash"}))
     with Session(engine) as session:
-        assert session.get(Payment, payment_id).status == "canceled"
-        assert session.get(InstantOrder, order_id).payment_method == "cash"
+        payment = session.get(Payment, payment_id)
+        payments._activate_payment(session, payment)
+        payments._activate_payment(session, payment)
+    already = {"status": "already_paid", "method": "card"}
+    assert _pay(client, order_id, passenger, {"method": "cash"}).json() == already
+    assert _pay(client, order_id, passenger).json() == already
+    assert _receive(client, order_id, driver).json() == already
+    with Session(engine) as session:
+        rows = session.exec(select(LedgerEntry).where(LedgerEntry.order_id == order_id)).all()
+        assert sorted(row.kind for row in rows) == [LedgerKind.earn, LedgerKind.fee]
+
+
+def test_sqlite_attempt_committed_just_before_cash_update(client, trip):
+    if engine.dialect.name != "sqlite":
+        pytest.skip("PostgreSQL takes an order lock before this point")
+    order_id, passenger, driver = trip
+
+    def before_write(connection, cursor, statement, parameters, context, executemany):
+        if statement.startswith("UPDATE instantorder "):
+            _seed_attempt(order_id, passenger)
+
+    event.listen(engine, "before_cursor_execute", before_write)
+    try:
+        _assert_held(_receive(client, order_id, driver))
+    finally:
+        event.remove(engine, "before_cursor_execute", before_write)
+    with Session(engine) as session:
+        assert not session.get(InstantOrder, order_id).paid
+        assert session.exec(select(Payment).where(Payment.order_id == order_id)).one().status == "pending"
+
+
+def test_sqlite_cash_committed_after_online_order_read(client, trip, monkeypatch):
+    if engine.dialect.name != "sqlite":
+        pytest.skip("PostgreSQL takes an order lock before this point")
+    order_id, passenger, driver = trip
+
+    def check_provider():
+        assert _receive(client, order_id, driver).json()["status"] == "paid"
+        return False
+
+    monkeypatch.setattr(wallet, "payments_closed", check_provider)
+    monkeypatch.setattr(wallet, "_start_yookassa", lambda *args: pytest.fail("Cash already settled"))
+    assert _pay(client, order_id, passenger, {"method": "card"}).json() == {
+        "status": "already_paid", "method": "cash",
+    }
+    with Session(engine) as session:
+        assert session.exec(select(Payment).where(Payment.order_id == order_id)).first() is None
+
+
+def test_provider_sync_and_restart_release_order_before_external_call(client, trip, monkeypatch):
+    order_id, passenger, driver = trip
+    old_id = _seed_attempt(order_id, passenger)
+
+    def sync_provider(session, payment):
+        _assert_held(_receive(client, order_id, driver))
+        payment.status = "canceled"
+        session.commit()
+        return payment, {}
+
+    def start_provider(session, payment, description, phone):
+        _assert_held(_receive(client, order_id, driver))
+        return {"status": "pending", "provider_id": "fixture-retry", "confirmation_url": ""}
+
+    monkeypatch.setattr(wallet, "_sync_provider_status", sync_provider)
+    monkeypatch.setattr(wallet, "_start_yookassa", start_provider)
+    response = _pay(client, order_id, passenger, {"method": "card"})
+    assert response.json()["status"] == "pending"
+    with Session(engine) as session:
+        assert session.get(Payment, old_id).status == "canceled"
+        assert session.get(Payment, response.json()["payment_id"]).status == "pending"
+        assert not session.get(InstantOrder, order_id).paid
 
 
 def test_checked_taxi_cash_cannot_settle_a_rideshare_booking(client, trip):

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,7 +32,6 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.IosShare
-import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Schedule
@@ -72,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.InstantReceiptDto
+import com.yuldash.app.data.TaxiPaymentDisputeSummary
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -101,12 +100,14 @@ internal fun TaxiReceiptScreen(
     loadRemote: Boolean = true,
     isCurrentParent: () -> Boolean = { true },
     onRebookBreakdown: ((Int) -> Unit)? = null,
+    onOpenPaymentDispute: ((Int) -> Unit)? = null,
 ) {
     val generation = remember { ApiClient.queueSessionGeneration() }
     val session by ApiClient.sessionChanges.collectAsState()
     if (session != generation || !ApiClient.isCurrentSession(generation)) return
     key(orderId, generation) {
-        TaxiReceiptContent(orderId, onBack, onOpenChat, initialReceipt, loadRemote, generation, isCurrentParent, onRebookBreakdown)
+        TaxiReceiptContent(orderId, onBack, onOpenChat, initialReceipt, loadRemote, generation, isCurrentParent,
+            onRebookBreakdown, onOpenPaymentDispute)
     }
 }
 
@@ -120,6 +121,7 @@ private fun TaxiReceiptContent(
     generation: Long,
     isCurrentParent: () -> Boolean,
     onRebookBreakdown: ((Int) -> Unit)?,
+    onOpenPaymentDispute: ((Int) -> Unit)?,
 ) {
     val scope = rememberCoroutineScope()
     val currentParent by rememberUpdatedState(isCurrentParent)
@@ -232,6 +234,7 @@ private fun TaxiReceiptContent(
                         paymentOwner = generation,
                         isCurrentParent = { isCurrentReceipt(r) },
                         onOpenChat = { id -> commit { if (isCurrentReceipt(r) && id == orderId) onOpenChat(id) } },
+                        onOpenPaymentDispute = onOpenPaymentDispute,
                         onPaidLocally = {
                             commit {
                                 if (isCurrentReceipt(r)) {
@@ -678,6 +681,7 @@ private fun TaxiAfterRideActions(
     paymentOwner: Long,
     isCurrentParent: () -> Boolean,
     onOpenChat: (Int) -> Unit,
+    onOpenPaymentDispute: ((Int) -> Unit)?,
     onPaidLocally: () -> Unit,
     onShare: () -> Unit,
 ) {
@@ -699,6 +703,12 @@ private fun TaxiAfterRideActions(
     var showReport by remember(r.orderId) { mutableStateOf(false) }
     var showDispute by remember(r.orderId) { mutableStateOf(false) }
     var disputeFiled by remember(r.orderId) { mutableStateOf(false) }
+    var showPaymentDispute by remember(r.orderId) { mutableStateOf(false) }
+    var paymentDisputeNotice by remember(r.orderId) { mutableStateOf<String?>(null) }
+    var paymentDisputeRetry by remember(r.orderId) { mutableIntStateOf(0) }
+    var paymentDisputeLookup by remember(r.orderId) {
+        mutableStateOf<Result<TaxiPaymentDisputeSummary?>?>(null)
+    }
     var errText by remember(r.orderId) { mutableStateOf<String?>(null) }
     var successText by remember(r.orderId) { mutableStateOf<String?>(null) }
 
@@ -707,6 +717,12 @@ private fun TaxiAfterRideActions(
     val reportSentMessage = appText("Спасибо. Мы проверим обращение.", "Рәхмәт. Мөрәжәғәтте тикшерәсәкбеҙ.")
     val disputeSentMessage = appText("Разбор открыт. Мы сообщим о решении.", "Ҡарау асылды. Ҡарар тураһында хәбәр итербеҙ.")
     val counterpartyFallback = appText("Участник поездки", "Сәфәрҙә ҡатнашыусы")
+
+    LaunchedEffect(r.orderId, paymentDisputeRetry, onOpenPaymentDispute != null) {
+        if (onOpenPaymentDispute == null || !isCurrent()) return@LaunchedEffect
+        val answer = ApiClient.getTaxiPaymentDispute(r.orderId, paymentOwner)
+        commit { paymentDisputeLookup = answer }
+    }
 
     // Уже сказал «рәхмәт» раньше — узнаём у сервера, чтобы не предлагать второй раз.
     LaunchedEffect(r.orderId, isDriver) {
@@ -829,12 +845,49 @@ private fun TaxiAfterRideActions(
             },
         )
 
+        val paymentDispute = paymentDisputeLookup?.getOrNull()
+        val paymentLookupFailure = paymentDisputeLookup?.exceptionOrNull()
+        if (onOpenPaymentDispute != null && (r.counterpartyId > 0 || paymentDispute != null) &&
+            (paymentLookupFailure as? ApiException)?.status != 404
+        ) {
+            TaxiReceiptActionRow(
+                icon = Icons.Default.Payments,
+                title = if (paymentDispute != null) appText("Разбор оплаты", "Түләүҙе тикшереү")
+                else appText("Оспорить оплату", "Түләү буйынса бәхәс асырға"),
+                text = when {
+                    paymentDispute != null -> paymentDisputeNotice ?: incidentStatusLabel(paymentDispute.status)
+                    paymentLookupFailure != null -> appText("Не получилось проверить разбор. Повторить", "Ҡарауҙы тикшереп булманы. Ҡабатларға")
+                    paymentDisputeLookup == null -> appText("Загружаем разбор…", "Тикшереүҙе йөкләйбеҙ…")
+                    else -> appText("Рассказать, что случилось", "Нимә булғанын һөйләргә")
+                },
+                busy = paymentDisputeLookup == null,
+                showFullText = paymentDisputeNotice != null,
+                onClick = { commit {
+                    if (showProblemChoice || showReport || showDispute || showPaymentDispute) return@commit
+                    when {
+                        paymentLookupFailure != null -> {
+                            paymentDisputeLookup = null
+                            paymentDisputeRetry++
+                        }
+                        paymentDispute != null -> { paymentDisputeNotice = null; onOpenPaymentDispute(paymentDispute.id) }
+                        paymentDisputeLookup?.isSuccess == true && r.counterpartyId > 0 -> showPaymentDispute = true
+                        else -> Unit
+                    }
+                } },
+            )
+        }
+
         TaxiReceiptActionRow(
             icon = Icons.Outlined.ReportProblem,
             title = appText("Проблема с поездкой", "Сәфәр менән проблема"),
             text = if (disputeFiled) appText("Разбор уже открыт", "Ҡарау асылған")
             else appText("Сообщить или открыть разбор", "Хәбәр итеү йәки ҡарау асыу"),
-            onClick = { commit { if (!showProblemChoice && !showReport && !showDispute) { problemOpening++; showProblemChoice = true } } },
+            onClick = { commit {
+                if (!showProblemChoice && !showReport && !showDispute && !showPaymentDispute) {
+                    problemOpening++
+                    showProblemChoice = true
+                }
+            } },
         )
 
         AnimatedVisibility(
@@ -932,12 +985,14 @@ private fun TaxiAfterRideActions(
 
     if (showDispute && r.counterpartyId > 0 && isCurrent()) {
         val opening = disputeOpening
+        val separatePaymentDispute = remember(opening) { paymentDisputeLookup?.isSuccess == true }
         fun currentDispute(): Boolean = isCurrent() && showDispute && opening == disputeOpening
         key(opening) { FileIncidentDialog(
             respondentId = r.counterpartyId,
             respondentName = r.counterpartyName.ifBlank { counterpartyFallback },
             orderId = r.orderId,
             ownerGeneration = paymentOwner,
+            separatePaymentDispute = separatePaymentDispute,
             isCurrentParent = { currentDispute() },
             onDismiss = { commit { if (currentDispute()) showDispute = false } },
             onFiled = { commit { if (currentDispute()) {
@@ -947,88 +1002,32 @@ private fun TaxiAfterRideActions(
             } } },
         ) }
     }
-}
 
-@Composable
-private fun TaxiReceiptActionRow(
-    icon: ImageVector,
-    title: String,
-    text: String,
-    onClick: () -> Unit,
-    busy: Boolean = false,
-    enabled: Boolean = true,
-) {
-    val alpha by animateFloatAsState(if (enabled) 1f else 0.64f, label = "receipt-action-alpha")
-    Surface(
-        modifier = Modifier.fillMaxWidth().graphicsLayer { this.alpha = alpha },
-        shape = CanonItemShape,
-        color = CanonSurface,
-        border = BorderStroke(1.dp, CanonBorder),
-        onClick = onClick,
-        enabled = enabled && !busy,
-    ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(color = CanonMint, shape = CircleShape) {
-                Icon(
-                    icon,
-                    contentDescription = title,
-                    tint = CanonGreen2,
-                    modifier = Modifier.padding(10.dp).size(20.dp),
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    title,
-                    color = CanonText,
-                    fontSize = MoneyType.Body,
-                    lineHeight = MoneyType.BodyLine,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    if (busy) appText("Подожди…", "Көт…") else text,
-                    color = CanonMuted,
-                    fontSize = MoneyType.Caption,
-                    lineHeight = MoneyType.CaptionLine,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                Icons.Default.KeyboardArrowRight,
-                contentDescription = null,
-                tint = CanonMuted,
-                modifier = Modifier.size(20.dp),
-            )
-        }
-    }
-}
-
-/** Шапка карточки-действия: кружок с иконкой + заголовок и пояснение. */
-@Composable
-private fun TaxiActionHead(
-    icon: ImageVector,
-    iconBg: Color,
-    iconTint: Color,
-    title: String,
-    text: String,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Surface(color = iconBg, shape = CircleShape) {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.padding(12.dp).size(20.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                title, color = CanonText, fontSize = MoneyType.Value, lineHeight = MoneyType.ValueLine,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(text, color = CanonMuted, fontSize = MoneyType.Body, lineHeight = MoneyType.BodyLine)
-        }
+    if (showPaymentDispute && r.counterpartyId > 0 && isCurrent() && onOpenPaymentDispute != null) {
+        FileIncidentDialog(
+            respondentId = r.counterpartyId,
+            respondentName = r.counterpartyName.ifBlank { counterpartyFallback },
+            orderId = r.orderId,
+            ownerGeneration = paymentOwner,
+            isCurrentParent = { isCurrent() && showPaymentDispute },
+            initialType = TAXI_PAYMENT_DISPUTE_TYPE,
+            onExistingPaymentDispute = { existing, notice -> commit {
+                if (!showPaymentDispute) return@commit
+                paymentDisputeLookup = Result.success(existing)
+                paymentDisputeNotice = notice
+                showPaymentDispute = false
+            } },
+            onDismiss = { commit { showPaymentDispute = false } },
+            onFiled = { case -> commit {
+                if (!showPaymentDispute) return@commit
+                showPaymentDispute = false
+                if (case.id > 0 && case.type == TAXI_PAYMENT_DISPUTE_TYPE) {
+                    onOpenPaymentDispute(case.id)
+                } else {
+                    errText = errFallback
+                }
+            } },
+        )
     }
 }
 

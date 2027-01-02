@@ -21,7 +21,7 @@ import {
   resolveIncident,
   type AdminIncident,
 } from "../api/admin";
-import type { DetourContext } from "../api/incidents";
+import { TAXI_PAYMENT_DISPUTE_TITLE, TAXI_PAYMENT_DISPUTE_TYPE, type DetourContext } from "../api/incidents";
 import type { DetourDutyQueue, DetourDutySession } from "../api/detourDuty";
 import { SubHeader } from "./ConsentsScreen";
 import { AdminSecurePhoto } from "./AdminCarPhotoScreen";
@@ -116,6 +116,15 @@ const RESOLUTIONS: { key: string; ru: string; ba: string; strike: boolean }[] = 
   { key: "strike", ru: "Страйк", ba: "Страйк", strike: true },
   { key: "suspend", ru: "Пауза аккаунта", ba: "Аккаунт паузаһы", strike: true },
 ];
+
+const PAYMENT_DISPUTE_RESOLUTIONS = [
+  { key: "none", ru: "Дать ответ", ba: "Яуап бирергә" },
+  { key: "dismissed", ru: "Не подтвердилось", ba: "Раҫланманы" },
+];
+
+function canResolvePaymentDispute(incident: AdminIncident) {
+  return incident.status === "awaiting_response" || incident.status === "under_review";
+}
 
 const FAULTS: { key: string; ru: string; ba: string }[] = [
   { key: "respondent", ru: "Вторая сторона", ba: "Икенсе яҡ" },
@@ -284,6 +293,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
   }
 
   function typeLabel(t: string): string {
+    if (t === TAXI_PAYMENT_DISPUTE_TYPE) return appText(...TAXI_PAYMENT_DISPUTE_TITLE);
     if (t === TAXI_BOARDING_TYPE) return appText(...TAXI_BOARDING_TITLE);
     if (t === CHILD_RESTRAINT_TYPE) return appText(...CHILD_RESTRAINT_TITLE);
     if (t === DETOUR_TYPE) return appText(...DETOUR_TITLE);
@@ -325,10 +335,11 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
   }
 
   function openResolve(i: AdminIncident) {
+    const paymentDispute = i.type === TAXI_PAYMENT_DISPUTE_TYPE;
     setOpenFor({ id: i.id, revision: reviewRevision(i) });
     setStaleDecision(false);
-    setResolution("");
-    setFault("respondent");
+    setResolution(paymentDispute ? "none" : "");
+    setFault(paymentDispute ? "none" : "respondent");
     setNote("");
     setDays("3");
     setShield(false);
@@ -339,6 +350,7 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
     const detour = i.type === DETOUR_TYPE;
     const callReview = i.type === CALL_REVIEW_TYPE;
     const taxiBoarding = i.type === TAXI_BOARDING_TYPE;
+    const paymentDispute = i.type === TAXI_PAYMENT_DISPUTE_TYPE;
     const childRestraint = i.type === CHILD_RESTRAINT_TYPE;
     const reviewed = detour || i.type === LATE_DISRUPTION_TYPE;
     const noteText = note.trim();
@@ -346,7 +358,11 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
     if (busyId !== null || openFor?.id !== i.id || !noteText) return;
     const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
     const versionedDecision = callReview || taxiBoarding;
-    const decision = taxiBoarding
+    const decision = paymentDispute
+      ? canResolvePaymentDispute(i) && PAYMENT_DISPUTE_RESOLUTIONS.some((choice) => choice.key === resolution) && {
+        resolution, fault: "none", note: noteText,
+      }
+      : taxiBoarding
       ? i.status === "under_review" && taxiBoardingChoice && revision != null && !staleDecision &&
         revision === reviewRevision(i) && (i.taxi_boarding_motion_detected === false || taxiBoardingChoice.key !== TAXI_BOARDING_RESTORE) && {
           resolution: taxiBoardingChoice.key, fault: "none", note: noteText, expected_boarding_revision: revision,
@@ -467,23 +483,26 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
             const detour = i.type === DETOUR_TYPE;
             const callReview = i.type === CALL_REVIEW_TYPE;
             const taxiBoarding = i.type === TAXI_BOARDING_TYPE;
+            const paymentDispute = i.type === TAXI_PAYMENT_DISPUTE_TYPE;
             const childRestraint = i.type === CHILD_RESTRAINT_TYPE;
             const reviewed = disruption || detour;
-            const canResolve = callReview || taxiBoarding ? i.status === "under_review" : detour
+            const canResolve = paymentDispute ? canResolvePaymentDispute(i)
+              : callReview || taxiBoarding ? i.status === "under_review" : detour
               ? i.status === "under_review" || i.status === "appealed"
               : i.status !== "closed" && !((disruption || childRestraint) && i.status === "resolved");
             const needsRevision = reviewed || callReview || taxiBoarding || childRestraint;
             const requiresReload = staleDecision || (needsRevision && (openFor?.revision == null || openFor.revision !== reviewRevision(i)));
             const reviewChoice = detour ? detourChoice : lateDisruptionChoice;
-            const choices = taxiBoarding
+            const choices = paymentDispute ? PAYMENT_DISPUTE_RESOLUTIONS : taxiBoarding
               ? TAXI_BOARDING_RESOLUTIONS.filter(row => i.taxi_boarding_motion_detected === false || row.key !== TAXI_BOARDING_RESTORE)
               : callReview ? CALL_REVIEW_RESOLUTIONS : detour ? DETOUR_RESOLUTIONS : disruption ? LATE_DISRUPTION_RESOLUTIONS
               : childRestraint ? RESOLUTIONS.filter(row => ["dismissed", "warning", "strike"].includes(row.key)) : RESOLUTIONS;
             const canSave = busyId === null && !!note.trim() &&
-              (taxiBoarding ? !!taxiBoardingChoice && choices.some(row => row.key === resolution) && !requiresReload
+              (paymentDispute ? canResolve && choices.some(row => row.key === resolution)
+                : taxiBoarding ? !!taxiBoardingChoice && choices.some(row => row.key === resolution) && !requiresReload
                 : callReview ? !!callReviewChoice && !requiresReload : reviewed ? !!reviewChoice && !requiresReload : childRestraint
                 ? !requiresReload && ["dismissed", "warning", "strike"].includes(resolution) : !!chosen && !conflict);
-            const showSanctions = !reviewed && !callReview && !taxiBoarding && !childRestraint;
+            const showSanctions = !reviewed && !callReview && !taxiBoarding && !childRestraint && !paymentDispute;
             const cancelledAt = disruption ? dayMonthClock(i.disruption_at) : "";
             const plannedPickup = disruption ? dayMonthClock(i.disruption_pickup_at) : "";
             const respondent = (disruption ? appText("Водитель: ", "Йөрөтөүсе: ") : appText("Вторая сторона: ", "Икенсе яҡ: ")) + i.respondent_name;
@@ -649,13 +668,13 @@ function AdminIncidents({ owner }: { owner: DetourDutySession }) {
                       )}
                       <label className="field">
                         <span className="field__label">
-                          {callReview || taxiBoarding ? appText("Обязательное пояснение для обеих сторон", "Ике яҡҡа ла мотлаҡ аңлатма")
+                          {callReview || taxiBoarding || paymentDispute ? appText("Обязательное пояснение для обеих сторон", "Ике яҡҡа ла мотлаҡ аңлатма")
                             : disruption ? appText("Объяснение для водителя", "Йөрөтөүсе өсөн аңлатма") : appText("Объяснение для обеих сторон", "Ике яҡҡа ла аңлатма")}
                         </span>
                         <textarea
                           className="field__input field__area"
                           rows={3}
-                          required={callReview || taxiBoarding}
+                          required={callReview || taxiBoarding || paymentDispute}
                           maxLength={2000}
                           value={note}
                           onChange={(e) => setNote(e.target.value)}

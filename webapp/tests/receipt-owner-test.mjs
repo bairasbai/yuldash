@@ -26,6 +26,7 @@ function reset() {
     receipt: async id => receipt(id), tip: async () => ({ already_thanked: false, money: { sbp: "+70000000001", name: "PRIVATE-42" } }),
     thank: async () => ({}), pay: async () => ({ ok: true }), bank: async () => bankReceipt(), share: undefined, clip: async () => {},
     taxiPay: async () => { throw Error("unexpected order payment"); },
+    paymentDispute: async () => null,
     taxiReceipt: async id => ({ order_id: id, role: "passenger", paid: false }) });
 }
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
@@ -43,6 +44,8 @@ const mocks = lang => ({
   "/auth/AuthProvider": `export const useAuth=()=>({user:globalThis.__receiptOwner.user});`,
   "react-router-dom": `export const useNavigate=()=> (...a)=>globalThis.__receiptOwner.routes.push(a),useParams=()=>({id:String(globalThis.__receiptOwner.bookingId),orderId:String(globalThis.__receiptOwner.bookingId)}),useLocation=()=>({state:null});`,
   "/api/client": clientMock,
+  "/api/incidents": `export const fetchTaxiPaymentDispute=(id,owner,signal)=>globalThis.__receiptOwner.paymentDispute(id,owner,signal);`,
+  "./FairnessCenterScreen": `export const incidentStatusLabel=(status)=>status;`,
   "./client": clientMock,
   "/api/bookings": `export const fetchReceipt=(id,signal)=>{const h=globalThis.__receiptOwner;h.calls.push({kind:'receipt',id,generation:h.generation,signal});return h.receipt(id,signal);};export const reportBookingLostItem=async()=>({ok:true,chat_open_until:'2030-01-01T00:00:00Z'});`,
   "/api/family": `export const fetchBookingTip=(id,signal)=>{const h=globalThis.__receiptOwner;h.calls.push({kind:'tip',id,generation:h.generation,signal});return h.tip(id,signal);};export const thankBooking=id=>{const h=globalThis.__receiptOwner;h.thanks.push({id,generation:h.generation});return h.thank(id);};
@@ -138,6 +141,7 @@ for (const lang of ["ru", "ba"]) {
       "/utils/useRideshareCardCheckout", "/utils/bookingCommandStore", "/api/detourFareAgreement"] });
   const Pay = await bundleComponent("src/components/PayTripCard.tsx", { mocks: mocks(lang), real: ["/api/rideshareCardCheckout"] });
   const Taxi = await bundleComponent("src/screens/TaxiReceiptScreen.tsx", { mocks: mocks(lang), real: ["/utils/useTaxiRating"] });
+  const TaxiApiError = h.ApiError;
   const MyData = await bundleComponent("src/screens/MyDataScreen.tsx", { mocks: mocks(lang) });
   const Sbp = await bundleComponent("src/components/SbpPay.tsx", { mocks: mocks(lang) });
   const payCard = lang === "ru" ? "Картой" : "Карта менән";
@@ -233,6 +237,55 @@ for (const lang of ["ru", "ba"]) {
       globalThis.setTimeout = schedule;
       globalThis.clearTimeout = cancel;
     }
+  });
+
+  await t.test(`${lang}: обе роли открывают один сохранённый разбор после повтора проверки`, async () => {
+    const actionTitle = lang === "ru" ? "Оспорить оплату" : "Түләү буйынса бәхәс асырға";
+    const existingTitle = lang === "ru" ? "Разбор оплаты" : "Түләүҙе тикшереү";
+    const retryLabel = lang === "ru" ? "Не получилось проверить разбор. Повторить" : "Ҡарауҙы тикшереп булманы. Ҡабатларға";
+    for (const role of ["driver", "passenger"]) {
+      reset();
+      const failedRequests = [];
+      h.taxiReceipt = async id => ({ order_id: id, amount_kop: 45000, paid: true, role, counterparty_id: 7 });
+      h.paymentDispute = async (id, owner, signal) => {
+        failedRequests.push({ id, owner, signal });
+        throw new Error("synthetic unavailable status");
+      };
+      const view = open(Taxi).render();
+      const screen = open(view.type, view.props);
+      const action = title => all(screen.tree).find(node => node.props?.title === title);
+      await screen.settle();
+      assert.equal(action(actionTitle)?.props.text, retryLabel);
+      assert.equal(failedRequests.length, 1);
+      assert.equal(failedRequests[0].id, 42);
+      assert.equal(failedRequests[0].owner, "A");
+      h.paymentDispute = async () => ({ id: 19, status: "under_review" });
+      action(actionTitle).props.onClick();
+      await screen.settle();
+      assert.equal(failedRequests[0].signal.aborted, true);
+      assert.equal(action(existingTitle)?.props.text, "under_review");
+      action(existingTitle).props.onClick();
+      assert.deepEqual(h.routes, [["/incidents/19"]]);
+      const oldAction = action(existingTitle);
+      h.generation = "B";
+      oldAction.props.onClick();
+      assert.deepEqual(h.routes, [["/incidents/19"]]);
+      screen.unmount();
+    }
+  });
+
+  await t.test(`${lang}: общий вход в поддержку остаётся при старом API без разбора оплаты`, async () => {
+    reset();
+    h.taxiReceipt = async id => ({ order_id: id, amount_kop: 45000, paid: true, role: "passenger", counterparty_id: 7 });
+    h.paymentDispute = async () => { throw new TaxiApiError(404); };
+    const view = open(Taxi).render();
+    const screen = open(view.type, view.props);
+    try {
+      await screen.settle();
+      const actions = all(screen.tree).map(node => node.props?.title);
+      assert.ok(actions.includes(lang === "ru" ? "Проблема с поездкой" : "Сәфәр менән проблема"));
+      assert.ok(!actions.includes(lang === "ru" ? "Оспорить оплату" : "Түләү буйынса бәхәс асырға"));
+    } finally { screen.unmount(); }
   });
 
   await t.test(`${lang}: позднее обновление после оплаты не заменяет другую квитанцию такси`, async () => {
