@@ -81,6 +81,7 @@ import com.yuldash.app.data.ApiException
 import com.yuldash.app.data.IncidentDto
 import com.yuldash.app.data.SafetyPolicyDto
 import com.yuldash.app.data.StandingDto
+import com.yuldash.app.data.TaxiPaymentDisputeSummary
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -848,6 +849,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                         }
                     }
                     val childCase = i.type == CHILD_RESTRAINT_INCIDENT_TYPE
+                    val paymentCase = i.type == TAXI_PAYMENT_DISPUTE_TYPE
                     if (i.resolution.isNotBlank()) {
                         item(key = "verdict") { Box(Modifier.appearIn(3)) { IncidentVerdictCard(i) } }
                     }
@@ -885,7 +887,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                             lineHeight = FairTitleLine,
                                         )
                                         Text(
-                                            if (i.isDriverDisruption) appText(
+                                            if (paymentCase) taxiPaymentCaseNotice() else if (i.isDriverDisruption) appText(
                                                 "Расскажи, почему пришлось отменить бронь или рейс. Объяснение прочитает модератор.",
                                                 "Ни өсөн бронде йәки рейсты кире алырға тура килгәнен һөйлә. Аңлатманы модератор уҡый.",
                                             ) else appText(
@@ -911,10 +913,16 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                             shape = FairFieldShape,
                                             colors = fairFieldColors(),
                                         )
-                                        val evidence = if (childCase) (i.respondentEvidenceUrls + photos).distinct() else photos
-                                        EvidencePicker(evidence, uploading, canPick = !childCase || (!busy && !loading && !error)) {
-                                            if (childCase) childPhotoOwner = i.id to session
-                                            pickPhoto.launch("image/*")
+                                        val evidence = when {
+                                            childCase -> (i.respondentEvidenceUrls + photos).distinct()
+                                            paymentCase -> emptyList()
+                                            else -> photos
+                                        }
+                                        if (!paymentCase) {
+                                            EvidencePicker(evidence, uploading, canPick = !childCase || (!busy && !loading && !error)) {
+                                                if (childCase) childPhotoOwner = i.id to session
+                                                pickPhoto.launch("image/*")
+                                            }
                                         }
                                         if (childCase && evidence.size > 10) {
                                             AppButton(
@@ -937,7 +945,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                                                     else appText("Отправить объяснение", "Аңлатманы ебәреү"),
                                                 onClick = {
                                                     val text = statement
-                                                    val generation = if (childCase) session else null
+                                                    val generation = if (childCase || paymentCase) session else null
                                                     act {
                                                         ApiClient.respondIncident(
                                                             i.id, text, evidence, revision, generation,
@@ -957,7 +965,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 2. «Решили миром» — заявитель закрывает спор без последствий для второй стороны.
-                    if (i.type != AGREED_DETOUR_INCIDENT_TYPE && i.canWithdraw) {
+                    if (!paymentCase && i.type != AGREED_DETOUR_INCIDENT_TYPE && i.canWithdraw) {
                         item(key = "peace") {
                             Box(Modifier.appearIn(5)) {
                                 AppCard {
@@ -1000,7 +1008,7 @@ internal fun IncidentDetailScreen(incidentId: Int, onBack: () -> Unit) {
                     }
 
                     // 3. Апелляция — один раз, только на вынесенное решение.
-                    if (i.canAppeal && (i.type != AGREED_DETOUR_INCIDENT_TYPE || i.detourRevision != null) &&
+                    if (!paymentCase && i.canAppeal && (i.type != AGREED_DETOUR_INCIDENT_TYPE || i.detourRevision != null) &&
                         (!i.isDriverDisruption || i.resolution == DRIVER_DISRUPTION_CONFIRMED)) {
                         item(key = "appeal") {
                             Box(Modifier.appearIn(6)) {
@@ -1364,6 +1372,8 @@ internal fun FileIncidentDialog(
     isCurrentParent: () -> Boolean = { true },
     initialType: String = "",   // тип, с которого начать («Пассажир не вышел» по брони «в пути»); пусто — выбор открыт
     allowOverbooking: Boolean = false,
+    separatePaymentDispute: Boolean = false,
+    onExistingPaymentDispute: ((TaxiPaymentDisputeSummary, String) -> Unit)? = null,
 ) {
     val generation = remember { ownerGeneration ?: ApiClient.queueSessionGeneration() }
     val session by ApiClient.sessionChanges.collectAsState()
@@ -1371,7 +1381,8 @@ internal fun FileIncidentDialog(
         (ownerGeneration != null && ownerGeneration != generation)) return
     key(respondentId, bookingId, orderId, generation) {
         FileIncidentContent(respondentId, respondentName, bookingId, orderId, onDismiss, onFiled,
-            generation, isCurrentParent, initialType, allowOverbooking && bookingId != null && orderId == null)
+            generation, isCurrentParent, initialType, allowOverbooking && bookingId != null && orderId == null,
+            separatePaymentDispute && orderId != null, onExistingPaymentDispute)
     }
 }
 
@@ -1380,6 +1391,8 @@ private fun FileIncidentContent(
     respondentId: Int, respondentName: String, bookingId: Int?, orderId: Int?,
     onDismiss: () -> Unit, onFiled: (IncidentDto) -> Unit,
     generation: Long, isCurrentParent: () -> Boolean, initialType: String, allowOverbooking: Boolean,
+    separatePaymentDispute: Boolean,
+    onExistingPaymentDispute: ((TaxiPaymentDisputeSummary, String) -> Unit)?,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1388,6 +1401,7 @@ private fun FileIncidentContent(
     fun isCurrent(): Boolean = !closed && scope.isActive && ApiClient.isCurrentSession(generation) && currentParent()
     fun commit(action: () -> Unit) { ApiClient.runIfCurrentSession(generation) { if (isCurrent()) action() } }
     var type by remember { mutableStateOf(initialType) }
+    val paymentCase = initialType == TAXI_PAYMENT_DISPUTE_TYPE
     var description by remember { mutableStateOf("") }
     var photos by remember { mutableStateOf<List<String>>(emptyList()) }
     var uploading by remember { mutableStateOf(false) }
@@ -1422,14 +1436,17 @@ private fun FileIncidentContent(
         onDismissRequest = { dismiss() },
         containerColor = CanonSurface,
         shape = CanonCardShape,
-        title = { Text(appText("Открыть разбор", "Ҡарауҙы асыу"), color = CanonText, fontWeight = FontWeight.Bold) },
+        title = {
+            Text(if (paymentCase) incidentTypeLabel(TAXI_PAYMENT_DISPUTE_TYPE) else appText("Открыть разбор", "Ҡарауҙы асыу"),
+                color = CanonText, fontWeight = FontWeight.Bold)
+        },
         text = {
             Column(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(FairGap),
             ) {
                 Text(
-                    appText(
+                    if (paymentCase) taxiPaymentCaseNotice() else appText(
                         "Мы позовём ${respondentName} объясниться и решим по-соседски. Решение объясним вам обоим.",
                         "${respondentName} кешене аңлатырға саҡырабыҙ һәм күршеләрсә хәл итәбеҙ. Ҡарарҙы икегеҙгә лә аңлатабыҙ.",
                     ),
@@ -1437,42 +1454,44 @@ private fun FileIncidentContent(
                     fontSize = FairBody,
                     lineHeight = FairBodyLine,
                 )
-                Text(
-                    appText("Что случилось?", "Нимә булды?"),
-                    color = CanonText,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = FairTitle,
-                    lineHeight = FairTitleLine,
-                )
-                AnimatedContent(
-                    targetState = typesOpen,
-                    transitionSpec = { fadeIn(tween(CanonMotion.QUICK)) togetherWith fadeOut(tween(CanonMotion.QUICK)) },
-                    label = "fair-types",
-                ) { open ->
-                    if (open) {
-                        Column(verticalArrangement = Arrangement.spacedBy(FairGapTight)) {
-                            val types = if (allowOverbooking) incidentTypesRide + overbookingIncident else incidentTypesRide
-                            types.forEach { t ->
+                if (!paymentCase) {
+                    Text(
+                        appText("Что случилось?", "Нимә булды?"),
+                        color = CanonText,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = FairTitle,
+                        lineHeight = FairTitleLine,
+                    )
+                    AnimatedContent(
+                        targetState = typesOpen,
+                        transitionSpec = { fadeIn(tween(CanonMotion.QUICK)) togetherWith fadeOut(tween(CanonMotion.QUICK)) },
+                        label = "fair-types",
+                    ) { open ->
+                        if (open) {
+                            Column(verticalArrangement = Arrangement.spacedBy(FairGapTight)) {
+                                val types = if (allowOverbooking) incidentTypesRide + overbookingIncident else incidentTypesRide
+                                types.filterNot { separatePaymentDispute && it.key == "non_payment" }.forEach { t ->
+                                    IncidentTypeOption(
+                                        label = appText(t.ru, t.ba),
+                                        selected = type == t.key,
+                                        onClick = { commit { if (!busy) { type = t.key; typesOpen = false } } },
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(FairGapTight)) {
                                 IncidentTypeOption(
-                                    label = appText(t.ru, t.ba),
-                                    selected = type == t.key,
-                                    onClick = { commit { if (!busy) { type = t.key; typesOpen = false } } },
+                                    label = incidentTypeLabel(type),
+                                    selected = true,
+                                    onClick = { commit { if (!busy) typesOpen = true } },
+                                )
+                                Text(
+                                    appText("Нажми, чтобы выбрать другое", "Башҡаһын һайлар өсөн баҫ"),
+                                    color = CanonMuted,
+                                    fontSize = FairMeta,
+                                    lineHeight = FairMetaLine,
                                 )
                             }
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(FairGapTight)) {
-                            IncidentTypeOption(
-                                label = incidentTypeLabel(type),
-                                selected = true,
-                                onClick = { commit { if (!busy) typesOpen = true } },
-                            )
-                            Text(
-                                appText("Нажми, чтобы выбрать другое", "Башҡаһын һайлар өсөн баҫ"),
-                                color = CanonMuted,
-                                fontSize = FairMeta,
-                                lineHeight = FairMetaLine,
-                            )
                         }
                     }
                 }
@@ -1485,7 +1504,9 @@ private fun FileIncidentContent(
                     shape = FairFieldShape,
                     colors = fairFieldColors(),
                 )
-                EvidencePicker(photos, uploading) { if (isCurrent() && !busy && !uploading) pickPhoto.launch("image/*") }
+                if (!paymentCase) {
+                    EvidencePicker(photos, uploading) { if (isCurrent() && !busy && !uploading) pickPhoto.launch("image/*") }
+                }
                 AnimatedVisibility(
                     visible = err != null,
                     enter = fadeIn(tween(CanonMotion.QUICK)),
@@ -1510,7 +1531,19 @@ private fun FileIncidentContent(
                         ApiClient.fileIncident(respondentId, sentType, sentDescription, bookingId, orderId, sentPhotos,
                             expectedGeneration = generation)
                             .onSuccess { value -> commit { closed = true; onFiled(value) } }
-                            .onFailure { failure -> commit { err = (failure as? ApiException)?.message ?: errFallback } }
+                            .onFailure { failure ->
+                                val apiError = failure as? ApiException
+                                val message = apiError?.message ?: errFallback
+                                val existing = if (isCurrent() && paymentCase && orderId != null && onExistingPaymentDispute != null &&
+                                    apiError?.status == 409 && apiError.detailCode == "taxi_payment_dispute_changed"
+                                ) ApiClient.getTaxiPaymentDispute(orderId, generation).getOrNull() else null
+                                commit {
+                                    if (existing != null && onExistingPaymentDispute != null) {
+                                        closed = true
+                                        onExistingPaymentDispute(existing, message)
+                                    } else err = message
+                                }
+                            }
                         commit { busy = false }
                     }
                 },

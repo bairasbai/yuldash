@@ -3,10 +3,10 @@
 //  из перечня incidentTypesRide, описание, «Открыть разбор». Выбрал тип — список
 //  сворачивается в одну строку. Карточка встраивается в экран (чек, отмена).
 // ================================================================
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLang } from "../i18n/lang";
-import { ApiError } from "../api/client";
-import { createIncident } from "../api/incidents";
+import { ApiError, getSessionGeneration } from "../api/client";
+import { createIncident, fetchTaxiPaymentDispute, TAXI_PAYMENT_DISPUTE_TEXT_NOTICE, TAXI_PAYMENT_DISPUTE_TITLE, TAXI_PAYMENT_DISPUTE_TYPE, type Incident, type TaxiPaymentDisputeSummary } from "../api/incidents";
 import { IconCheck, IconFlag } from "./Icons";
 
 /** Типы спора по поездке — перечень incidentTypesRide (FairnessScreens.kt). */
@@ -33,8 +33,12 @@ export default function FileIncidentCard({
   bookingId,
   initialType = "",
   allowOverbooking = false,
+  paymentDispute = false,
+  hideNonPayment = false,
+  owner,
   onCancel,
   onFiled,
+  onExistingPaymentDispute,
   onError,
 }: {
   respondentId: number;
@@ -42,8 +46,12 @@ export default function FileIncidentCard({
   /** Тип, с которого начать (например, «Пассажир не вышел» по брони «в пути»). */
   initialType?: string;
   allowOverbooking?: boolean;
+  paymentDispute?: boolean;
+  hideNonPayment?: boolean;
+  owner?: string;
   onCancel: () => void;
-  onFiled: () => void;
+  onFiled: (incident: Incident) => void;
+  onExistingPaymentDispute?: (dispute: TaxiPaymentDisputeSummary, notice: string) => void;
   /** Ошибку показывает экран — там же, где остальные сообщения. */
   onError: (text: string) => void;
 } & (
@@ -51,47 +59,78 @@ export default function FileIncidentCard({
   { orderId: number; bookingId?: never } | { bookingId: number; orderId?: never }
 )) {
   const { appText } = useLang();
-  const [type, setType] = useState(initialType);
+  const [selectedType, setType] = useState(initialType);
+  const type = paymentDispute ? TAXI_PAYMENT_DISPUTE_TYPE : selectedType;
   const [typesOpen, setTypesOpen] = useState(!initialType);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const scope = useRef<AbortController | null>(null);
+  const sending = useRef(false);
+
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    scope.current = controller;
+    return () => controller.abort();
+  }, [orderId, bookingId, owner]);
 
   async function file() {
-    if (busy || !type || !text.trim()) return;
+    const signal = scope.current?.signal;
+    const canAct = () => signal && !signal.aborted && (owner == null || owner === getSessionGeneration());
+    if (!signal || !canAct() || sending.current || !type || !text.trim() || (hideNonPayment && type === "non_payment")) return;
+    sending.current = true;
     setBusy(true);
+    setError("");
     try {
-      await createIncident({
+      const incident = await createIncident({
         respondent_id: respondentId,
         type,
         description: text.trim(),
         ...(orderId != null ? { order_id: orderId } : { booking_id: bookingId }),
-      });
-      onFiled();
+      }, { signal, _generation: owner });
+      if (!canAct()) return;
+      if (paymentDispute && (!Number.isSafeInteger(incident?.id) || incident.id < 1)) {
+        throw new Error("Missing payment dispute ID");
+      }
+      onFiled(incident);
     } catch (e) {
-      onError(
-        e instanceof ApiError && e.message
-          ? e.message
-          : appText("Не получилось открыть разбор. Проверь сеть.", "Ҡарауҙы асып булманы. Селтәрҙе тикшер.")
-      );
+      if (!canAct()) return;
+      const message = e instanceof ApiError && e.message
+        ? e.message
+        : appText("Не получилось открыть разбор. Проверь сеть.", "Ҡарауҙы асып булманы. Селтәрҙе тикшер.");
+      if (paymentDispute && orderId != null && onExistingPaymentDispute &&
+        e instanceof ApiError && e.status === 409 && e.code === "taxi_payment_dispute_changed") {
+        const existing = await fetchTaxiPaymentDispute(orderId, owner, signal).catch(() => null);
+        if (!canAct()) return;
+        if (existing) {
+          onExistingPaymentDispute(existing, message);
+          return;
+        }
+      }
+      if (paymentDispute) setError(message);
+      else onError(message);
     } finally {
-      setBusy(false);
+      sending.current = false;
+      if (canAct()) setBusy(false);
     }
   }
 
-  const types = allowOverbooking && bookingId != null ? [...INCIDENT_TYPES, OVERBOOKING] : INCIDENT_TYPES;
+  const standardTypes = hideNonPayment ? INCIDENT_TYPES.filter((item) => item.key !== "non_payment") : INCIDENT_TYPES;
+  const types = allowOverbooking && bookingId != null ? [...standardTypes, OVERBOOKING] : standardTypes;
+  const showTypes = typesOpen || (hideNonPayment && type === "non_payment");
   const who = respondentName.trim() || appText("участника поездки", "сәфәрҙә ҡатнашыусыны");
   return (
     <div className="settings-confirm settings-confirm--card settings-confirm--plain">
-      <strong>{appText("Открыть разбор", "Ҡарауҙы асыу")}</strong>
+      <strong>{paymentDispute ? appText(...TAXI_PAYMENT_DISPUTE_TITLE) : appText("Открыть разбор", "Ҡарауҙы асыу")}</strong>
       <span>
-        {appText(
+        {paymentDispute ? appText(...TAXI_PAYMENT_DISPUTE_TEXT_NOTICE) : appText(
           `Мы позовём ${who} объясниться и решим по-соседски. Решение объясним вам обоим.`,
           `${who} кешене аңлатырға саҡырабыҙ һәм күршеләрсә хәл итәбеҙ. Ҡарарҙы икегеҙгә лә аңлатабыҙ.`
         )}
       </span>
-      <strong className="acard__title">{appText("Что случилось?", "Нимә булды?")}</strong>
+      {!paymentDispute && <><strong className="acard__title">{appText("Что случилось?", "Нимә булды?")}</strong>
       <div className="inc-resolve__choices" role="radiogroup">
-        {(typesOpen ? types : types.filter((t) => t.key === type)).map((t) => (
+        {(showTypes ? types : types.filter((t) => t.key === type)).map((t) => (
           <button
             key={t.key}
             type="button"
@@ -99,7 +138,7 @@ export default function FileIncidentCard({
             aria-checked={type === t.key}
             className={"choice-row choice-row--sm" + (type === t.key ? " is-on" : "")}
             onClick={() => {
-              if (typesOpen) {
+              if (showTypes) {
                 setType(t.key);
                 setTypesOpen(false);
               } else setTypesOpen(true);
@@ -108,17 +147,18 @@ export default function FileIncidentCard({
             {type === t.key ? <IconCheck size={18} /> : <IconFlag size={18} />} {appText(t.ru, t.ba)}
           </button>
         ))}
-        {!typesOpen && <small className="acard__date">{appText("Нажми, чтобы выбрать другое", "Башҡаһын һайлар өсөн баҫ")}</small>}
-      </div>
+        {!showTypes && <small className="acard__date">{appText("Нажми, чтобы выбрать другое", "Башҡаһын һайлар өсөн баҫ")}</small>}
+      </div></>}
       <label className="field">
         <span className="field__label">{appText("Как было", "Нисек булды")}</span>
         <textarea className="field__input field__area" rows={3} maxLength={2000} value={text} onChange={(e) => setText(e.target.value)} />
       </label>
+      {error && <p className="auth__error" role="alert">{error}</p>}
       <div className="settings-confirm__row">
         <button type="button" className="btn-ghost settings-confirm__muted" onClick={onCancel} disabled={busy}>
           {appText("Отмена", "Кире алыу")}
         </button>
-        <button type="button" className="btn-ghost inc-resolve__save" onClick={() => void file()} disabled={busy || !type || !text.trim()}>
+        <button type="button" className="btn-ghost inc-resolve__save" onClick={() => void file()} disabled={busy || !type || !text.trim() || (hideNonPayment && type === "non_payment")}>
           {busy ? appText("…", "…") : appText("Открыть разбор", "Ҡарауҙы асыу")}
         </button>
       </div>

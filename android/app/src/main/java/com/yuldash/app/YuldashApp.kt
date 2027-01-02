@@ -1247,6 +1247,7 @@ private fun YuldashAppContent(taxiRecovery: TaxiRecovery) {
                 onOpenPassengerOrderOption = passengerOrderOptionHandler(vm, navigationSession),
                 onOpenTaxiChat = { id -> instantChatOrderId = id; screen = Screen.InstantChat },
                 onOpenReceipt = { id -> taxiReceiptOrderId = id; screen = Screen.TaxiReceipt },
+                onOpenIncident = openIncident,
                 onOpenCarPhoto = { mode -> carPhotoMode = mode; screen = Screen.CarPhoto },
                 onFindRide = findRide,
             )

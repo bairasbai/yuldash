@@ -2,7 +2,7 @@
 """Деньги пришли поздно — они не должны раствориться.
 
 Аудит 2026-08-12, волна 26. Реальный случай, который сам код называет возможным: человек начал
-платить картой, передумал и отдал наличными водителю. Наш платёж мы гасим у себя, но ссылка
+платить картой, передумал и отдал наличными водителю. Старый сервер гасил платёж у себя, но ссылка
 ЮKassa живёт (отменить неоплаченный платёж их API не умеет), и по ней МОЖНО заплатить.
 
 Что было: вебхук про такой платёж молча выходил. Пробой волны 26 — 500 ₽ ушли с карты, а дальше
@@ -34,19 +34,21 @@ def yookassa_says_paid(monkeypatch):
     return sent
 
 
-def _done_order_with_stale_link(client, user_factory, provider_id: str):
+def _done_order_with_stale_link(client, user_factory, provider_id: str, *, legacy_cash=False):
     """Завершённая поездка + начатая, но брошенная оплата картой (ссылка ЮKassa жива)."""
     pax = user_factory(name="Пассажир с двойной оплатой")
     drv = user_factory(name="Водитель наличными", role=UserRole.driver)
     with Session(engine) as s:
         o = InstantOrder(passenger_id=pax["id"], driver_id=drv["id"],
+                         paid=legacy_cash, payment_method="cash" if legacy_cash else "",
                          status=InstantOrderStatus.done, price_final=500,
                          from_lat=53.0, from_lng=58.0, to_lat=53.1, to_lng=58.1)
         s.add(o)
         s.commit()
         s.refresh(o)
+        # Новая команда наличных такое сочетание запрещает, но старые записи остались.
         p = Payment(user_id=pax["id"], purpose="ride", order_id=o.id, amount_kop=50000,
-                    method="card", provider_id=provider_id, status="pending")
+                    method="card", provider_id=provider_id, status="canceled" if legacy_cash else "pending")
         s.add(p)
         s.commit()
         s.refresh(p)
@@ -55,12 +57,11 @@ def _done_order_with_stale_link(client, user_factory, provider_id: str):
 
 def test_оплата_по_старой_ссылке_не_растворяется(client, user_factory, yookassa_says_paid):
     """Заплатил наличными, потом случайно ещё и картой — деньги видны, и человеку сказали."""
-    pax, _drv, order_id, payment_id = _done_order_with_stale_link(client, user_factory, "pid_late_1")
+    pax, _drv, order_id, payment_id = _done_order_with_stale_link(client, user_factory, "pid_late_1", legacy_cash=True)
 
-    r = client.post(f"/instant/orders/{order_id}/pay", headers=pax["auth"], json={"method": "cash"})
-    assert r.status_code == 200 and r.json()["status"] == "paid"
     with Session(engine) as s:
-        assert s.get(Payment, payment_id).status == "canceled"   # свой безнал погасили
+        assert s.get(InstantOrder, order_id).paid
+        assert s.get(Payment, payment_id).status == "canceled"
 
     # По старой ссылке всё-таки заплатили.
     assert client.post("/payments/yookassa/webhook",
@@ -93,9 +94,7 @@ def test_оплата_по_старой_ссылке_не_растворяетс
 
 def test_повторный_вебхук_не_плодит_обращения(client, user_factory, yookassa_says_paid):
     """ЮKassa повторяет вебхуки. Второй раз — ни второго тикета, ни второго обещания."""
-    pax, _drv, order_id, payment_id = _done_order_with_stale_link(client, user_factory, "pid_late_2")
-    cash = client.post(f"/instant/orders/{order_id}/pay", headers=pax["auth"], json={"method": "cash"})
-    assert cash.status_code == 200 and cash.json()["status"] == "paid"
+    pax, _drv, order_id, payment_id = _done_order_with_stale_link(client, user_factory, "pid_late_2", legacy_cash=True)
 
     for _ in range(3):
         assert client.post("/payments/yookassa/webhook",
@@ -133,8 +132,7 @@ def test_вторая_дверь_проверка_статуса_тоже_зам
     Раньше она смотрела только на «ещё не оплачен» и мимо отменённого платежа проходила молча:
     правило стояло на одной двери из двух.
     """
-    pax, _drv, order_id, payment_id = _done_order_with_stale_link(client, user_factory, "pid_late_3")
-    client.post(f"/instant/orders/{order_id}/pay", headers=pax["auth"], json={"method": "cash"})
+    pax, _drv, order_id, payment_id = _done_order_with_stale_link(client, user_factory, "pid_late_3", legacy_cash=True)
 
     # Вебхука НЕ было. Человек просто вернулся в приложение, и оно спросило статус платежа.
     r = client.get(f"/payments/{payment_id}/status", headers=pax["auth"])

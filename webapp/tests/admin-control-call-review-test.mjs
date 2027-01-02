@@ -6,7 +6,7 @@ const pending = { id: 12, type: "control_call_review", status: "under_review", r
 const cancelled = { ...pending, id: 13, status: "resolved", resolution: "not_boarded", resolution_note: "Старый итог" };
 
 for (const lang of ["ru", "ba"]) {
-  await checks.test(`Сверка звонка сохраняет только результат посадки и объяснение (${lang})`, async () => {
+  await checks.test(`Особые разборы сохраняют только разрешённое решение и объяснение (${lang})`, async () => {
     const ru = lang === "ru";
     const calls = [];
     let latest = ru ? pending : { ...pending, control_call_review_revision: null };
@@ -17,6 +17,10 @@ for (const lang of ["ru", "ba"]) {
         if (ru && calls.length === 1) {
           latest = { ...pending, control_call_review_revision: 6 };
           throw new globalThis.callReviewAdmin.ApiError(409);
+        }
+        if (latest.type === "taxi_payment_dispute") {
+          latest = { ...latest, status: "resolved", ...body, resolution_note: body.note };
+          return latest;
         }
         return { ...pending, status: "resolved", resolution: body.resolution, resolution_note: "Ответ сервера" };
       },
@@ -29,6 +33,7 @@ for (const lang of ["ru", "ba"]) {
         export const getAccountSession = () => ({ userId: 7, generation: "synthetic-admin" });
         export const isOwnApiUrl = () => true;`,
       "/api/admin": "export const resolveIncident = (...args) => globalThis.callReviewAdmin.resolve(...args);",
+      "/api/incidents": 'export const TAXI_PAYMENT_DISPUTE_TYPE = "taxi_payment_dispute", TAXI_PAYMENT_DISPUTE_TITLE = ["Спор об оплате", "Түләү буйынса бәхәс"];',
       "/components/AdminDetourQueues": `export const AdminDetourQueues = "AdminDetourQueues";
         export const useAdminDetourDuty = () => ({ select() {} });
         export const loadIncidents = (filter) => globalThis.callReviewAdmin.load(filter);`,
@@ -89,6 +94,28 @@ for (const lang of ["ru", "ba"]) {
       assert.equal(ofType(view.tree, "textarea").length, 0);
       assert.equal(all(view.tree).filter(node => node.props?.children === "Ответ сервера").length, 1);
       assert.equal(button(view.tree, ru ? "Принять решение" : "Ҡарар ҡабул итеү"), undefined);
+
+      latest = { id: 14, type: "taxi_payment_dispute", status: ru ? "awaiting_response" : "under_review" };
+      all(view.tree).find(node => node.props?.label === (ru ? "На разборе" : "Ҡарала")).props.onClick();
+      await view.settle();
+      button(view.tree, ru ? "Принять решение" : "Ҡарар ҡабул итеү").props.onClick();
+      await view.settle();
+      const paymentChoices = all(view.tree).filter(node => typeof node.type === "function" && node.type.name === "ChoiceRow");
+      assert.deepEqual(paymentChoices.map(node => node.props.label), ru ? ["Дать ответ", "Не подтвердилось"] : ["Яуап бирергә", "Раҫланманы"]);
+      assert.equal(paymentChoices[0].props.selected, true);
+      assert.equal(ofType(view.tree, "SettingSwitchRow").length, 0);
+      assert.equal(ofType(view.tree, "input").length, 0);
+      assert.equal(button(view.tree, saveLabel).props.disabled, true);
+      assert.equal(ofType(view.tree, "textarea")[0].props.required, true);
+      if (!ru) paymentChoices[1].props.onClick();
+      ofType(view.tree, "textarea")[0].props.onChange({ target: { value: "  Синтетическое решение  " } });
+      await view.settle();
+      button(view.tree, saveLabel).props.onClick();
+      await view.settle();
+      assert.deepEqual(calls.at(-1), {
+        id: 14, resolution: ru ? "none" : "dismissed", fault: "none", note: "Синтетическое решение",
+      });
+      assert.equal(button(view.tree, ru ? "Пересмотреть решение" : "Ҡарарҙы ҡабат ҡарау"), undefined);
     } finally {
       view.unmount();
       delete globalThis.callReviewAdmin;

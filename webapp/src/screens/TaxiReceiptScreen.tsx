@@ -16,6 +16,8 @@ import { useLang } from "../i18n/lang";
 import TaxiGuestAccessCard from "../components/TaxiGuestAccessCard";
 import { TAXI_EARLY_EXIT_COMPLETED } from "../components/TaxiEarlyExit";
 import { ApiError, getSessionGeneration } from "../api/client";
+import { fetchTaxiPaymentDispute, type TaxiPaymentDisputeSummary } from "../api/incidents";
+import { incidentStatusLabel } from "./FairnessCenterScreen";
 import {
   markCashReceived,
   reportLostItem,
@@ -70,6 +72,7 @@ function ActionRow({
   onClick,
   busy = false,
   enabled = true,
+  showFullText = false,
 }: {
   icon: JSX.Element;
   title: string;
@@ -77,6 +80,7 @@ function ActionRow({
   onClick: () => void;
   busy?: boolean;
   enabled?: boolean;
+  showFullText?: boolean;
 }) {
   const { appText } = useLang();
   return (
@@ -84,7 +88,7 @@ function ActionRow({
       <span className="rcpt-act__icon" aria-hidden>{icon}</span>
       <span className="rcpt-act__text">
         <strong>{title}</strong>
-        <small>{busy ? appText("Подожди…", "Көт…") : text}</small>
+        <small style={showFullText ? { display: "block" } : undefined}>{busy ? appText("Подожди…", "Көт…") : text}</small>
       </span>
       <span className="rcpt-act__chev" aria-hidden><IconChevron size={20} /></span>
     </button>
@@ -108,10 +112,13 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
   const [lostOpened, setLostOpened] = useState(false);
   const [errText, setErrText] = useState("");
   const [successText, setSuccessText] = useState("");
-  const [problem, setProblem] = useState<"none" | "choice" | "dispute">(
+  const [problem, setProblem] = useState<"none" | "choice" | "dispute" | "payment">(
     navigation?.generation === owner && navigation.disputeOrderId === id ? "choice" : "none",
   );
   const [disputeFiled, setDisputeFiled] = useState(false);
+  const [paymentDispute, setPaymentDispute] = useState<TaxiPaymentDisputeSummary | null | "loading" | "error" | "unavailable">("loading");
+  const [paymentDisputeNotice, setPaymentDisputeNotice] = useState("");
+  const [disputeRetry, setDisputeRetry] = useState(0);
   // Чем поблагодарить: тёплое «рәхмәт» всегда, деньги — только если водитель
   // сам их включил. null = сервер ещё не ответил или чаевые выключены.
   const [tip, setTip] = useState<TipInfo | null>(null);
@@ -164,6 +171,19 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
   // Чаевые — отдельным запросом и только пассажиру (водителю сервер отвечает 403):
   // их отсутствие не должно ломать чек.
   const role = state.kind === "ready" ? state.r.role : null;
+  useEffect(() => {
+    if (!currentReceipt() || (role !== "passenger" && role !== "driver")) return;
+    const controller = new AbortController();
+    const canPublish = () => currentReceipt() && !controller.signal.aborted;
+    setPaymentDispute("loading");
+    fetchTaxiPaymentDispute(id, owner, controller.signal)
+      .then((dispute) => { if (canPublish()) setPaymentDispute(dispute); })
+      .catch((error: unknown) => {
+        if (canPublish()) setPaymentDispute(error instanceof ApiError && error.status === 404 ? "unavailable" : "error");
+      });
+    return () => controller.abort();
+  }, [currentReceipt, disputeRetry, id, owner, role]);
+
   useEffect(() => {
     if (!id || role !== "passenger") return;
     const ac = new AbortController();
@@ -479,6 +499,59 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
               />
             )}
 
+            {paymentDispute !== "unavailable" && ((r.counterparty_id ?? 0) > 0 || paymentDispute) && <ActionRow
+              icon={<IconShield size={20} />}
+              title={paymentDispute && typeof paymentDispute === "object"
+                ? appText("Разбор оплаты", "Түләүҙе тикшереү")
+                : appText("Оспорить оплату", "Түләү буйынса бәхәс асырға")}
+              text={paymentDispute === "error"
+                ? appText("Не получилось проверить разбор. Повторить", "Ҡарауҙы тикшереп булманы. Ҡабатларға")
+                : paymentDispute && typeof paymentDispute === "object"
+                  ? paymentDisputeNotice || incidentStatusLabel(paymentDispute.status, appText)
+                  : paymentDispute === "loading"
+                    ? appText("Загружаем разбор…", "Тикшереүҙе йөкләйбеҙ…")
+                    : appText("Рассказать, что случилось", "Нимә булғанын һөйләргә")}
+              busy={paymentDispute === "loading"}
+              showFullText={Boolean(paymentDisputeNotice)}
+              enabled={paymentDispute !== null || (r.counterparty_id ?? 0) > 0}
+              onClick={() => {
+                if (!currentReceipt()) return;
+                if (paymentDispute === "error") {
+                  setPaymentDispute("loading");
+                  setDisputeRetry((value) => value + 1);
+                } else if (paymentDispute && typeof paymentDispute === "object") {
+                  setPaymentDisputeNotice("");
+                  navigate(`/incidents/${paymentDispute.id}`);
+                } else if (paymentDispute === null) {
+                  setProblem("payment");
+                }
+              }}
+            />}
+
+            {problem === "payment" && paymentDispute === null && (r.counterparty_id ?? 0) > 0 && (
+              <FileIncidentCard
+                respondentId={r.counterparty_id ?? 0}
+                respondentName={r.counterparty_name ?? ""}
+                orderId={r.order_id}
+                owner={owner}
+                paymentDispute
+                onCancel={() => setProblem("none")}
+                onFiled={(incident) => {
+                  if (!currentReceipt()) return;
+                  setPaymentDispute({ id: incident.id, status: incident.status });
+                  setProblem("none");
+                  navigate(`/incidents/${incident.id}`);
+                }}
+                onExistingPaymentDispute={(dispute, notice) => {
+                  if (!currentReceipt()) return;
+                  setPaymentDispute(dispute);
+                  setPaymentDisputeNotice(notice);
+                  setProblem("none");
+                }}
+                onError={setErrText}
+              />
+            )}
+
             <ActionRow
               icon={<IconWarn size={20} />}
               title={breakdown
@@ -519,6 +592,8 @@ function Receipt({ id, owner }: { id: number; owner: string }) {
                 respondentId={r.counterparty_id ?? 0}
                 respondentName={r.counterparty_name ?? ""}
                 orderId={r.order_id}
+                owner={owner}
+                hideNonPayment={typeof paymentDispute === "object"}
                 onCancel={() => setProblem("none")}
                 onFiled={() => {
                   setDisputeFiled(true);

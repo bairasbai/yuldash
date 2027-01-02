@@ -519,16 +519,21 @@ async function withIncident301(lang, fields, verify) {
     const Screen = await bundleComponent("src/screens/IncidentDetailScreen.tsx", { mocks: {
       "/i18n/lang": langMock(lang),
       "react-router-dom": 'export const useNavigate=()=>()=>{}; export const useParams=()=>({id:"30101"});',
-      "/api/client": 'export const ApiError=globalThis.__incident301.error, API_BASE="/synthetic-api"; export const isOwnApiUrl=()=>false;',
+      "/api/client": 'export const ApiError=globalThis.__incident301.error, API_BASE="/synthetic-api"; export const isOwnApiUrl=()=>false, getSessionGeneration=()=>"A";',
       "/api/incidents": [
         "export const fetchIncident=(...args)=>globalThis.__incident301.read(...args);",
+        'export const TAXI_PAYMENT_DISPUTE_TYPE="taxi_payment_dispute", TAXI_PAYMENT_DISPUTE_TITLE=["Спор об оплате","Түләү буйынса бәхәс"];',
+        'export const TAXI_PAYMENT_DISPUTE_TEXT_NOTICE=["Синтетическая подсказка","Һынау белешмәһе"];',
         "export const appealIncident=(...args)=>globalThis.__incident301.appeal(...args);",
         "export const withdrawIncident=(...args)=>globalThis.__incident301.withdraw(...args);",
         "export function respondIncident(){throw new Error('Unexpected response command');}",
       ].join("\n"),
       "./FairnessCenterScreen": "export const incidentStatusLabel=status=>status;",
     }, real: ["/utils/detourIncident", "/utils/lateDisruption", "/utils/childRestraint"] });
-    view = mount(Screen);
+    const route = mount(Screen);
+    const child = route.render();
+    route.unmount();
+    view = mount(child.type, child.props);
     await view.settle();
     await verify(view, f, writes);
   } finally {

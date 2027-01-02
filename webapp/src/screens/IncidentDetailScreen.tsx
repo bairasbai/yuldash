@@ -7,14 +7,17 @@
 //  целиком, включая причину: «наказали и не объяснили» — худшее,
 //  что можно сделать с человеком, который вёз соседа.
 // ================================================================
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { useLang } from "../i18n/lang";
-import { ApiError, API_BASE, isOwnApiUrl } from "../api/client";
+import { ApiError, API_BASE, getSessionGeneration, isOwnApiUrl } from "../api/client";
 import {
   appealIncident,
   fetchIncident,
   respondIncident,
+  TAXI_PAYMENT_DISPUTE_TEXT_NOTICE,
+  TAXI_PAYMENT_DISPUTE_TITLE,
+  TAXI_PAYMENT_DISPUTE_TYPE,
   withdrawIncident,
   type Incident,
 } from "../api/incidents";
@@ -36,6 +39,7 @@ import { CHILD_RESTRAINT_TYPE, CHILD_RESTRAINT_TITLE, CHILD_RESTRAINT_EXPLANATIO
 import { incidentStatusLabel } from "./FairnessCenterScreen";
 import { DETOUR_TITLE, DETOUR_TYPE, canAppealDetour, canRespondToDetour, detourKindLabel, detourOwnerOutcomeLabel, detourResolutionLabel } from "../utils/detourIncident";
 import { TAXI_BOARDING_TITLE, TAXI_BOARDING_TYPE, taxiBoardingResolutionLabel } from "../utils/taxiBoardingIncident";
+import { subscribeSessionChanges } from "../utils/sessionCredentials";
 
 type Status = "loading" | "error" | "ready";
 type DetourAction = "respond" | "appeal";
@@ -63,11 +67,15 @@ function evidenceSrc(url: string): string | null {
 }
 
 export default function IncidentDetailScreen() {
+  const { id } = useParams();
+  const owner = useSyncExternalStore(subscribeSessionChanges, getSessionGeneration);
+  return <IncidentDetail key={`${owner}:${id}`} incidentId={Number(id)} owner={owner} />;
+}
+
+function IncidentDetail({ incidentId, owner }: { incidentId: number; owner: string }) {
   const { appText, lang } = useLang();
   const ru = lang !== "ba";
   const navigate = useNavigate();
-  const { id } = useParams();
-  const incidentId = Number(id);
 
   const [status, setStatus] = useState<Status>("loading");
   const [inc, setInc] = useState<Incident | null>(null);
@@ -80,6 +88,7 @@ export default function IncidentDetailScreen() {
   const [childResponseRevision, setChildResponseRevision] = useState<number | null>(null);
   const detour = inc?.type === DETOUR_TYPE;
   const childRestraint = inc?.type === CHILD_RESTRAINT_TYPE;
+  const taxiPaymentDispute = inc?.type === TAXI_PAYMENT_DISPUTE_TYPE;
 
   function openEditor(kind: DetourAction) {
     const childResponse = kind === "respond" && inc && mayRespondToChildCase(inc);
@@ -91,26 +100,27 @@ export default function IncidentDetailScreen() {
   }
 
   const load = useCallback(
-    (signal?: AbortSignal) => {
+    (signal = routeScope.current?.signal) => {
       if (!incidentId) {
         setStatus("error");
         return;
       }
       setStatus("loading");
-      fetchIncident(incidentId, signal)
+      fetchIncident(incidentId, signal, owner)
         .then((i) => {
+          if (signal?.aborted || owner !== getSessionGeneration()) return;
           setInc(i);
           setStatus("ready");
         })
         .catch((e) => {
-          if (signal?.aborted || e?.name === "AbortError") return;
+          if (signal?.aborted || owner !== getSessionGeneration() || e?.name === "AbortError") return;
           setStatus("error");
         });
     },
-    [incidentId]
+    [incidentId, owner]
   );
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const ac = new AbortController();
     routeScope.current = ac;
     setSheet("none");
@@ -191,7 +201,9 @@ export default function IncidentDetailScreen() {
 
   async function submit(kind: Sheet) {
     const signal = routeScope.current?.signal;
-    if (busy || !inc || inc.id !== incidentId || !signal || signal.aborted) return;
+    const isCurrent = () => !signal?.aborted && owner === getSessionGeneration();
+    if (busy || !inc || inc.id !== incidentId || !signal || !isCurrent() ||
+      (taxiPaymentDispute && (kind !== "respond" || !canRespond || !draft.trim()))) return;
     const revision = detourForm?.id === inc.id && detourForm.kind === kind ? detourForm.revision : null;
     if (detour && (revision == null || (kind !== "respond" && kind !== "appeal") || !mayEditDetour(inc, kind))) return;
     const childResponse = childRestraint && kind === "respond";
@@ -202,18 +214,19 @@ export default function IncidentDetailScreen() {
       const text = draft.trim();
       const updated =
         kind === "respond"
-          ? await respondIncident(inc.id, text, [], revision ?? undefined, childResponse ? childResponseRevision ?? undefined : undefined)
+          ? await respondIncident(inc.id, text, [], revision ?? undefined, childResponse ? childResponseRevision ?? undefined : undefined,
+            taxiPaymentDispute ? { signal, _generation: owner } : undefined)
           : kind === "appeal"
             ? await appealIncident(inc.id, text, revision ?? undefined)
             : await withdrawIncident(inc.id);
-      if (signal.aborted) return;
+      if (!isCurrent()) return;
       setInc(updated);
       setSheet("none");
       setDraft("");
       setDetourForm(null);
       setChildResponseRevision(null);
     } catch (error) {
-      if (signal.aborted) return;
+      if (!isCurrent()) return;
       if (detourForm && detour && error instanceof ApiError && error.status === 409) {
         setDetourForm({ ...detourForm, revision: null });
       }
@@ -222,17 +235,20 @@ export default function IncidentDetailScreen() {
       }
       setErr(message(error));
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   }
 
   const disruption = inc?.type === LATE_DISRUPTION_TYPE;
   const taxiBoarding = inc?.type === TAXI_BOARDING_TYPE;
   const canRespond = inc && !taxiBoarding && (detour ? canRespondToDetour(inc)
-    : childRestraint ? mayRespondToChildCase(inc) : inc.my_role === "respondent" && inc.status === "awaiting_response");
+    : childRestraint ? mayRespondToChildCase(inc)
+    : inc.my_role === "respondent" && (taxiPaymentDispute
+      ? !inc.responded_at && ["awaiting_response", "under_review"].includes(inc.status)
+      : inc.status === "awaiting_response"));
   const canPeace =
-    inc != null && !taxiBoarding && !disruption && !detour && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
-  const canAppeal = inc && !taxiBoarding && (detour ? canAppealDetour(inc) : inc.status === "resolved" && !inc.appeal_text &&
+    inc != null && !taxiBoarding && !taxiPaymentDispute && !disruption && !detour && inc.my_role === "reporter" && ["awaiting_response", "under_review"].includes(inc.status);
+  const canAppeal = inc && !taxiBoarding && !taxiPaymentDispute && (detour ? canAppealDetour(inc) : inc.status === "resolved" && !inc.appeal_text &&
     (!disruption || (inc.my_role === "respondent" && !inc.appeal_status && inc.resolution === LATE_DISRUPTION_CONFIRMED)));
   const childResponseSheet = childRestraint && sheet === "respond";
   const refreshNeeded = (detour && detourForm?.revision == null) || (childResponseSheet && childResponseRevision == null);
@@ -244,6 +260,7 @@ export default function IncidentDetailScreen() {
           : status === "ready" && detour ? appText(...DETOUR_TITLE)
           : status === "ready" && disruption ? appText(...LATE_DISRUPTION_TITLE)
           : status === "ready" && taxiBoarding ? appText(...TAXI_BOARDING_TITLE)
+          : status === "ready" && taxiPaymentDispute ? appText(...TAXI_PAYMENT_DISPUTE_TITLE)
           : appText("Разбор спора", "Бәхәсте ҡарау")}
         onBack={() => navigate(-1)}
       />
@@ -308,7 +325,7 @@ export default function IncidentDetailScreen() {
             <p style={{ margin: 0 }}>
               {inc.description || (disruption ? appText(...LATE_DISRUPTION_DESCRIPTION) : appText("Без описания", "Тасуирламаһыҙ"))}
             </p>
-            {inc.evidence_urls.filter(evidenceSrc).length > 0 && (
+            {!taxiPaymentDispute && inc.evidence_urls.filter(evidenceSrc).length > 0 && (
               <div className="doc-photos" style={{ marginTop: 10 }}>
                 {inc.evidence_urls.filter(evidenceSrc).map((u, i) => (
                   <a
@@ -333,7 +350,7 @@ export default function IncidentDetailScreen() {
           </div>
 
           {/* Объяснение обвинённого */}
-          {(inc.respondent_statement || inc.respondent_evidence_urls.filter(evidenceSrc).length > 0) && (
+          {(inc.respondent_statement || (!taxiPaymentDispute && inc.respondent_evidence_urls.filter(evidenceSrc).length > 0)) && (
             <>
               <h2 className="section-title">
                 {inc.my_role === "respondent"
@@ -347,7 +364,7 @@ export default function IncidentDetailScreen() {
                 {inc.responded_at && (
                   <div className="money-row__date">{formatWhen(inc.responded_at, ru)}</div>
                 )}
-                {inc.respondent_evidence_urls.filter(evidenceSrc).length > 0 && (
+                {!taxiPaymentDispute && inc.respondent_evidence_urls.filter(evidenceSrc).length > 0 && (
                   <div className="doc-photos" style={{ marginTop: 10 }}>
                     {inc.respondent_evidence_urls.filter(evidenceSrc).map((u, i) => (
                       <a
@@ -374,7 +391,8 @@ export default function IncidentDetailScreen() {
           )}
 
           {/* Решение */}
-          {(inc.status === "resolved" || (inc.status === "appealed" && !!inc.resolution?.trim())) && (
+          {(inc.status === "resolved" || (taxiPaymentDispute && inc.status === "closed" && !!inc.resolution_note?.trim()) ||
+            (inc.status === "appealed" && !!inc.resolution?.trim())) && (
             <>
               <h2 className="section-title">{appText("Решение", "Ҡарар")}</h2>
               <div className="act-card act-card--mint">
@@ -403,7 +421,7 @@ export default function IncidentDetailScreen() {
             </>
           )}
 
-          {inc.appeal_text && (
+          {!taxiPaymentDispute && inc.appeal_text && (
             <div className="act-card">
               <div className="act-card__title">
                 <IconWarn size={18} /> {appText("Апелляция", "Ялыу")}
@@ -503,6 +521,9 @@ export default function IncidentDetailScreen() {
                   ? appText("Как было на самом деле", "Ысынында нисек булды")
                   : appText("Что не учли при решении?", "Ҡарарҙа нимә иҫәпкә алынмаған?")}
               </div>
+              {taxiPaymentDispute && sheet === "respond" && (
+                <p className="act-card__text">{appText(...TAXI_PAYMENT_DISPUTE_TEXT_NOTICE)}</p>
+              )}
               <label className="field" style={{ marginTop: 8 }}>
                 <textarea
                   className="field__area"

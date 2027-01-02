@@ -47,6 +47,7 @@ internal fun OrdersNav(
     onOpenTaxiChat: (Int) -> Unit,
     /** Открыть чек поездки: сначала запоминаем, какой. */
     onOpenReceipt: (Int) -> Unit,
+    onOpenIncident: ((Int) -> Unit)? = null,
     /** Открыть фото машины: режим («такси» или «курьер») решает, что снимаем. */
     onOpenCarPhoto: (String) -> Unit,
     isCurrentReceipt: (Int) -> Boolean = { true },
@@ -88,6 +89,7 @@ internal fun OrdersNav(
             onBack = { onBack() },
             // «Забыл вещь» открыл чат заказа на 48 часов → ведём прямо туда.
             onOpenChat = { id -> onOpenTaxiChat(id) },
+            onOpenPaymentDispute = onOpenIncident,
             onRebookBreakdown = taxiOrderEntry?.let { entry -> { id ->
                 onResetTaxiOrderState()
                 entry.fromBreakdown(id)

@@ -11,13 +11,13 @@ from datetime import datetime
 from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
-from pydantic import BaseModel, Field, model_serializer
+from pydantic import BaseModel, Field, model_serializer, model_validator
 from sqlalchemy import or_
 from sqlmodel import Session, select, update
 
 from .. import ride_control_call, ride_reschedule, ride_seats, rideshare_detour_cases, rideshare_disruption, rideshare_overbooking
 from .. import rideshare_child_restraint, rideshare_detour_duty, rideshare_detour_owner_response, trip_wake
-from .. import promo_ride, taxi_boarding_dispute
+from .. import promo_ride, taxi_boarding_dispute, taxi_payment_dispute
 from ..config import settings
 from ..db import get_session
 from ..logs import admin_action
@@ -55,6 +55,15 @@ class IncidentIn(BaseModel):
     evidence_urls: Optional[List[str]] = Field(None, max_length=10)   # свои /secure/evidence-URL
 
     detour: Optional[rideshare_detour_cases.DetourReference] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def payment_context(cls, data):
+        if isinstance(data, dict) and data.get("type") == taxi_payment_dispute.INCIDENT_TYPE:
+            # Остальные типы по-прежнему допускают лишние поля старых клиентов.
+            if any(key not in cls.model_fields and value is not None for key, value in data.items()):
+                raise herr(422, "Проверь данные обращения.", "Мөрәжәғәт мәғлүмәттәрен тикшер.")
+        return data
 
 
 class RespondIn(BaseModel):
@@ -500,6 +509,18 @@ def _file_detour_case(session: Session, body: IncidentIn, passenger: User) -> In
 
 
 # ----------------------------- Инциденты: участники -----------------------------
+@router.get("/instant/orders/{order_id}/payment-dispute")
+def payment_dispute_summary(order_id: int, user: User = Depends(current_user),
+                            session: Session = Depends(get_session)):
+    return taxi_payment_dispute.summary(session, order_id, user.id)
+
+
+def _require_payment_text_only(evidence_urls: Optional[List[str]]) -> None:
+    if evidence_urls:
+        raise herr(422, "Опиши расчёт без фото и банковских данных.",
+                   "Түләүҙе фотоһыҙ һәм банк мәғлүмәттәренән тыш тасуирла.")
+
+
 @router.post("/incidents", response_model=IncidentOut)
 def file_incident(body: IncidentIn, background: BackgroundTasks,
                   user: User = Depends(current_user), session: Session = Depends(get_session)):
@@ -514,6 +535,12 @@ def file_incident(body: IncidentIn, background: BackgroundTasks,
     # отстранённый не может (это и был бы канал мести), а про свою поездку, заказ или доставку —
     # может. Абьюз при этом закрыт тем же, чем и раньше: лимитом обращений в час, обязательной
     # привязкой к общей сущности и запретом жалобы на себя.
+    if body.type == taxi_payment_dispute.INCIDENT_TYPE:
+        if body.order_id is None or body.booking_id is not None or body.detour is not None:
+            raise herr(422, "Проверь данные обращения.", "Мөрәжәғәт мәғлүмәттәрен тикшер.")
+        _require_payment_text_only(body.evidence_urls)
+        inc = taxi_payment_dispute.statement(session, body.order_id, user.id, body.respondent_id, body.description)
+        return _incident_out(session, inc, user)
     if body.type == rideshare_detour_cases.INCIDENT_TYPE:
         return _file_detour_case(session, body, user)
     if body.type == taxi_boarding_dispute.INCIDENT_TYPE:
@@ -571,6 +598,11 @@ def respond_incident(incident_id: int, body: RespondIn,
     inc = _lock_child_restraint_case(session, inc)
     if user.id != inc.respondent_id:
         raise herr(403, "Объясниться может только вторая сторона", "Аңлатманы тик икенсе яҡ бирә ала")
+    if inc.type == taxi_payment_dispute.INCIDENT_TYPE:
+        _require_payment_text_only(body.evidence_urls)
+        inc = taxi_payment_dispute.statement(session, inc.order_id, user.id, inc.reporter_id,
+                                              body.statement, reply_id=incident_id)
+        return _incident_out(session, inc, user)
     if inc.type == taxi_boarding_dispute.INCIDENT_TYPE:
         order = session.get(InstantOrder, inc.order_id) if inc.order_id is not None else None
         if order is None or order.boarding_dispute_id != inc.id:
@@ -699,7 +731,7 @@ def appeal_incident(incident_id: int, body: AppealIn, background: BackgroundTask
         raise herr(404, "Спор не найден", "Бәхәс табылманы")
     if inc.type == ride_control_call.REVIEW:
         raise herr(409, "По вопросу посадки обратись в поддержку.", "Ултырыу буйынса ярҙам хеҙмәтенә мөрәжәғәт ит.")
-    if inc.type == taxi_boarding_dispute.INCIDENT_TYPE:
+    if inc.type in (taxi_boarding_dispute.INCIDENT_TYPE, taxi_payment_dispute.INCIDENT_TYPE):
         if user.id not in (inc.reporter_id, inc.respondent_id):
             raise herr(404, "Спор не найден", "Бәхәс табылманы")
         raise herr(409, "Обратись в поддержку по этому спору.", "Был бәхәс буйынса ярҙам хеҙмәтенә мөрәжәғәт ит.")
@@ -760,6 +792,8 @@ def withdraw_incident(incident_id: int, user: User = Depends(current_user), sess
     inc = _lock_child_restraint_case(session, inc)
     if user.id != inc.reporter_id:
         raise herr(403, "Закрыть спор миром может только заявитель", "Бәхәсте тыныслыҡ менән тик ялыу биреүсе яба ала")
+    if inc.type == taxi_payment_dispute.INCIDENT_TYPE:
+        raise herr(409, "Обратись в поддержку по этому спору.", "Был бәхәс буйынса ярҙам хеҙмәтенә мөрәжәғәт ит.")
     if inc.type == taxi_boarding_dispute.INCIDENT_TYPE:
         raise herr(409, "Посадку проверит поддержка.", "Ултырыуҙы ярҙам хеҙмәте тикшерер.")
     if inc.type == ride_control_call.REVIEW:
@@ -1143,11 +1177,23 @@ def _resolve_taxi_boarding(session: Session, incident_id: int, body: ResolveIn, 
     return _incident_out(session, inc, moderator)
 
 
+def _resolve_taxi_payment(session: Session, incident_id: int, body: ResolveIn, moderator: User) -> IncidentOut:
+    if (body.resolution not in ("", "none", "dismissed") or body.fault not in ("", "none", "unclear")
+            or body.compensation_kop or body.strike or body.suspend_days or body.exclude_rating or body.shield):
+        raise herr(422, "Денежные решения и ограничения оформляются отдельно.",
+                   "Түләү ҡарарҙары һәм сикләүҙәр айырым рәсмиләштерелә.")
+    case = taxi_payment_dispute.resolve(session, incident_id, moderator, body.resolution or "none",
+                                         body.fault or "none", body.note)
+    return _incident_out(session, case, moderator)
+
+
+# Заезд берёт блокировки пользователей до дела, как отзыв роли и удаление аккаунта.
 @router.post("/admin/incidents/{incident_id}/resolve", response_model=IncidentOut)
 def resolve_incident(incident_id: int, body: ResolveIn,
                      user: User = Depends(require_telegram_admin), session: Session = Depends(get_session)):
-    # Заезд берёт блокировки пользователей до дела, как отзыв роли и удаление аккаунта.
     incident_type = session.exec(select(Incident.type).where(Incident.id == incident_id)).first()
+    if incident_type == taxi_payment_dispute.INCIDENT_TYPE:
+        return _resolve_taxi_payment(session, incident_id, body, user)
     if incident_type == taxi_boarding_dispute.INCIDENT_TYPE:
         return _resolve_taxi_boarding(session, incident_id, body, user)
     if incident_type == ride_control_call.REVIEW:

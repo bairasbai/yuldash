@@ -10,6 +10,27 @@ import { apiGet, apiPost } from "./client";
 import type { DetourOwnerAnswerTarget, DetourOwnerCaseAnswer } from "./detourOwnerAnswers";
 import type { DetourFollowup } from "./detourDuty";
 
+export const TAXI_PAYMENT_DISPUTE_TYPE = "taxi_payment_dispute";
+export const TAXI_PAYMENT_DISPUTE_TITLE = ["Спор об оплате", "Түләү буйынса бәхәс"] as const;
+export const TAXI_PAYMENT_DISPUTE_TEXT_NOTICE = [
+  "Опиши, что произошло с оплатой. Текст увидит второй участник. Не указывай банковские реквизиты.",
+  "Түләү менән нимә булғанын яҙ. Тексты икенсе ҡатнашыусы күрәсәк. Банк реквизиттарын яҙма.",
+] as const;
+
+export type TaxiPaymentDisputeSummary = { id: number; status: string };
+
+export async function fetchTaxiPaymentDispute(orderId: number, generation: string | undefined, signal: AbortSignal) {
+  const { id, status } = await apiGet<{ id: number | null; status: string | null }>(
+    `/instant/orders/${orderId}/payment-dispute`,
+    { _generation: generation, signal, cache: "no-store" },
+  );
+  if (id === null && status === null) return null;
+  if (typeof id === "number" && Number.isSafeInteger(id) && id > 0 && typeof status === "string" && status) {
+    return { id, status } satisfies TaxiPaymentDisputeSummary;
+  }
+  throw new Error("Invalid taxi payment dispute summary");
+}
+
 /** GET /me/standing — моё положение: надёжность, страйки, пауза. */
 export interface Standing {
   standing: string; // good | warned | striked | suspended | banned
@@ -82,8 +103,8 @@ export function fetchMyIncidents(signal?: AbortSignal): Promise<Incident[]> {
   return apiGet<Incident[]>("/incidents/mine", { signal });
 }
 
-export function fetchIncident(id: number, signal?: AbortSignal): Promise<Incident> {
-  return apiGet<Incident>(`/incidents/${id}`, { signal });
+export function fetchIncident(id: number, signal?: AbortSignal, generation?: string): Promise<Incident> {
+  return apiGet<Incident>(`/incidents/${id}`, { signal, _generation: generation });
 }
 
 /** Право на защиту: объяснение обвинённого (можно с фото). */
@@ -92,14 +113,15 @@ export function respondIncident(
   statement: string,
   evidenceUrls: string[] = [],
   expectedDetourRevision?: number,
-  expectedChildRestraintRevision?: number
+  expectedChildRestraintRevision?: number,
+  options?: { signal?: AbortSignal; _generation?: string },
 ): Promise<Incident> {
   return apiPost<Incident>(`/incidents/${id}/respond`, {
     statement,
     evidence_urls: evidenceUrls.length ? evidenceUrls : undefined,
     expected_detour_revision: expectedDetourRevision,
     expected_child_restraint_revision: expectedChildRestraintRevision,
-  });
+  }, options);
 }
 
 /** Не согласен с решением — апелляция (один раз). */

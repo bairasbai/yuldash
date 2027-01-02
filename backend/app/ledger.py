@@ -389,19 +389,22 @@ def _post_earn_and_fee(session: Session, driver_id: int, amount_kop: int, *,
         ))
 
 
-def has_instant_online_attempt(session: Session, order_id: int) -> bool:
+def _instant_online_attempt(order_id: int):
     # Локальный canceled не подтверждает отмену ссылки в банке. Читаем без блокировки
     # Payment: подтверждение банка берёт локи в обратном порядке, Payment → заказ.
-    return session.exec(
-        select(Payment.id).where(Payment.order_id == order_id, Payment.purpose == "ride").limit(1)
-    ).first() is not None
+    return select(Payment.id).where(Payment.order_id == order_id, Payment.purpose == "ride").exists()
+
+
+def has_instant_online_attempt(session: Session, order_id: int) -> bool:
+    return session.exec(select(_instant_online_attempt(order_id))).one()
 
 
 def settle_instant_order(session: Session, order_id: int, method: str, amount_kop: int, *,
                          commit: bool = True) -> str:
     """Провести оплату завершённого быстрого заказа. Идемпотентно, под row-lock.
 
-    Возврат: "settled" (только что провели), "already" (было оплачено), "skip" (нельзя).
+    Возврат: "settled" (провели), "already" (оплачено), "blocked" (онлайн-попытка
+    исключает отметку наличных), "skip" (нельзя).
     Наличные → помечаем paid, ledger НЕ трогаем. Безнал → paid + earn/fee водителю.
     commit=False: вызывающий сохраняет эффект и Payment в общей транзакции."""
     order = session.exec(
@@ -418,8 +421,12 @@ def settle_instant_order(session: Session, order_id: int, method: str, amount_ko
         InstantOrder.boarding_revision == order.boarding_revision,
         InstantOrder.boarding_dispute_id.is_(None), InstantOrder.paid.is_(False),
     ).values(paid=True, payment_method=method)
+    if method == "cash":
+        claim = claim.where(~_instant_online_attempt(order_id))
     if session.execute(claim).rowcount != 1:
         session.refresh(order)
+        if method == "cash" and not order.paid and has_instant_online_attempt(session, order_id):
+            return "blocked"
         return "already" if order.paid and order.boarding_dispute_id is None else "skip"
     if method in _CASHLESS:
         # Комиссия по фактической ставке водителя (лесенка/промо), той же, что Model-A долг,
