@@ -199,7 +199,7 @@ private fun TaxiTripHistoryCard(order: InstantOrderDto, generation: Long, onClic
                         color = if (done) CanonMuted else CanonWarn, fontSize = 12.sp,
                     )
                 }
-                if (done && payKop > 0) {
+                if (done && !order.hasPassengerEarlyExit && payKop > 0) {
                     Text(
                         kopToRub(payKop),
                         color = CanonText, fontSize = 19.sp, fontWeight = FontWeight.Bold,

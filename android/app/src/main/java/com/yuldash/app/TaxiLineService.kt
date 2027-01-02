@@ -331,7 +331,7 @@ class TaxiLineService : Service() {
                 .putExtra(EXTRA_SINCE, SystemClock.elapsedRealtimeNanos())
 
         internal fun start(ctx: Context, lang: AppLanguage, generation: Long) {
-            if (!ApiClient.isCurrentSession(generation)) return
+            if (!ApiClient.isCurrentSession(generation) || !ctx.hasPreciseTaxiLocation()) return
             val i = startIntent(ctx, lang, generation)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
         }

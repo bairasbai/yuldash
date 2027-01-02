@@ -293,7 +293,7 @@ private fun TaxiReceiptDocument(r: InstantReceiptDto, modifier: Modifier = Modif
                     Text(appText("Поездка завершена", "Сәфәр тамамланды"), style = CanonBodyStrong, color = CanonGreen2)
                 }
             }
-            TaxiBreakdownReasonNote(r.earlyFinishReason)
+            TaxiEarlyFinishReasonNote(r.earlyFinishReason)
             Text(kopToRub(r.amountKop), style = CanonDisplay, color = CanonText)
             Text(payment, style = CanonBody, color = CanonMuted, textAlign = TextAlign.Center)
 

@@ -485,6 +485,7 @@ def driver_rides(session: Session, driver_id: int, limit: int = 100) -> dict:
         rides.append({
             "order_id": o.id,
             "done_at": o.done_at,
+            "early_finish_reason": o.early_finish_reason or "",
             "from": o.from_text or "", "to": o.to_text or "",
             "price": price_rub,                       # ₽, как показываем пассажиру
             "promo_discount_kop": disc_kop,           # скидка пассажира (её оплатила платформа)

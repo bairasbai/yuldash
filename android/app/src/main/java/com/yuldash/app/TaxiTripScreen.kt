@@ -208,6 +208,7 @@ private fun TaxiTripContent(
     }
     var routeBusy by remember { mutableStateOf(false) }
     val review = rememberTaxiBoardingReview(order, generation)
+    val earlyExit = rememberTaxiEarlyExitReview(order, generation)
     val locked = order.boardingDisputeId != null || review.locked
     fun canChange() = isCurrentAction() && !review.locked && currentOrder.boardingDisputeId == null &&
         currentOrder.boardingRevision == order.boardingRevision
@@ -340,6 +341,7 @@ private fun TaxiTripContent(
                     InstantWaitingRow(order)
                 }
                 TripPriceRow(order, !locked) { if (canChange()) commit(onOpenPayments) }
+                TaxiEarlyExitActions(order, generation, earlyExit, !locked && !routeBusy, ::canChange, onOrderUpdated)
                 TaxiBoardingAction(order, generation, review, !routeBusy,
                     current = { isCurrentAction() && !routeBusy && currentOrder.boardingRevision == order.boardingRevision },
                     onOrder = onOrderUpdated)
@@ -370,8 +372,8 @@ private fun TaxiTripContent(
                     }
                 }
                 // Водитель забыл нажать «Завершить» — пассажир закрывает поездку сам.
-                if (!locked) TripFinishedPrompt(order, onOrderUpdated, generation) {
-                    canChange() && currentOrder.status == "onboard" && currentOrder.passengerCanClose
+                if (!locked && !earlyExit.locked && !order.hasPendingEarlyExit) TripFinishedPrompt(order, onOrderUpdated, generation) {
+                    canChange() && !earlyExit.locked && !currentOrder.hasPendingEarlyExit && currentOrder.status == "onboard" && currentOrder.passengerCanClose
                 }
                 TripCancelButton(
                     order = order,

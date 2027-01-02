@@ -6709,7 +6709,9 @@ internal fun InstantDriverTripScreen(
 
     fun advanceTrip(shown: InstantOrderDto, checkLocation: Boolean = false) {
         fun current() = currentTripAction(shown) && canChange(shown) && (!checkLocation || order?.awaitingPickupCheck == true)
-        if (busy || decidingRoute || changingStop || !current()) return
+        if (busy || decidingRoute || changingStop || !current() ||
+            (shown.status == "onboard" && order?.hasPendingEarlyExit == true)
+        ) return
         if (shown.status == "arriving" && !checkLocation && boardingGuard != null) return
         // После быстрого ответа второй тап по той же кнопке всё ещё относится к прибытию.
         if (shown.status == "accepted") {
@@ -6837,19 +6839,15 @@ internal fun InstantDriverTripScreen(
                     } },
                     onOpenExternalNavigator = { withCurrentTrip(current) { openNavigator(ctx, it.toLat, it.toLng) } },
                     onFinish = { advanceTrip(current) },
-                    reviewLocked = review.locked,
-                    boardingAction = {
-                        TaxiBoardingAction(
-                            current, driverSession, review, !busy && !changingStop && !decidingRoute && !checkingCancel,
-                            current = { currentTripAction(current) && !busy && !changingStop && !decidingRoute },
-                            onOrder = { fresh ->
-                                if (currentTripAction(current) && fresh.canReplaceTaxiOrder(order)) {
-                                    orderReadRevision++
-                                    order = fresh
-                                    actionError = null
-                                }
-                            },
-                        )
+                    review = review,
+                    generation = driverSession,
+                    canUpdateTrip = { currentTripAction(current) && !busy && !changingStop && !decidingRoute },
+                    onTripUpdated = { fresh ->
+                        if (currentTripAction(current) && fresh.canReplaceTaxiOrder(order)) {
+                            orderReadRevision++
+                            order = fresh
+                            actionError = null
+                        }
                     },
                     tripControls = {
                         DriverMutableTripControls(

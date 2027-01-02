@@ -173,7 +173,7 @@ export default function MyTaxiTripsScreen() {
                     <span className="money-row__route">
                       {tripDayLabel(o.created_at, appText("Поездка", "Сәфәр"))}
                     </span>
-                    {done && payKop > 0 && (
+                    {done && o.early_finish_reason !== "passenger_request" && payKop > 0 && (
                       <span className="money-row__net">{kopExactLabel(payKop)}</span>
                     )}
                   </div>

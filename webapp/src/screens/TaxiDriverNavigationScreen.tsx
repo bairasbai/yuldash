@@ -20,6 +20,7 @@ export default function TaxiDriverOnboardNavigator({
   pos,
   busy,
   finishBlocked,
+  earlyExitFinishBlocked,
   finishNeedsRead,
   actionError,
   onBack,
@@ -34,6 +35,7 @@ export default function TaxiDriverOnboardNavigator({
   pos: GeoPoint | null;
   busy: boolean;
   finishBlocked?: boolean;
+  earlyExitFinishBlocked?: boolean;
   finishNeedsRead?: boolean;
   actionError: string;
   onBack: () => void;
@@ -162,7 +164,8 @@ export default function TaxiDriverOnboardNavigator({
         </div>
       }
       footer={
-        <button type="button" className="btn-primary tdn__finish" onClick={onFinish} disabled={busy || finishBlocked || finishNeedsRead} aria-label={finishLabel}>
+        <button type="button" className="btn-primary tdn__finish" onClick={onFinish}
+          disabled={busy || finishBlocked || earlyExitFinishBlocked || finishNeedsRead} aria-label={finishLabel}>
           {busy ? <span className="spinner spinner--sm spinner--on-filled" aria-hidden /> : finishLabel}
         </button>
       }

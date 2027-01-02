@@ -351,6 +351,7 @@ export function fetchDriverEarnings(
 export interface DriverTaxiRide {
   order_id: number;
   done_at: string | null;
+  early_finish_reason?: string;
   from: string;
   to: string;
   price: number; // ₽ — как видел пассажир

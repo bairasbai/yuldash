@@ -1964,6 +1964,7 @@ def apply_destination(session: Session, order: InstantOrder, new_to: tuple, to_t
     order.destination_changes = int(order.destination_changes or 0) + 1
     # Новый адрес — новое подтверждение. Прошлое «Понял» относилось к прошлому адресу.
     order.destination_ack_at = None
+    _clear_early_exit_on_route_change(order)
     _clear_pending_destination(order)
     order.promo_discount_kop = promo_ride.cap_for_price(order.promo_discount_kop, promo_ride.discountable_rub(order))
     session.add(order)
@@ -1989,6 +1990,7 @@ def apply_waypoints(session: Session, order: InstantOrder, points: list[dict],
     order.destination_changed_at = now
     # Маршрут изменился — прежнее «Понял» относилось к прежнему маршруту.
     order.destination_ack_at = None
+    _clear_early_exit_on_route_change(order)
     _clear_pending_destination(order)
     order.promo_discount_kop = promo_ride.cap_for_price(order.promo_discount_kop, promo_ride.discountable_rub(order))
     session.add(order)
@@ -2032,6 +2034,31 @@ def set_stop(session: Session, order: InstantOrder, *, standing: bool,
     session.commit()
     session.refresh(order)
     return order
+
+
+def early_exit_payload(order: InstantOrder) -> dict:
+    stored = order.early_exit_request or {}
+    same_ride = (stored.get("boarding_revision") == order.boarding_revision
+                 and stored.get("reassigns") == order.reassigns)
+    current = order.status == S.onboard or (
+        order.status == S.done and order.early_finish_reason == "passenger_request"
+    )
+    return {"version": stored.get("version", 0), "state": stored.get("state") if same_ride and current else None}
+
+
+def set_early_exit_state(order: InstantOrder, state: str | None) -> None:
+    order.early_exit_request = {
+        "version": early_exit_payload(order)["version"] + 1,
+        "state": state,
+        "boarding_revision": order.boarding_revision,
+        "reassigns": order.reassigns,
+    }
+
+
+def _clear_early_exit_on_route_change(order: InstantOrder) -> None:
+    if order.status == S.onboard:
+        was_pending = early_exit_payload(order)["state"] == "pending"
+        set_early_exit_state(order, "route_changed" if was_pending else None)
 
 
 def _clear_pending_destination(order: InstantOrder) -> None:
@@ -4333,6 +4360,7 @@ def order_payload(session: Session, order: InstantOrder, viewer: User, *,
         } if order.pending_to_lat is not None and not blur else None),
         # Поездку завершил водитель досрочно и почему — пассажир должен видеть причину словами.
         "early_finish_reason": order.early_finish_reason or "",
+        "early_exit": early_exit_payload(order) if is_trip_party else None,
         "breakdown_stop": order.breakdown_stop if is_passenger and order.early_finish_reason == "breakdown" else None,
         # Точные остановки открываются водителю вместе с точками маршрута после accept.
         "stops": [] if blur else parse_waypoints(order.waypoints_json),

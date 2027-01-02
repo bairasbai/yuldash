@@ -30,6 +30,7 @@ mocks['react-router-dom']=`export const useNavigate=()=>(path,opts)=>globalThis.
 export const useLocation=()=>({state:globalThis.__taxiBoot.route});`;
 mocks['../api/client']=`export const getSessionGeneration=()=>globalThis.__taxiBoot.generation;
 export const getAccountSession=()=>({userId:globalThis.__taxiBoot.userId??7,generation:getSessionGeneration()});
+export const isAccountSession=owner=>owner.generation===getSessionGeneration()&&owner.userId===getAccountSession().userId;
 export class ApiError extends Error{constructor(status,message){super(message);this.status=status;}}`;
 delete mocks['../utils/sosLink'];
 delete mocks['../utils/driverActiveOrder'];
@@ -39,13 +40,16 @@ delete mocks['../utils/taxiPoints'];
 delete mocks['../utils/serverTime'];
 delete mocks['../utils/taxiCancellation'];
 delete mocks['../components/TaxiBoardingDispute'];
+delete mocks['../components/TaxiEarlyExit'];
 mocks['../api/instant']+="\nexport const openBoardingDispute=(...args)=>globalThis.__taxiBoot.openBoarding(...args);";
+mocks['../api/instant']+="\nexport function changeTaxiEarlyExit() { throw new Error('Unexpected early exit'); }";
 mocks['../api/instant']=mocks['../api/instant'].replace('export const isUnlocked=()=>null;',
   "export const isUnlocked=status=>['accepted','arriving','onboard'].includes(status);");
 mocks['../components/usePassengerCancellation']='export const usePassengerCancellation=()=>({});';
 if(file==='InstantDriverTripScreen.tsx'){
   mocks['../api/driver']='export const fetchDriverStatus=async()=>({online:!!globalThis.__taxiBoot.online}),setDriverOnline=()=>null;';
   mocks['../api/instant']+="\nimport {ApiError} from '../api/client';";
+  mocks['../api/instant']+="\nexport const isPassengerOrderSnapshot=(...args)=>globalThis.__taxiBoot.isPassengerOrderSnapshot(...args);";
   const responses={fetchTaxiDriverAssignment:'globalThis.__taxiBoot.assignment ? globalThis.__taxiBoot.assignment() : 51',fetchTaxiApplication:'null',
     fetchInstantOrder:'globalThis.__taxiBoot.detail ? globalThis.__taxiBoot.detail(ApiError,...args) : globalThis.__taxiBoot.order',
     cancelInstantOrder:'globalThis.__taxiBoot.cancel(...args)',

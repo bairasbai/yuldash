@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.yuldash.app.data.ApiClient
 import com.yuldash.app.data.DriverTaxiRideDto
+import com.yuldash.app.data.TaxiPassengerEarlyExitReason
 import com.yuldash.app.data.DriverTaxiRidesDto
 
 /**
@@ -222,6 +223,7 @@ private fun TaxiRidesTotalsCard(d: DriverTaxiRidesDto, modifier: Modifier = Modi
 @Composable
 private fun TaxiRideRow(r: DriverTaxiRideDto, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val receiptLabel = appText("Открыть чек поездки №${r.orderId}", "№${r.orderId} сәфәренең чеген асыу")
+    val showAmounts = r.earlyFinishReason != TaxiPassengerEarlyExitReason
     AppCard(
         modifier = modifier.semantics { this.onClick(label = receiptLabel, action = null) },
         onClick = onClick,
@@ -241,7 +243,7 @@ private fun TaxiRideRow(r: DriverTaxiRideDto, modifier: Modifier = Modifier, onC
                     )
                 }
                 Spacer(Modifier.width(12.dp))
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (showAmounts) Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         kopToRub(r.netKop),
                         color = CanonGreen2, fontSize = MoneyType.Value, lineHeight = MoneyType.ValueLine,
@@ -262,7 +264,7 @@ private fun TaxiRideRow(r: DriverTaxiRideDto, modifier: Modifier = Modifier, onC
             }
             // Проверяемая арифметика: две колонки, чтобы длинный башкирский переносился,
             // а не выдавливал сумму за край.
-            Surface(color = CanonBg, shape = CanonItemShape) {
+            if (showAmounts) Surface(color = CanonBg, shape = CanonItemShape) {
                 Column(
                     Modifier.fillMaxWidth().padding(horizontal = CanonSpace.lg, vertical = CanonSpace.md),
                     verticalArrangement = Arrangement.spacedBy(CanonSpace.sm),

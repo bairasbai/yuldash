@@ -61,6 +61,7 @@ const ALL_SUITES = [
   { test: "courier-completion-test", src: null, out: null, bundle: false },
   { test: "taxi-bootstrap-test", src: null, out: null, bundle: false },
   { test: "taxi-boarding-dispute-test", src: null, out: null, bundle: false },
+  { test: "taxi-early-exit-test", src: null, out: null, bundle: false },
   { test: "taxi-route-draft-test", src: null, out: null, bundle: false },
   { test: "taxi-attempt-test", src: null, out: null, bundle: false },
   { test: "taxi-guest-test", src: null, out: null, bundle: false },

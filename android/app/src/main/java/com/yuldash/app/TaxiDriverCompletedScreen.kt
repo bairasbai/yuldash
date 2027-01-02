@@ -168,9 +168,11 @@ internal fun TaxiDriverCompletedScreen(
                     .appearIn(0),
             )
 
-            TaxiBreakdownReasonNote(order.earlyFinishReason)
-            TaxiDriverIncomeHero(order, Modifier.appearIn(1))
-            TaxiDriverMoneySummary(order, Modifier.appearIn(2))
+            TaxiEarlyFinishReasonNote(order.earlyFinishReason)
+            if (!order.hasPassengerEarlyExit) {
+                TaxiDriverIncomeHero(order, Modifier.appearIn(1))
+                TaxiDriverMoneySummary(order, Modifier.appearIn(2))
+            }
 
             if (order.hasPromoDiscount) {
                 Surface(

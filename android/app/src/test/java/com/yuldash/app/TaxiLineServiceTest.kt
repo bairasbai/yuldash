@@ -19,6 +19,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -254,6 +255,21 @@ class TaxiLineServiceTest {
         // стояла бы не там, где она есть.
         assertEquals(Service.START_NOT_STICKY, svc.onStartCommand(intent(), 0, 1))
         assertTrue(shadowOf(svc).isStoppedBySelf)
+    }
+
+    @Test
+    fun foregroundServiceStartRequiresPreciseLocationEvenForCurrentDriver() {
+        val application = shadowOf(app as android.app.Application)
+        while (application.nextStartedService != null) { }
+        val generation = ApiClient.queueSessionGeneration()
+
+        application.denyPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        TaxiLineService.start(app, AppLanguage.Ru, generation)
+        assertNull(application.nextStartedService)
+
+        application.grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        TaxiLineService.start(app, AppLanguage.Ru, generation)
+        assertEquals(TaxiLineService::class.java.name, application.nextStartedService?.component?.className)
     }
 
     @Test

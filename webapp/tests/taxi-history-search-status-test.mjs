@@ -79,6 +79,31 @@ for (const [language,waiting,closed,none,done,cancel,active,unknown,retry] of [
       rendered.unmount();
     });
   }
+  await check.test(language + ": только сумма досрочного завершения по просьбе остаётся в чеке", async () => {
+    const regular = { ...fallback, status: "done", created_at: "2026-12-20T10:00:00Z", passenger_price_kop: 17500 };
+    const early = { ...regular, id: 77, from_text: "Альфа", to_text: "Бета",
+      passenger_price_kop: 13700, early_finish_reason: "passenger_request" };
+    const breakdown = { ...regular, id: 78, early_finish_reason: "breakdown" };
+    mockLoads(() => [regular, early, breakdown]);
+    const view = mount(History);
+    try {
+      view.render();
+      await view.settle();
+      const cards = cardsOf(view.tree);
+      const amount = card => all(card).find(n => n.props?.className === "money-row__net");
+      assert.equal(text(amount(cards[0])), "175 ₽");
+      assert.equal(amount(cards[1]), undefined);
+      assert.equal(text(amount(cards[2])), "175 ₽");
+      assert.match(text(cards[1]), /Альфа/);
+      assert.match(text(cards[1]), /Бета/);
+      assert.match(text(all(cards[1]).find(n => n.props?.className === "money-row__route")), /20/);
+      assert.match(text(cards[1]), /Чек/);
+      cards[1].props.onClick();
+      assert.deepEqual(fixture.navigate, ["/taxi-receipt/77"]);
+    } finally {
+      view.unmount();
+    }
+  });
   await check.test(`${language}: open history updates at the queue deadline`, async () => {
     const originalNow = Date.now;
     const schedule = globalThis.setTimeout;
